@@ -31,6 +31,8 @@ def test_finds_each_kind_of_chat_provenance(tmp_path):
         "Fab" + "le on #12",
         "«Да»",
         "plain text (on the Mac), owner settings, the owner's Mac",
+        "# a native app (owner,",
+        "# 2026-11-28).",
     ]
     (tmp_path / "a.py").write_text("\n".join(lines) + "\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -38,6 +40,7 @@ def test_finds_each_kind_of_chat_provenance(tmp_path):
     assert CHECK.problems(tmp_path) == [
         "a.py:1: owner-dated", "a.py:2: owner-said", "a.py:3: owner-approved",
         "a.py:4: thread-id", "a.py:5: letter", "a.py:6: reviewer", "a.py:7: cyrillic",
+        "a.py:9: owner-dated (wrapped)",
     ]
 
 

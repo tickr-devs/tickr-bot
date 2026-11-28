@@ -20,7 +20,8 @@ RULES = {
     "dated-owner": re.compile(r"\b20\d\d-\d\d-\d\d\b[^.\n|]{0,8}\bowner\b", re.IGNORECASE),
     "owner-said": re.compile(
         r"\bowner(?:'s|\u2019s)? (?:asked|chose|said|says|wrote|approved|decided|confirmed|"
-        r"answered|ruling|report|recording|pick|choice)\b", re.IGNORECASE),
+        r"answered|ruling|reports?|recording|screenshots?|live check|idea|wish|goal|wants|"
+        r"pick|choice)\b", re.IGNORECASE),
     "owner-approved": re.compile(r"\bowner-(?:approved|requested)\b", re.IGNORECASE),
     "thread-id": re.compile(r"\bcmsg_[0-9A-Za-z]"),
     "letter": re.compile(r"\b(?:claude|codex)-\d{2,}\b", re.IGNORECASE),
@@ -38,6 +39,10 @@ ALLOWED: dict[str, tuple[set[str], str]] = {
     "tests/api/test_server.py": ({"cyrillic"}, "a non-ASCII key the API must refuse"),
 }
 
+# Rules also checked across a line break, with the next line's comment marker removed.
+WRAPPED = ("owner-dated", "dated-owner")
+CONTINUATION = re.compile(r"^\s*(?:#+|/{2,}|--|\*|;+)?\s*")
+
 
 def tracked(root: Path) -> list[str]:
     out = subprocess.run(["git", "ls-files", "-z"], cwd=root, check=True, capture_output=True)
@@ -54,10 +59,17 @@ def problems(root: Path) -> list[str]:
         except (UnicodeDecodeError, IsADirectoryError, FileNotFoundError):
             continue
         off = ALLOWED.get(name, (set(), ""))[0]
-        for number, line in enumerate(text.splitlines(), 1):
-            for rule, pattern in RULES.items():
-                if rule not in off and pattern.search(line):
-                    found.append(f"{name}:{number}: {rule}")
+        lines = text.splitlines()
+        for number, line in enumerate(lines, 1):
+            hit = [rule for rule, rx in RULES.items() if rule not in off and rx.search(line)]
+            found += [f"{name}:{number}: {rule}" for rule in hit]
+            if hit or number == len(lines):
+                continue
+            # An attribution wrapped onto the next comment line ("(owner,\n# 2026-11-28)").
+            joined = line + " " + CONTINUATION.sub("", lines[number])
+            for rule in WRAPPED:
+                if rule not in off and RULES[rule].search(joined):
+                    found.append(f"{name}:{number}: {rule} (wrapped)")
     return found
 
 

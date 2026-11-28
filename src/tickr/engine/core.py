@@ -490,8 +490,8 @@ class Engine:
         return frozenset(symbols)
 
     def entry_fences(self, symbol: str | None) -> dict[str, str]:
-        """The fences that refuse a new entry in `symbol` (hard rule 1, narrowed by the owner
-        2026-11-16: manual trades are ignored). Every fence blocks, except a foreign position
+        """The fences that refuse a new entry in `symbol` (hard rule 1, narrowed so
+        that manual trades are ignored). Every fence blocks, except a foreign position
         or order in another known symbol; while a foreign order's symbol is unknown, foreign
         fences block every symbol. `symbol` None asks what blocks an entry in any symbol
         without foreign exposure (the status line). One rule for admission, `open_trade`, the
