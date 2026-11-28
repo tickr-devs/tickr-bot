@@ -33,8 +33,7 @@ decisions until recorded in `docs/decisions.md`. The full original product spec 
 - Re-scope (2026-11-25): the bot trades the trained model (layer 1 plus layer 2), not hand-written
   strategies and observers. Items about strategies and observers are dropped or reworked; R28 removes
   the old strategies. The first model run is ACTIVE in the Webull Sandbox, with no shadow run, no
-  comparison with the old strategy and no profit threshold before the Sandbox start (owner,
-  2026-11-24). The apps follow mockup v126 (R14).
+  comparison with the old strategy and no profit threshold before the Sandbox start. The apps follow mockup v126 (R14).
 
 ## Overview
 
@@ -357,8 +356,8 @@ whose history is the change history. Order: design first, then macOS, then iOS.
   bets in thin stocks was not checked. A config setting now, in the settings schema (S1) later.
   Status: merged off (old repo #821); before it is switched on: R29 passes and the backtest on stored model answers; the owner picks min and max.
   Moved from v1 (built, switched off) on 2026-11-28.
-- **X5** Short selling, only if the short-side research finds an edge; until the owner lifts it the
-  2026-10-23 ban stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
+- **X5** Short selling, only if the short-side research finds an edge; until then the ban on short
+  selling stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
   authority (no own SSR rule); record `shortable` as read and map short-sell rejections to typed
   causes (old Q107, #158).
 
@@ -608,8 +607,7 @@ Kept for the record; ids are never reused.
   now because it decides v5; nothing else here starts before the answer.
 - **F3** Landing page and waitlist; continue only with real demand (about 200 emails in 2 to 3
   months; under 50 means stop). Status: covered by W2 and its email field (2026-11-19).
-- **F5** Strategy marketplace. Status: dropped (2026-11-25, model re-scope); it was postponed (owner
-  2026-11-15).
+- **F5** Strategy marketplace. Status: dropped (2026-11-25, model re-scope); it was postponed earlier.
 - **F6** Selling access through ticker.bot (an idea to discuss later): software, not
   advice; the user sets the main settings. Subscription covers Sandbox only (N hours of bot runtime,
   N model trainings); Production and extra Sandbox time paid by credits, charged for time, never a
