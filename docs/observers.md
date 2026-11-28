@@ -23,7 +23,7 @@ decisions_dir = "decisions"
 
 Each observer folder holds a full `strategy.toml`. Its `[strategy] name` picks the module from
 `strategy_modules`; its `version` makes the identity. A value variant of the active strategy is
-a new folder with the same name and a new version (owner rule: changing a value means a new
+a new folder with the same name and a new version (rule: changing a value means a new
 version). Every identity (name + version) must be distinct, the active one included. Setup
 problems are refused with one cause (`ObserverError`): missing folder, unknown module, values
 refused by the strategy, duplicate identity, more than `max_observers`.
@@ -33,8 +33,8 @@ refused by the strategy, duplicate identity, more than `max_observers`.
 `config/bot.toml` ships with two observers, `strategies/price-action-v3-relvol-1.5` and
 `price-action-v3-relvol-1.75`: full copies of the active `price-action-v3` with only
 `[indicators] minimum_relative_volume` lowered from 2.0 (and their own `version`), so the apps
-show live, on the same data, what a looser relative-volume filter would have done (owner
-2026-11-16; most active decisions are refused by that check). `tests/observers` checks that each
+show live, on the same data, what a looser relative-volume filter would have done (most
+active decisions are refused by that check). `tests/observers` checks that each
 differs from the active strategy in that value and the version only. When the active strategy
 changes, these folders must follow it or be replaced.
 
@@ -138,12 +138,12 @@ Notes for both candidates (from the trading-core review of `strategy/simple.py`)
 
 ## Screener-signal observer: early-thin-ignition-v1
 
-`strategies/early-thin-ignition-v1/` with `src/tickr/observers/ignition.py` (owner 2026-11-16),
+`strategies/early-thin-ignition-v1/` with `src/tickr/observers/ignition.py`,
 switched on by `[observers] ignition` in `config/bot.toml` ("" = off). Unlike the bar-based
 observers it does not run in the observer process and is not a `Strategy`: its signal comes from
 the screener rows discovery already reads every minute, so it costs no extra request.
 
-Switched off on 2026-11-25 by the owner (`ignition = ""` in `config/bot.toml`); the code and folder stay until R28.
+Switched off on 2026-11-25 (`ignition = ""` in `config/bot.toml`); the code and folder stay until R28.
 
 - **Signal** (on each discovery pass, universe symbols only, 09:35 to 30 minutes before the
   close): the row's price is the day's high, at least `min_rise_percent` above the lowest price

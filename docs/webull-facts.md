@@ -13,7 +13,7 @@ Questions for Webull support that these facts leave open: `docs/webull-questions
 
 ## Market data entitlement (critical)
 - Sandbox market data is **15 minutes delayed by default**; if the Production account has a real-time market-data subscription, Sandbox is upgraded too (docs, overview, read 2026-11-07).
-- Stocks need an OpenAPI market-data subscription: Nasdaq Basic (L1) or TotalView (L2). Owner (2026-10-16): L1 is free, L2 paid. App/desktop subscriptions do NOT carry over to OpenAPI (docs FAQ #3).
+- Stocks need an OpenAPI market-data subscription: Nasdaq Basic (L1) or TotalView (L2). L1 is free, L2 paid (2026-10-16). App/desktop subscriptions do NOT carry over to OpenAPI (docs FAQ #3).
 - Only one device may access L1/L2 at a time (docs FAQ #8). Stream notice 1002 = entitlement taken by another device.
 - UNPROVEN: whether our Sandbox quotes are real time. Check: compare snapshot `quote_time` with the clock during market hours. Delayed quotes = the bot never enters (5 s quote-age rule).
 
@@ -96,7 +96,7 @@ Route: `GET /trading/instruments/stocks/profiles/list` (SDK `list_instruments`, 
   - AAPL (common stock): `COMMON_STOCK`
   - SPY (ETF): `ETF` (ETF rows also carry `crypto_etf`, `single_stock_etf`, `etf_leveraged_factor`)
   - GRABW, SOUNW, OPENW (warrants): `WARRANT`
-  - TSM and BABA (ADRs): `COMMON_STOCK` — Webull does not mark ADRs (ADRs are allowed by the owner, so no ADR filter is needed).
+  - TSM and BABA (ADRs): `COMMON_STOCK` — Webull does not mark ADRs (ADRs are allowed, so no ADR filter is needed).
 - One symbol can return more than one row: OPENW returned two `instrument_id`s (one `status=NT`, one `status=CO`). Identity must be by `instrument_id`, and a symbol with several rows must be resolved (or refused), not taken first-match.
 - `status` values seen: `OC` (AAPL, SPY, TSM, BABA), `CO` (warrants), `NT` (stale OPENW row). Meaning not documented; treat as unverified.
 - Warrant rows: `marginable=false`, `shortable=false`, `fractionable=false`, margin fields `1.0`; the `NT` row omits margin fields entirely (optional fields).
@@ -239,10 +239,10 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
   - BUY STOP_LOSS, DAY, session ALL: `OPENAPI_GTX_NOT_SUPPORT_MARKET` (a stop becomes a market order; extended hours take none).
   - BUY STOP_LOSS_LIMIT, DAY, session ALL: `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`.
   - BUY STOP_LOSS, DAY, session CORE placed in the post-market: `OPENAPI_DAY_ORDER_NOT_ALLOWED_AFT_CORE_TIME_STOP_LIMIT` (no DAY stop can be placed after the regular close for later).
-- The owner confirmed the Webull app does not offer a stop outside the regular session either.
+- The Webull app does not offer a stop outside the regular session either.
 - BUY LIMIT, DAY, session ALL at the ask filled (1 share at 14.87); the closing SELL LIMIT, session ALL, below the bid filled; the final read showed position 0 and no working order.
 - Snapshot quotes after the close are minutes old even for active stocks (9-3400 s at 17:55-19:06 ET; SOFI 17 s, NIO 13 s at 19:06): the 5 s entry rule (`[risk] max_quote_age_seconds`) cannot be met there by that read. That read never sends `extend_hour_required` (SDK `get_snapshot`), so these ages may describe the read, not the market: probe Q1 below answers which read is fresh outside the regular session.
-- So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the owner's Mac, `data/probes/2026-11-16/extended-000643/`.
+- So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
 
 ## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19; pre-market NOT probed yet)
 
@@ -274,7 +274,7 @@ Mac):
   market (thin books that do not change), not the read: an old `quote_time` on a fresh answer
   means an unchanged book.
 - SPY and QQQ traded every few seconds (5 ticks within 8 s and 11 s): candidates for the
-  liveness signal. Liveness still has to be proven per symbol for the watched stop (Fable on
+  liveness signal. Liveness still has to be proven per symbol for the watched stop (review of
   #707): an answered extended snapshot read for the trade's own symbol at the watch check.
 - Ticks: `time` is a string of epoch ms (every other time is an integer), `side` N,
   `trading_session` ATH.

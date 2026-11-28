@@ -17,9 +17,9 @@ doc links):
   converter coalesces both; the raw quote marks of its side files (not model inputs) do not.
 
 Every row also carries `recv_ns`, the local wall-clock time (ns) its message or page arrived,
-so the lag of the feed can be measured before any wait is chosen (owner rule).
+so the lag of the feed can be measured before any wait is chosen.
 
-Versions, not one merged row (Codex, codex-108 point 3): every copy of a print that arrives,
+Versions, not one merged row: every copy of a print that arrives,
 from the stream or from a REST page, is kept as its own version with its own `recv_ns` and
 `source`, keyed by (kind, ticker, sequence_number) inside the store of one New York session
 date; Massive documents the sequence number as unique per ticker within a session. A decision
@@ -29,7 +29,7 @@ the cutoff, of which it uses the latest REST version when one arrived by then (n
 version is marked `provisional`: its fidelity to the file is unproven in `STREAM_UNPROVEN`.
 Later arrivals never change a snapshot already taken.
 
-Differences (codex-109 point 4): a version whose content differs from the version held before it
+Differences: a version whose content differs from the version held before it
 is a typed `Conflict`. Verified representation differences are normalized first (`_same`);
 columns one source cannot carry comparably are named on the record (`uncompared`, `lossy`). A
 `revision` keeps the print's identity (SIP time at the compared precision and, for a trade, the
@@ -40,14 +40,14 @@ its kind received at or after its latest REST version (else its later version) s
 range: complete REST data received by the cutoff is authoritative. The snapshot records the
 receipt time from which each conflict is resolved (`resolutions`).
 
-Initial state (codex-107 point 2): a symbol's day starts at New York midnight, as the day file
+Initial state: a symbol's day starts at New York midnight, as the day file
 does (the converter carries a pre-04:00 quote), so `TickBackfill.initial` fetches from 00:00
 America/New_York of the session date. `TickSnapshot.refusal` names why a symbol's ticks are not
 proven complete at the cutoff (not subscribed, no complete backfill from midnight, an incomplete
 backfill, an unfilled stream gap, coverage not verified, an unresolved conflict); a decision that
 needs the symbol refuses with that cause.
 
-Coverage (codex-109 points 4 and 6): sending a subscription, or Massive acknowledging it, does
+Coverage: sending a subscription, or Massive acknowledging it, does
 not prove that the events after it are delivered. Coverage is reasoned in SIP event time of rows
 actually seen, never by comparing local receipt times with REST SIP times: per kind, a complete
 REST window (pagination proven exhausted) must start at or before the SIP millisecond of the
@@ -60,12 +60,12 @@ hand-over is unverified and the symbol refused. A connection reset just after Ne
 is such a gap: with no row of the new date seen before it, its repair starts at 00:00 and holds
 the date's events before 04:00.
 
-Clocks (codex-109 point 6), kept as separate fields: `recv_ns` is local wall-clock receipt;
+Clocks, kept as separate fields: `recv_ns` is local wall-clock receipt;
 `TickSnapshot.lag` gives receipt minus SIP time, an estimate of clock offset plus feed delay,
 recorded and never used as proof; `Gap.down_mono` / `up_mono` and `Window.elapsed_ns` are
 monotonic-clock nanoseconds, for durations only.
 
-Measurement, no thresholds (owner rule): receipt time and lag per symbol, REST requests and
+Measurement, no thresholds: receipt time and lag per symbol, REST requests and
 rate-limit answers, late arrivals (a version received after a snapshot whose cutoff already
 passed its SIP time) and stream rows that share a SIP millisecond, are counted, not judged.
 
@@ -341,7 +341,7 @@ class TickStore:
                     self._same_ms(kind, row["ticker"], ts // NS_PER_MS)
                     self._first(kind, row["ticker"], recv_ns, ts)
                     # the last row received, not the highest SIP time: a row out of SIP order
-                    # does not move the verified end forward (the stricter bound, codex-109 p. 6)
+                    # does not move the verified end forward (the stricter bound)
                     self._last_sip[(kind, row["ticker"])] = ts
                 versions = held.setdefault(key, [])
                 if not versions:

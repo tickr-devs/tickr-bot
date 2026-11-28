@@ -9,10 +9,10 @@ edited: a new converter arrives as a new pinned file with a new md5.
 
 What the bot runs is the training's run: the side files (px / s10) are never written, the
 stock filter is off, and the converter's variables that change its table must be unset
-(`OUTPUT_VARIABLES`). Two engine settings are the bot's, never the environment's (Codex,
-codex-108 point 2): one engine thread (`SERIAL_THREADS`: with several, the floating sums are
+(`OUTPUT_VARIABLES`). Two engine settings are the bot's, never the environment's:
+one engine thread (`SERIAL_THREADS`: with several, the floating sums are
 added in a varying order and two runs of the same files differ in the last bit), and the group
-count, the converter's default (24, pinned: codex-109 point 1 withdrew one group for the bot; it
+count, the converter's default (24, pinned: one group is withdrawn for the bot; it
 stays only for the measurement tool, `experiment_groups`). With one thread a
 run is repeatable, but the group count changes where the engine's 2048-row chunks fall, so a
 floating sum may come out in another order: equal on the test day and at 500 synthetic stocks,
@@ -50,7 +50,7 @@ converter's SQL. Read from its statements (the table path, side files off):
 Every other column uses only the minute's own events. `tests/model/test_ticks_tail.py` proves
 row equality with `tick_rows` on the whole prefix, minute by minute.
 
-Reconnect, restart, late corrections (codex-108 point 2): the carry crosses any number of
+Reconnect, restart, late corrections: the carry crosses any number of
 minutes, so the minutes a stream missed are folded in from a backfill, and `save_carry` /
 `load_carry` keep it on disk across a restart (the text the converter reads, refused when
 missing, unreadable or of another day or minute). v11 keeps a print as printed (correction 0 or
@@ -102,7 +102,7 @@ SERIAL_THREADS = "1"
 # The converter's stock group count (read once, at import, into its KB): the bot sets it from
 # `[model] tick_groups` on the module; any inherited value is refused.
 GROUPS_VARIABLE = "TICK_GROUPS"
-# One group: withdrawn for the bot (codex-109 point 1: 24 groups pinned); allowed only to the
+# One group: withdrawn for the bot (24 groups pinned); allowed only to the
 # measurement tool tests/model/tick_memory.py and its tests, through `experiment_groups`.
 ONE_GROUP = 1
 # Read by the converter's engine connection only: the memory cap. Allowed.

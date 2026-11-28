@@ -235,7 +235,7 @@ def test_intent_without_attempt_is_never_sent(store):
 
 
 def test_foreign_position_and_order_fence_entries_in_their_symbol(store):
-    """Manual trades are ignored (owner 2026-11-16): fenced and alerted, never touched; they
+    """Manual trades are ignored: fenced and alerted, never touched; they
     block only an entry in their own symbol."""
     b = FakeBroker()
     b.add_foreign_position("XYZ", D(5), D(3))
@@ -285,7 +285,7 @@ def test_f1_positions_lag_after_stop_fill_sends_nothing(store):
 
 
 def test_f2_exit_with_foreign_shares_sells_exactly_the_detail_quantity(store):
-    # Owner decision 2026-11-15: more held than Detail explains -> close our own shares only.
+    # More held than Detail explains -> close our own shares only.
     b, e, t = opened(store)
     b.add_foreign_position("ABC", D(1), D(10))  # manual buy of the same symbol
     run(e, 3)
@@ -901,7 +901,7 @@ def test_a_sell_given_up_on_is_asked_about_again_when_the_shares_go(store):
 
 
 def test_no_trade_is_opened_in_a_window_it_cannot_protect(store):
-    # Second barrier behind config.load (Fable on #574): no broker stop exists outside RTH and
+    # Second barrier behind config.load (review of #574): no broker stop exists outside RTH and
     # the bot-watched path is not built yet, so nothing is recorded or sent.
     from tickr.risk.timers import WindowKind
 

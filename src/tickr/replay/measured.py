@@ -15,7 +15,7 @@ from tickr.replay.errors import MeasuredSlippageError
 
 FORMAT = "tickr-measured-slippage-v1"
 # `slippage_operations.json` of the same command: every live day, the sealed exam window
-# included (owner ruling 2026-11-26). Operations evidence only, never a replay input.
+# included. Operations evidence only, never a replay input.
 OPERATIONS_FORMAT = "tickr-slippage-operations-v1"
 
 

@@ -1,4 +1,4 @@
-"""Minute bars and trades/quotes on one Massive connection (codex-108 point 10): a stand-in
+"""Minute bars and trades/quotes on one Massive connection: a stand-in
 socket that answers each subscribe parameter like Massive, no network."""
 
 from __future__ import annotations
@@ -251,7 +251,7 @@ def fill(store, frm, to, recv, cause=None, symbol="AAPL"):
 
 
 def test_a_drop_gaps_bars_and_ticks_at_once_and_the_reconnect_resubscribes(make):
-    """codex-109 point 6: the gap of both channels is bounded by event times (the last verified
+    """The gap of both channels is bounded by event times (the last verified
     event before the drop, the first after the reconnect), never by the receipt times."""
     open_state = {}
     holder = {}
@@ -314,7 +314,7 @@ def test_a_drop_gaps_bars_and_ticks_at_once_and_the_reconnect_resubscribes(make)
 
 
 def test_a_bar_gap_is_repaired_only_by_a_complete_market_repair_of_its_whole_range(make):
-    """codex-109 point 6: a cohort-only backfill cannot restore market-wide ranks, breadth or
+    """A cohort-only backfill cannot restore market-wide ranks, breadth or
     membership; until a complete-market repair covers the gap the bars stay unavailable."""
     m0, m1 = T0 // MS, T0 // MS + 5 * MINUTE_MS
     first = Server([[AUTH]], drop=True, after=[[bar(s=m0)]])
@@ -383,7 +383,7 @@ def test_a_reset_after_midnight_recovers_both_channels_from_day_start(make):
 
 
 def test_readiness_needs_acknowledgment_drained_messages_and_verified_coverage(make):
-    """codex-109 point 6: each missing piece alone keeps the channel not ready (the missing
+    """Each missing piece alone keeps the channel not ready (the missing
     acknowledgment and the backlog are also shown above, each on its own)."""
     stream, stop, bars, store, _ = make([Server([[AUTH]], after=[[bar()]])])
     stream.add("AAPL")
@@ -455,7 +455,7 @@ def test_still_unacknowledged_after_the_resend_reconnects_and_resubscribes(make,
 
 
 def test_receipt_offset_and_monotonic_durations_are_recorded_apart(make):
-    """codex-109 point 6 (5): the wall clock stands still here; every duration still comes from
+    """The wall clock stands still here; every duration still comes from
     the monotonic clock, and the offset is recorded as given (None when unknown)."""
     wall = START + 10**12
     stream, stop, _, _, _ = make([Server([[AUTH]], after=[[bar()]])], clock=lambda: wall,

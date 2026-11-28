@@ -1,4 +1,4 @@
-"""Seeded property tests of the risk layer (spec section 7; owner decisions 2026-11-14).
+"""Seeded property tests of the risk layer (spec section 7).
 
 Stdlib `random` with fixed seeds: every run checks the same many cases, and a failure names
 the seed and the inputs. These complement the example tests in test_admission.py and

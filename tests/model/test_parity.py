@@ -315,7 +315,7 @@ def _layout(day, root):
 
 def test_the_open_day_layout_with_the_audit_copy_default_minutes_and_final_quotes(day,
                                                                                   tmp_path):
-    """codex-108 points 1, 2 and 9 on a synthetic open day: the research layout, the audit
+    """The parity engines on a synthetic open day: the research layout, the audit
     copy of three tickers (tick groups compared only for them, tk61 rows for the others), the
     default minutes, the exact threshold with its classes, and the final-quote cases."""
     given, halt = day[0], day[4]
@@ -518,7 +518,7 @@ def test_a_refusal_stops_the_run_cleanly_with_a_report(day, tmp_path, monkeypatc
 
 
 def test_flags_come_from_the_declaration_not_from_the_day():
-    """codex-109 point 1: a column whose values happen to be 0 or 1 is not a flag; a declared
+    """A column whose values happen to be 0 or 1 is not a flag; a declared
     flag is one whatever its values."""
     kinds = parity.column_kinds(["ret1", "inl", "fl_has", "kr_spr5", "sess"])
     assert kinds == {"ret1": "value", "inl": "flag", "fl_has": "flag", "kr_spr5": "rank",

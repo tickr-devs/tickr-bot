@@ -549,7 +549,7 @@ def history_since(cfg: Config, *, now: Clock, broker: Callable[[Config], Any],
                   out: Callable[[str], None] = print) -> tuple[str, Path]:
     """H2b edges, read only, next to a running bot only while it is flat (its own history
     reads share the route). H2b (2026-11-17) proved the window: `start_time` with `end_time`,
-    both UTC yyyy-MM-dd'T'HH:mm:ss.SSS'Z' (alone, +0000 or epoch ms: HTTP 417). Fable's
+    both UTC yyyy-MM-dd'T'HH:mm:ss.SSS'Z' (alone, +0000 or epoch ms: HTTP 417). The
     conditions before the bot relies on it (review of #629):
     - `to-now`: today's New York midnight to now (the form the bot sends);
     - `to-next-midnight`: the same start, the end at the next New York midnight, a time in the

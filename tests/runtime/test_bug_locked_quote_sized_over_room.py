@@ -7,9 +7,9 @@ stop; the platform checks `quantity x (limit - stop)` on the tick-ROUNDED prices
 normally covers that tick; with bid == ask (allowed: the strategy accepts 0 < bid <= ask) and
 a small ATR it does not. Result: a full-size entry is refused with PLANNED_LOSS_OVER_LIMIT,
 and near the daily ceiling the sized-down entry is refused with DAILY_CEILING although the
-room is above `min_daily_room_usd`, against the owner decision of 2026-11-14 ("near the
+room is above `min_daily_room_usd`, against the daily-room rule (near the
 ceiling a trade is sized down to the room left, never refused only because the full planned
-loss no longer fits") and against risk/sizing.py ("a strategy may size on a larger risk ...
+loss no longer fits) and against risk/sizing.py ("a strategy may size on a larger risk ...
 and so be stricter, never looser").
 
 Where: src/tickr/strategy/price_action_v1.py (`sizing_risk`, `stop`, `entry_high` in

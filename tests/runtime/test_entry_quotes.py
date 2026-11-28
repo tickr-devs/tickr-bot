@@ -1,6 +1,6 @@
 """A working entry whose stream quote is too old is judged by a REST snapshot instead, read at
-most every `[risk] entry_snapshot_interval_seconds`, every such symbol in one request (owner
-2026-11-17: a thin stock's stream can stay silent while its book moves). The snapshot passes
+most every `[risk] entry_snapshot_interval_seconds`, every such symbol in one request
+(a thin stock's stream can stay silent while its book moves). The snapshot passes
 the same age and window checks."""
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def test_a_refused_snapshot_read_leaves_the_stream_quote_and_is_journaled(tmp_pa
 
 
 def test_a_refused_symbol_leaves_the_stream_quote_and_never_ends_the_guard(tmp_path):
-    """Fable, #622: the snapshot route answers 417 INVALID_SYMBOL (`SymbolsRefused`, a market
+    """#622 review: the snapshot route answers 417 INVALID_SYMBOL (`SymbolsRefused`, a market
     data error, not a broker error) for a symbol its own screener listed (DJT, 2026-11-16)."""
     desk = Desk(tmp_path)
     opened(desk)

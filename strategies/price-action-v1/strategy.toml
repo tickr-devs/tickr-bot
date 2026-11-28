@@ -1,5 +1,5 @@
 # Strategy "price-action-v1": long breakout and impulse-continuation setups on completed M1 bars.
-# Values are the October parity values; the owner confirmed the strategy architecture, the
+# Values are the October parity values; the
 # stop/size numbers live in config/bot.toml [risk]. Changing any value means a new `version`.
 
 [strategy]
@@ -59,7 +59,7 @@ minimum_stop_percent = 0.5
 slippage_reserve_atr = 0.05
 
 [liquidity]
-# The strategy owns every liquidity threshold (owner 2026-11-15): discovery applies these to the
+# The strategy owns every liquidity threshold: discovery applies these to the
 # active strategy's candidates, and evaluate applies them again. Read by price_action_v1.
 # Regular session: maximum (ask - bid) / mid, ratio.
 max_spread_ratio = 0.015

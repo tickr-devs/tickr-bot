@@ -187,7 +187,7 @@ class Evaluator:
                 None if budget is None else Decimal(budget))
 
     def _loss_budget(self, now: datetime) -> Decimal | None:
-        """The strategy sizes into this room (owner decision 2026-11-14). None when today's
+        """The strategy sizes into this room. None when today's
         money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
         sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
         DAILY_CEILING), so the refusal is recorded once, by the platform."""

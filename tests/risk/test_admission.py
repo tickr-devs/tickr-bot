@@ -386,7 +386,7 @@ def test_extended_window_refuses_a_strategy_not_allowed_there(lim):
 
 def test_extended_window_times(lim):
     on = _extended(lim, "price-action-v3")
-    assert admit(_moved(_at(4, 0), decision=HALF), on).ok  # first entry 04:00 (owner 2026-11-27)
+    assert admit(_moved(_at(4, 0), decision=HALF), on).ok  # first entry 04:00
     assert admit(_moved(_at(9, 15)), on).cause is C.AFTER_LAST_ENTRY
     assert admit(_moved(_at(16, 4)), on).cause is C.BEFORE_FIRST_ENTRY  # first entry 16:05
     assert admit(_moved(_at(18, 59), decision=HALF), on).ok
@@ -421,7 +421,7 @@ def test_extended_window_sizes_down(lim):
 
 
 def test_extended_entry_reserves_its_whole_position(lim):
-    # Owner decision B2 (2026-11-17): 62 x 10.20 = 632.40 USD held against the daily ceiling.
+    # Decision B2: 62 x 10.20 = 632.40 USD held against the daily ceiling.
     on = _extended(lim, "price-action-v3")
     result = admit(_moved(_at(17, 0), decision=HALF), on)
     assert result.ok and result.reserved_usd == D("632.40")

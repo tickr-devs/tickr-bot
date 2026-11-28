@@ -252,7 +252,7 @@ def test_open_orders_probe_names_an_order_it_cannot_cancel(tmp_path):
 
 
 def test_open_orders_probe_stops_placing_when_an_earlier_order_fills(tmp_path):
-    """Fable, review of #639: an order placed earlier fills while later ones are placed (a
+    """Review of #639: an order placed earlier fills while later ones are placed (a
     falling stock); the position read before the next order stops the placing at once,
     every working order is still cancelled, and the operator is told to sell the share."""
     class FillsFirstAtFourth(OpenPagingBroker):

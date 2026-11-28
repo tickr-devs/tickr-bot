@@ -1,4 +1,4 @@
-"""Fleet runner for the tick history (group tickr-download). Owner: research thread.
+"""Fleet runner for the tick history (group tickr-download).
 
 The FROZEN converter is used as it is, one invocation per day; this file only feeds it. Inside
 one converter process a day is downloaded and then converted in sequence, so cores idle during

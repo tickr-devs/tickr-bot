@@ -13,24 +13,24 @@ decisions until recorded in `docs/decisions.md`. The full original product spec 
   `V` v1 work, `A` apps, `O` owner's own setup tasks, `W` ticker.bot (site and cloud). Each item added from 2026-11-18 on carries a
   status: decided, proposed (owner has not confirmed), in progress, in review (PR), done, frozen
   (kept for the record, no work planned).
-- Versions are built in order, and development never waits for data (owner, 2026-11-16). A version
+- Versions are built in order, and development never waits for data. A version
   is done when its items are merged, reviewed and released; the released version keeps running and
   collecting data while the next one is built, and several versions may run side by side. Only
   broker and SDK probes are waited for: probe, record the fact, move on. Results gathered by a
   running version feed later decisions (R1, the enabling day of v4); they never block a merge.
-- Every setting has exactly one source of truth (owner, 2026-11-15). No item may add a value that
+- Every setting has exactly one source of truth. No item may add a value that
   already lives somewhere else.
 - The product (v5) comes before anything legal or commercial (v6), and v6 happens only if
   the owner still wants it after v5.
-- ticker.bot (owner, 2026-11-19) comes only after the main bot and app work (v1 to v4), in order.
-  Until then every item respects the design rules W9-W14 (owner-approved 2026-11-19), so the bot
+- ticker.bot comes only after the main bot and app work (v1 to v4), in order.
+  Until then every item respects the design rules W9-W14, so the bot
   and the apps fit ticker.bot later without being redone.
 - Done items move to "Done" at the end with the pull request that did them.
-- Re-scope (owner, 2026-11-25): the bot trades the trained model (layer 1 plus layer 2), not hand-written
+- Re-scope: the bot trades the trained model (layer 1 plus layer 2), not hand-written
   strategies and observers. Items about strategies and observers are dropped or reworked; R28 removes
   the old strategies. The first model run is ACTIVE in the Webull Sandbox, with no shadow run, no
-  comparison with the old strategy and no profit threshold before the Sandbox start (owner,
-  2026-11-24). The apps follow mockup v126 (R14).
+  comparison with the old strategy and no profit threshold before the Sandbox start.
+  The apps follow mockup v126 (R14).
 
 ## Overview
 
@@ -61,7 +61,7 @@ Goal, scope and stages: `docs/spec-v1.md`. What is left:
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop is placed GTC
   instead of DAY, so it survives the session boundary. First a Sandbox probe of GTC STOP_LOSS
   (accepted, visible, cancel and replace), recorded in `docs/webull-facts.md`; then the change.
-  Trading-critical: Fable review. Status: decided, probe not run.
+  Trading-critical: independent review. Status: decided, probe not run.
 - **V4** Safety controls redesign (decided 2026-11-18, own thread): a Close button per position;
   "Close all" in the positions header (pauses entries, cancels working entries, closes every
   position); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
@@ -69,7 +69,7 @@ Goal, scope and stages: `docs/spec-v1.md`. What is left:
   bot is stopped with positions open, a warning "bot stopped, N positions open" stays on screen.
   Both apps and the API. Status: decided, in progress.
 - **V5** (W9) iOS API address per build destination and the Simulator's own token (`pair-simulator`).
-  Status: in review, #673 (API, Fable) and #674 (iOS); then one `pair-simulator` run on the Mac.
+  Status: in review, #673 (API, independent review) and #674 (iOS); then one `pair-simulator` run on the Mac.
 - **A1** Chart: a click (Mac) or a lifted finger (iOS) holds the crosshair on its candle; pinch to
   zoom on iOS. Status: Mac done (#663); iOS in review (#664 hold, #667 pinch).
 - **A2** (W9, W11) "System" card in both apps: watchdog, supervisor restarts, Webull link freshness, the 03:30
@@ -81,15 +81,15 @@ Owner's own setup tasks (outside the repository):
 - **O2** Ask Massive (Polygon) in writing: is training models on their data allowed (personal plan
   now, business plan later), may we keep derived per-minute numbers after the subscription ends,
   and what Benzinga news allows (R31). Needed before R19 and before the closed beta. Status: email
-  drafted (2026-11-20), owner to send.
+  drafted (2026-11-20); sending it is the owner's step.
 - **O3** Ask Webull now (F2, moved from v6 because the answer decides v5): may a product for other
   people use the Trading API, or only the Connect API (OAuth, by application); plus three key-security
   questions for W7: can a key be limited to trading without withdrawals, can it be bound to a
-  server address, and how is a key revoked at once. Status: decided (2026-11-19), owner to ask.
+  server address, and how is a key revoked at once. Status: decided (2026-11-19); asking is the owner's step.
 - **O4** Turn off "Use Tailscale DNS" on the Mac: after a Wi-Fi drop the bot is blind for about a
-  minute while names do not resolve. Status: decided (2026-11-19), owner to change.
-- **O5** Free disk space on the Mac: the old "Valentyn" account holds about 102 GB. Status: decided
-  (2026-11-19), owner to clean up.
+  minute while names do not resolve. Status: decided (2026-11-19); the change is the owner's step.
+- **O5** Free disk space on the Mac: the old macOS user account holds about 102 GB. Status: decided
+  (2026-11-19); the cleanup is the owner's step.
 
 ## v1.1: Tools to find an edge
 
@@ -97,7 +97,7 @@ Goal: the tools and rules to tell a model version with a positive net result aft
 was not fitted on, from a fitted one. Scope: offline research tools and the model path; nothing in the
 order, risk or session path changes, except T12, moved here from v2 because the model's dollar exam
 and backtest need it. Models and strategies never send orders (rule 8). Hand-written strategy tuning is
-frozen (owner 2026-11-17: models replace it); R6 to R12 are dropped in the 2026-11-25 re-scope;
+frozen (models replace it); R6 to R12 are dropped in the 2026-11-25 re-scope;
 research runs never gate a merge.
 
 - **R1** Promotion ladder of MODEL versions with written criteria: exam on sealed data (R20), then the
@@ -124,7 +124,7 @@ research runs never gate a merge.
   (2026-11-25, model re-scope); it was frozen (2026-11-19).
 - **R11** Observers see what they would trade (discovery applies the union of liquidity rules; left
   over from #403). Status: dropped (2026-11-25, model re-scope) (PR #764 closed).
-- **R12** Intra-minute breakout entry on the L1 stream (owner, 2026-11-16), a strategy variant.
+- **R12** Intra-minute breakout entry on the L1 stream, a strategy variant.
   Status: dropped (2026-11-25, model re-scope); it was frozen (2026-11-19); tick data returns in R21.
 - **R13** Model research order (decided 2026-11-18): the remaining 6 questions of the wide model, then
   the entry model, then the exit model. Status: superseded by R19 and R20.
@@ -143,13 +143,13 @@ losses go down, on both validation periods.
 - **R17** Stage 2: the second (entry) layer trained on money, not on hit rate. Status: decided.
 - **R18** Stage 3: market context as input to the second layer. Status: decided.
 - **R19** Stage 4: ONE final first-layer training. The plan lives only in the first section of the
-  training spec, "Итоговый план первого слоя (20 ноября 2026)" (link above); this line only points
+  training spec, the final first-layer plan of 2026-11-20 (link above); this line only points
   at it. In short: the whole history 2021-11-16 to 2026-11-19 (all rows, top-500 lists), trade and
   quote features inside the same models, 22 targets (barrier targets as probabilities, max rise,
   market-relative), settings searched on three early folds then frozen, uniqueness weights, a
   monthly walk-forward step. Before it: a full minute-data server run as rehearsal and as the
-  "without ticks" control. Runs on a rented server. Status: decided in principle (owner,
-  2026-11-20); start waits for the Mac checks, the measured server cost and the owner's yes on the
+  "without ticks" control. Runs on a rented server. Status: decided in principle
+  (2026-11-20); start waits for the Mac checks, the measured server cost and the owner's yes on the
   sum.
 - **R20** Stage 5: rebuild the second layer, then ONE exam on the sealed data (2026-07-01 to
   2026-08-14 and every day from 2026-11-20), then a production refit on the whole span as the
@@ -171,8 +171,8 @@ losses go down, on both validation periods.
   earnings if those groups stay; SEC shares and float. Webull stays for orders and positions only.
   Ongoing cost: Massive Advanced 199 USD a month, plus 99 USD a month per Benzinga add-on kept; a
   paid group stays in the final model only if its measured gain clearly exceeds its monthly price.
-  Status: decided (owner, 2026-11-20).
-- **R34** (part of R33) News feed lag monitor (owner, 2026-11-20): when the bot reads the Benzinga
+  Status: decided.
+- **R34** (part of R33) News feed lag monitor: when the bot reads the Benzinga
   news feed from Massive (REST polling), it records for every article the first-seen time minus the
   published time. The System card (A2) shows the recent median and worst lag; an alert goes to
   `alerts.jsonl` when the lag exceeds the news lag assumed in training. That lag is one config key
@@ -192,20 +192,20 @@ project files):
 - **R23** Step 0 gate (needs R33 first), applied before real money (v4), not before the Sandbox start:
   plus after costs on the sealed period, plus in 2 of 3 months, plus without the best 1% of trades,
   every feature available live, stop and decision frequency chosen. The Sandbox starts with a trained
-  layer 2 and no threshold (owner, 2026-11-24). Status: decided, not passed.
+  layer 2 and no threshold. Status: decided, not passed.
 - **R24** Live data for the model's features. Status: in progress; the model bundle loader and the
   Massive inputs are merged (#747, #752), the wiring PR is next.
-- **R25** Shadow: the model decides live without orders. Status: dropped (2026-11-25, model re-scope)
-  (owner: no shadow run, 2026-11-24); the first model run is ACTIVE in the Sandbox.
+- **R25** Shadow: the model decides live without orders. Status: dropped (2026-11-25, model re-scope):
+  no shadow run; the first model run is ACTIVE in the Sandbox.
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R27** Pre- and post-market. Status: decided, after R26 and X4.
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
-  regular session; it does not wait for R27 (owner, 2026-11-19). Status: decided, after R26.
-- **R29** Calibration check "70 means 70" (owner, 2026-11-20): for every probability the first and
+  regular session; it does not wait for R27. Status: decided, after R26.
+- **R29** Calibration check "70 means 70": for every probability the first and
   second layers output, a reliability table by tenths on months the model never saw (the layer-1
   training report already prints it as its CAL line). Rerun after every retraining. A hard
   precondition for R30. Status: report merged (#817); the owner picks the pass rule.
-- **R30** Size by model confidence (owner, 2026-11-20): a bot setting "size by confidence: off / on,
+- **R30** Size by model confidence: a bot setting "size by confidence: off / on,
   from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
   Both bounds sit inside the platform's position cap (one source of truth for the cap); the setting
   never loosens platform risk, and loosening it needs Face ID like any protection setting (S5).
@@ -213,13 +213,13 @@ project files):
   lost and net with and without it, on both money lines. Earlier evidence: the legs model
   (2026-11-17) did better sized by filter rank than flat in all three periods; liquidity of larger
   bets in thin stocks was not checked. A config setting now, in the settings schema (S1) later.
-  Status: in review, #821 (needs Fable), off by default; the owner picks min and max.
+  Status: in review, #821 (needs independent review), off by default; the owner picks min and max.
 
 Exit: R1, R5, R15, R16, R35 and T12 merged (R5 #762, R35 #761 and T12's shared admission core #767
 are merged; R1, R15 and R16 are open). A model version climbs R1's ladder as its exam and Sandbox
 days come in, while later versions are built.
 
-## Design rules for ticker.bot (owner-approved 2026-11-19, apply from now on)
+## Design rules for ticker.bot (apply from now on)
 
 ticker.bot is built after v4, but the bot and the apps are built now. These rules keep that work
 from being redone later. Each lists the items it applies to; a PR on those items says how it meets
@@ -257,8 +257,8 @@ One source of truth (old group A):
   the platform rule "a stop only moves toward the price". Starting values (old #153-34, Q10,
   provisional): best price since entry minus 1.5 ATR, at least the fill price after +1.0 R. Planned
   API: `docs/api-planned.md` section 2. The PR that brings stop replacement into the loop must handle
-  an operator clearing `replace-unresolved` while the broker already holds the new price (Fable
-  review of #742, 2026-11-25).
+  an operator clearing `replace-unresolved` while the broker already holds the new price (review
+  of #742).
 - **T4** History sessions declared by the strategy. Status: dropped (2026-11-25, model re-scope) (PR #774
   closed); the model loads 20 days of history from Massive by its manifest.
 - **T5** A variant stores only its differences from its strategy. Status: dropped (2026-11-25, model
@@ -267,26 +267,26 @@ One source of truth (old group A):
   Status: merged (#802); `atr_period` dropped (2026-11-25, model re-scope): only the strategy-decision research tool
   reads it.
 - **T7** `tests/test_config.py` refuses a key that means the same thing at two levels. The Sandbox and
-  Production tables repeat equal values on purpose (spec section 4, owner 2026-11-15); that stays.
+  Production tables repeat equal values on purpose (spec section 4); that stays.
   Status: merged (#802).
 
 Platform checks (old group B):
 - **T8** Tradability and halts: instrument profile `status` and trade-instrument
   `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
   never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: in review, #800 (needs Fable), probe and check off; the owner runs the probe. Before Production it also gates price-action-v3's spike setup, which
-  enters right after a sharp move, where LULD pauses are most likely (Fable review of #476,
+  (old #158). A halt with a position open follows Q2. Status: in review, #800 (needs independent review), probe and check off; the owner runs the probe. Before Production it also gates price-action-v3's spike setup, which
+  enters right after a sharp move, where LULD pauses are most likely (review of #476,
   2026-11-16).
 - **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: in review, #807 (needs Fable), off; the owner picks the width.
+  and the previous quote. Status: in review, #807 (needs independent review), off; the owner picks the width.
 - **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
-  Status: in review, #812 (needs Fable), off; the owner picks the values.
+  Status: in review, #812 (needs independent review), off; the owner picks the values.
 - T12 moved to v1.1 (2026-11-19).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them.
-- **T14** (W11) Notification settings in the apps (`docs/api-planned.md` section 4). Status: in review, #768 (routing, needs Fable) and #770 (screens).
+- **T14** (W11) Notification settings in the apps (`docs/api-planned.md` section 4). Status: in review, #768 (routing, needs independent review) and #770 (screens).
 
-The owner's own bot in the cloud (owner 2026-11-19, pulled forward from W6; plan:
+The owner's own bot in the cloud (pulled forward from W6; plan:
 https://claude.ai/artifact/QhzoePqMNyeqFeYwUga59C):
 - **T15** (W9-W13) The owner's bot runs on one AWS server (Sandbox only) instead of the Mac; the apps
   reach it over HTTPS with a per-device token, no Tailscale. Parts, each its own small PR: a Telegram
@@ -295,19 +295,18 @@ https://claude.ai/artifact/QhzoePqMNyeqFeYwUga59C):
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
   weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
-  Trading-critical and auth parts: Fable review. Status: decided (order, Telegram alerts); domain and AWS
-  account wait for the owner. In review (all need Fable): several device tokens #794, systemd and
+  Trading-critical and auth parts: independent review. Status: decided (order, Telegram alerts); domain and AWS
+  account wait for the owner. In review (all need independent review): several device tokens #794, systemd and
   flat-only deploy #803, Telegram #809, APNs push #828, Live Activity #830. iMessage and Mac notification
-  removal (#823, #824) lands only with the server move release (owner, 2026-11-25: no iMessage on the server).
+  removal (#823, #824) lands only with the server move release (no iMessage on the server).
 
-Trading outside the regular session (owner 2026-11-16, ids kept):
+Trading outside the regular session (ids kept):
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
   LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase. Status: in review, #813 (needs Fable), off; the owner
+  only limit orders work, so the exit has to chase. Status: in review, #813 (needs independent review), off; the owner
   reconfirms the 4 numbers.
-- **X4** Extended hours and half days (owner wants them, 2026-11-16; own thread "Enable premarket and
-  after-hours trading"). No overnight holding (owner, 2026-11-16): every position is flat before the
+- **X4** Extended hours and half days. No overnight holding: every position is flat before the
   extended session ends. Needs the PRE/POST stop probe and the owner's decision on protection
   outside the regular session. Old-tracker answer, reconfirm: limit orders only in PRE/POST, smaller
   size, no entries on stream or broker loss (old Q118, #020-12).
@@ -329,24 +328,24 @@ setting needs a config file. Order: design first, then macOS, then iOS.
   references the settings version. Status: PR #769 is being reworked.
 - **S4** (W9, W10) Settings API: schema, current values, validate a draft, apply, history, rollback; every
   change journaled with time and device. Status: read and validate done in #773; apply, history and
-  rollback in review, #804 (needs Fable).
+  rollback in review, #804 (needs independent review).
 - **S5** Apply rules: tightening protection applies at once; model settings (threshold, size, sessions) and
   the active model version apply when flat, by a safe restart through normal startup and reconciliation;
-  loosening protection applies from the next session and only after Face ID (owner 2026-11-15, 2026-11-19);
+  loosening protection applies from the next session and only after Face ID;
   a setting that requires retraining applies only with a newly trained model; an open trade finishes under
   the version it was opened with. No generic hot reload.
-  Status: live tightening in review, #815 (needs Fable).
+  Status: live tightening in review, #815 (needs independent review).
 - **S6** App screens: Protection, Model (mockup v126), Rules in force (every limit with its level and value),
   Change history; a "platform rule" label and value on every refusal; a count of entries the platform
   stopped, by cause.
 - **S7** Try before apply on strategy parameters. Status: dropped (2026-11-25, model re-scope); replaced by
   the Model lab what-if on stored model answers (R30).
 
-Several positions and risk (owner 2026-11-16, ids kept):
+Several positions and risk (ids kept):
 - **X1** Several simultaneous positions, top-up. The cheapest of the three limits; needs the owner's
   risk-sharing design first, and a risk budget per strategy (share of the daily ceiling, position
   limit) before two strategies are active at once.
-- **X2** Risk as percent of equity. Status: in review, #819 (needs Fable), off; the owner picks the percents.
+- **X2** Risk as percent of equity. Status: in review, #819 (needs independent review), off; the owner picks the percents.
 - **X5** Short selling, only if the short-side research finds an edge; until the owner lifts it the
   2026-10-23 ban stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
   authority (no own SSR rule); record `shortable` as read and map short-sell rejections to typed
@@ -380,7 +379,7 @@ the macOS and iOS apps signed in to it. Still for the owner's own use; no legal 
 The cloud bot (W6) replaces the standalone Mac product (2026-11-19): P1 and P7 go, P2-P6 stay in a
 form that fits the cloud bot, confirmed in W1.
 
-### ticker.bot (owner 2026-11-19)
+### ticker.bot
 
 The product's own site and cloud, after v1 to v4. Rough notes and the open questions:
 `docs/ticker-bot-draft.md`. The spec is written later with the owner; nothing is built before it.
@@ -444,9 +443,9 @@ runs a full Sandbox day on the cloud bot.
   months; under 50 means stop). Status: covered by W2 and its email field (2026-11-19).
 - **F4** Company, securities lawyer (tool, not advice), direct sale of the notarized Mac app by
   subscription (App Store rule 3.2.1(viii) blocks trading apps from individuals), closed beta.
-- **F5** Strategy marketplace. Status: dropped (2026-11-25, model re-scope); it was postponed (owner
-  2026-11-15).
-- **F6** Selling access through ticker.bot (owner idea 2026-11-18, to discuss later): software, not
+- **F5** Strategy marketplace. Status: dropped (2026-11-25, model re-scope); it was postponed
+  (2026-11-15).
+- **F6** Selling access through ticker.bot (an idea, to discuss later): software, not
   advice; the user sets the main settings. Subscription covers Sandbox only (N hours of bot runtime,
   N model trainings); Production and extra Sandbox time paid by credits, charged for time, never a
   share of profit; backtests on the user's own settings sold too. Credits running out stops new
@@ -469,7 +468,7 @@ Answered (recorded in `docs/decisions.md`):
 - **Q4** Captured quotes, bars and decisions are kept forever (archived as gzip, never deleted);
   low disk is caught by preflight's `[runtime] min_free_disk_mb` check (2026-11-16).
 - **Q5** A new listing without relative-volume history is refused with a typed cause (2026-11-16).
-- **Q6** iMessage is enough before unattended days; app push waits for v5 (2026-11-16). Status: superseded (2026-11-25): the owner bought the Apple Developer Program, and app push is being built (#828).
+- **Q6** iMessage is enough before unattended days; app push waits for v5 (2026-11-16). Status: superseded (2026-11-25): the Apple Developer Program is in place, and app push is being built (#828).
 - **Q7** The pattern day trader rule does not apply to the owner's Webull margin account; the bot
   adds no day-trade limit of its own (2026-11-27).
 
@@ -481,7 +480,7 @@ Answered (recorded in `docs/decisions.md`):
 - **T3** Position notional cap lives only in `config/bot.toml [risk]` (#766).
 - **T9** Money in the account as an admission check (done earlier, #641).
 - **R35** Backtest calendar correctness (#761).
-- **A3** Operator commands are idempotent end to end (Codex review 2026-11-24): one key per
+- **A3** Operator commands are idempotent end to end: one key per
   command until its outcome is known, settled by `GET /commands/receipt`, kept no longer than
   `[api] command_max_age_seconds` (#748).
 - **A4** A command is sent only on a fresh, same-server status read; late answers from a former
@@ -502,7 +501,7 @@ Answered (recorded in `docs/decisions.md`):
 
 Items from earlier versions of this file that are built:
 
-- Native macOS app and iOS app over the local API (owner wish; stage 7).
+- Native macOS app and iOS app over the local API (stage 7).
 - "What if we had entered" report: `tickr.research whatif` and `outcomes` (`docs/research.md`).
 - "What if another strategy" replay: `tickr.replay`, `tickr.research decide` + `diff`
   (`docs/replay.md`), and the historical backtest (`docs/backtest.md`).

@@ -532,7 +532,7 @@ def test_decision_at_t_ignores_bars_after_t(scenario):
 
 
 def test_quantity_shrinks_to_the_daily_loss_budget():
-    """Owner decision 2026-11-14: near the daily ceiling, size down to the room left."""
+    """Near the daily ceiling, size down to the room left."""
     def sized(budget):
         context = SymbolContext(SYMBOL, BREAKOUT_BARS, prior_sessions(), GOOD_QUOTE, None,
                                 budget, sizing=SIZING_2500)

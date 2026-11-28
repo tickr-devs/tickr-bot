@@ -5,7 +5,7 @@ post-market (the session check of engine/session_probe.py), with the bot stopped
 account flat. The bot reads today's history window (docs/webull-facts.md H2b) to bring fills
 forward when several entries fill together; with 20 slots a day holds more orders than the 44
 rows one page was seen to hold, so the page size, the paging with a window and the rows' order
-must be known before the fills-together bound relies on it (Fable, review of #629).
+must be known before the fills-together bound relies on it (review of #629).
 
 1. `[probe] paging_orders` BUY LIMIT DAY ALL orders of `[probe] quantity` share(s), each
    `[probe] paging_far_percent` below the bid and one tick below the one before (Webull

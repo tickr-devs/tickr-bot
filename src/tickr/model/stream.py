@@ -1,5 +1,5 @@
 """One Massive stocks connection for the minute bars (`AM.*`) and the trades and quotes (`T`,
-`Q`) (Codex, codex-108 point 10).
+`Q`).
 
 Why one connection: Massive counts WebSocket connections per cluster and an Individual plan
 holds one on `/stocks`; a second connection there closes the older one with `max_connections`
@@ -14,7 +14,7 @@ WebSocket connection?").
   one has not taken. Every subscribe request is recorded with its send time and every parameter
   with its acknowledgment receipt, per connection (`acks`). A decision on a channel whose
   parameter is not acknowledged at its cutoff refuses (`stream_not_acknowledged`). A missing
-  acknowledgment (codex-109 point 6): after `[massive] stream_ack_timeout_seconds` (experimental,
+  acknowledgment: after `[massive] stream_ack_timeout_seconds` (experimental,
   unmeasured; 0 = off) the missing parameters are re-sent once on the same connection (logged,
   recorded in `requests` as a resend); still missing that long after the resend, the stream
   closes the connection itself and reconnects (cause `ack_timeout`, a gap like any drop) with
@@ -35,7 +35,7 @@ WebSocket connection?").
   window), connects, authenticates, re-sends every subscription, and closes each key's gap at
   its new acknowledgment. Each closed gap is queued as a notice (`take_backfill`, receipt times
   for the record only). What to recover is told in event time, never by receipt times
-  (codex-109 point 6): `TickSnapshot.repair_from` gives where a tick repair must start (the
+ : `TickSnapshot.repair_from` gives where a tick repair must start (the
   last stream row seen before the drop, or day start, so a reset after New York midnight
   recovers the events before 04:00); a `TickBackfill.backfill` from there fills the gap once it
   is complete (paging exhausted) and reaches past the first stream row received after the new

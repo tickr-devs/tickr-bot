@@ -1,4 +1,4 @@
-"""A strategy assembled from building blocks named in its strategy.toml (owner 2026-11-17: a
+"""A strategy assembled from building blocks named in its strategy.toml (a
 new strategy should be a new strategy.toml, not new code).
 
 The file names, besides `[strategy]`:

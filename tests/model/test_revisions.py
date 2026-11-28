@@ -1,4 +1,4 @@
-"""Benzinga revisions as received and the snapshot as of a cutoff (Codex codex-108 point 7):
+"""Benzinga revisions as received and the snapshot as of a cutoff:
 revision order, late revisions ignored, missing fields refused per item, a replay recovers the
 record originally seen, and the snapshot files are read by the pinned training reader."""
 
@@ -108,7 +108,7 @@ def test_a_later_report_time_is_never_replaced_by_an_earlier_version(tmp_path):
 
 
 def test_a_rescheduling_correction_supersedes_the_old_schedule(tmp_path):
-    """Codex 109 point 8: the current version is chosen before the report-time check, so a
+    """The current version is chosen before the report-time check, so a
     report moved to a later day is not placed from its older (past, complete) version."""
     s = store_with(tmp_path, [
         ("08:31:10", [report("e1", lu=utc("08:31:00"), actual=0.25)]),

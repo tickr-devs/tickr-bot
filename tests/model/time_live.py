@@ -1,4 +1,4 @@
-"""Time one LiveFeatures minute end to end on a synthetic day (codex-108 point 2: "time the
+"""Time one LiveFeatures minute end to end on a synthetic day ("time the
 full minute through feature delivery at peak").
 
     TICK_THREADS=1 python tests/model/time_live.py --minutes 09:35 15:30

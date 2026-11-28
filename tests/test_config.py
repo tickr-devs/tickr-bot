@@ -28,7 +28,7 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
 
 
 def test_the_shipped_config_keeps_twenty_slots_and_six_working_entries():
-    """20 slots since 2026-11-27 (owner 2026-11-25: as many as Webull's limits allow, probe H2d
+    """20 slots since 2026-11-27 (as many as Webull's limits allow, probe H2d
     recorded; docs/decisions.md), and as many entries working at once as the fills-together
     bound allows."""
     risk = config.load(BOT).risk
@@ -79,8 +79,8 @@ def test_every_key_is_commented(path: Path):
     assert config.uncommented_keys(path.read_text("utf-8")) == []
 
 
-# The planned loss and the notional cap per trade live only in bot.toml [risk] (owner
-# 2026-11-15, backlog T2/T3): no other file may set them again, under any name they had.
+# The planned loss and the notional cap per trade live only in bot.toml [risk]
+# (backlog T2/T3): no other file may set them again, under any name they had.
 SIZING_KEYS = {"planned_loss_usd", "max_position_notional_usd", "position_notional_cap_usd"}
 SIZING_HOME = {(BOT, ("risk", "planned_loss_usd")), (BOT, ("risk", "position_notional_cap_usd"))}
 
@@ -131,7 +131,7 @@ def test_environments_have_identical_keys():
     assert len({frozenset(k) for k in key_sets.values()}) == 1, key_sets
 
 
-# Every setting has one source of truth (owner 2026-11-15, backlog T7). A key name that sits in two
+# Every setting has one source of truth (backlog T7). A key name that sits in two
 # different homes (file + table) is refused unless the name is listed below with the reason the
 # two keys mean different things. The Sandbox and Production tables repeat equal values on
 # purpose (spec section 4): they count as one home. Every strategy.toml counts as one file, and

@@ -6,7 +6,7 @@
   through the same rules.
 - GET /settings/history: every version, oldest first.
 
-Apply rules (owner 2026-11-15 and 2026-11-19, backlog S5), per changed key, from
+Apply rules (backlog S5), per changed key, from
 `settings_schema.change_effect`:
 - a change that tightens protection (`at_once`) is written to its file now, and a running bot
   adopts it for new entries at its next loop pass (runtime/liveprotection.py);

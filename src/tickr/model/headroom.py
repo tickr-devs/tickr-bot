@@ -1,7 +1,7 @@
 """Disk and memory headroom of the replay parity harness (`tickr.model.parity`), which runs on
 the owner's Mac beside the live bot and must never take the bot's disk or memory.
 
-Measured on 2026-11-17 (the owner's Mac, `--all-minutes` on the open day): at 18:58 New York
+Measured on 2026-11-17 (on the Mac, `--all-minutes` on the open day): at 18:58 New York
 the uncompressed quotes prefix the harness wrote for one minute's conversion passed 5.9 GB, the
 disk (about 25 GB free at the start, other processes writing too) filled up and duckdb failed
 with errno 28; the run peaked at 12.7 GB resident and a 32.3 GB memory footprint on the 32 GB

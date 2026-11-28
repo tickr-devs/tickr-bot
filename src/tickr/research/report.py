@@ -276,7 +276,7 @@ SLIPPAGE_DAY_COLUMNS = (
     "stop_slippage_usd", "stop_slippage_percent")
 
 
-# Withheld (left empty) on a day of the sealed exam window (owner ruling 2026-11-26): the P&L and
+# Withheld (left empty) on a day of the sealed exam window: the P&L and
 # every absolute price of a trade, from which its return could be read. Each fill's slippage
 # against its intended or trigger price, the counts and the aggregates stay.
 SLIPPAGE_SEALED_COLUMNS = frozenset({"stop_price", "stop_fill_price", "entry_price",

@@ -69,8 +69,8 @@ PLATFORM = "platform_refusal"
 
 def platform_only(rows: Sequence[RefusalRow], sealed: Callable[[date], bool]
                   ) -> tuple[RefusalRow, ...]:
-    """Rows of a day where `sealed(day)` is true (the sealed exam window, owner ruling
-    2026-11-26) keep only the platform's refusal causes, counted per day and cause with no
+    """Rows of a day where `sealed(day)` is true (the sealed exam window)
+    keep only the platform's refusal causes, counted per day and cause with no
     strategy, version, role or setup; strategy checks and entries of that day are left out.
     Other days are unchanged."""
     merged: Counter[tuple[date, str]] = Counter()

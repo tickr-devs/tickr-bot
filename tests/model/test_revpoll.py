@@ -277,7 +277,7 @@ def test_an_unreadable_coverage_log_refuses_the_start(cfg):
 
 
 def test_earnings_drain_every_page_with_ties_and_advance_only_after_a_complete_poll(cfg):
-    """codex-109 point 7: inclusive watermark, every page, ties at the watermark, a record
+    """Inclusive watermark, every page, ties at the watermark, a record
     listed twice kept once, the watermark advanced only by a complete poll."""
     m = cfg.massive
     nxt = f"https://{m.api_host}{m.benzinga_earnings_path}?cursor=2"

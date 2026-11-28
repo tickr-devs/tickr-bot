@@ -1,7 +1,7 @@
 """Profile recorder: the instrument profile of every screener instrument, captured as read.
 
-The owner wants to know, for later research on shorts, whether each listed stock could be
-shorted and on what terms at the time (2026-11-16): the profile row says `shortable`,
+For later research on shorts: whether each listed stock could be
+shorted and on what terms at the time: the profile row says `shortable`,
 `easy_to_borrow`, `marginable` and the margin requirements. Webull states no borrow quantity
 (docs/webull-facts.md), so these flags are all there is.
 

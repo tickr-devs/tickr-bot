@@ -149,7 +149,7 @@ def test_the_limit_comes_from_config():
     assert AdmissionLimits.from_config(CFG).max_entry_rest_bars == CFG.risk.max_entry_rest_bars
 
 
-# --- a working entry ends while new entries are blocked (Fable review of #527) -----------
+# --- a working entry ends while new entries are blocked (review of #527) -----------
 
 
 def _pause(desk: Desk) -> None:
@@ -158,7 +158,7 @@ def _pause(desk: Desk) -> None:
 
 
 def _foreign(desk: Desk) -> None:
-    """A manual order in the entry's own symbol (owner 2026-11-16: manual trades block only
+    """A manual order in the entry's own symbol (manual trades block only
     their own symbol)."""
     _foreign_order(desk, "ABC")
 

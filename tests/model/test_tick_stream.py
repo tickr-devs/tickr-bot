@@ -338,7 +338,7 @@ def streamed(store, sym, recv, q=1, t=T0 // MS, **extra):
 
 
 def test_a_rest_revision_from_a_complete_window_is_authoritative_and_refuses_nothing(creds):
-    """codex-109 point 4: complete REST data received by the cutoff is authoritative."""
+    """Complete REST data received by the cutoff is authoritative."""
     store = ticks.TickStore(DAY)
     store.subscribe(["AAPL"], 10)
     streamed(store, "AAPL", 50, q=101)
@@ -361,7 +361,7 @@ def test_a_rest_revision_from_a_complete_window_is_authoritative_and_refuses_not
 
 
 def test_an_input_conflict_refuses_only_its_symbol_and_its_ranks_until_rest_restores_it(creds):
-    """codex-109 point 4: the affected symbol and the ranks holding it, not the rest of the day,
+    """The affected symbol and the ranks holding it, not the rest of the day,
     with the receipt time from which it is usable again."""
     store = ticks.TickStore(DAY)
     store.subscribe(["AAPL", "MSFT"], T0)
@@ -417,7 +417,7 @@ def test_identity_and_non_input_differences_are_told_apart(creds):
 
 
 def test_a_later_rest_correction_never_changes_an_earlier_cutoffs_snapshot(creds):
-    """codex-109 point 4: prior decision snapshots are immutable."""
+    """Prior decision snapshots are immutable."""
     store = ticks.TickStore(DAY)
     store.subscribe(["AAPL"], T0)
     streamed(store, "AAPL", T0 + 1, q=101)
@@ -562,7 +562,7 @@ def test_a_row_received_before_the_resubscription_but_handed_after_proves_nothin
 
 
 def test_receipt_times_are_never_compared_with_sip_times_as_coverage(creds):
-    """codex-109 point 6: the local clock may run ahead of or behind SIP time; coverage is the
+    """The local clock may run ahead of or behind SIP time; coverage is the
     SIP time of rows seen, whatever the receipt times of the drop and the resubscription."""
     store = ticks.TickStore(DAY)
     ahead = 3600 * 10**9  # the local clock one hour ahead of SIP time
@@ -585,7 +585,7 @@ def test_receipt_times_are_never_compared_with_sip_times_as_coverage(creds):
 
 
 def test_a_reset_after_new_york_midnight_is_a_gap_repaired_from_midnight(creds):
-    """codex-109 point 6: Massive's reset just after 00:00 New York loses the date's first
+    """Massive's reset just after 00:00 New York loses the date's first
     events (before 04:00 too); the repair starts at midnight and must reach the first row."""
     store = ticks.TickStore(DAY)
     store.subscribe(["AAPL"], START + 1)  # subscribed at 00:00:00 on this date
@@ -605,7 +605,7 @@ def test_a_reset_after_new_york_midnight_is_a_gap_repaired_from_midnight(creds):
 
 
 def test_a_reconnect_acknowledgment_does_not_prove_the_gap_was_delivered(creds, monkeypatch):
-    """codex-109 point 4: a subscription send or an ACK alone does not establish delivery."""
+    """A subscription send or an ACK alone does not establish delivery."""
     monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: False)
     ack = {"ev": "status", "status": "success", "message": "subscribed to: T.AAPL"}
     first = FakeSocket([[AUTH], [ack], [trade(q=1), quote(q=1)]], drop=True)

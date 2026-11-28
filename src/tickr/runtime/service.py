@@ -415,7 +415,7 @@ class Service:
         stopped bot does not flatten at the flatten time, so a position (or an entry filling
         during the drain) could go overnight unprotected.
 
-        With open trades the owner picks a mode (backlog V4, owner 2026-11-18):
+        With open trades the owner picks a mode (backlog V4):
         `close_and_stop` closes every own position through the flatten path and stops once
         flat (`carry_out_stop`); `leave_open` stops at once and leaves them under their broker
         stops (the drain still cancels a working entry and protects its fills), and nothing
@@ -838,7 +838,7 @@ class Service:
         names = [name for name, _, _ in fences]
         if str(Fence.ENTRY_STOP) in names:
             return api.EntryBlock("entry_stop", "Entries stopped by the operator.")
-        # Foreign positions and orders block only their own symbol (owner 2026-11-16): the
+        # Foreign positions and orders block only their own symbol: the
         # status names only what blocks every entry (`Engine.entry_fences`).
         blocking = self.engine.entry_fences(None)
         fences = [f for f in fences if f[0] in blocking]
@@ -1282,7 +1282,7 @@ class Service:
     def _fence_after_early_watchdog_start(self) -> None:
         """A run the watchdog started early for a resting entry (its record says today)
         protects, cancels and flattens but takes no new entry: the `watchdog-started` fence,
-        which only the operator clears (owner rule: a bot started unattended never opens a
+        which only the operator clears (rule: a bot started unattended never opens a
         trade on its own). An unreadable record sets it too. Set once per record, so a later
         start the same day, after the operator cleared it, is not fenced again."""
         path = self.paths.watchdog_entry_restart

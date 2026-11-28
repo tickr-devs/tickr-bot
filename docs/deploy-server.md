@@ -5,7 +5,7 @@ changes on an always-on Linux server, gives a Docker setup for it, and lists wha
 decide first.
 
 **Alerts.** The alert channel is Telegram, which works on any host (the iMessage and Mac
-notification channels were removed, owner 2026-11-25). Set `TICKR_TELEGRAM_BOT_TOKEN` and
+notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 `TICKR_TELEGRAM_CHAT_ID` in the env file; without them preflight refuses the start with
 `alert-channel-missing` and the bot job never starts the bot. App push (APNs) comes later.
 
@@ -538,7 +538,7 @@ Delete the zip from the data folder after copying it.
 
 ## Open owner decisions
 
-1. **Linux alert channel: decided** (owner 2026-11-25): Telegram now, app push later. The
+1. **Linux alert channel: decided**: Telegram now, app push later. The
    removal of iMessage and the Mac notification ships in the same release as the server move, so
    critical alerts are never without a channel. Steps, step 6 proves the send before the first
    start.

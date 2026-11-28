@@ -1,10 +1,10 @@
 # ticker.bot: rough notes before the spec
 
-Status: owner's first rough ideas (2026-11-19), recorded so the spec can start from them. This is
-NOT a spec and nothing here is decided beyond what is marked "owner". The spec is written later
+Status: first rough ideas (2026-11-19), recorded so the spec can start from them. This is
+NOT a spec and nothing here is decided beyond what is marked decided. The spec is written later
 together with the owner. Backlog items: `W1`-`W8` (v5) and the design rules `W9`-`W14` in `docs/backlog.md`.
 
-## Order (owner)
+## Order
 
 ticker.bot comes after the main bot and app work (backlog v1 to v4), in order, as backlog v5. Until
 then the bot and the apps follow the design rules W9-W14 in `docs/backlog.md`, so nothing built now
@@ -19,18 +19,18 @@ has to be redone for ticker.bot.
   and see what a user sees after sign-up: a free tier or trial, then a paid subscription (to be
   designed).
 - **What the site does:** settings, model training, maybe statistics. **Not** the dashboard: the
-  dashboard stays in the macOS and iOS apps (owner).
+  dashboard stays in the macOS and iOS apps.
 - **One account everywhere:** the site, the Mac app, the iOS app and the user's bot sign in with the
   same account.
 - **One bot per user, in the cloud** on a rented server (AWS or similar), with that user's settings
   and a model trained on those settings. The settings offered are a limited set at first and grow
   over time.
 - **No Tailscale:** the apps connect to the server directly.
-- **Webull token security is critical** (owner): live accounts hold real money, and attacks get
+- **Webull token security is critical**: live accounts hold real money, and attacks get
   easier with AI. How the user's broker credentials are given, stored and used must be designed
   before anything else on the server side.
 
-Earlier owner ideas on selling access (2026-11-18): backlog F6, now part of W1 (subscription covers Sandbox only,
+Earlier ideas on selling access: backlog F6, now part of W1 (subscription covers Sandbox only,
 Production and extras paid by credits charged for time, never a share of profit).
 
 ## Questions the spec has to answer

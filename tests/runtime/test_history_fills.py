@@ -171,7 +171,7 @@ def test_a_read_refused_by_the_budget_is_tried_again_next_step(tmp_path):
 
 
 def test_a_history_fill_ahead_of_the_position_never_sizes_a_stop(tmp_path):
-    """Fable's #614 case: the broker filled 4 of 10, the history row says 10. The engine waits
+    """The #614 case: the broker filled 4 of 10, the history row says 10. The engine waits
     until the positions read holds what the trade would then hold; Detail sizes the stop for
     the 4 meanwhile, never one for shares not held."""
     broker = FakeBroker(funds=FUNDS)

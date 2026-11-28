@@ -1,4 +1,4 @@
-# Observer "early-thin-ignition-v1" (owner 2026-11-16): a thin stock that suddenly runs to a new
+# Observer "early-thin-ignition-v1": a thin stock that suddenly runs to a new
 # session high, paper-traded with a wide trailing exit. Paper only: it never sends an order and
 # never reaches the safety layer (src/tickr/observers/ignition.py, docs/observers.md). The signal
 # is read from the screener rows discovery already reads every minute; after a signal the symbol
@@ -34,7 +34,7 @@ variant_trail_percents = [10, 30]
 flat_minutes_before_close = 6
 # Seconds after the flat time a discovery pass ends a paper trade that saw no quote since then, at the last bid seen, seconds. Read by observers.ignition.
 flat_grace_seconds = 120
-# Notional of one paper trade for the dollar results, USD; every signal is taken, no cap on open trades (owner, 2026-11-16). Read by observers.ignition.
+# Notional of one paper trade for the dollar results, USD; every signal is taken, no cap on open trades. Read by observers.ignition.
 paper_notional_usd = 1000
 
 [record]

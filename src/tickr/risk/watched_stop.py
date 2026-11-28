@@ -1,5 +1,5 @@
-"""The bot-watched stop outside the regular session (design v2.1 section 3, owner decision
-2026-11-16 "broker, otherwise the bot"): Webull takes no stop in the pre-market or the
+"""The bot-watched stop outside the regular session (design v2.1 section 3: the
+broker's stop, otherwise the bot's): Webull takes no stop in the pre-market or the
 post-market (F7), so the bot checks each extended trade's stop price itself on every pass.
 
 `watch` is one check of one trade: pure, no I/O. It answers HOLD (nothing to do), BREACH

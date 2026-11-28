@@ -1,7 +1,7 @@
-"""Poller that fills the Benzinga revision store (Codex codex-108 point 7): `tickr poll-revisions`.
+"""Poller that fills the Benzinga revision store: `tickr poll-revisions`.
 
 Every `[massive] news_probe_poll_seconds` (the probe's pacing key) it lists Benzinga earnings
-and news (the endpoints and the key are the probe's). Codex codex-109 point 7:
+and news (the endpoints and the key are the probe's):
 
 EARNINGS by an inclusive update WATERMARK: the largest `last_updated` (whole seconds, the
 fraction dropped) of every complete poll so far. A poll lists `last_updated.gte` the watermark

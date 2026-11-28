@@ -21,7 +21,7 @@ backup_retry_seconds = 300
 # older finished days are gzipped in place; read by maintain.
 maintain_keep_sessions = 20
 # Days, counted back from today's New York date, an archived (all *.jsonl.gz) finished capture or decision day folder is
-# kept; `tickr maintain --apply` deletes older ones. 0 = never delete (owner 2026-11-16: keep
+# kept; `tickr maintain --apply` deletes older ones. 0 = never delete (keep
 # everything, docs/decisions.md); read by maintain.
 maintain_archive_max_age_days = 0
 # Days, counted back from now, of log files and alerts a `tickr diagnostics` bundle carries unless --days says otherwise;
@@ -43,14 +43,14 @@ observers = ["price-action-v3-relvol-1.5", "price-action-v3-relvol-1.75"]
 extended_hours_strategies = []
 
 [risk]
-# Planned loss per trade in USD (owner 2026-11-07). The only copy (owner 2026-11-15): every strategy sizes on it from
+# Planned loss per trade in USD. The only copy: every strategy sizes on it from
 # SymbolContext.sizing (the bot, observers, replay, backtest); read by safety for the check too.
 planned_loss_usd = 50
-# Maximum notional per position in USD (owner 2026-11-17: 1000, with 20 positions in view). The only copy, like
+# Maximum notional per position in USD (1000, with 20 positions in view). The only copy, like
 # planned_loss_usd: every strategy caps its quantity at it (SymbolContext.sizing); read by safety for the check too.
 position_notional_cap_usd = 1000
-# Daily loss ceiling in USD: today's NET realized loss (wins offset losses) + open reservations + new planned loss (owner
-# 2026-11-17: 5000, so the reservations of 20 trades at planned_loss_usd fit); read by safety.
+# Daily loss ceiling in USD: today's NET realized loss (wins offset losses) + open reservations + new planned loss
+# (5000, so the reservations of 20 trades at planned_loss_usd fit); read by safety.
 max_daily_loss_usd = 5000
 # Optional percent-of-equity limits (backlog X2), 0 = off (as shipped: behavior is exactly the USD limits above; the owner
 # picks the values). Unit: percent of the account's net liquidation value (cash plus positions at market) as the broker
@@ -63,14 +63,14 @@ planned_loss_percent = 0
 position_notional_cap_percent = 0
 # Daily loss ceiling, percent of equity (same rules as planned_loss_percent); read by admission.
 max_daily_loss_percent = 0
-# Smallest daily-loss room a new trade is sized into, USD: near the ceiling a trade is sized down to the room left
-# (owner 2026-11-14), but below this room entries stop and status says "daily ceiling" (a smaller trade is not worth
-# its costs; owner confirmed 2026-11-14); read by runtime.entries (strategy loss budget and status).
+# Smallest daily-loss room a new trade is sized into, USD: near the ceiling a trade is sized down to the room left,
+# but below this room entries stop and status says "daily ceiling" (a smaller trade is not worth
+# its costs); read by runtime.entries (strategy loss budget and status).
 min_daily_room_usd = 10
 # Oldest broker read of the day buying power an entry may rely on, seconds: before admitting an entry the bot reads
 # the account balance again when its last read is older, and refuses the entry (BUYING_POWER_UNKNOWN) when that read
-# fails; the entry's value must fit the day buying power less the entry value of the bot's open trades (owner
-# 2026-11-17: never send an order the account cannot pay for); read by runtime.entries and safety.
+# fails; the entry's value must fit the day buying power less the entry value of the bot's open trades
+# (never send an order the account cannot pay for); read by runtime.entries and safety.
 buying_power_max_age_seconds = 15
 # Position slots: most open trades at once, count; a trade (working entry, position or exit in progress) takes one slot,
 # at most one trade per symbol, every trade has its own broker stop and all share the daily loss ceiling (their planned
@@ -78,7 +78,7 @@ buying_power_max_age_seconds = 15
 # and the session flatten (one stop at a time, up to [orders] max_stops_per_trade each, two [orders]
 # detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
 # runtime.launchd.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
-# max_working_entries below, not by the slots. 20 since 2026-11-27 (owner 2026-11-25: as many as Webull's limits allow;
+# max_working_entries below, not by the slots. 20 since 2026-11-27 (as many as Webull's limits allow;
 # 20 is the cap our own [market_data] stream_reserved_symbols and [session] flatten_grace_seconds set): the daily loss
 # reserve is 20 x planned_loss_usd = 1000 USD of max_daily_loss_usd, and the most open orders the bot can
 # hold (20 x max_stops_per_trade stops + max_working_entries entries = 86) fit one open-orders page (probe H2d,
@@ -90,22 +90,22 @@ max_open_positions = 20
 # open-orders reads verifying the new stops; 6 at 3 s, 2 polls and 30 s; checked by runtime.launchd.check_timings).
 # An entry beyond it is refused (WORKING_ENTRY_LIMIT_REACHED); read by admission and the start-time checks.
 max_working_entries = 6
-# Maximum quote age for any decision, seconds, end to end from provider time (owner 2026-10-15); read by safety and strategy input.
+# Maximum quote age for any decision, seconds, end to end from provider time; read by safety and strategy input.
 max_quote_age_seconds = 5
 # Allowed lead of the provider clock over ours, seconds: a quote time up to this far ahead counts as age 0, further ahead = refuse; read by safety.
 # Also the lead a bot status file's written_at may have over the watchdog's clock reading; read by runtime.watchdog.
 max_clock_skew_seconds = 1
-# Per-symbol pause after a loss (spec section 7, check 4; owner 2026-11-14): true = after a trade
+# Per-symbol pause after a loss (spec section 7, check 4): true = after a trade
 # in a symbol closes at a loss today (New York date), no new entry in that symbol for the minutes
 # below; false = off (the minutes are then not read but must still be at least 1); read by safety.
 symbol_cooldown_after_loss_enabled = true
-# Pause length in minutes from the losing trade's close; an entry exactly at the end is allowed (owner 2026-11-14); read by safety.
+# Pause length in minutes from the losing trade's close; an entry exactly at the end is allowed; read by safety.
 symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
-# bars after the decision bar; a decision asking for more is refused (owner 2026-11-16); read by safety.
+# bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
 # Seconds between REST snapshot reads of one working entry's symbol while its stream quote is older than
-# max_quote_age_seconds (owner 2026-11-17: a thin stock's L1 stream can stay silent for seconds while its book moves,
+# max_quote_age_seconds (a thin stock's L1 stream can stay silent for seconds while its book moves,
 # the snapshot then often shows a fresh quote; the snapshot quote passes the same age and window checks, so one as old
 # as the stream's still cancels the entry). All such symbols go in one request, so at most 60 / this many snapshot
 # requests a minute (20), and only while a working entry's stream quote is too old; they share the snapshot route
@@ -156,10 +156,10 @@ entry_collar_quote_ratio = 0
 timezone = "America/New_York"
 # Calendar file with standard hours and exceptions, relative to the repo root; read by the calendar.
 calendar_file = "config/calendar/us-equity-2026.json"
-# Last entry this many minutes before the regular close (15:35 ET on a normal day; owner 2026-11-17, ten minutes before
+# Last entry this many minutes before the regular close (15:35 ET on a normal day, ten minutes before
 # the flatten); read by safety.
 last_entry_minutes_before_close = 25
-# All positions closed this many minutes before the regular close (15:45 ET on a normal day; owner 2026-11-17: room for
+# All positions closed this many minutes before the regular close (15:45 ET on a normal day: room for
 # the flatten of up to 20 slots, one stop at a time, before close_order_cutoff_seconds); read by runtime.
 flatten_minutes_before_close = 15
 # Seconds after the flatten time before broker reads must show nothing of ours left (alert not-flat-after-flatten,
@@ -173,19 +173,19 @@ flatten_grace_seconds = 500
 close_order_cutoff_seconds = 60
 # Trade on half days: false = no trading on half days; read by safety.
 half_days_enabled = false
-# Extended sessions (owner 2026-11-16, 2026-11-27). Each enabled session is its own trading window; orders in them are
+# Extended sessions. Each enabled session is its own trading window; orders in them are
 # LIMIT only with Webull session ALL. Nothing is held overnight: the last enabled window of the day flattens itself.
 # The offsets and sizes below are proposals awaiting the owner's confirmation before either session is enabled.
 # config.load refuses either *_enabled = true until the bot-watched protection outside the regular session is built
-# (Webull takes no stop there: F7 in docs/webull-facts.md; owner decision 2026-11-16 in docs/decisions.md).
-# Hold open positions from one enabled session into the next enabled one on the same day (owner 2026-11-27: "я разрешаю
-# держать ордера сквозь сессии"): true = a window followed by another enabled window does not flatten, its trades are
+# (Webull takes no stop there: F7 in docs/webull-facts.md; docs/decisions.md).
+# Hold open positions from one enabled session into the next enabled one on the same day:
+# true = a window followed by another enabled window does not flatten, its trades are
 # handed over at the boundary (09:30 to a broker stop, 16:00 to the bot-watched stop); false = every window flattens
 # itself; read by risk.timers.
 carry_across_sessions = true
 # Trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
 premarket_enabled = false
-# Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET, owner 2026-11-27: entries from the
+# Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET: entries from the
 # market's open); read by risk.timers.
 premarket_first_entry_minutes_after_open = 0
 # Pre-market: last entry this many minutes before the regular open (09:15 ET); read by risk.timers.
@@ -262,7 +262,7 @@ cancel_not_sent_alert_seconds = 30
 # Seconds a position may lack a verified broker stop before the engine closes it; read by the engine.
 max_unprotected_seconds = 30
 # Most broker stops one trade holds (each fill observation adds up to 2: its own and a split at the scale-out
-# boundary). With [risk] max_open_positions above 1 only (owner 2026-11-17), an entry still working when its trade
+# boundary). With [risk] max_open_positions above 1 only, an entry still working when its trade
 # holds this many minus 2 is cancelled, so the last observation still fits; the session flatten cancels one stop at a
 # time (checked by runtime.launchd.check_timings, at least 3); read by the engine and the start-time checks.
 max_stops_per_trade = 4
@@ -332,7 +332,7 @@ balance_read_seconds = 60
 fees_unknown_alert_seconds = 180
 
 [probe]
-# Shares per probe order (owner 2026-11-14); read by the probe command.
+# Shares per probe order; read by the probe command.
 quantity = 1
 # Maximum share price in USD for a probe symbol; read by the probe command.
 max_price_usd = 50
@@ -579,7 +579,7 @@ remote_signin_clock_skew_seconds = 5
 remote_signin_used_file = "remote-signin-used.json"
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
-# then (owner 2026-11-27: a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
+# then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
 remote_access_token_seconds = 900
 # How long a refresh token lives from its issue, seconds: 30 days, so a device used at least once a month stays signed
 # in and one left unused for longer signs in again; each refresh issues a new one and retires the old; read by the api
@@ -718,7 +718,7 @@ system_restart_rows = 50
 # Training progress file a model training job writes (training-progress-v1, docs/api.md "GET /system"): relative to
 # data_dir, or an absolute or ~/ path outside the release (research jobs never write into it); missing = no job
 # reporting; read by the api server.
-# Owner 2026-11-19 set the research folder on the Mac (~/Development/Trading/.scratch/massive/results/feat/wide/
+# On the Mac: the research folder (~/Development/Trading/.scratch/massive/results/feat/wide/
 # training-progress.json), where the training scripts write it. Server (2026-11-26 cutover): no training job runs
 # there, so a file under data_dir that nothing writes: GET /system reports "no training job is reporting".
 training_progress_file = "training-progress.json"
@@ -746,7 +746,7 @@ discovery_interval_seconds = 60
 # Seconds the L1 transport may stay down with a position open, in the regular session, before the position is closed
 # through the normal exit path (spec 6: stream loss with a position = market exit); read by runtime.market.
 stream_lost_exit_seconds = 30
-# Exchange codes allowed in discovery: US exchanges (owner 2026-10-16; Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
+# Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
 # Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
 # so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;
 # read by data.discovery.
@@ -755,7 +755,7 @@ allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE"]
 allowed_currencies = ["USD"]
 # Webull `category` sent with every screener, snapshot, bars and instrument-profile request; read by broker.webull market data.
 screener_category = "US_STOCK"
-# Security types allowed, as named by Webull's instrument profile (owner 2026-11-14: no ETFs, no warrants; ADRs on US
+# Security types allowed, as named by Webull's instrument profile (no ETFs, no warrants; ADRs on US
 # exchanges are fine). Probe M1 proved the profile field `sub_category` (COMMON_STOCK, ETF, WARRANT; ADRs are
 # COMMON_STOCK); a row whose type is unknown is refused. Read by data.discovery.
 allowed_security_types = ["COMMON_STOCK"]
@@ -818,7 +818,7 @@ history_dir = "history"
 # maintain --apply` deletes older ones (the bot only reads today's folder); at least 1; read by maintain.
 history_cache_max_age_days = 2
 # Minutes before the regular open from which the bot loop loads the prior-session history of the symbols on the screeners
-# (universe-filtered), so candidates have it at the open (9:00 ET on a normal day, owner 2026-11-16); 0 = no preload;
+# (universe-filtered), so candidates have it at the open (9:00 ET on a normal day); 0 = no preload;
 # read by runtime.preload.
 history_preload_minutes_before_open = 30
 # Seconds between two rounds of the screener recorder (gainers, losers, top actives) in the pre-market and post-market,
@@ -914,7 +914,7 @@ forget_symbol_seconds = 600
 history_sends_per_pass = 30
 # Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,
 # exit on the L1 stream's observer tier and the discovery snapshots; records in <decisions_dir>/<environment>/<NY
-# date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off since 2026-11-25 (owner: it spent Webull request
+# date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (it spent Webull request
 # budget on paper trades nobody uses after the re-scope to trading the model; the code stays until R28).
 ignition = ""
 
@@ -983,7 +983,7 @@ bundles_dir = "models"
 # tickr.model.bundle.
 bundle = ""
 # Stock groups the frozen tick converter v11 works one after another (its TICK_GROUPS, set by the bot, never
-# inherited): 24 = the converter's default, as in the training's runs, pinned (codex-109 point 1 withdrew one group:
+# inherited): 24 = the converter's default, as in the training's runs, pinned (one group is withdrawn:
 # with one engine thread 1 and 24 gave equal tables on the test day and at 500 synthetic stocks, but one stock-minute
 # differed in the last bit at 1,000, tests/model/tick_memory.py); any other value is refused; read by config.load,
 # passed to tickr.model.features.ticks.tick_rows.
@@ -991,7 +991,7 @@ tick_groups = 24
 # Live features (tickr.model.live, not wired into the bot loop): true = before a closed minute's ticks go through the
 # frozen converter, one synthetic marker quote per stock at the first nanosecond of the next minute lets the minute's
 # last quote weigh to the minute end, as in the training's whole-day tick file whenever the stock quotes again that
-# day; false = the plain prefix (that quote weighs 0). Codex (codex-108 point 1) uses it in the parity experiment and
+# day; false = the plain prefix (that quote weighs 0). The parity experiment uses it and
 # keeps it out of the raw capture, carried state, counts and next minute; the open-day report measures the final-quote
 # approximation before any activation, so it stays off here with the model; read by tickr.model.live.
 live_marker_quote = false
@@ -1023,7 +1023,7 @@ max_usd = 0
 # Limit-exit chase before a market exit (backlog X3): a close is sent as a SELL LIMIT priced through the bid,
 # re-priced by cancel-then-place (each cancel confirmed by a Detail read before the next order), and after the last
 # price a MARKET in the regular session (outside it: no MARKET, an alert and the stop rules). Read by tickr.engine.
-# Every number below is an old-tracker proposal (old Q22, Q110), not an owner decision: reconfirm before enabling.
+# Every number below is an old-tracker proposal (old Q22, Q110), not a decision: reconfirm before enabling.
 # Chase switch: false = every close is one MARKET order as before; config load refuses true until the chase is
 # wired to a live bid and ATR; read by tickr.engine.core.
 enabled = false
@@ -1041,7 +1041,7 @@ max_reprices = 6
 max_worse_atr = 0.5
 
 [massive]
-# Market data vendor of the model's inputs (owner 2026-11-20: the model's features come live from Massive, the same
+# Market data vendor of the model's inputs (the model's features come live from Massive, the same
 # source as its training; Webull stays for orders, positions and the bot's lists). Read by tickr.model.massive only.
 # REST host of Massive's reference data (splits, ticker types); read by tickr.model.massive.
 api_host = "api.massive.com"
@@ -1069,7 +1069,7 @@ files_key_id_variable = "MASSIVE_FILES_KEY_ID"
 # NAME of the variable holding the flat-files secret key (same rules); read by tickr.model.massive.
 files_secret_variable = "MASSIVE_FILES_SECRET"
 # Folder, relative to [run] data_dir, of the minute-bar day files the model's 20-day history is built from; only the
-# current window is kept, an older day is deleted (owner 2026-11-22: the full history lives in S3); read by
+# current window is kept, an older day is deleted (the full history lives in S3); read by
 # tickr.model.massive.
 history_dir = "massive/minute_aggs"
 # Massive ticker types whose bars reach the feature code, as in the training's types file (common stocks and ADRs,
@@ -1114,7 +1114,7 @@ revision_poll_enabled = false
 # under <folder>/earnings and <folder>/news, and the poll coverage log under <folder>/coverage; read by
 # tickr.model.revpoll.
 revision_store_dir = "massive/revisions"
-# EXPERIMENTAL, UNMEASURED setting (codex-109 point 7): seconds the last_updated.gte of an earnings poll reaches back
+# EXPERIMENTAL, UNMEASURED setting: seconds the last_updated.gte of an earnings poll reaches back
 # before the update watermark (the largest last_updated of the complete polls so far; ties at it are listed again in any
 # case). A margin for versions that become visible late with an older last_updated (patchy delivery) and for vendor
 # clock offset; a record listed twice is stored once, so it costs only a longer answer. Not sized yet: size it from
@@ -1129,8 +1129,8 @@ tick_subscription = "symbols"
 # Rows asked per REST page of a symbol's trades or quotes backfill (Massive's documented largest page for /v3/trades
 # and /v3/quotes); read by tickr.model.ticks.
 tick_page_limit = 50000
-# Path of Massive's general news listing on api_host, the training's own fetch of the nw_* news (owner's fetch_ref2.py
-# and reftopup.py: GET /v2/reference/news); read by tickr.model.newsprobe.
+# Path of Massive's general news listing on api_host, the training's own fetch of the nw_* news (the training's
+# fetch_ref2.py and reftopup.py: GET /v2/reference/news); read by tickr.model.newsprobe.
 massive_news_path = "/v2/reference/news"
 # Path of Massive's Benzinga news listing on api_host, the training's own fetch (bzfetch.py: GET /benzinga/v2/news);
 # read by tickr.model.newsprobe (`tickr probe-news-delay`).
@@ -1411,7 +1411,7 @@ webull_enabled = true
 requests_per_minute = 4
 # Webull bars requests the API may send per 60 s for charts while no session runs (from a minute after the extended close
 # to a minute before the next pre-market open, and all of weekends and holidays, by the session calendar), count: the
-# chart's larger slice then, so a cold chart rarely waits (owner 2026-11-19). The bot-side processes (the bot, the
+# chart's larger slice then, so a cold chart rarely waits. The bot-side processes (the bot, the
 # nightly fetch) lose this many bars requests per 60 s from the moment the session ends to the moment the next one
 # starts, so together they stay within one route limit (C2: Webull counts it per App Key); at least requests_per_minute
 # and below the bars route limit of every environment; read by the request budget and the api server.
@@ -1472,12 +1472,12 @@ probe_rows = 1000000
 # Seconds between two samples of a conversion folder's size while it converts (pacing of the peak measurement; file
 # removals inside it are sampled too); read by tickr.model.headroom.
 disk_poll_seconds = 0.5
-# Provisional diagnostics of the replay parity engine check (codex-110 point 2), each the text "name day symbol
+# Provisional diagnostics of the replay parity engine check, each the text "name day symbol
 # HH:MM column ulp64": one tick-table cell (symbol, row minute New York, v11 column) of one open day that differs
 # between the incremental and full-prefix engines by exactly ulp64 float64 units in the last place. Such a cell is
 # listed apart in the report as class diagnostic, never counted as exact and never a bound for another cell: any
 # other difference stays an engine difference, and the delivered features must still be exact. Measured: the
-# 2026-11-17 Mac run (#839 09d56392, claude-115 R4) found WDC tburst of 19:16 at 1046.190217 / 1046.1902169999998,
+# 2026-11-17 Mac run (#839 09d56392) found WDC tburst of 19:16 at 1046.190217 / 1046.1902169999998,
 # 1 float64 ULP, 0 float32 ULP, both variants, identical serial settings; read by tickr.model.parity.
 engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 

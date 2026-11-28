@@ -379,7 +379,7 @@ FIXTURE_SKIP = ("history", "backups", "tickr.lock")
 # read (in the tickr package), and the strategies (in the repo) whose names and versions its
 # records carry; the scenario (config/demo.toml) goes in through `fixture_inputs`. The store
 # schema is handled by its forward migrations at start. Engine, risk or runtime changes do not
-# make it stale (owner decision 2026-11-15).
+# make it stale.
 FIXTURE_CODE = ("demo", "api/contract.py")
 FIXTURE_REPO_DIRS = ("strategies",)
 

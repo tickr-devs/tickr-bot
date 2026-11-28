@@ -264,7 +264,7 @@ def test_an_event_outside_its_part_is_refused():
     assert exc.value.cause == "tick_outside_minute"
 
 
-# Reconnect, restart and a late correction (codex-108 point 2): in v11 tgap reads the stock's
+# Reconnect, restart and a late correction: in v11 tgap reads the stock's
 # previous kept trade and tvar / tchg the previous trade of the same last-price class; both may
 # lie minutes back, across a stream gap, a restart or a correction.
 GAP = (3, 5)  # minutes after the first of the window the stream misses (reconnect)

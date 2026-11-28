@@ -1,6 +1,6 @@
 """Platform-side size check (spec section 7, check 6).
 
-The strategy computes the quantity (owner decision 2026-11-14). The platform never resizes;
+The strategy computes the quantity. The platform never resizes;
 it only verifies the quantity against its own `[risk]` limits and refuses on breach. The
 platform's per-share risk is the worst fill (top of the price window) to the stop; a strategy
 may size on a larger risk (costs, slippage) and so be stricter, never looser.

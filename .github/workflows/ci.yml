@@ -65,6 +65,8 @@ jobs:
       # Before the skip: this required job runs on every pull request, docs-only ones too.
       - name: No git conflict markers in tracked files
         run: python3 .github/scripts/check_conflict_markers.py
+      - name: No chat quotes or decision attributions in tracked files
+        run: python3 .github/scripts/check_no_chat.py
       # uv installs exactly what uv.lock pins (ruff and pytest included), so a new release of a
       # dependency cannot fail an unrelated pull request. Action pinned by commit: it has no major tag.
       - if: needs.python-changes.outputs.python == 'true'

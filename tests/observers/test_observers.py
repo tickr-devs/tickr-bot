@@ -288,8 +288,8 @@ def test_active_strategy_needing_more_history_than_configured_is_refused(tmp_pat
 
 @pytest.mark.parametrize("key", ["planned_loss_usd", "max_position_notional_usd"])
 def test_a_strategy_with_its_own_sizing_is_refused_at_load(tmp_path, key):
-    """The planned loss and notional cap live only in config/bot.toml [risk] (owner
-    2026-11-15, T2/T3): a strategy file that brings back its own [sizing] is refused when it
+    """The planned loss and notional cap live only in config/bot.toml [risk]
+    (T2/T3): a strategy file that brings back its own [sizing] is refused when it
     loads, as preflight and the bot load it."""
     cfg = _config(tmp_path)
     load_active(cfg)

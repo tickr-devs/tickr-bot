@@ -451,7 +451,7 @@ def test_push_check_loads_the_key_so_a_wrong_file_refuses_the_start(config_path,
 
 @pytest.mark.parametrize("platform", [MAC, LINUX])
 def test_push_is_never_the_alert_channel(config_path, tmp_path, monkeypatch, platform):
-    """Fable's case on #828: no Telegram, only the three APNs variables, a garbage key file
+    """The #828 review case: no Telegram, only the three APNs variables, a garbage key file
     and no registered device. Push reaches nobody, so the start is refused."""
     monkeypatch.setattr("sys.platform", platform)
     garbage = tmp_path / "AuthKey.p8"

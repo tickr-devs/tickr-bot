@@ -62,8 +62,7 @@ tickr process holds the lock"); 4 a trade waits for you (closing order refused o
 filled; for `probe-replace-stop`: see the F5 results).
 
 Stop price: without `--stop`, the planned-loss check uses the worst case (2 % below the
-limit), and the stop actually placed is `stop_percent_below_fill` below the real average fill
-(owner decision 2026-11-14), rounded down to the cent.
+limit), and the stop actually placed is `stop_percent_below_fill` below the real average fill, rounded down to the cent.
 
 What `trade` does: refuses outside the regular session, outside `[probe] window_start..window_end`
 (10:00-15:30 ET) or after the last-entry time; refuses a price above `max_price_usd` (50) or a
@@ -505,7 +504,7 @@ and the meaning of profile `status`.
 
 ### Step 2, 10:00 or later: one protected trade (F1, F2, F4, F6, new-stop listing delay)
 
-Read the ask (from step 0, or the app); the limit is ask + 0.01 (owner decision 2026-11-14).
+Read the ask (from step 0, or the app); the limit is ask + 0.01.
 While the trade runs, the script makes one open-orders read per 10 s (watcher) and one Detail
 read (item 3), nothing else, so its reads and the trade's stay inside the route limits.
 

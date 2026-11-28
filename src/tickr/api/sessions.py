@@ -1,5 +1,5 @@
 """The tokens of a device signed in with tickr.bot (POST /session): a short-lived access token
-and a rotating refresh token, as the owner asked (2026-11-27: "a token that expires, refreshes").
+and a rotating refresh token.
 
 Sign-in gives the device both. The access token is its bearer token on every request until
 `access_expires_at`. Before then (or after) the app trades the refresh token for a new pair at

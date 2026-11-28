@@ -458,7 +458,7 @@ To look at the apps with a full made-up day, turn on "Demo day" in their Setting
 it with them and need neither this Mac nor the bot (docs/demo.md). To serve the same day from a
 real bot on a simulated exchange (never Webull, its own folder): `tickr demo`, same document.
 
-News delay probe (Codex items 9-12, backlog R34; read only, needs only the Massive key): in a
+News delay probe (backlog R34; read only, needs only the Massive key): in a
 Terminal, `set -a; . ~/.config/tickr/env; set +a; tickr probe-news-delay`, left running all day
 (Ctrl-C stops it). Every `[massive] news_probe_poll_seconds` it lists Massive's general news, Benzinga news and
 earnings and appends each new or changed record, with its published / last_updated time and our
@@ -466,7 +466,7 @@ receipt time, to `<data_dir>/massive/news-probe/<New York date>.jsonl`. Delay of
 `received_utc - published` (at most; it arrived after `previous_poll_sent_utc`). Lines of the
 first poll are `baseline` and time nothing.
 
-Revision poller (Codex 108 point 7; off): with `[massive] revision_poll_enabled = true`, `tickr
+Revision poller (off): with `[massive] revision_poll_enabled = true`, `tickr
 poll-revisions` (same environment as the probe) keeps every version of each Benzinga earnings report
 and news article it receives under `<data_dir>/<revision_store_dir>`, with the poll coverage in
 `coverage/`. A failed poll or a restart leaves a typed gap there; `revisions.write_l1bz` refuses a
@@ -484,7 +484,7 @@ rm -f ~/Library/LaunchAgents/local.tickr.demo.plist
 
 Read-only: no orders, no model. It records when Massive's minute bars (every symbol, every
 correction) and Webull's three lists (request sent, answer received, members) reach this Mac,
-plus every stream drop (Codex 102, point 1). Start it before 04:00 ET in its own terminal; it
+plus every stream drop. Start it before 04:00 ET in its own terminal; it
 ends by itself at 20:05 ET (`[massive] arrival_tail_seconds` after the close), or on Ctrl-C.
 It reads the lists at the bot's own cadence and budget (3 screener requests a minute); it may run
 next to the bot (a second market-data client, C1 passed in Sandbox), but only one process should
@@ -509,7 +509,7 @@ decision minute had arrived. `--flat-file PATH` uses a file already on disk. The
 are report columns only; no guard reads them. Keep the Mac's clock synchronised (Date & Time:
 set automatically): delays are measured on its wall clock.
 
-When the run reaches the extended close it also keeps the stream-built day (Codex 102, point 3):
+When the run reaches the extended close it also keeps the stream-built day:
 `data/massive/stream_days/<date>.csv.gz` (the flat file's bar columns as the model's `DayBars`
 holds them at the end, plus each row's first and last receipt and its correction count) and
 `<date>.gaps.json` (drops, and the hours the recorder was not running). Once the flat file is

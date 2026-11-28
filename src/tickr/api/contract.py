@@ -193,7 +193,7 @@ class CommandOutcome(StrEnum):
 
 
 class StopMode(StrEnum):
-    """What a stop-bot does with the bot's open positions (owner 2026-11-18, backlog V4). A
+    """What a stop-bot does with the bot's open positions (backlog V4). A
     stop-bot without a mode keeps the old rule: refused while any trade is open."""
 
     CLOSE_AND_STOP = "close_and_stop"  # close every own position (the flatten path), then stop

@@ -1,6 +1,5 @@
-"""Revisions of Benzinga earnings and news as received, and the snapshot as of a cutoff (Codex
-codex-108 point 7, 2026-11-25; precedence, rescheduling and missing fields per codex-109 point 8,
-2026-11-26).
+"""Revisions of Benzinga earnings and news as received, and the snapshot as of a cutoff,
+with precedence, rescheduling and missing fields.
 
 The training reads Benzinga's archive: one final version of each report and article
 (`l1bz.Earnings` gates er_surp on the FINAL `last_updated`). Live, a report is revised after its
@@ -326,7 +325,7 @@ class RevisionStore:
                 "previous_poll_sent_utc": _stamp(prev_ns) if prev_ns is not None else None,
                 "baseline": baseline, "first_seen": first_seen,
                 # news: the age (receipt - published, seconds) at which this version was first
-                # seen; its distribution sizes the re-polled published window (codex-109 pt 7)
+                # seen; its distribution sizes the re-polled published window
                 "published_age_s": ((received_ns - published * NS) / NS
                                     if first_seen and published is not None else None),
                 "record": row}) + "\n")

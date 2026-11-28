@@ -325,7 +325,7 @@ def test_no_registered_device_and_an_unreadable_store_are_failures(tmp_path, env
 
 
 def test_no_registered_device_is_journaled_once_per_empty_spell(tmp_path, environ, store):
-    """Fable #828 note 4: with push on and no phone yet, the first alert records the failed
+    """#828 review, note 4: with push on and no phone yet, the first alert records the failed
     push; later alerts record nothing for push (no outcome, never `shown`) until a device
     registers, and an empty store again is named again once."""
     empty = PushTokenStore(tmp_path / "data" / "empty.json")
@@ -359,7 +359,7 @@ class _Boom(Exception):
 
 def test_an_unexpected_error_never_leaves_notify_kind_as_anything_but_notify_error(
         store, environ):
-    """Fable #828 note 2: the same last-resort wrapper as Telegram, so a direct caller is
+    """#828 review, note 2: the same last-resort wrapper as Telegram, so a direct caller is
     never broken by a push; only the type is named, the chain is dropped."""
     def critical(_kind: str) -> bool:
         raise _Boom(IOS_TOKEN)
@@ -382,7 +382,7 @@ def test_any_transport_error_is_one_devices_failure(store, environ, answer):
 
 
 def test_the_store_lock_is_held_across_processes(store):
-    """Fable #828 note 1: the API and the bot are different processes. A writer holding the
+    """#828 review, note 1: the API and the bot are different processes. A writer holding the
     sibling lock file (as another process would) makes a removal wait, so a registration in
     between is never dropped."""
     fd = os.open(store.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
@@ -410,7 +410,7 @@ def test_the_store_lock_is_held_across_processes(store):
 
 
 def test_alerts_imports_without_h2_or_cryptography(tmp_path):
-    """Fable #828 note 3: the bot, the watchdog and the API import runtime/alerts.py; only
+    """#828 review, note 3: the bot, the watchdog and the API import runtime/alerts.py; only
     the APNs code path needs h2 and cryptography."""
     import subprocess
     import sys
@@ -622,7 +622,7 @@ def test_only_ended_sign_ins_left_is_no_device(tmp_path, environ):
 
 def test_an_ended_sign_in_is_said_once_in_the_feed_and_the_watchdog_relays_it(
         store, environ, tmp_path):
-    """Fable on #13: a device whose pushes end because it stopped refreshing is not silent. The
+    """Review of #13: a device whose pushes end because it stopped refreshing is not silent. The
     sender that drops its tokens writes one device-session line to the alerts feed, which the
     watchdog relays to the owner; a later alert finds nothing to drop and writes nothing."""
     clock = Clock()

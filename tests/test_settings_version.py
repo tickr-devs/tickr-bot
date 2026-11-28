@@ -213,7 +213,7 @@ class Watch:
 
 
 def test_a_refused_settings_version_turns_entries_off_loudly_never_silently(store):
-    """Fable on #769: a conflicting or missing settings version must not silently switch
+    """Review of #769: a conflicting or missing settings version must not silently switch
     entries off. It is journaled with its typed cause and alerted to the owner."""
     run_id = store.start_run(environment="sandbox", config_digest="d", strategy="s",
                              strategy_version="1", code_version="c")

@@ -4,8 +4,8 @@ Trades are opened, filled and closed through a real Engine and Store on the fake
 (spec 13), with the store's clock moved to each close time. Then the room the platform
 computes (`daily_loss_room`), the loss budget it hands the strategy (`Evaluator._loss_budget`),
 the quantity the real active strategy sizes into it, and the admission of that
-decision by the EntryDesk are checked against a plain model of the owner decisions of
-2026-11-14: net realized result of the New York day (wins offset losses), 300 USD ceiling,
+decision by the EntryDesk are checked against a plain model of the daily rules:
+net realized result of the New York day (wins offset losses), 300 USD ceiling,
 size down near it, no entries below `min_daily_room_usd`, 30-minute pause per symbol after a
 loss (exactly at the end allowed), unknown fill prices count as a loss.
 """
@@ -423,7 +423,7 @@ def test_the_strategy_size_fits_any_room_admission_accepts(seed):
     """No store: the real strategy sized on a random room at random price levels (sub-dollar
     to 100 USD), then admission on the tick-rounded order prices with that room left. With a
     room of at least `min_daily_room_usd` and one share sized, the entry is never refused for
-    money (owner 2026-11-14: size down to fit), and its planned loss fits the room."""
+    money (size down to fit), and its planned loss fits the room."""
     rng = random.Random(400 + seed)
     now = ny(date(2026, 11, 16), 11, 0)
     cache: dict[D, tuple[list[Bar], list[list[Bar]]]] = {}

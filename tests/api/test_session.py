@@ -25,7 +25,7 @@ from .test_risk_alert import Recorder
 from .test_server import ROOT, Clock, doc
 from .test_signin import FIXTURES, GRANTS, ISSUED, RULES, _key
 
-NAME = "Valentyn iPhone"
+NAME = "Dana iPhone"
 
 
 @pytest.fixture
