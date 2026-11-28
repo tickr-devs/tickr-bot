@@ -339,7 +339,7 @@ def test_cents_round_half_even():
 
 
 def test_shipped_on_and_events_only():
-    """On since the owner's yes on 2026-11-28; still events only, no periodic refresh."""
+    """Shipped on, events only: no periodic refresh, no linger."""
     live = config_module.load(BOT).live_activity
     assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (True, 0, 0)
 
@@ -370,7 +370,7 @@ def test_enabled_is_refused_without_apns_for_its_app(tmp_path, extra, match):
         config_module.load(_copy(tmp_path, text))
 
 
-def test_only_the_watchdog_and_the_owners_test_import_the_publisher():
+def test_only_the_watchdog_and_the_test_command_import_the_publisher():
     importers = []
     for path in (ROOT / "src" / "tickr").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text("utf-8"))):
@@ -397,7 +397,7 @@ def test_the_bot_never_loads_the_publisher():
     assert json.loads(result.stdout.strip().lower()) is False
 
 
-# ---------------------------------------------------------------- the owner's test
+# ---------------------------------------------------------------- the test activity
 
 
 def _test_run(world):
@@ -408,7 +408,7 @@ def _test_run(world):
     return ok, waited
 
 
-def test_the_owners_test_starts_waits_and_ends_without_the_state_file(world):
+def test_the_test_activity_starts_waits_and_ends_without_the_state_file(world):
     ok, waited = _test_run(world)
     assert ok and waited == [float(world.cfg.live_activity.test_seconds)]
     start, end = world.wire.calls
@@ -423,7 +423,7 @@ def test_the_owners_test_starts_waits_and_ends_without_the_state_file(world):
     assert not (world.data / world.cfg.live_activity.state_file).exists()
 
 
-def test_the_owners_test_refuses_while_a_real_activity_is_live(world):
+def test_the_test_activity_refuses_while_a_real_activity_is_live(world):
     assert world.look(positions=(PENDING,))[0] is Event.START
     sent = len(world.wire.calls)
     ok, waited = _test_run(world)
@@ -431,7 +431,7 @@ def test_the_owners_test_refuses_while_a_real_activity_is_live(world):
     assert world.journal[-1]["failures"] == [live_activity.ACTIVE_REFUSED]
 
 
-def test_the_owners_test_without_a_start_token_sends_nothing_and_fails(world):
+def test_the_test_activity_without_a_start_token_sends_nothing_and_fails(world):
     world.store.remove("phone", PushTokenKind.ACTIVITY_START)
     ok, waited = _test_run(world)
     assert not ok and waited == [] and world.wire.calls == []

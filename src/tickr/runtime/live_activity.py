@@ -212,7 +212,7 @@ class Publisher:
         return self._sent is not None and self._sent.active
 
     def recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
-        """The app's tokens for `event` (`_recipients`), for the owner's test."""
+        """The app's tokens for `event` (`_recipients`), for the test activity."""
         return self._recipients(event)
 
     def _load(self) -> Sent | None:
@@ -354,7 +354,7 @@ ACTIVE_REFUSED = ("refused: a real Live Activity is live (the state file says so
 
 def test_activity(config: Config, client: ApnsClient, clock: Callable[[], datetime],
                   wait: Callable[[float], None], out: Journal) -> bool:
-    """The owner's test (`python -m tickr.runtime live-activity-test`): start an activity with an
+    """The test activity (`python -m tickr.runtime live-activity-test`): start an activity with an
     open, empty day on every device with a push-to-start token, wait `[live_activity]
     test_seconds`, then end it on every device that registered the activity's update token by
     then. Never touches the publisher's state file, and refuses while it says an activity is live.

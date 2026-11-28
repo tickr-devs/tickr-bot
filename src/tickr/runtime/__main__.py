@@ -135,7 +135,7 @@ LIVE_ACTIVITY_TEST = "live-activity-test"
 
 
 def _live_activity_test(config_path: Path) -> int:
-    """The owner's test Live Activity on every iPhone that registered for one: start, wait
+    """A test Live Activity on every iPhone that registered for one: start, wait
     `[live_activity] test_seconds`, end. One JSON line per step; 0 when both reached a device."""
     cfg = config_module.load(config_path)
     # Imported only here, as the watchdog does: the bot's process never loads the publisher.

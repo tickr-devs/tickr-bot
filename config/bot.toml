@@ -1374,7 +1374,7 @@ apns_token_lifetime_seconds = 3000
 # process reads the bot's status file every [api] poll_seconds in a thread of its own and pushes start, update and end
 # to the Live Activity tokens the iOS app registers (POST /push-token); the bot's trading loop never takes part.
 # false = no thread, nothing sent. true needs the APNs variables named in [alerts] (config load refuses it otherwise);
-# read by runtime.live_activity and the watchdog. On since 2026-11-28 (owner: "Да, делай!" to seeing it today).
+# read by runtime.live_activity and the watchdog.
 enabled = true
 # Bundle id of the app whose Live Activity this is, one of [alerts] apns_topics; pushes go to the topic
 # "<this>.push-type.liveactivity" and only to tokens registered with this bundle id; read by runtime.live_activity.
@@ -1393,7 +1393,7 @@ end_linger_seconds = 0
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.
 state_file = "live-activity.json"
-# Seconds the owner's test activity stays before its end is pushed (`python -m tickr.runtime live-activity-test`: start,
+# Seconds the test activity stays before its end is pushed (`python -m tickr.runtime live-activity-test`: start,
 # wait this long, end), enough to see it on the Lock Screen and in the Dynamic Island; read by runtime.live_activity.
 test_seconds = 60
 
