@@ -141,7 +141,7 @@ class Reconciliation:
     foreign_exposure: bool
     """A position or open order the bot does not own exists at the broker in the decision's
     symbol, or a foreign order's symbol is not known. Foreign exposure in other symbols is
-    ignored (owner 2026-11-16)."""
+    ignored."""
     unresolved_exposure: bool
     """An own order with unknown outcome, a quantity mismatch, or anything not yet explained."""
 
@@ -187,7 +187,7 @@ class AdmissionInputs:
     open_positions: int
     """Slots in use against `max_open_positions`: the bot's open trades in any symbol (a
     position, a working entry or an exit in progress), as `Engine.open_trade` counts them.
-    Manual trades are ignored (owner 2026-11-16)."""
+    Manual trades are ignored."""
     working_entries: int
     """The bot's own entries working in any symbol, against `max_working_entries`."""
     symbol_last_loss_at: datetime | None
@@ -241,7 +241,7 @@ class Admission:
     """On success: the trading window the entry is in."""
     reserved_usd: Decimal | None = None
     """On success, when it is not the planned loss: what the entry reserves against the daily
-    loss ceiling (an extended-hours entry: its whole position value, owner decision B2)."""
+    loss ceiling (an extended-hours entry: its whole position value, decision B2)."""
 
 
 def _refuse(cause: AdmissionCause, detail: str) -> Admission:
@@ -629,7 +629,7 @@ def _check_weekly(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
 
 def _check_buying_power(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
     """The entry's value must fit the day buying power of a fresh broker read, less what the
-    bot's open trades committed (owner 2026-11-17: never send an order the account cannot
+    bot's open trades committed (never send an order the account cannot
     pay for). No read, an old one or an unreadable figure refuses. Part of check 6, run
     last, so the entry desk reads the balance only for an entry every other check admits
     (`refusal_before_buying_power`)."""
@@ -659,8 +659,8 @@ def _check_buying_power(i: AdmissionInputs, lim: AdmissionLimits) -> Admission |
 
 def _reservation(i: AdmissionInputs, lim: AdmissionLimits) -> Decimal | None:
     """An extended-hours entry reserves its whole position value against the daily ceiling:
-    nothing at Webull limits its loss there while the bot cannot act (owner decisions B1, B2,
-    2026-11-17). None for a regular entry (it reserves its planned loss)."""
+    nothing at Webull limits its loss there while the bot cannot act (decisions B1,
+    B2). None for a regular entry (it reserves its planned loss)."""
     if _window(i, lim).kind is WindowKind.REGULAR:
         return None
     assert i.decision.quantity is not None and i.limit_price is not None

@@ -1,7 +1,7 @@
 # Planned API for backlog screens
 
 The design canvas draws four screens that the bot cannot serve yet (boards marked BACKLOG in the
-row "Бэклог": macOS and iOS each). This file says what each one needs from the local API, so the
+backlog row: macOS and iOS each). This file says what each one needs from the local API, so the
 work that builds it starts from the screen. Nothing here exists yet; `docs/api.md` stays the
 contract of what does. When an item is built, its section moves to `docs/api.md` with its schema,
 and this file loses it.

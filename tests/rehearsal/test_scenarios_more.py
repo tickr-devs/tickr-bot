@@ -152,7 +152,7 @@ def test_a_cancel_accepted_too_late_and_a_partial_stop_fill_sell_only_the_rest(
 
 
 def test_a_win_offsets_losses_then_trades_shrink_and_stop_at_the_ceiling(tmp_path, monkeypatch):
-    """Owner decisions 2026-11-14: the daily rule counts the net realized result (a win offsets
+    """The daily rule counts the net realized result (a win offsets
     losses); near the ceiling a trade is sized down to the room left; below 10 USD of room
     entries stop and status says why. A gap through a stop may take the realized loss past
     the ceiling (accepted); a planned loss never does."""

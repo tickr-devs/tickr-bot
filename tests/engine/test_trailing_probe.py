@@ -176,7 +176,7 @@ FACTOR = CFG.probe.trailing_unit_factor
     ("5", "0.02", tp.UNIT_RATIO), ("5", "0.02", tp.UNIT_PERCENT)])
 def test_unit_of_finds_the_unit_when_the_stop_follows_a_high_above_the_bid(
         price, below_high, true_unit) -> None:
-    """Fable's rows: the stop trails the high, the bid read with it is a few cents lower."""
+    """The stop trails the high, the bid read with it is a few cents lower."""
     step = Decimal("0.2")
     high = Decimal(price)
     bid = high - Decimal(below_high)

@@ -466,7 +466,7 @@ class Chaos:
                     f"foreign-order:{cid}" not in fences:
                 self.fail(f"foreign order {cid} without its fence after a reconcile")
         # Foreign positions and orders block only their own symbol, or every entry while a
-        # foreign order's symbol is unknown (owner 2026-11-16, manual trades are ignored).
+        # foreign order's symbol is unknown (manual trades are ignored).
         foreign_known = e.foreign_symbols() is not None and SYMBOL not in e.foreign_symbols()
         blocking = [n for n in fences if not (foreign_known and n.partition(":")[0] in
                                               ("foreign-position", "foreign-order"))]

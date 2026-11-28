@@ -198,7 +198,7 @@ def test_same_trade_spread_cost_is_a_diagnostic_not_a_baseline():
 
 
 def test_incomplete_delta_is_suppressed():
-    # Codex's case: two 1,000 USD trades, one with an unknown cost. The model makes 10 USD on the
+    # two 1,000 USD trades, one with an unknown cost. The model makes 10 USD on the
     # known one; the old comparator took -4 USD of spread over BOTH rows and printed +14.
     known = _t("2026-08-03", "1", fees="0", slippage="0", spread="0.2")
     unknown = _t("2026-08-04", "1", fees=None, slippage="0", spread="0.2")

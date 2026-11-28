@@ -473,7 +473,7 @@ def test_a_changed_settings_byte_is_refused(monkeypatch, fresh):
     assert exc.value.cause == "table_code_md5"
 
 
-# ---- Codex 109 point 3: the table code without outcomes, half days, receipts, scheduled reports
+# ---- the table code without outcomes, half days, receipts, scheduled reports
 
 
 def _same(a, b):

@@ -23,7 +23,7 @@ liquidity rules, so observer results are comparable only while the active strate
 `[liquidity]` values) stays the same.
 
 Every simulated trade of `observers` also records the share of the stock's move it captured
-(owner 2026-11-16: settings are judged by that share together with the dollars):
+(settings are judged by that share together with the dollars):
 (exit - entry) / (move high - move low), the low from the regular open through the signal bar,
 the high from the entry bar through the flatten time; 1 is the whole move, below 0 a loss. The
 report's `average_captured_share` is over the trades that have one; a trade with missing bars or
@@ -41,7 +41,7 @@ is the exchange-time-zone date (`[research] session_timezone` of the same file) 
 time. `research/sealed.py` reads that fixed file, never a `--settings` argument, and there is no
 override flag: the exam unseals only when the owner edits the table.
 
-**Sealed** (owner ruling 2026-11-26): market data (bars, ticks, quotes, news, earnings), feature
+**Sealed**: market data (bars, ticks, quotes, news, earnings), feature
 tables, labels, model scores, decision records with their outcomes, and any P&L or return of a
 decision. `model/features/full.py` keeps refusing live inputs on its own.
 
@@ -76,7 +76,7 @@ output written); a sealed day is never dropped while the rest is reported.
 | `slippage` | - | the database's stopped trades; absolute prices and P&L withheld, never in the replay feed (below) |
 | `refusals` | - | the bot's decision records: platform refusal causes only (below) |
 
-What an execution report prints for a sealed day (owner ruling 2026-11-26):
+What an execution report prints for a sealed day:
 
 - `slippage`: each trade row keeps its stop slippage (`slippage_usd`, `slippage_percent`,
   against the stop's trigger price) and its quantities, and leaves `stop_price`,

@@ -1,4 +1,4 @@
-"""Broker reads that disagree with the order as sent (Codex review 2026-11-24, three P1s).
+"""Broker reads that disagree with the order as sent.
 
 Each scenario checks the broker calls (no protective sale above the proven position), entry
 admission, and what the operator sees."""
@@ -245,7 +245,7 @@ def reconciling(e: Engine, steps: int) -> list[tuple[bool, bool, set[str]]]:
 
 @pytest.mark.parametrize("changed_in", ["detail", "list"])
 def test_one_read_agreeing_never_clears_what_the_other_found(store, changed_in):
-    """Fable on #742: Detail shows the BBB stop changed (1 @ 6.00) while open orders still
+    """Review of #742: Detail shows the BBB stop changed (1 @ 6.00) while open orders still
     list it as sent, or the other way round. Whichever read disagrees, the stop stays unproven
     across reconciles: no step admits an entry while BBB is open, and the trade is closed
     after max_unprotected_seconds."""

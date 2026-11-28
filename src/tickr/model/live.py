@@ -20,7 +20,7 @@ uses only what had arrived by that instant (a minute closed before its end refus
   the caller wants that has no row is refused `not_in_cohort`.
 - ticks: `TickStream` / `TickStore` (every version of each trade and quote as flat-file rows)
   and `TickBackfill`. Each close reads the store's decision snapshot as of its cutoff
-  (`TickSnapshot`, codex-109 point 4): per key the version chosen by that instant, immutable, so
+  (`TickSnapshot`): per key the version chosen by that instant, immutable, so
   a later arrival or REST correction never changes what an earlier close saw. A symbol is
   subscribed the first minute it has a row (it is TRACKED from then on, for the day). The
   snapshot says whether its ticks are proven complete from New York midnight to the cutoff
@@ -38,7 +38,7 @@ uses only what had arrived by that instant (a minute closed before its end refus
   (`tail_carry` of every earlier event, plus the new events), together with the whole day so far
   of the symbols entering at this close; v11 partitions every column by symbol, so both give the
   rows of the whole-day file. `[model] live_marker_quote` adds the marker quote of #820 (off,
-  the model is off; Codex codex-108 point 1 uses it in the parity experiment): one copy of the
+  the model is off; the parity experiment uses it): one copy of the
   latest real quote of every symbol that has a real quote among the events this close converts,
   stamped at the end of the closed minute. It exists only inside that one conversion (local to
   v11's weight `d`): it never enters the store (raw capture), the carry handed to the next

@@ -454,8 +454,8 @@ def test_push_check_loads_the_key_so_a_wrong_key_refuses_the_start(config_path, 
 
 @pytest.mark.parametrize("platform", [MAC, LINUX])
 def test_push_is_never_the_alert_channel(config_path, monkeypatch, platform):
-    """Fable's case on #828: no Telegram, only the three APNs variables, a garbage key and no
-    registered device. Push reaches nobody, so the start is refused."""
+    """No Telegram, only the three APNs variables, a garbage key and no registered device:
+    push reaches nobody, so the start is refused."""
     monkeypatch.setattr("sys.platform", platform)
     environ = _apns_only(config_path, _b64(b"x"))
     result = _run(config_path, environ)

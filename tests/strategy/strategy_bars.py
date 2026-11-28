@@ -20,7 +20,7 @@ TOML = ROOT / "strategies" / "price-action-v1" / "strategy.toml"
 # The platform's sizing limits as shipped (config/bot.toml [risk]), given with every context.
 SIZING = SizingLimits.of(config.load(ROOT / "config" / "bot.toml").risk)
 # Many sizing tests were written for a 2500 USD notional cap (the shipped one is 1000 since
-# 2026-11-17, owner): pinned so their numbers still test the loss and the cap sizing.
+# 2026-11-17): pinned so their numbers still test the loss and the cap sizing.
 SIZING_2500 = SizingLimits(SIZING.planned_loss_usd, Decimal(2500))
 
 

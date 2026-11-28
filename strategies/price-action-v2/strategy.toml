@@ -60,7 +60,7 @@ minimum_stop_percent = 0.5
 slippage_reserve_atr = 0.05
 
 [liquidity]
-# The strategy owns every liquidity threshold (owner 2026-11-15): discovery applies these to the
+# The strategy owns every liquidity threshold: discovery applies these to the
 # active strategy's candidates, and evaluate applies them again. Read by price_action_v1.
 # Regular session: maximum (ask - bid) / mid, ratio.
 max_spread_ratio = 0.015

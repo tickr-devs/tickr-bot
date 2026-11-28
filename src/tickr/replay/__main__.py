@@ -40,7 +40,7 @@ def strategy_factory(module_name: str, values_path: Path) -> Callable[[], Strate
 
 
 def platform_sizing(config_path: Path) -> SizingLimits:
-    """The bot's own sizing limits, bot.toml `[risk]` (one source of truth, owner 2026-11-15)."""
+    """The bot's own sizing limits, bot.toml `[risk]` (one source of truth)."""
     return SizingLimits.of(config.load(config_path).risk)
 
 

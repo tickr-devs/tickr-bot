@@ -126,7 +126,7 @@ def test_the_broker_refuses_the_stop_and_the_close(tmp_path, monkeypatch):
 
 
 def test_near_the_daily_ceiling_trades_shrink_then_stop(tmp_path, monkeypatch):
-    """Owner decision 2026-11-14: near the ceiling a trade is sized down to the room left;
+    """Near the ceiling a trade is sized down to the room left;
     below `min_daily_room_usd` entries stop and status says so."""
     r = Rehearsal(tmp_path, monkeypatch)
 

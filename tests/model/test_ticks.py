@@ -175,7 +175,7 @@ def test_an_inherited_other_thread_count_is_refused(tmp_path, events, monkeypatc
 
 def test_one_group_equals_the_converters_default_exactly(tmp_path, events):
     """Serial (one engine thread): one group and the converter's 24 give the same table, bit
-    for bit, on this day (codex-108 point 2). Not a property of every day: at 1,000 synthetic
+    for bit, on this day. Not a property of every day: at 1,000 synthetic
     stocks one stock-minute differs in the last bit (tests/model/tick_memory.py, module text of
     ticks.py). The peak memory of both: tests/model/test_tick_memory.py."""
     t, q = files(tmp_path, *events)
@@ -189,7 +189,7 @@ def test_one_group_equals_the_converters_default_exactly(tmp_path, events):
 
 @pytest.mark.parametrize("groups", [0, 1, 2, 23, 25])
 def test_another_group_count_is_refused(tmp_path, events, groups):
-    """Only the pinned 24 for the bot; one group is withdrawn (codex-109 point 1)."""
+    """Only the pinned 24 for the bot; one group is withdrawn."""
     t, q = files(tmp_path, *cut(events, "10:00:00"), suffix=".csv")
     with pytest.raises(ModelRefused) as exc:
         rows(t, q, minute_of("10:00"), groups=groups)

@@ -6,7 +6,7 @@ pre-market open to the regular open, and from the regular close to the extended 
 the three lists once every `[market_data] screener_record_seconds`, in the loop pass that is the
 first of a minute, and appends them to the capture's `screener-recorded.jsonl` with the session
 they rank by, so the lists the bot received are kept as they came, with their time, for
-research (owner 2026-11-16). The gainers and losers rank by the pre-market's or the
+research. The gainers and losers rank by the pre-market's or the
 post-market's change (`[market_data] premarket_/postmarket_gainers_losers_rank_type`), not by the
 regular session's.
 

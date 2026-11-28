@@ -3,7 +3,7 @@
 The bot starts at the calendar's pre-market open (04:00 ET) and needs the previous session then:
 the 8 hist features and every feature built on the previous close read its minute bars, and the
 carried state is put on today's scale with the splits. Absence at 23:00 does not establish
-absence at 04:00 (codex-102, point 3), so this probe measures the real availability. In the
+absence at 04:00, so this probe measures the real availability. In the
 overnight window `[probe] prev_day_window_start`-`prev_day_window_end` (New York time), every
 `prev_day_poll_seconds` it checks, read only:
 

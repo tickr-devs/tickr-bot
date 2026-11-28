@@ -1,6 +1,6 @@
 # Strategy "ignition-v1": buy a thin stock the moment it ignites (a new day high at least 10% over
 # its 30-minute low while the session's dollar volume is still small), ride it on a 20% trailing
-# exit, and enter again on the next ignition (owner 2026-11-17, research thread). Built only from
+# exit, and enter again on the next ignition (research thread). Built only from
 # the blocks of tickr.strategy.composed: this file is the whole rule. Changing any value means a
 # new `version`.
 
@@ -11,7 +11,7 @@ name = "ignition-v1"
 version = "1"
 
 [liquidity]
-# The strategy owns every liquidity threshold (owner 2026-11-15): discovery applies these to the
+# The strategy owns every liquidity threshold: discovery applies these to the
 # active strategy's candidates, and evaluate applies them again.
 # Maximum (ask - bid) / mid of the quote, ratio; thin stocks have wide books. Read by strategy.composed.
 max_spread_ratio = 0.03

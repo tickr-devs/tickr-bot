@@ -161,7 +161,7 @@ def _foreign_order(desk: Desk, symbol: str) -> None:
     lambda d: _foreign_order(d, "XYZ"),
 ])
 def test_manual_trades_in_other_symbols_are_ignored(tmp_path, setup):
-    """Owner 2026-11-16: a foreign position or order in another symbol neither blocks the
+    """A foreign position or order in another symbol neither blocks the
     entry nor counts toward the position limit; its fence (and alert) stays."""
     desk = Desk(tmp_path)
     setup(desk)
@@ -238,7 +238,7 @@ def test_realized_loss_is_the_net_loss_of_the_day(tmp_path, monkeypatch):
 
     monkeypatch.setattr("tickr.runtime.entries.closed_trades", trades(D(-20), D(5), D(-5)))
     desk = Desk(tmp_path)
-    assert realized_loss_today(desk.engine, NOW) == D(20)  # wins offset losses (owner 2026-11-14)
+    assert realized_loss_today(desk.engine, NOW) == D(20)  # wins offset losses
     monkeypatch.setattr("tickr.runtime.entries.closed_trades", trades(D(-20), D(50)))
     assert realized_loss_today(desk.engine, NOW) == D(0)
     monkeypatch.setattr("tickr.runtime.entries.closed_trades", trades(D(-20), None))
@@ -410,11 +410,11 @@ def test_cooldown_is_built_from_the_store_across_a_restart(tmp_path):
     assert decide(at(16, 11, 11)).admission == "taken"
 
 
-# --- manual trades are ignored (owner 2026-11-16): one rule for admission and the guard ------
+# --- manual trades are ignored: one rule for admission and the guard ------
 
 
 def test_an_entry_beside_a_foreign_position_keeps_working(tmp_path):
-    """Fable review of #539: the guard used every fence, so the entry admitted beside a
+    """Review of #539: the guard used every fence, so the entry admitted beside a
     foreign XYZ position was cancelled on the next pass."""
     desk = Desk(tmp_path)
     desk.broker.add_foreign_position("XYZ", D(1), D(5))
@@ -425,7 +425,7 @@ def test_an_entry_beside_a_foreign_position_keeps_working(tmp_path):
 
 
 def test_manual_orders_without_an_id_are_all_seen(tmp_path, monkeypatch):
-    """Fable review of #539: manual orders without a client order id share one fence; the
+    """Review of #539: manual orders without a client order id share one fence; the
     symbols come from every foreign open order of the reconcile, so ABC is refused."""
     desk = Desk(tmp_path)
     manual = [OrderDetail(client_order_id="", symbol=s, side=Side.BUY,

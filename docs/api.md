@@ -509,7 +509,7 @@ text, or show it as is.
 Daily loss money (spec 7, check 6), exactly as the bot's admission computes it; `null` means
 unknown (a trade closed today has fills without a known price or without recorded fees), never
 zero: `realized_loss_today_usd` is today's net realized loss after the broker's fees (wins offset
-losses, never below 0; fees counted since 2026-11-16, owner decision), `open_reservations_usd`
+losses, never below 0; fees counted since 2026-11-16), `open_reservations_usd`
 the planned loss of every open trade, and `daily_room_usd` = `[risk] max_daily_loss_usd` -
 realized - reserved (may be negative). Entries are refused while the room is below
 `settings.risk.min_daily_room_usd`. `positions` lists every open position the bot tracks;
@@ -973,8 +973,8 @@ a journal row or a database row; applying a draft, its history and rollback are 
   of the right kind with a present value: `current` and `draft` (TOML text), `changed` (false
   when the draft repeats the present value), `applies`, `needs_face_id` and
   `requires_retraining`. A change that loosens protection applies at `next_session` and needs
-  Face ID; any other change follows the setting's `applies` (owner decisions 2026-11-15 and
-  2026-11-19, backlog S5).
+  Face ID; any other change follows the setting's `applies` (backlog
+  S5).
 
 ### Owner settings: apply, history, rollback
 
@@ -1226,8 +1226,7 @@ Which alert kinds go to which channel (backlog T14). Code: `src/tickr/api/alerts
   preflight record's checks (`alert-channel` and `alert-telegram` for `telegram`; `alert-push`
   for `push`); `cause` `no-preflight`, `preflight-unreadable` or `check-failed` when false,
   `not-configured` for `telegram` and `push` while their variables are not set (their check is
-  then absent). `not-built` is no longer sent. The `mac` and `imessage` channels were removed
-  (owner 2026-11-25).
+  then absent). `not-built` is no longer sent. The `mac` and `imessage` channels were removed.
   The alerts feed file (`[alerts] feed_file`) is not a routable channel: it gets every alert.
 - `kinds`: every `AlertKind` value in code order, each with `group` (`critical`, `trading`,
   `day`, `lab`), `locked` and `channels` `{telegram, push}` (true: it goes there).
@@ -1900,7 +1899,7 @@ cards show the closest three, "Show all" lists every row).
 
 `latest_size` is the Overview's "next size · binding" line: the size the active strategy gave its
 newest sized decision that day (any verdict, entering included), read from the record, never
-recomputed. The strategy sizes each signal itself (owner decision 2026-11-14); the platform only
+recomputed. The strategy sizes each signal itself; the platform only
 verifies that quantity on admission, so there is no size before a signal. Fields: `symbol`, `at`,
 `strategy`, `verdict`, `quantity` (the measured value of the recorded `quantity` check: whole
 shares, below 1 means too small to enter), `price` (the price per share it was sized at, the top
@@ -2034,7 +2033,7 @@ preconditions to every command.
   request that a later start would carry out without anyone asking. Commands the bot reads
   after an obeyed stop-bot, in the same pass, are refused ("read after stop-bot <id>: the bot
   is stopping"), never recorded done.
-  **Modes** (backlog V4, owner 2026-11-18). With trades open, the body says what to do with
+  **Modes** (backlog V4). With trades open, the body says what to do with
   them; without a mode the rules above stand unchanged. With nothing open a mode changes
   nothing: the stop is obeyed at once.
   - `{"mode": "close_and_stop"}`: in one journal write the bot asks every open trade to exit

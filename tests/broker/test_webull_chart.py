@@ -196,7 +196,7 @@ def ny(day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
     (ny(13, 20), False, True),           # the session is over: the bot gives the slice up now,
     (ny(13, 20, 0, 59), False, True),    # the chart takes it a window later
     (ny(13, 20, 1), True, True),
-    (ny(13, 23, 18), True, True),        # the owner's iPhone chart, 2026-11-19 23:18 ET
+    (ny(13, 23, 18), True, True),        # an iPhone chart, 2026-11-19 23:18 ET
     (ny(14, 12), True, True),            # Saturday
     (ny(16, 3, 58, 59), True, True),     # Monday before the pre-market: the chart gives it back
     (ny(16, 3, 59, 1), False, True),     # a window before the session starts,

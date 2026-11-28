@@ -291,7 +291,7 @@ class TradeRow:
     @property
     def reservation(self) -> Decimal:
         """What the trade holds against the daily loss ceiling: its planned loss, or for an
-        extended-hours trade its whole position value (owner decision B2, 2026-11-17)."""
+        extended-hours trade its whole position value."""
         return self.planned_loss_usd if self.reserved_usd is None else self.reserved_usd
 
     @property
@@ -783,7 +783,7 @@ class Engine:
         that is not its planned loss. `settings_version`: the settings version the entry was
         decided under (backlog S3, tickr.settings_version), stored on the trade and journaled."""
         if window not in PROTECTED_WINDOWS:
-            # Second barrier behind config.load (Fable on #574): admission may admit an
+            # Second barrier behind config.load (review of #574): admission may admit an
             # extended entry, but nothing here protects one yet (no broker stop exists there).
             raise EntryRefused(f"no protection path for a {window} trade yet")
         gate = self.gate()
@@ -1635,7 +1635,7 @@ class Engine:
                                   run_id=self.run_id)
 
     def _verify_listed(self) -> None:
-        """Verify every new stop with one open-orders read (owner decision 2026-11-17), so
+        """Verify every new stop with one open-orders read, so
         fills arriving together do not wait for a Detail read per stop: a stop the list shows
         working, as sent (symbol, side, type, quantity, and the stop price to the cent the list
         rounds it to: `_read_conflict`) and with no more filled than Detail showed, counts as
@@ -1902,7 +1902,7 @@ class Engine:
         cancels them one at a time, so their number is bounded: once the trade holds
         `max_stops_per_trade` minus what one more observation adds, the entry's rest is
         cancelled (journaled), and the fills Detail shows by the read that confirms it still
-        get their stop (hard rule 2). Only with several slots (owner 2026-11-17): with one, the
+        get their stop (hard rule 2). Only with several slots: with one, the
         entry keeps filling to its size and the one position's flatten has the whole window."""
         if (not entry.live or entry.cancelling
                 or self.config.risk.max_open_positions <= 1):
@@ -2029,7 +2029,7 @@ class Engine:
         """A piece that clashes with a live stop of ours (same quantity at the trade's stop
         price) on a stock where one tick is at least `[orders] stop_split_tick_share` of the
         stop distance (entry average fill less stop): placed as `quantity` - 1 and 1 at the
-        trade's own stop price instead of a tick higher (Fable, #603 review: a tick is a large
+        trade's own stop price instead of a tick higher (#603 review: a tick is a large
         part of a 2 % stop under about 5 USD; Webull accepts the same price with another
         quantity, probe T D1). Only when neither part clashes too and the trade's live stops
         plus the `pending` pieces and both parts stay within `[orders] max_stops_per_trade`
@@ -2416,8 +2416,8 @@ class Engine:
 
     def _may_close(self, trade: TradeRow, held: Decimal | None, expected: Decimal,
                    selling: Decimal = ZERO) -> bool:
-        """Whether a close of this trade's own Detail quantity may be sent (owner decision
-        2026-11-15). Agreement allows it, and so does the broker holding less by no more than
+        """Whether a close of this trade's own Detail quantity may be sent.
+        Agreement allows it, and so does the broker holding less by no more than
         `selling`, what this trade's working closes still sell (a close may have filled before
         Detail shows it; only the rest is sold). The broker holding MORE than all open trades in the
         symbol account for (shares bought by hand, say) allows it too: only `expected` is

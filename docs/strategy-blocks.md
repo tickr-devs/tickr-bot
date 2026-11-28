@@ -1,6 +1,6 @@
 # Strategies from building blocks (`tickr.strategy.composed`)
 
-Owner goal (2026-11-17): changing the strategy is a change to a `strategies/<folder>/strategy.toml`,
+Goal: changing the strategy is a change to a `strategies/<folder>/strategy.toml`,
 not to code. A strategy whose `[strategy] name` maps to `tickr.strategy.composed` in
 `config/bot.toml [observers] strategy_modules` is assembled from the blocks below. Its file is
 the whole rule; `strategies/ignition-v1/strategy.toml` is the first one.
@@ -18,7 +18,7 @@ with its tests; every later strategy that uses it needs none.
 | `[entry]` | `marketable_window` | `window_percent` | A marketable buy while the ask is within this percent of the signal close. |
 | `[stop]` | `percent_below_entry` | `percent` | The broker stop this far under the top of the entry window and under the bid. |
 | `[[exit]]` | `trailing_percent` | `percent`, `bid_max_spread_ratio` | EXIT once the last close, or the bid when the spread ratio is within `bid_max_spread_ratio`, is `percent` under the highest price since the fill. The platform passes a strategy only a quote within `[risk] max_quote_age_seconds`, so an old quote never fires it. |
-| (platform) | (fixed) | none: `config/bot.toml [risk]` `planned_loss_usd`, `position_notional_cap_usd`, given as `SymbolContext.sizing` | Quantity is the smaller of notional cap / entry top and planned loss / (entry top - stop + spread). A strategy file never carries them (owner 2026-11-15). |
+| (platform) | (fixed) | none: `config/bot.toml [risk]` `planned_loss_usd`, `position_notional_cap_usd`, given as `SymbolContext.sizing` | Quantity is the smaller of notional cap / entry top and planned loss / (entry top - stop + spread). A strategy file never carries them. |
 
 All `[[signal]]` blocks must pass on the last completed M1 bar of the regular session, so a
 signal can fire again after an exit (re-entry). Before them, `session_whole` requires the

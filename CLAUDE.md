@@ -2,7 +2,7 @@
 
 Tickr is a single-owner intraday trading bot for US common stocks on Webull OpenAPI.
 Read `docs/spec-v1.md` before any change. `docs/backlog.md` is NOT in scope unless a task names an item from it.
-Broker facts live in `docs/webull-facts.md`. Owner decisions live in `docs/decisions.md`.
+Broker facts live in `docs/webull-facts.md`. Decisions live in `docs/decisions.md`.
 
 ## Hard rules (never break, never "temporarily")
 
@@ -16,6 +16,7 @@ Broker facts live in `docs/webull-facts.md`. Owner decisions live in `docs/decis
 8. **Strategies are swappable modules.** A strategy never sends orders and never loosens platform risk. It receives data and returns a decision with its reasons, tagged with its name and version.
 9. **Only `src/tickr/broker/webull.py` may import the Webull SDK.**
 10. **Never print the process environment; screenshot/test tools pass only named variables.** Its output holds credential values. Never run `env`, `printenv`, `export -p`, a bare `set`, `xctest --help` or `xcodebuild -showBuildSettings`, never trace a shell that sees a secret (`set -x`), never print, log, stringify or iterate `os.environ` whole. Messages name a missing variable, never its value. `tests/test_no_env_dumps.py` enforces this for scripts, workflows and Python code; a real exception goes into its `ALLOWED` list with a reason.
+11. **No chat in the repository.** Code, config, comments, tests, scripts and docs never quote a chat or a person (in any language), never attribute a choice to someone with a date ("owner 2026-11-20", "the owner asked", "owner-approved"), and never name a thread, message id or reviewer letter (cmsg_…, claude-NNN, codex-NNN, "Codex said", "Fable on #N"). A comment says what the code does and why in technical terms; a decision log states the decision itself in neutral words. `.github/scripts/check_no_chat.py` enforces this in CI.
 
 ## Other repositories
 
@@ -33,5 +34,5 @@ a new or changed schema's Swift model is pushed to that same branch, so both lan
 - No evidence packets, receipts, trackers or design tables. The PR description says what changed, how it was tested, and what is left.
 - Never weaken a test, raise a timeout or add a retry to make CI pass.
 - Code that talks to a real broker is verified by the owner on his Mac; cloud agents test against `broker/fake.py` and recorded responses in `tests/fixtures/`.
-- Size is a warning sign: keep product code lean and every PR small. The owner lifted the ~15k-line v1 ceiling on 2026-11-14 (it is no longer a stop-and-ask point), so measure growth and say in the PR when a change adds a lot.
+- Size is a warning sign: keep product code lean and every PR small. There is no line ceiling (it is no stop-and-ask point), so measure growth and say in the PR when a change adds a lot.
 - Write code, comments, commits and docs in English. The owner reads Russian in chat.

@@ -4,7 +4,7 @@ A checklist for the owner at the Mac. Details are in [operations.md](operations.
 [manual-trade.md](manual-trade.md) and [webull-facts.md](webull-facts.md); this page only gives
 the order. Times are New York (ET) unless marked "Mac time". Nothing here touches Production.
 
-**The order of the day (owner decision 2026-11-15): manual probes first, then the bot.** The
+**The order of the day: manual probes first, then the bot.** The
 bot and the manual probe trades (`tickr trade`, `probe-replace-stop`) share one lock and one
 database, so they cannot run at the same time. The bot job is kept from starting at 09:00
 (step 7), the probes of "Probe day" in manual-trade.md run from 09:30, and once they end flat
@@ -43,7 +43,7 @@ the bot is started by hand (steps 11 and 12) and runs to the close.
    only says the alert is on its way (`"delivery": "sending"`, Telegram pending); the
    `telegram` channel line follows and must say `"delivery": "shown"`.
 6. The Mac stays on power, awake and logged in all day. Telegram variables are set in the env file.
-   **Demo day is off in both apps** («Демо-день выключен в обоих приложениях»): Mac Settings ›
+   **Demo day is off in both apps**: Mac Settings ›
    General and iPhone Settings, "Demo day" switch off; no DEMO DAY pill in the Mac title bar and
    no demo banner on the iPhone's Home or the menu-bar panel. While it is on, that app shows the
    recorded demo day it carries and sends no command anywhere (flatten, stop, emergency only play

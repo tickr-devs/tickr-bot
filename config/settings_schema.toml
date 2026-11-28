@@ -1,5 +1,5 @@
 # Settings schema numbers that are product choices (backlog S1): per owner setting, the step an
-# app form offers and, where an owner decision sets one, the largest value allowed (key
+# app form offers and, where a product decision sets one, the largest value allowed (key
 # `maximum`, same unit as the setting; none is set yet). One table per setting, named
 # <owner>."<table.key>": owner `platform` = config/bot.toml, any other owner =
 # strategies/<owner>/strategy.toml. On/off settings have no entry. Every shipped value sits on

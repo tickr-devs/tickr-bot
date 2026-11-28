@@ -40,7 +40,7 @@ def test_shipped_config_trades_the_regular_session_only() -> None:
 def test_extended_windows_follow_the_shipped_offsets() -> None:
     pre, regular, post = trading_windows(MONDAY, BOTH)
     d = MONDAY.ny_date
-    # Positions are carried across sessions (owner 2026-11-27): only the last window flattens.
+    # Positions are carried across sessions: only the last window flattens.
     assert (pre.opens, pre.first_entry, pre.last_entry, pre.flatten, pre.closes) == (
         ny(d, 4, 0), ny(d, 4, 0), ny(d, 9, 15), None, ny(d, 9, 30))
     assert regular.flatten is None

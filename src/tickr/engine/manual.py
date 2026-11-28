@@ -38,8 +38,8 @@ def plan_probe(config: Config, symbol: str, limit_price: Decimal,
                stop_price: Decimal | None = None, quantity: Decimal | None = None) -> ManualPlan:
     """Check a manual entry against [probe]. Without --stop the planned stop is
     `stop_percent_below_fill` below the LIMIT (the worst case, used for the planned-loss
-    check); the engine then places the stop that percentage below the actual FILL (owner
-    decision 2026-11-14), which is never lower than this bound."""
+    check); the engine then places the stop that percentage below the actual FILL,
+    which is never lower than this bound."""
     probe = config.probe
     qty = Decimal(probe.quantity) if quantity is None else quantity
     if qty <= 0 or qty != qty.to_integral_value() or qty > probe.quantity:

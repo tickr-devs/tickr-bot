@@ -1,4 +1,4 @@
-"""Stream-built day files (Codex 102, point 3): can a previous session built from the live
+"""Stream-built day files: can a previous session built from the live
 minute-bar stream replace the published `minute_aggs` file at 04:00? Measurement only: nothing
 here trades, scores, decides or guards.
 

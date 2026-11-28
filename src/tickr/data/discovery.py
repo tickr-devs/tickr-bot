@@ -6,7 +6,7 @@ One pass (spec section 6):
    instrument ids, are refused as conflicting, never resolved by picking one.
 2. Universe: exchange, currency and security type must be in the configured lists. A row without
    a security type is refused (`SECURITY_TYPE_UNKNOWN`). Webull screener rows carry no type; the
-   provider fills it from its instrument profile (no symbol lists, owner 2026-11-14).
+   provider fills it from its instrument profile (no symbol lists).
 3. Quote: one snapshot quote per symbol, fresh (provider time within `max_quote_age` and not
    ahead of our clock by more than `max_clock_skew`), bid and ask positive and not crossed.
    Then the active strategy's `quote_liquidity` rules (the spread).
@@ -20,7 +20,7 @@ One pass (spec section 6):
    `session_liquidity` rules on the completed minutes of the current regular session (bar
    start >= session open, bar end <= now), such as the session dollar volume.
 
-The platform holds no liquidity threshold (owner 2026-11-15): spread, dollar volume and any
+The platform holds no liquidity threshold: spread, dollar volume and any
 other liquidity rule are the strategy's, refused here as `STRATEGY_LIQUIDITY` with the
 strategy's failed check, so fewer bar reads, history reads and stream slots go to symbols the
 strategy would refuse anyway.

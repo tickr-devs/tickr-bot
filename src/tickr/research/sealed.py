@@ -6,7 +6,7 @@ a first date on. A day is the exchange-time-zone date (`[research] session_timez
 file) of the input's time. There is no override flag; the exam unseals only when the owner
 changes that table.
 
-What is sealed (owner ruling 2026-11-26): market data (bars, ticks, quotes, news, earnings),
+What is sealed: market data (bars, ticks, quotes, news, earnings),
 feature tables, labels, model scores, decision records with their outcomes, and any P&L or
 return of a decision. Every research command passes the dates it was asked for, or the days of
 the inputs it loaded, to `refuse_sealed` before it computes anything. A range or a date set that

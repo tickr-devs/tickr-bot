@@ -69,7 +69,7 @@ The inputs are what the fixture's records depend on for the apps: the scenario
 (`config/demo.toml`), the demo code (`src/tickr/demo/`), the API contract the apps read
 (`src/tickr/api/contract.py`) and the strategy folders (`strategies/`, whose names and versions the
 records carry). Engine, risk or runtime changes do not make a fixture stale: it keeps the data
-format the apps read, not the decisions today's engine would make (owner 2026-11-15). A store
+format the apps read, not the decisions today's engine would make. A store
 schema change does not either: its forward migration runs on the fixture at start, as on real
 data.
 

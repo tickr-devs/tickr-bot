@@ -1,6 +1,6 @@
 """Replay parity: the bot's feature path replayed on one open historical day, minute by minute,
 against the training's own feature table of that day (file-to-file parity; actual receipt-time
-parity needs a separate authorized capture, codex-108 point 9).
+parity needs a separate authorized capture).
 
 The tool for "parity on a real minute": no live feed, only the day's files. It is run by the
 owner (Mac or AWS) on one open day, e.g. the open archive day 2026-11-17 in the research
@@ -51,7 +51,7 @@ or before the archive, or a missing bar file refuses with the training's own cau
 is never read. The open day 2026-11-17 passes.
 
 MINUTES (table minutes, HH:MM 04:00 .. 19:59). `--minutes` names them; `--all-minutes` takes
-every minute of the table day; by default: 04:30, 09:45, 12:00 and 15:30 (codex-108 point 9),
+every minute of the table day; by default: 04:30, 09:45, 12:00 and 15:30,
 plus, over the CANDIDATES (covered tickers in the audit form; otherwise the row symbols of
 those four minutes): the minute of each candidate's final quote of the day (when it lies in the
 table day), the first bar minute of each candidate that has an event before 04:00 (the earliest
@@ -76,7 +76,7 @@ REPLAY, for each chosen minute m, as the bot would see it at the end of m, rebui
 VARIANTS (`--mode`; both = plain and marker, all = the three):
 - `plain`: the prefix as it is: the latest quote update of a stock weighs 0 (v11's `d` needs a
   later update, last-quote-minute.md);
-- `marker` (codex-108 point 1, the copied boundary quote): before converting, ONE copy of a
+- `marker` (the copied boundary quote): before converting, ONE copy of a
   symbol's latest real quote, stamped at the start of minute m+1 (sip_timestamp = end of m in
   ns, sequence_number + 1, prices and sizes copied, conditions and indicators empty), for every
   symbol with a real quote in the prefix. It acts only on v11's weight `d`, capped at the end of
@@ -90,7 +90,7 @@ VARIANTS (`--mode`; both = plain and marker, all = the three):
   applied to the prefix: the marker only for symbols with a real quote in minute m; a symbol
   whose latest quote lies in an earlier minute keeps the plain 0 weight there.
 
-ENGINES (`--engine`; codex-108 points 1, 2 and 9 over all minutes of a day):
+ENGINES (`--engine`; over all minutes of a day):
 - `full-prefix` (the default and the reference): each minute rebuilt from scratch as above, v11
   on the whole prefix and the table code on the whole market's day (minutes cost ever more:
   seconds at 04:30, minutes at 15:30 on a real day);
@@ -140,7 +140,7 @@ peak resident bytes so far (a high-water mark: the minute where it rises is the 
 needed it), free disk and available memory.
 
 REPORT (`<out>/parity-<day>.json`, `.txt` and `-exceptions.csv`; an existing one refuses). The
-threshold is EXACT (codex-108 point 2: pending the per-column bound table); every discrepancy
+threshold is EXACT (pending the per-column bound table); every discrepancy
 cell is an exception, listed in the csv (variant, minute, table, symbol, column, group, class,
 reference, replay, abs, rel, ulp). Per variant and minute:
 - keys: row counts, symbols in one table only, whether the common symbols come in the same
@@ -169,7 +169,7 @@ tolerance; neither has a default. `--ticks-only` runs only the tick table compar
 features, int m and sess). v11 with several engine threads (TICK_THREADS) is not
 bit-deterministic (last-bit differences); the training's tick files carry that noise.
 
-NATIVE PRECISION (codex-110 points 1 and 2; no tolerance or bound is added anywhere, every
+NATIVE PRECISION (no tolerance or bound is added anywhere, every
 delivered check stays exact). The tk and tk2 values (NATIVE_GROUPS) are read at their native
 computed type, float64, before the pinned code casts them to float32 (`native_values`: the
 arrays of wm2tk_l1.Tick.add's final cast, the kr_* ranks included, and l1tk2.values; the pinned
@@ -239,13 +239,13 @@ VARIANTS = ("plain", "marker", "marker-minute")
 ENGINES = ("full-prefix", "incremental")
 MODES = {"plain": ("plain",), "marker": ("marker",), "both": ("plain", "marker"),
          "all": VARIANTS}
-BASE_MINUTES = ("04:30", "09:45", "12:00", "15:30")  # codex-108 point 9
+BASE_MINUTES = ("04:30", "09:45", "12:00", "15:30")  # one minute per part of the day
 # The marker's quote values (module docstring): SQL over the symbol's latest quote of the prefix.
 MARKER_VALUES = {"ask_price": "ask_price", "ask_size": "ask_size", "bid_price": "bid_price",
                  "bid_size": "bid_size", "conditions": "NULL", "indicators": "NULL"}
 CATEGORICAL = ("m", "sess", "sic2")
 # The 0/1 features, declared from the pinned builders' definitions, never inferred from a day's
-# values (codex-109 point 1): inl (wm2_l1f: inl.astype(float64), list membership), bz_solo and
+# values: inl (wm2_l1f: inl.astype(float64), list membership), bz_solo and
 # the four bz_c_* channel flags (l1bz: "1 when ...", NaN without an article for bz_solo),
 # nw_any (wm2ref16: nw_n > 0), fl_has (l1fl: "1 when a fact is known ..., else 0").
 FLAGS = ("inl", "bz_solo", "bz_c_earn", "bz_c_anl", "bz_c_deal", "bz_c_mov", "nw_any", "fl_has")
@@ -266,15 +266,15 @@ EXCEPTION_FIELDS = ("variant", "minute", "table", "sym", "column", "group", "cla
                     "reference", "replay", "abs", "rel", "ulp", "ulp64", "replay_native",
                     "reference_native", "native_abs", "native_ulp64")
 # The groups whose values the harness reads at their native computed type (float64), before
-# the pinned code casts them to the model's float32 (codex-110 points 1 and 2): tk (`out[c]` of
+# the pinned code casts them to the model's float32: tk (`out[c]` of
 # wm2tk_l1.Tick.add, the kr_* ranks included, ranked in float64) and tk2 (`l1tk2.values`). Every
 # other group is not captured: its exception cells leave the native fields empty.
 NATIVE_GROUPS = ("tk", "tk2")
 NATIVE_FIELDS = ("replay_native", "reference_native", "native_abs", "native_ulp64")
-# The rank columns whose ranks the harness recomputes from native values (codex-110 point 1):
+# The rank columns whose ranks the harness recomputes from native values:
 # kr_X is the pct rank of k_X among the minute's rows (wm2tk_l1.py, the RANKED columns).
 KR_PREFIX, K_PREFIX = "kr_", "k_"
-# A provisional diagnostic of the engine check (codex-110 point 2): one declared tick-table cell
+# A provisional diagnostic of the engine check: one declared tick-table cell
 # (config [parity] engine_diagnostics: name, day, symbol, row minute, column, float64 ULP).
 DIAGNOSTIC_FIELDS = ("name", "day", "sym", "row_minute", "column", "ulp64")
 _EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.UTC)
@@ -423,7 +423,7 @@ def _read(path: Path, cause: str, sql: str = "SELECT * FROM read_parquet(?)",
 def _table_columns() -> str:
     """The columns the harness reads of the training's table: date, sym and the 191 features
     (m and sess among them), never any other column a table file may hold (a label, return or
-    outcome column is never read: codex-110 point 3)."""
+    outcome column is never read)."""
     names = list(dict.fromkeys(["date", "sym", *full.full_features()]))
     return ", ".join('"' + c.replace('"', '""') + '"' for c in names)
 
@@ -533,7 +533,7 @@ def _ns_end(day: str, minute: int) -> int:
     return ticks._bounds(day, minute + features.DAY_START_MINUTE)[1]
 
 
-# --- native values (codex-110 points 1 and 2) ------------------------------------------------
+# --- native values ------------------------------------------------
 
 
 class _Float32Casts:
@@ -848,7 +848,7 @@ def column_kinds(names: Sequence[str]) -> dict[str, str]:
 
 def _ulps64(x: Any, y: Any) -> Any:
     """Distance in float64 units in the last place: the native type of the tick and bar tables
-    (codex-109 point 1: a float64 reduction is diagnosed in float64, before any cast)."""
+    (a float64 reduction is diagnosed in float64, before any cast)."""
     import numpy as np
 
     def ordered(v):
@@ -1126,7 +1126,7 @@ def exact_diff(mine: Any, ref: Any, keys: list[str], table: str,
     cell is appended to `cells` as class `engine`.
 
     Two cases are classes of their own, listed apart and never counted as passed silently:
-    - `zero_row_schema` (codex-110 point 2): both engines have no row, and one has no table at
+    - `zero_row_schema`: both engines have no row, and one has no table at
       all (None) or the two empty tables differ in columns or types (the 2026-11-17 run's
       "types DIFFER" with 0 rows on both sides at 19:59). The part is then exact (no row, no
       value), with `zero_row_schema` naming each side ("no table" / "empty table") and whether
@@ -1873,7 +1873,7 @@ def _finish(run: _Run, record: dict[str, Any], assembled: Any,
 
 def rank_recompute(got: Any, native: Any, want: Any, ref_native: Any,
                       cells: list[dict[str, Any]]) -> dict[str, Any]:
-    """codex-110 point 1, for each kr_* column with an exception at this minute: the minute's
+    """For each kr_* column with an exception at this minute: the minute's
     pct ranks recomputed from NATIVE values (float64, before the float32 cast) over the whole
     cohort, every row of the minute, the training's way (wm2tk_l1.py: `pd.Series(out[c])
     .groupby(rq).rank(pct=True)` on float64, then the cast). Our native k_X of the minute, with

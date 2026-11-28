@@ -1,6 +1,6 @@
 """Fast movers: symbols whose latest completed M1 bar breaks sharply from the bars before it.
 
-One detector, two readers (owner 2026-11-16): the apps' fast-movers list and the spike setup of
+One detector, two readers: the apps' fast-movers list and the spike setup of
 price-action-v3, which trades an upward fast mover. The thresholds are the active strategy's
 (`[spike]` of its strategy.toml), so the list shows exactly what the strategy would act on. It
 is measured on completed session bars the bot already reads, so it costs no market-data

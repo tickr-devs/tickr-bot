@@ -1,4 +1,4 @@
-"""Daily loss rule (spec section 7, check 6; owner decision 2026-11-14).
+"""Daily loss rule (spec section 7, check 6).
 
 net realized loss today + open reservations + new planned loss <= max_daily_loss_usd, in USD
 (the caller nets wins against losses before passing the realized loss).

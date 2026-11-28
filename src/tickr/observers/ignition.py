@@ -1,6 +1,6 @@
 """Observer "early thin ignition": paper trades only, never an order.
 
-Owner 2026-11-16. A thin stock that suddenly runs: on a discovery pass in the regular session,
+A thin stock that suddenly runs: on a discovery pass in the regular session,
 between `first_signal_minutes_after_open` and `last_signal_minutes_before_close`, all of
 
 - the price is the day's high (a new session high);
@@ -11,7 +11,7 @@ between `first_signal_minutes_after_open` and `last_signal_minutes_before_close`
 
 The signal is read from the screener rows discovery already reads each minute (`price`,
 `volume`, `high`, `low`), so it costs no request: one price sample per minute instead of OHLC,
-seen only while the symbol is on a list (owner: a few seconds later is fine). The low is the
+seen only while the symbol is on a list (a few seconds later is fine). The low is the
 lowest sampled price, or a new day low seen in a row. The dollar volume adds each pass's volume
 growth times its price to the first row's volume times its price (an over-estimate for a stock
 that already rose, so a thin signal is missed rather than invented).
@@ -21,7 +21,7 @@ screeners: about the next bar's open). No spread limit and no dollar-volume floo
 without a quote, or while the symbol's paper trade is open, is recorded and dies.
 
 Paper exit, on the bid: once a symbol has an open paper trade it joins the L1 stream's observer
-tier first (owner 2026-11-16: ticks, no bars quota; the tier's cap and its priority below the
+tier first (ticks, no bars quota; the tier's cap and its priority below the
 position, WATCH symbols and candidates are `runtime/market.py`'s), and the snapshot quotes of
 each later discovery pass are used too. Every quote newer than the last one used moves the
 highest bid since entry; a bid `trail_percent` or more below it exits at that bid.

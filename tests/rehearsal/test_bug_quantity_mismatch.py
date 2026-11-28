@@ -1,4 +1,4 @@
-"""Foreign shares in the symbol the bot holds (owner decision 2026-11-15, docs/decisions.md).
+"""Foreign shares in the symbol the bot holds (docs/decisions.md).
 
 Someone buys 10 AAA by hand while the bot holds 26. The broker then holds more than Detail
 explains. Decided: the stop stays sized on Detail (26; a positions read never sizes a stop or a

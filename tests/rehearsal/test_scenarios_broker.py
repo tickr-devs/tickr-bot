@@ -200,7 +200,7 @@ def test_detail_cannot_find_the_filled_entry_for_a_while(tmp_path, monkeypatch):
 
 def test_a_foreign_position_mid_day_is_ignored_and_never_touched(tmp_path, monkeypatch):
     """Someone buys 10 ZZZ by hand at 09:50 and sells them at 10:02. Manual trades are
-    ignored (owner 2026-11-16): AAA's stop keeps working, BBB is bought on its own signal
+    ignored: AAA's stop keeps working, BBB is bought on its own signal
     while ZZZ is held, the operator is alerted, and nothing is ever sent for ZZZ."""
     r = Rehearsal(tmp_path, monkeypatch, start="09:43")
     ex = scripted(r)

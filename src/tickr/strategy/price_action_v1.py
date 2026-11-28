@@ -260,7 +260,7 @@ def sizing_inputs(price: Decimal, planned_loss_usd: Decimal, notional_cap_usd: D
 def size(checks: list[Check], context: SymbolContext, price: Decimal, risk: Decimal,
          risk_label: str) -> Decimal | None:
     """Whole shares within the platform's planned loss and notional cap
-    (`context.sizing`, owner decision 2026-11-15): min(floor(planned loss / `risk`),
+    (`context.sizing`): min(floor(planned loss / `risk`),
     floor(notional cap / `price`)). Near the daily loss ceiling the planned loss shrinks to the
     room the platform leaves (`context.loss_budget_usd`). Appends its checks to `checks` and
     returns the quantity, or None when sizing failed (no limits given, or below 1 share)."""

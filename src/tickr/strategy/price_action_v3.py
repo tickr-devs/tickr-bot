@@ -1,7 +1,7 @@
 """Strategy price-action-v3: price-action-v1 plus a spike setup on fast movers.
 
 Values come from `strategies/price-action-v3/strategy.toml`: every v1 section plus `[spike]`.
-Unknown, missing or mistyped keys raise ValueError. The owner asked for it on 2026-11-16: a
+Unknown, missing or mistyped keys raise ValueError. A
 stock whose latest minute breaks sharply from the minutes before it is traded by the one
 strategy, not by a separate one, with real orders, and every decision names its setup
 so breakout, continuation and spike results stay apart.

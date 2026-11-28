@@ -97,8 +97,8 @@ class EntryQuotes:
     that is older than `[risk] max_quote_age_seconds`, a REST snapshot, whichever has the
     newer provider time. `refresh` reads the snapshots of every such symbol in one request, at
     most once every `[risk] entry_snapshot_interval_seconds` for all symbols together. A thin
-    stock's L1 stream can stay silent for seconds while its book moves (owner 2026-11-17,
-    SHAZ: snapshots 1-2 s old during 40-230 s of stream silence). The snapshot quote passes
+    stock's L1 stream can stay silent for seconds while its book moves (measured
+    on SHAZ: snapshots 1-2 s old during 40-230 s of stream silence). The snapshot quote passes
     the same age and window checks, so a stuck one (OMH: its snapshot time stood still for
     minutes) still cancels the entry. A failed or refused read (a broker error, or a
     market-data refusal such as an INVALID_SYMBOL 417, which refuses the whole batched
@@ -282,8 +282,8 @@ def _prices_known(orders: list[OrderRow]) -> bool:
 
 
 def realized_loss_today(engine: Engine, now: datetime) -> Decimal | None:
-    """Today's net realized loss as a non-negative amount: wins offset losses (owner
-    decision 2026-11-14), after the broker's fees (owner decision 2026-11-16): each trade's
+    """Today's net realized loss as a non-negative amount: wins offset losses,
+    after the broker's fees: each trade's
     `result_net_usd`, the settled cash once proven, else fill prices (exact where recorded)
     less recorded fees, so it matches the broker's day result. None if a trade closed today
     has fills whose prices or fees are unknown."""
@@ -513,7 +513,7 @@ class EntryDesk:
         engine = self.engine
         fences = [name.split(":", 1)[0] for name in engine.fences()]
         own_positions, working = own_exposure(engine, decision.symbol)
-        # Manual trades are ignored (owner 2026-11-16): a foreign position or order blocks only
+        # Manual trades are ignored: a foreign position or order blocks only
         # an entry in its own symbol, and does not count toward the position limit. A foreign
         # order whose symbol is not known blocks every entry (refuse, never guess).
         foreign = engine.foreign_symbols()

@@ -1,4 +1,4 @@
-"""Massive, the model's market data source (owner 2026-11-20: the features come live from the
+"""Massive, the model's market data source (the features come live from the
 same vendor and the same files as the training; Webull stays for orders and the bot's lists).
 
 Three inputs, each refused with one cause rather than guessed:
@@ -7,7 +7,7 @@ Three inputs, each refused with one cause rather than guessed:
   from Massive's flat files: the same `minute_aggs` files, byte for byte, the training reads.
   Each file is checked by the training's own bar rules (`features.bars_frame`) before it is
   kept; a trading day whose file is missing refuses (`history_file_missing`). Only the current
-  window is kept on disk; an older day file is deleted (owner 2026-11-22).
+  window is kept on disk; an older day file is deleted.
 - **Reference** (`Reference`): the splits of the window (to put the carried state on today's
   scale, as the training does) and the tickers of the training's stock types (`[massive]
   stock_types`, the training's types file holds common stocks and ADRs).
@@ -22,7 +22,7 @@ Every host, bucket, path, variable name and number comes from `[massive]` in
 in request headers, and never printed, logged or stored (hard rule 4); a missing one refuses
 with its name (`credential_missing`).
 
-Not decided here (measured first, owner rule): how long after a minute ends its bars count as
+Not decided here (measured first): how long after a minute ends its bars count as
 complete. `DayBars` records every message's arrival so the wait can be measured on real days.
 """
 
@@ -313,7 +313,7 @@ class BarRepair:
     at `recv` (the clock of the DayBars' arrivals). `market` is True only when the repair holds
     the complete market of those minutes (every ticker, so ranks, breadth and membership are
     restored); `cause` is None only when its source proved pagination exhausted, else why it is
-    incomplete. A cohort-only repair is refused (codex-109 point 6)."""
+    incomplete. A cohort-only repair is refused."""
 
     from_ms: int
     to_ms: int
@@ -328,7 +328,7 @@ class DayBars:
     """Today's full-market minute bars from the stream, as flat-file rows. Thread-safe: the
     stream thread adds, the decision side reads.
 
-    A gap (codex-109 point 6) is bounded in event time, never by receipt times: from the minute
+    A gap is bounded in event time, never by receipt times: from the minute
     of the last bar received before the drop (day start when none: so the minutes before 04:00
     count) through the minute of the first bar received after the reconnect, both inclusive (a
     minute's bars arrive as a burst, so both edge minutes may be partial). Only a complete

@@ -83,7 +83,7 @@ def _seconds(match: re.Match[str]) -> str:
 
 def _readable(text: str) -> str:
     """A discovery pass's measured value or threshold as a person reads it: ages to a tenth of a
-    second and the signs as signs (owner, 2026-11-18: "9.957056s (needs <= 5.0s)")."""
+    second and the signs as signs ("9.957056s (needs <= 5.0s)")."""
     text = _SECONDS.sub(_seconds, text)
     for written, sign in _SIGNS:
         text = text.replace(written, sign)
@@ -200,7 +200,7 @@ class DiscoveryFolded:
             stage = S.BARS if stopped is not None and stopped["stage"] == "bars" else S.QUOTE
             reach(symbol, stage)
             # The code only: the pass's own text (the broker route and its wait) stays in
-            # discovery.jsonl and never reaches a screen (owner: no raw API text in the apps).
+            # discovery.jsonl and never reaches a screen (no raw API text in the apps).
             self.latest[symbol] = _Outcome(stage, api.SymbolState.NOT_REACHED, finished, cause)
         for m in raw["movers"]:
             if not isinstance(m["symbol"], str):
@@ -328,7 +328,7 @@ def symbols_document(day: date, folded: DiscoveryFolded, chips: Sequence[api.Flo
         if stop is not None:
             furthest = _later(furthest, S.ORDER)
             # Each stage at its own journal time (the fill, the stop seen working), never the
-            # time of a later decision on the symbol (owner test 2026-11-18: two trades of a
+            # time of a later decision on the symbol (two trades of a
             # day both showed 12:22, the minute of a later HOLD).
             if stop.state is api.FlowStopState.VERIFIED:
                 furthest = S.STOP

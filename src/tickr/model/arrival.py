@@ -1,4 +1,4 @@
-"""Feed-arrival measurement (Codex 102, point 1): when do Massive's minute bars and Webull's
+"""Feed-arrival measurement: when do Massive's minute bars and Webull's
 three lists actually reach the bot? Nothing here trades, scores or decides.
 
 `record` runs one trading day (`tickr probe-feed-arrival`): it subscribes to Massive's

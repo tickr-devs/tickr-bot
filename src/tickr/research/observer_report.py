@@ -18,7 +18,7 @@ Per strategy identity (name + version + role):
   not written to the report files);
 - for observers, a bar-by-bar diff against the active decisions (tickr.research.compare)
   and how many ENTER bars it shares with the active strategy;
-- for every simulated trade, the share of the stock's move it captured (owner 2026-11-16: a
+- for every simulated trade, the share of the stock's move it captured (a
   setting is judged by the share of the move captured together with its dollars):
   (exit - entry) / (move high - move low), where the move low is the lowest low from the
   regular open through the signal bar and the move high the highest high from the entry bar

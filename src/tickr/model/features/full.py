@@ -44,14 +44,14 @@ INPUTS (the contract the live feeds must fill; formats are the training's, uncha
 - fl (4, `l1fl.Fl`): `fl_facts`, the facts csv `l1fl.facts` writes (header ticker, cik, end,
   filed, known, float_usd, share, src, form). It is made before the session.
 
-Live, every record carries its actual receipt beside the training's fields (Codex 109 point 3:
-the training's cut leaves dated reference records and revision fields untouched, so a record it
+Live, every record carries its actual receipt beside the training's fields (the
+training's cut leaves dated reference records and revision fields untouched, so a record it
 accepts proves nothing about when it arrived): RECEIPT_COLUMN (UTC nanoseconds, BIGINT) on each
 tick row and bar row, RECEIPT_FIELD (UTC text with Z or an offset) on each Benzinga, reference
 and splits record and as the last column of the fl facts csv. A record without a readable
 receipt refuses (`receipt_missing`). The reference manifest names the files as captured.
 
-EACH MINUTE HAS TWO BOUNDS (Codex 109 point 3): the event-time mark (end of minute m) and the
+EACH MINUTE HAS TWO BOUNDS: the event-time mark (end of minute m) and the
 actual receipt cutoff (`cutoff`, at or after the mark, else `cutoff_before_mark`). First every
 record received after the cutoff is left out, even when its event time is earlier (it was not
 in hand); the receipts are then removed and the training's own prefix rule runs on the rest.
@@ -62,7 +62,7 @@ reports timed after it are dropped from the files that hold the day; the referen
 the day is cut at the same mark. Files dated by day stay whole. Bars after m are refused, as in
 `minute_rows`.
 
-THE LIVE DATE CONTEXT (Codex 107/108 point 4, 2026-11-25). The training treats every date after
+THE LIVE DATE CONTEXT. The training treats every date after
 `l1labels.HARD_LAST` (2026-11-19, the last day of the research archive) as sealed, and so must
 the research code that imports these files. The bot never imports them under their research
 names. `live_context(market_day)` loads the builder privately for one live trading day D, taken
@@ -93,7 +93,7 @@ from the bot's session calendar (a `tickr.calendar.MarketDay`, never the wall cl
   (announced splits, scheduled reports in later files, revisions, records dated later that the
   builders' own as-of rules skip) passes, and a file named past D meets the training's own
   `sealed_date` refusal.
-- A report of the day scheduled for later in the day (Codex 109 point 3) is not a refusal: an
+- A report of the day scheduled for later in the day is not a refusal: an
   earnings row dated D, timed after the mark, with no actual EPS yet. It stays in the capture
   with its true date and receipt; the training's cut leaves it out of this minute's features
   and admits it from the first minute whose mark reaches its time, as `cut_inputs` does for the
@@ -102,7 +102,7 @@ from the bot's session calendar (a `tickr.calendar.MarketDay`, never the wall cl
 - Nothing is captured here: the cut files live in a temporary folder removed after the minute.
   Inputs the bot records for live days belong to the sealed storage of the capture tools.
 
-THE TABLE CODE IN A CONTEXT (Codex 109 point 3). The 65 table columns come from the pinned table
+THE TABLE CODE IN A CONTEXT. The 65 table columns come from the pinned table
 code (`wide`, `wm`, `wm2ref`, `wm2tk`, `wm2_l1f`, md5-checked as `tickr.model.features.PINS`),
 also run from its checked bytes as private modules of the context, never imported under the
 research names. Its `day2` builds the label columns while it builds the table (`wm.labels`,
@@ -113,7 +113,7 @@ rule up to 2 minutes before its flatten: `g = rq <= rf - 2`, which never depende
 Every other function of the table modules (`labels`, `barriers`, `maxhigh`, `uniq`, `derived`,
 `volunits`, the day and file readers) is a typed refusal in the context.
 
-SESSIONS (Codex 109 point 3). The context takes the day's actual hours from the bot's calendar
+SESSIONS. The context takes the day's actual hours from the bot's calendar
 (`MarketDay`). The pinned table code has the sessions of a full day (TRAINED_SESSION_MINUTES);
 the training has no early-close day. A full day whose hours differ refuses
 (`session_hours_differ`). A half day follows the bundle's session policy (SESSION_POLICIES,
@@ -243,13 +243,13 @@ WM2_L1F_FEATURE_ONLY_MD5 = "d1dcb116efadef87553e4b765b756207"
 # regular open, regular close, extended close (04:00, 09:30, 16:00, 20:00; the pinned day2's
 # 330:720 regular slices, its NM = 960 and wide.SESS). The pinned table has no early close.
 TRAINED_SESSION_MINUTES = (0, 330, 720, 960)
-# What a bundle says about half days (Codex 109 point 3): `full_days` refuses them (the default:
+# What a bundle says about half days: `full_days` refuses them (the default:
 # the training has none); `half_days_until_close` serves minutes before the actual regular close
 # with the pinned sessions unchanged.
 FULL_DAYS = "full_days"
 HALF_DAYS_UNTIL_CLOSE = "half_days_until_close"
 SESSION_POLICIES = (FULL_DAYS, HALF_DAYS_UNTIL_CLOSE)
-# Where a live record carries its actual receipt (Codex 109 point 3): a column of UTC nanoseconds
+# Where a live record carries its actual receipt: a column of UTC nanoseconds
 # on tick and bar rows; a field of UTC text on JSON records and the last column of the fl csv.
 RECEIPT_COLUMN = "received_ns"
 RECEIPT_FIELD = "received"

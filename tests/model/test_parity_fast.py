@@ -257,7 +257,7 @@ def test_no_table_equals_an_empty_table_but_never_a_table_with_rows():
 
 
 def test_a_span_end_marker_equals_closing_every_minute_of_the_span(day, tmp_path):
-    """codex-109 point 5: catching up over a span with one marker at its end gives, for every
+    """Catching up over a span with one marker at its end gives, for every
     minute of the span and the later windows, the rows that closing each minute on its own
     gives. The synthetic day holds silent minutes, a halted symbol and a symbol's final real
     quote, all inside the stretches walked one minute at a time here."""
@@ -297,7 +297,7 @@ def test_a_span_end_marker_equals_closing_every_minute_of_the_span(day, tmp_path
     assert walks[0].calls > walks[1].calls
 
 
-# --- codex-110: native precision, rank recompute, engine diagnostics, no outcomes ---------
+# --- native precision, rank recompute, engine diagnostics, no outcomes ---------
 
 NATIVE_MINUTES = ["09:45", "12:00"]  # minutes with kr_* exceptions in the plain variant
 
@@ -317,7 +317,7 @@ def _number(text):
 
 
 def test_exceptions_carry_native_values_and_kr_ranks_are_reproduced(day, tmp_path):
-    """codex-110 points 1 and 2: every tk / tk2 exception carries our native float64 value
+    """Every tk / tk2 exception carries our native float64 value
     (whose float32 cast is the delivered value) and, with tk61, the training's native value;
     the kr_* ranks recomputed from native values over the whole cohort leave no original
     mismatch and change no matching rank, and the training's own native ranks are its table."""
@@ -396,7 +396,7 @@ def test_rank_recompute_reports_remaining_and_changed_ranks():
     assert len(r["missing"]) == 2 and "remaining" not in r
 
 
-WDC = ("1046.190217", "1046.1902169999998")  # the 2026-11-17 engine-check cell (claude-115 R4)
+WDC = ("1046.190217", "1046.1902169999998")  # the 2026-11-17 engine-check cell
 
 
 def _tick(sym, minute, value):
@@ -404,7 +404,7 @@ def _tick(sym, minute, value):
 
 
 def test_the_declared_one_ulp_cell_is_a_listed_diagnostic_never_a_bound():
-    """codex-110 point 2: the WDC tburst reproducer (one float64 ULP, 0 float32 ULP) is the
+    """The WDC tburst reproducer (one float64 ULP, 0 float32 ULP) is the
     class `diagnostic`, listed with its name, symbol, row minute, column and ULP; the same
     difference anywhere else, or a larger one there, stays an engine difference."""
     entries = config.load(parity.DEFAULT_CONFIG).parity.engine_diagnostics
@@ -436,7 +436,7 @@ def test_the_declared_one_ulp_cell_is_a_listed_diagnostic_never_a_bound():
 
 
 def test_zero_row_schema_and_diagnostics_are_their_own_report_classes():
-    """codex-110 point 2: no row on either side, with no table on one side or another empty
+    """No row on either side, with no table on one side or another empty
     schema, is the class zero_row_schema (exact, listed apart); rows still always count. The
     report and its text list both classes apart from the differing minutes."""
     keys = ["sym"]
@@ -477,7 +477,7 @@ def test_zero_row_schema_and_diagnostics_are_their_own_report_classes():
 
 
 def test_the_harness_reads_no_label_return_or_outcome(day, tmp_path):
-    """codex-110 point 3: of the training's table only date, sym and the 191 features are
+    """Of the training's table only date, sym and the 191 features are
     read (a label column in the file is never read); of the pinned l1labels.py only the day
     rules, the minute parser, the splits and types readers and two constants; parity_walk and
     headroom import no training code."""

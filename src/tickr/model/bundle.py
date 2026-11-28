@@ -66,7 +66,7 @@ KEYS = frozenset({"schema", "name", "version", "lightgbm", "feature_code", "feat
 AVAILABILITY_KEY = "live_availability"
 SESSION_POLICY_KEY = "session_policy"
 OPTIONAL_KEYS = frozenset({AVAILABILITY_KEY, SESSION_POLICY_KEY})
-# Features whose availability live may differ from training (Codex 108 point 4): every column whose
+# Features whose availability live may differ from training: every column whose
 # missing value depends on the sealed window or on the date boundary in the pinned builder. l1bz:
 # the ten news columns (missing when their window touches a sealed date) and er_since, er_surp,
 # er_next (missing when a sealed date lies after the report used; er_next stays missing until the
@@ -217,7 +217,7 @@ def open_bundle(folder: Path | str) -> Bundle:
 
 def _live_availability(data: dict[str, Any], names: list[str]) -> dict[str, str]:
     """The disclosure that live availability may differ, for exactly the bundle's features of
-    AVAILABILITY_MAY_DIFFER (Codex 108 point 4)."""
+    AVAILABILITY_MAY_DIFFER."""
     need = sorted(n for n in names if n in AVAILABILITY_MAY_DIFFER)
     given = data.get(AVAILABILITY_KEY, {})
     if (not isinstance(given, dict) or sorted(given) != need

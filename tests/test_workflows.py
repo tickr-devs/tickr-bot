@@ -1,4 +1,4 @@
-"""GitHub job names say what they check (owner rule 2026-11-16).
+"""GitHub job names say what they check.
 
 A job's id is the name of its check on a pull request and in main's required checks, where it
 stands alone, without its workflow's name. So every job id in .github/workflows names its

@@ -1,10 +1,10 @@
 #!/bin/bash
-# Job script of the auto-restart group tickr-download (fetched by the group's wrapper as scripts/tickboot.sh). Owner: research thread.
+# Job script of the auto-restart group tickr-download (fetched by the group's wrapper as scripts/tickboot.sh).
 # WHOLE tick history with the FROZEN converter, fed by the fleet runner tickrun.py (same folder in the repo) (claims: several machines share one day list; a machine that is taken away loses only its days in flight).
 # Contract with the wrapper: resumes from S3 (a day is done by its manifest); on SIGTERM stops inside a minute; exit 0 ONLY when every day is done.
 # Settings are objects under s3://<bucket>/jobs/download/ written by the research thread before the start:
-#   raw        OFF unless this object says "on". The owner's recorded decision (2026-11-20) is NOT to keep raw files; the research thread writes "on"
-#              only after the owner chooses the archive option on the launch card. "on" = every raw day file is also stored under raw/ in the
+#   raw        OFF unless this object says "on". The default is NOT to keep raw files; "on" is written
+#              only when the archive option is chosen for the launch. "on" = every raw day file is also stored under raw/ in the
 #              DEEP_ARCHIVE class with a record under rawman/. Off = nothing is written to raw/ or rawman/, raw files are deleted after conversion.
 #   duckdb     the engine version the Mac converts with (same version here, or the machine refuses)
 #   runner.md5 the md5 of the reviewed tickrun.py (a different file in the bucket: the machine refuses)

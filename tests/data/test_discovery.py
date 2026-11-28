@@ -327,7 +327,7 @@ def test_capture_receives_rows_quotes_and_completed_bars():
 @pytest.mark.parametrize("name", ["price-action-v1", "price-action-v2", "noise-band-v1",
                                   "volume-shock-v1"])
 def test_every_shipped_strategy_screens_like_the_former_platform_limits(name):
-    """Moving the limits into the strategies changed no candidate (owner 2026-11-15): with each
+    """Moving the limits into the strategies changed no candidate: with each
     shipped strategy, discovery keeps and refuses exactly what spread 1.5% and 5M USD did."""
     import importlib
     import tomllib

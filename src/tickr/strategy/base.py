@@ -98,8 +98,8 @@ class PositionView:
 
 @dataclass(frozen=True)
 class SizingLimits:
-    """The platform's per-trade sizing limits, given to every strategy with its input (owner
-    decision 2026-11-15, backlog T2/T3): they live only in `config/bot.toml [risk]`, never in a
+    """The platform's per-trade sizing limits, given to every strategy with its input
+    (backlog T2/T3): they live only in `config/bot.toml [risk]`, never in a
     strategy's own file, so the bot, the observers, replay and backtest all size on one value."""
 
     planned_loss_usd: Decimal
@@ -124,7 +124,7 @@ class SymbolContext:
     position: PositionView | None = None
     loss_budget_usd: Decimal | None = None
     """Most a new trade may plan to lose today: the room the platform's daily loss ceiling
-    leaves (owner decision 2026-11-14: near the ceiling, size down to fit). None = no
+    leaves (near the ceiling, size down to fit). None = no
     platform cap (replay, research). A strategy sizes on the smaller of this and its own
     planned loss; the platform still checks the ceiling on admission."""
     session_open: datetime | None = None
@@ -138,7 +138,7 @@ class SymbolContext:
 
 class Liquidity(Protocol):
     """A strategy's liquidity rules, which discovery applies to the active strategy's
-    candidates (owner decision 2026-11-15: the strategy owns every liquidity threshold; the
+    candidates (the strategy owns every liquidity threshold; the
     platform keeps only the universe and quote validity). Each method returns its checks in
     order, and discovery refuses a symbol on the first failed one, with that check as the
     cause. `evaluate` applies the same rules again, so a strategy run as an observer, in

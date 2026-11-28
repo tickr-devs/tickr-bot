@@ -13,7 +13,7 @@ it says "owner decides" and is listed under "Open owner decisions".
 | Rung | Where the version runs | Money |
 |---|---|---|
 | 0. Exam | Sealed data (R20): 2026-07-01 to 2026-08-14 and every day from 2026-11-20 | none, simulated |
-| 1. Sandbox | Webull Sandbox, regular session, ACTIVE (orders sent; no shadow run first, owner 2026-11-24) | none, paper |
+| 1. Sandbox | Webull Sandbox, regular session, ACTIVE (orders sent; no shadow run first) | none, paper |
 | 2. Small real | The real account (Production), small size | real, small |
 | 3. Full size | The real account, full size | real, full |
 
@@ -28,13 +28,12 @@ Rung 1 may also run for a version that has passed rung 0 only in part; see the f
 - Sealed data is spent by use: the exam is run once per version, and a rerun is recorded as a rerun.
   A version that is changed after seeing the exam is a new version and needs new sealed days.
 - Moves up to rung 1: the owner reads the exam report and says go. The Sandbox start does not need a
-  profit threshold (owner, 2026-11-24).
+  profit threshold.
 - Moves down: not applicable (a version that fails is not built further, or becomes a new version).
 
 ### Rung 1: Sandbox
 
-- First run: it starts with a trained layer 2 and NO profit threshold and NO minimum number of days
-  (owner, 2026-11-24). Nothing on this page may be read as adding one.
+- First run: it starts with a trained layer 2 and NO profit threshold and NO minimum number of days. Nothing on this page may be read as adding one.
 - Evidence to leave this rung: the Sandbox report (below) for the version, over the days the owner
   chooses to look at, together with fill and slippage facts from the same days and no open
   reconciliation or protection incidents attributed to the version. Whether a minimum number of days

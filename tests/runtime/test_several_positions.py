@@ -475,7 +475,7 @@ def test_at_one_slot_a_position_with_many_stops_flattens_in_two_polls_per_stop(t
 
 
 def test_with_one_slot_an_entry_filling_in_pieces_fills_to_its_size(tmp_path):
-    """Owner 2026-11-17: the stop cap applies only with several slots. With one, an entry
+    """The stop cap applies only with several slots. With one, an entry
     filling 1 + 2 + 3 + 4 ends holding all 10, each piece under its stop."""
     desk = Desk(tmp_path, wide(1))
     assert desk.enter("AAA").admission == "taken"
@@ -612,7 +612,7 @@ def test_a_fill_is_read_ahead_of_stop_outs_moving_in_the_same_poll(tmp_path):
 @pytest.mark.parametrize(("stop_out", "flatten"), [(False, False), (True, True)])
 def test_working_entries_filling_with_a_stop_out_and_a_flatten_at_twenty_slots(
         tmp_path, late, stop_out, flatten):
-    """The worst queue the start-time bound must hold (Fable, review of the slot raise): every
+    """The worst queue the start-time bound must hold (review of the slot raise): every
     slot taken, 14 held positions with two stops each (scale-out), the 6 working entries
     filling in one poll while one held position is stopped out and another's stops wait for
     their cancel's Detail (a flatten). Read by Detail alone (no history), each new stop listed
@@ -657,7 +657,7 @@ def working_to_sell(broker: FakeBroker, symbol: str) -> D:
 
 @pytest.mark.parametrize("cause", ["exit", "session-flatten"])
 def test_an_exit_during_working_entry_fills_waits_at_most_those_reads(tmp_path, cause):
-    """The other side of reading fills first (Fable, review of #637): an exit or a flatten
+    """The other side of reading fills first (review of #637): an exit or a flatten
     requested in the same poll as `max_working_entries` fills waits behind those entries'
     reads. Its first stop is cancelled at once; the cancel's Detail read comes after at most
     the working entries' reads, and the shares are sold at once: they are without a stop

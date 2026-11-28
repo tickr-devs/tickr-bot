@@ -2,8 +2,8 @@
 
 Picking a past day in Trades asks for its trades, flow, watching, symbols, movers, observers and
 skipped signals. The first answer for a day parses its captured bars (hundreds of megabytes on a
-busy day), its decision file and its screener file: tens of seconds of CPU, which the owner saw
-as a day that would not open. Those files never change once the day is over, and the readers
+busy day), its decision file and its screener file: tens of seconds of CPU, which looked
+like a day that would not open. Those files never change once the day is over, and the readers
 keep the last past day they read, so the API reads the latest past day once, in a background
 thread, the first time it answers on a new New York date (its start, or the first request after
 midnight): it builds and keeps that day's answers and bars index on disk (api/settled.py), so a

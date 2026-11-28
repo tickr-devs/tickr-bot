@@ -394,7 +394,7 @@ def _parts(h):
 
 
 def test_the_marker_stays_inside_the_weighting(world, harness, monkeypatch):
-    """codex-108 point 1: the marker is added only for a symbol with a real quote among the
+    """The marker is added only for a symbol with a real quote among the
     events a close converts (on a one-minute close: in that minute), at the start of the next
     minute, and stays out of the raw capture, the carry, every count and the next minute.
     Without it (the default, off with the model) only the tick groups differ from training."""
@@ -477,7 +477,7 @@ def _store_row(snap, kind, symbol, lo, hi):
 
 
 def test_a_close_uses_only_what_had_arrived_by_its_cutoff(world, harness, monkeypatch):
-    """codex-109 point 4: a close reads the store's snapshot as of its own instant. A stream row
+    """A close reads the store's snapshot as of its own instant. A stream row
     that arrives while the close runs and a later REST correction of a print it converted stay
     out of it, the snapshot it read never changes, and the next close refuses the symbols whose
     converted minute they would change (`tick_late`; the correction: #793's `tick_conflict`)."""

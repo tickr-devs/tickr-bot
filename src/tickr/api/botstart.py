@@ -23,7 +23,7 @@ Checks, each a typed refusal with one cause and nothing changed:
   be a no-op or end in `AlreadyRunning`, and the owner's stop would be gone for nothing.
 
 Then the operator's stop marker (runtime/stopmarker.py) is removed: pressing Start is the
-owner's decision to trade again, the same as `tickr clear-stop`. It is removed before the
+decision to trade again, the same as `tickr clear-stop`. It is removed before the
 command runs, because preflight refuses while it exists; if the command then fails, the marker
 stays removed and the next scheduled start runs as usual (the answer says so). Removing it is
 written to the API's log (stderr, api.log under launchd) with the time, the only trace of why the

@@ -183,7 +183,7 @@ def test_cli_resolves_a_trade_with_a_recorded_fill_and_sends_nothing(tmp_path, m
     """1 of 3 filled and protected by a stop of 1, then Detail says 30 filled (a hard conflict
     forever). The operator sells the share and cancels the stop in the Webull app. The command
     closes the trade with no reconcile or step first, so no stop is placed again for the one
-    share the records still expect (Fable review of #751)."""
+    share the records still expect (review of #751)."""
     bot = copy_config(tmp_path)
     cfg = config.load(bot)
     database, _ = cli.data_paths(cfg)
@@ -224,7 +224,7 @@ def test_cli_resolves_a_trade_with_a_recorded_fill_and_sends_nothing(tmp_path, m
 def test_recovery_leaves_a_resolved_crashed_send_alone(store):
     """The bot died during a send and the operator resolved that order before any restart:
     the next start's recovery does not turn it back into an unknown send with a fence no read
-    could ever clear (Fable review of #751)."""
+    could ever clear (review of #751)."""
     b = FakeBroker()
     e = make(store, b)
     t = enter(e, "2")

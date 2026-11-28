@@ -1,5 +1,5 @@
-"""The peak-memory check of one stock group against the converter's default (codex-108 point
-2), on the synthetic day of test_ticks.py: each conversion in its own process, the tables equal
+"""The peak-memory check of one stock group against the converter's default,
+on the synthetic day of test_ticks.py: each conversion in its own process, the tables equal
 exactly, the numbers recorded (printed; no limit is asserted, none is measured yet). Larger days:
 `python tests/model/tick_memory.py SYMBOLS TRADES QUOTES`."""
 

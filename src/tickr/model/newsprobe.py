@@ -1,4 +1,4 @@
-"""Receipt-time probe of the news inputs (Codex items 9-12, backlog R34): `tickr probe-news-delay`.
+"""Receipt-time probe of the news inputs (backlog R34): `tickr probe-news-delay`.
 
 The training counts a Benzinga article as known at `published + bz_lag_s` and a report's surprise
 from `max(report time, last_updated)` (l1bz.py). Whether the live feed delivers that fast is not
@@ -14,7 +14,7 @@ probe ran and time nothing. Only the fields the training reads are kept (no titl
 A failed poll is recorded (`poll_failed`) and the next one runs at its time; a refused key (HTTP
 401/403) or a missing credential stops the probe. The key is read by NAME at each request and is
 never written. Massive's general news (`nw_*`, item 9) is polled the way the training fetched it
-(the owner's fetch_ref2.py / reftopup.py: `/v2/reference/news`, `published_utc` window,
+(the training's fetch_ref2.py / reftopup.py: `/v2/reference/news`, `published_utc` window,
 `order=asc`, `sort=published_utc`); every publisher is kept, so the delay is known per publisher
 (the training counts only GlobeNewswire and The Motley Fool).
 """

@@ -96,7 +96,7 @@ def cheap_fills(store, *fills: int, size: int | None = None):
 
 
 def test_on_a_cheap_stock_an_equal_piece_is_told_apart_by_quantity(store):
-    """Fable's #603 case: a second fill of 100 is placed as 99 and 1 at the planned 1.47,
+    """The #603 case: a second fill of 100 is placed as 99 and 1 at the planned 1.47,
     not 100 at 1.48 (0.67 % under the entry instead of 2 %)."""
     b, e, t = cheap_fills(store, 100, 100)
     stops = legs(e, t, Leg.STOP)

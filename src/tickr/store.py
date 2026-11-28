@@ -137,8 +137,8 @@ def _schema_v5(db: sqlite3.Connection) -> None:
 
 def _schema_v6(db: sqlite3.Connection) -> None:
     # A finished order's fees as the broker charged them (sum of the order history row's
-    # `fees[].actual_value`; NULL: not read yet). The daily loss counts them (owner decision
-    # 2026-11-16). Written once by the loop, never overwritten.
+    # `fees[].actual_value`; NULL: not read yet). The daily loss counts them.
+    # Written once by the loop, never overwritten.
     db.execute("ALTER TABLE orders ADD COLUMN fees_usd TEXT")
 
 
@@ -167,7 +167,7 @@ def _schema_v10(db: sqlite3.Connection) -> None:
     # Extended hours (design v2.1, 2026-11-17): the trading window a trade was opened in
     # (risk.timers.WindowKind; every earlier trade was a regular one), and what it reserves
     # against the daily loss ceiling (NULL: its planned loss; an extended trade reserves its
-    # whole position value, owner decision B2 2026-11-17).
+    # whole position value).
     db.execute("ALTER TABLE trades ADD COLUMN trading_window TEXT NOT NULL DEFAULT 'regular'")
     db.execute("ALTER TABLE trades ADD COLUMN reserved_usd TEXT")
 

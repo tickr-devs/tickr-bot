@@ -1,4 +1,4 @@
-"""Backlog T2/T3 (owner 2026-11-15): the planned loss and the notional cap live only in
+"""Backlog T2/T3: the planned loss and the notional cap live only in
 config/bot.toml [risk] and reach every strategy with its input (`SymbolContext.sizing`).
 
 Before the change each strategy file carried its own copy (`[sizing] planned_loss_usd = 50`,

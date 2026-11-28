@@ -1,5 +1,5 @@
 """Peak memory and time of the tick converter with one stock group and with its default, on the
-same synthetic day, each conversion in its own process (codex-108 point 2: allow one group only
+same synthetic day, each conversion in its own process (allow one group only
 after a serial equality and a peak-memory check). Nothing here is a limit: it records numbers.
 
     python tests/model/tick_memory.py SYMBOLS TRADES QUOTES
