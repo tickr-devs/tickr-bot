@@ -34,7 +34,7 @@ CONFIG = AlertsConfig(dedupe_window_seconds=Decimal(600), notification_timeout_s
                       bot_token_variable="", chat_id_variable="",
                       telegram_host="api.telegram.org", push_tokens_file="push-tokens.json",
                       apns_key_id_variable="", apns_team_id_variable="",
-                      apns_key_path_variable="",
+                      apns_key_variable="",
                       apns_hosts={"development": "dev.apns.test", "production": "apns.test"},
                       apns_topics=("bot.tickr.ios", "bot.tickr.mac"),
                       apns_token_lifetime_seconds=3000)

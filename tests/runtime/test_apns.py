@@ -59,7 +59,7 @@ ALERT = PushTokenKind.ALERT
 
 APNS = replace(CONFIG, apns_key_id_variable="TICKR_TEST_APNS_KEY_ID",
                apns_team_id_variable="TICKR_TEST_APNS_TEAM_ID",
-               apns_key_path_variable="TICKR_TEST_APNS_KEY_PATH")
+               apns_key_variable="TICKR_TEST_APNS_KEY")
 KEY_ID = "KEYID12345"
 TEAM_ID = "TEAMID6789"
 IOS_TOKEN = "a1" * 32
@@ -69,22 +69,25 @@ NORMAL = AlertKind.DISK_LOW
 CRITICAL = AlertKind.UNPROTECTED_POSITION
 
 
+def _key_value(pem: bytes) -> str:
+    """A .p8 file's bytes as the key variable holds them: base64 on one line."""
+    return base64.b64encode(pem).decode("ascii")
+
+
 @pytest.fixture
-def key(tmp_path):
-    """A P-256 key made for this test (never a real one), written as Apple's .p8 is."""
+def key():
+    """A P-256 key made for this test (never a real one), as Apple's .p8 is, and the value of
+    the key variable (its base64)."""
     private = ec.generate_private_key(ec.SECP256R1())
-    path = tmp_path / "AuthKey_TEST.p8"
-    path.write_bytes(private.private_bytes(serialization.Encoding.PEM,
-                                           serialization.PrivateFormat.PKCS8,
-                                           serialization.NoEncryption()))
-    path.chmod(0o600)
-    return private, path
+    pem = private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                serialization.NoEncryption())
+    return private, _key_value(pem), pem.decode("ascii")
 
 
 @pytest.fixture
 def environ(key):
     return {APNS.apns_key_id_variable: KEY_ID, APNS.apns_team_id_variable: TEAM_ID,
-            APNS.apns_key_path_variable: str(key[1])}
+            APNS.apns_key_variable: key[1]}
 
 
 @pytest.fixture
@@ -278,27 +281,24 @@ def test_failures_name_status_or_reason_only(store, environ, key):
         push.notify_kind(NORMAL.value, "T", "x")
     text = str(error.value)
     jwt = _jwt(wire.calls[0][2])
-    pem = key[1].read_text()
-    for leaked in (IOS_TOKEN, MAC_TOKEN, jwt, KEY_ID, TEAM_ID, str(key[1]), pem):
+    for leaked in (IOS_TOKEN, MAC_TOKEN, jwt, KEY_ID, TEAM_ID, key[1], key[2]):
         assert leaked not in text
     assert "HTTP 500" in text and "apns did not answer: OSError" in text
 
 
-def test_an_unreadable_or_wrong_key_fails_without_its_content(store, environ, key, tmp_path):
-    environ[APNS.apns_key_path_variable] = str(tmp_path / "missing.p8")
-    with pytest.raises(NotifyError, match="apns-key-unreadable: FileNotFoundError") as error:
+def test_an_unreadable_or_wrong_key_fails_without_its_content(store, environ):
+    environ[APNS.apns_key_variable] = "not base64: secretbytes!"
+    with pytest.raises(NotifyError, match="apns-key-unreadable: not base64") as error:
         notifier(store, environ, Wire()).notify_kind(NORMAL.value, "T", "x")
-    assert "missing.p8" not in str(error.value)
-    rsa_path = tmp_path / "rsa.p8"
-    rsa_path.write_bytes(rsa.generate_private_key(65537, 2048).private_bytes(
+    assert "secretbytes" not in str(error.value)
+    rsa_pem = rsa.generate_private_key(65537, 2048).private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption()))
-    environ[APNS.apns_key_path_variable] = str(rsa_path)
+        serialization.NoEncryption())
+    environ[APNS.apns_key_variable] = _key_value(rsa_pem)
     with pytest.raises(NotifyError, match="apns-key-invalid: not a P-256 key"):
         notifier(store, environ, Wire()).notify_kind(NORMAL.value, "T", "x")
-    garbage = tmp_path / "garbage.p8"
-    garbage.write_text("-----BEGIN PRIVATE KEY-----\nsecretbytes\n-----END PRIVATE KEY-----\n")
-    environ[APNS.apns_key_path_variable] = str(garbage)
+    environ[APNS.apns_key_variable] = _key_value(
+        b"-----BEGIN PRIVATE KEY-----\nsecretbytes\n-----END PRIVATE KEY-----\n")
     with pytest.raises(NotifyError) as error:
         notifier(store, environ, Wire()).notify_kind(NORMAL.value, "T", "x")
     assert "secretbytes" not in str(error.value)
@@ -442,7 +442,7 @@ def test_on_and_missing_check_presence_only(environ):
     half = {APNS.apns_key_id_variable: KEY_ID}
     assert apns_on(APNS, half) is True
     assert apns_missing(APNS, half) == [APNS.apns_team_id_variable,
-                                        APNS.apns_key_path_variable]
+                                        APNS.apns_key_variable]
     assert apns_missing(APNS, environ) == []
 
 

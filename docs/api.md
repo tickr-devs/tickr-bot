@@ -1318,7 +1318,8 @@ default (`[live_activity] enabled = false`); config load refuses `enabled = true
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
   token. Each push is one `live-activity` line in the watchdog journal.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
-  (`[live_activity] attributes_type`) and `attributes` `{}`; on `end` also `dismissal-date` =
+  (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title}`
+  (`start_alert_title`: iOS starts an activity by push only with an alert); on `end` also `dismissal-date` =
   now + `end_linger_seconds` when that is above 0.
 - Events: `start` when a position is open and no activity is live (the day's first fill, or
   the first after the activity ended); `update` when the state, the day's result, the positions,

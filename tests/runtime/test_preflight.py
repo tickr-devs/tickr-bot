@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import json
 import re
 import sqlite3
@@ -389,29 +390,33 @@ def test_telegram_check_exists_only_once_set_up_and_checks_presence_only(config_
     assert ok.cause is None and CANARY not in ok.summary()
 
 
-def _p8(path: Path) -> Path:
-    """A P-256 private key in PEM, as Apple's AuthKey_<key id>.p8 holds one."""
+def _b64(data: bytes) -> str:
+    """Bytes as the APNs key variable holds a .p8 file: base64 on one line."""
+    return base64.b64encode(data).decode("ascii")
+
+
+def _p8() -> str:
+    """The key variable's value for a fresh P-256 private key in PEM, as Apple's
+    AuthKey_<key id>.p8 holds one."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     key = ec.generate_private_key(ec.SECP256R1())
-    path.write_bytes(key.private_bytes(serialization.Encoding.PEM,
-                                       serialization.PrivateFormat.PKCS8,
-                                       serialization.NoEncryption()))
-    return path
+    return _b64(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                  serialization.NoEncryption()))
 
 
-def _apns_only(config_path: Path, key: Path) -> dict[str, str]:
+def _apns_only(config_path: Path, key: str) -> dict[str, str]:
     """Ready credentials and the three APNs variables; no Telegram."""
     cfg = config_module.load(config_path).alerts
     environ = _ready(config_path)
     del environ[cfg.bot_token_variable], environ[cfg.chat_id_variable]
     environ[cfg.apns_key_id_variable] = CANARY
     environ[cfg.apns_team_id_variable] = CANARY
-    environ[cfg.apns_key_path_variable] = str(key)
+    environ[cfg.apns_key_variable] = key
     return environ
 
 
-def test_push_check_exists_only_once_set_up_and_refuses_a_half_setup(config_path, tmp_path):
+def test_push_check_exists_only_once_set_up_and_refuses_a_half_setup(config_path):
     cfg = config_module.load(config_path).alerts
     environ = _ready(config_path)
     names = {c.name.value for c in _run(config_path, environ).checks}
@@ -420,50 +425,46 @@ def test_push_check_exists_only_once_set_up_and_refuses_a_half_setup(config_path
     refused = _run(config_path, environ)
     assert refused.cause is PreflightCause.ALERT_PUSH_MISSING
     summary = refused.summary()
-    assert cfg.apns_team_id_variable in summary and cfg.apns_key_path_variable in summary
+    assert cfg.apns_team_id_variable in summary and cfg.apns_key_variable in summary
     assert CANARY not in summary
     environ[cfg.apns_team_id_variable] = CANARY
-    environ[cfg.apns_key_path_variable] = str(tmp_path / "no-such-key.p8")
-    missing_key = _run(config_path, environ)
-    assert missing_key.cause is PreflightCause.ALERT_PUSH_KEY_UNREADABLE
-    assert "no-such-key" not in missing_key.summary()  # the variable is named, not its value
-    environ[cfg.apns_key_path_variable] = str(_p8(tmp_path / "AuthKey.p8"))
+    environ[cfg.apns_key_variable] = "not-base64-secret!"
+    unreadable = _run(config_path, environ)
+    assert unreadable.cause is PreflightCause.ALERT_PUSH_KEY_UNREADABLE
+    assert "not-base64-secret" not in unreadable.summary()  # the variable is named, not its value
+    environ[cfg.apns_key_variable] = _p8()
     ok = _run(config_path, environ)
     assert ok.cause is None and CANARY not in ok.summary()
 
 
 @pytest.mark.parametrize("content", [b"x", b"-----BEGIN PRIVATE KEY-----\nAAAA\n"])
-def test_push_check_loads_the_key_so_a_wrong_file_refuses_the_start(config_path, tmp_path,
-                                                                    content):
-    key = tmp_path / "AuthKey.p8"
-    key.write_bytes(content)
+def test_push_check_loads_the_key_so_a_wrong_key_refuses_the_start(config_path, content):
     environ = _ready(config_path)  # Telegram set up, every other check passing
     cfg = config_module.load(config_path).alerts
     environ[cfg.apns_key_id_variable] = CANARY
     environ[cfg.apns_team_id_variable] = CANARY
-    environ[cfg.apns_key_path_variable] = str(key)
+    environ[cfg.apns_key_variable] = _b64(content)
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.ALERT_PUSH_KEY_INVALID and result.blocks_start
     push = next(c for c in result.checks if c.name.value == "alert-push")
     assert not push.passed and "P-256" in push.detail
-    assert "BEGIN" not in result.summary() and "AAAA" not in result.summary()  # no content
+    summary = result.summary()
+    assert "BEGIN" not in summary and "AAAA" not in summary and _b64(content) not in summary
 
 
 @pytest.mark.parametrize("platform", [MAC, LINUX])
-def test_push_is_never_the_alert_channel(config_path, tmp_path, monkeypatch, platform):
-    """Fable's case on #828: no Telegram, only the three APNs variables, a garbage key file
-    and no registered device. Push reaches nobody, so the start is refused."""
+def test_push_is_never_the_alert_channel(config_path, monkeypatch, platform):
+    """Fable's case on #828: no Telegram, only the three APNs variables, a garbage key and no
+    registered device. Push reaches nobody, so the start is refused."""
     monkeypatch.setattr("sys.platform", platform)
-    garbage = tmp_path / "AuthKey.p8"
-    garbage.write_text("x", "utf-8")
-    environ = _apns_only(config_path, garbage)
+    environ = _apns_only(config_path, _b64(b"x"))
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.ALERT_CHANNEL_MISSING and result.blocks_start
     failed = {c.name.value for c in result.checks if not c.passed}
     assert {"alert-channel", "alert-push"} <= failed
     # A good key and still no Telegram: push alone is never enough either.
     cfg = config_module.load(config_path).alerts
-    environ[cfg.apns_key_path_variable] = str(_p8(tmp_path / "good.p8"))
+    environ[cfg.apns_key_variable] = _p8()
     good = _run(config_path, environ)
     assert good.cause is PreflightCause.ALERT_CHANNEL_MISSING
     assert {c.name.value for c in good.checks if not c.passed} == {"alert-channel"}

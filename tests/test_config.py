@@ -772,7 +772,7 @@ def test_a_half_apns_setup_is_refused(tmp_path, pattern, value, match):
 
 def test_apns_off_needs_no_hosts_or_topics(tmp_path):
     text = BOT.read_text("utf-8")
-    for name in ("apns_key_id_variable", "apns_team_id_variable", "apns_key_path_variable"):
+    for name in ("apns_key_id_variable", "apns_team_id_variable", "apns_key_variable"):
         text = re.sub(rf'(?m)^{name} = "\S+"', f'{name} = ""', text, count=1)
     text = re.sub(r"(?m)^apns_topics = .+$", "apns_topics = []", text, count=1)
     assert config.load(_copy(tmp_path, text)).alerts.apns_topics == ()

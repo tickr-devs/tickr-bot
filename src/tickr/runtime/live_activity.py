@@ -39,7 +39,7 @@ from typing import Any
 
 from tickr.api import contract
 from tickr.api.contract import AccountV1, PushTokenKind, StatusV1, StopState
-from tickr.config import Config
+from tickr.config import Config, LiveActivityConfig
 from tickr.engine.core import OPERATOR_FENCES, Fence
 from tickr.runtime.alerts import ApnsClient, NotifyError
 from tickr.runtime.push_tokens import PushToken, short_hash
@@ -161,15 +161,17 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     return Observation(content, events, confirmed)
 
 
-def payload(event: Event, content: ContentState, now: int, attributes_type: str,
-            linger_seconds: int) -> bytes:
-    """The push body: aps {timestamp, event, content-state}, plus the attributes on start and
-    the dismissal date on end (none while `linger_seconds` is 0: the system default)."""
+def payload(event: Event, content: ContentState, now: int, live: LiveActivityConfig) -> bytes:
+    """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
+    alert iOS needs to start an activity by push, and on end the dismissal date (none while
+    `[live_activity] end_linger_seconds` is 0: the system default)."""
+    attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
                            "content-state": content.jsonable()}
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
+        aps["alert"] = {"title": live.start_alert_title}
     if event is Event.END and linger_seconds > 0:
         aps["dismissal-date"] = now + linger_seconds
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -205,6 +207,15 @@ class Publisher:
         # one. A start with no device is never sent; the journal names a cause once until it
         # changes or a start is sent.
         self._no_start: str | None = None
+
+    @property
+    def live(self) -> bool:
+        """Whether the state file says an activity is live (pushed started, not ended)."""
+        return self._sent is not None and self._sent.active
+
+    def recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
+        """The app's tokens for `event` (`_recipients`), for the test activity."""
+        return self._recipients(event)
 
     def _load(self) -> Sent | None:
         try:
@@ -304,8 +315,7 @@ class Publisher:
               devices: list[PushToken], failures: list[str]) -> None:
         body: dict[str, Any] = {"event": event.value, "state": content.state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
-        data = payload(event, content, now, self._live.attributes_type,
-                       self._live.end_linger_seconds)
+        data = payload(event, content, now, self._live)
         for device in devices:
             error = self._client.send(device, data, push_type=PUSH_TYPE, priority=priority,
                                       topic_suffix=TOPIC_SUFFIX)
@@ -336,3 +346,45 @@ def start(config: Config, client: ApnsClient, journal: Journal,
                               name="live-activity", daemon=True)
     thread.start()
     return thread
+
+
+TEST_RECORD = "live-activity-test"  # the printed line's record name
+ACTIVE_REFUSED = ("refused: a real Live Activity is live (the state file says so); "
+                  "test after it ends")
+
+
+def test_activity(config: Config, client: ApnsClient, clock: Callable[[], datetime],
+                  wait: Callable[[float], None], out: Journal) -> bool:
+    """The test activity (`python -m tickr.runtime live-activity-test`): start an activity with an
+    open, empty day on every device with a push-to-start token, wait `[live_activity]
+    test_seconds`, then end it on every device that registered the activity's update token by
+    then. Never touches the publisher's state file, and refuses while it says an activity is live.
+    Each step is one line to `out` (device hashes and causes only). True when the start reached a
+    device and the end reached one."""
+    live = config.live_activity
+    publisher = Publisher(config, client, out, clock)
+    if publisher.live:
+        out(TEST_RECORD, {"event": Event.START.value, "sent": 0, "failures": [ACTIVE_REFUSED]})
+        return False
+    reached = []
+    for event, state in ((Event.START, ActivityState.OPEN), (Event.END, ActivityState.FLAT)):
+        if event is Event.END:
+            wait(float(live.test_seconds))
+        content = ContentState(state, 0, (), None, None, None)
+        devices, failures = publisher.recipients(event)
+        body: dict[str, Any] = {"event": event.value, "sent": 0, "failures": list(failures)}
+        if event is Event.START and not devices and not failures:
+            body["failures"].append(NO_START_TOKEN)
+        data = payload(event, content, _unix(clock()), live)
+        for device in devices:
+            error = client.send(device, data, push_type=PUSH_TYPE, priority=PRIORITY_NOW,
+                                topic_suffix=TOPIC_SUFFIX)
+            if error is None:
+                body["sent"] += 1
+            else:
+                body["failures"].append(f"device {short_hash(device.token)}: {error}")
+        out(TEST_RECORD, body)
+        reached.append(body["sent"] > 0)
+        if not reached[0]:
+            return False
+    return all(reached)

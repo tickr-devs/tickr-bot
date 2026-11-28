@@ -265,7 +265,7 @@ H2_READ_BYTES = 65535  # one socket read: the HTTP/2 default flow-control window
 
 def apns_names(config: AlertsConfig) -> tuple[str, str, str]:
     return (config.apns_key_id_variable, config.apns_team_id_variable,
-            config.apns_key_path_variable)
+            config.apns_key_variable)
 
 
 def apns_on(config: AlertsConfig, environ: Mapping[str, str]) -> bool:
@@ -302,17 +302,18 @@ def sign_provider_token(key: ec.EllipticCurvePrivateKey, key_id: str, team_id: s
     return f"{header}.{claims}.{_b64url(signature)}"
 
 
-def load_key(path: str) -> ec.EllipticCurvePrivateKey:
-    """The .p8 signing key at `path`. Errors name the failure kind only, never the content.
-    Preflight calls it too, so a wrong key file refuses the start, not the first alert."""
+def load_key(encoded: str) -> ec.EllipticCurvePrivateKey:
+    """The APNs signing key from its variable's value: Apple's .p8 file base64-encoded on one
+    line (`base64 -i AuthKey_<key id>.p8`), so it fits the env file and the server's secret.
+    Errors name the failure kind only, never the content. Preflight calls it too, so a wrong
+    key refuses the start, not the first alert."""
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     try:
-        with open(path, "rb") as handle:
-            data = handle.read()
-    except OSError as exc:
-        raise NotifyError(f"apns-key-unreadable: {type(exc).__name__}") from None
+        data = base64.b64decode(encoded.strip(), validate=True)
+    except ValueError:  # binascii.Error is a ValueError
+        raise NotifyError("apns-key-unreadable: not base64") from None
     try:
         key = serialization.load_pem_private_key(data, password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):

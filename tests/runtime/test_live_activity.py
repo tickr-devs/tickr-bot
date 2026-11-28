@@ -53,7 +53,7 @@ def cfg(tmp_path):
     base = config_module.load(BOT)
     alerts = replace(base.alerts, apns_key_id_variable=APNS.apns_key_id_variable,
                      apns_team_id_variable=APNS.apns_team_id_variable,
-                     apns_key_path_variable=APNS.apns_key_path_variable)
+                     apns_key_variable=APNS.apns_key_variable)
     return replace(base, root=tmp_path, alerts=alerts,
                    live_activity=replace(base.live_activity, enabled=True))
 
@@ -136,6 +136,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["timestamp"] == int(world.now.at.timestamp())
     assert aps["attributes-type"] == world.cfg.live_activity.attributes_type
     assert aps["attributes"] == {}
+    assert aps["alert"] == {"title": world.cfg.live_activity.start_alert_title}
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -167, "stops_confirmed_at": None,
@@ -353,7 +354,7 @@ def _copy(tmp_path: Path, text: str) -> Path:
 @pytest.mark.parametrize(("extra", "match"), [
     ([(r'(?m)^apns_key_id_variable = "\S+"', 'apns_key_id_variable = ""'),
       (r'(?m)^apns_team_id_variable = "\S+"', 'apns_team_id_variable = ""'),
-      (r'(?m)^apns_key_path_variable = "\S+"', 'apns_key_path_variable = ""')],
+      (r'(?m)^apns_key_variable = "\S+"', 'apns_key_variable = ""')],
      "enabled needs APNs"),
     ([(r'(?m)^app_bundle_id = "\S+"', 'app_bundle_id = "bot.tickr.widget"')],
      "app_bundle_id must be one of"),
@@ -369,7 +370,7 @@ def test_enabled_is_refused_without_apns_for_its_app(tmp_path, extra, match):
         config_module.load(_copy(tmp_path, text))
 
 
-def test_only_the_watchdog_entry_imports_the_publisher():
+def test_only_the_watchdog_and_the_test_command_import_the_publisher():
     importers = []
     for path in (ROOT / "src" / "tickr").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text("utf-8"))):
@@ -378,11 +379,14 @@ def test_only_the_watchdog_entry_imports_the_publisher():
                      if isinstance(node, ast.ImportFrom) and node.module else [])
             if any("live_activity" in name for name in names):
                 importers.append(path.relative_to(ROOT / "src" / "tickr").as_posix())
-    assert importers == ["runtime/__main__.py"]
+    assert sorted(set(importers)) == ["runtime/__main__.py"]
     source = (ROOT / "src" / "tickr" / "runtime" / "__main__.py").read_text("utf-8")
-    watchdog = next(n for n in ast.walk(ast.parse(source))
-                    if isinstance(n, ast.FunctionDef) and n.name == "_watchdog")
-    assert "live_activity" in ast.unparse(watchdog)  # imported inside the watchdog only
+    functions = {n.name: n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)}
+    importing = {name for name, node in functions.items()
+                 if any(isinstance(i, ast.ImportFrom) and any("live_activity" in a.name
+                                                              for a in i.names)
+                        for i in ast.walk(node))}
+    assert importing == {"_watchdog", "_live_activity_test"}  # imported inside these only
 
 
 def test_the_bot_never_loads_the_publisher():
@@ -391,3 +395,47 @@ def test_the_bot_never_loads_the_publisher():
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                             check=True, cwd=ROOT)
     assert json.loads(result.stdout.strip().lower()) is False
+
+
+# ---------------------------------------------------------------- the test activity
+
+
+def _test_run(world):
+    client = ApnsClient(world.cfg.alerts, world.store, world.environ, world.wire, Clock())
+    waited: list[float] = []
+    ok = live_activity.test_activity(world.cfg, client, world.now, waited.append,
+                                     lambda record, body: world.journal.append(body))
+    return ok, waited
+
+
+def test_the_test_activity_starts_waits_and_ends_without_the_state_file(world):
+    ok, waited = _test_run(world)
+    assert ok and waited == [float(world.cfg.live_activity.test_seconds)]
+    start, end = world.wire.calls
+    assert _token(start) == START_TOKEN and _aps(start)["event"] == "start"
+    assert _aps(start)["content-state"]["state"] == "open"
+    assert _aps(start)["content-state"]["positions"] == []
+    assert _aps(start)["alert"] == {"title": world.cfg.live_activity.start_alert_title}
+    assert "alert" not in _aps(end)
+    assert _token(end) == UPDATE_TOKEN and _aps(end)["event"] == "end"
+    assert _aps(end)["content-state"]["state"] == "flat"
+    assert start[2]["apns-priority"] == end[2]["apns-priority"] == "10"
+    assert world.journal == [{"event": "start", "sent": 1, "failures": []},
+                             {"event": "end", "sent": 1, "failures": []}]
+    assert not (world.data / world.cfg.live_activity.state_file).exists()
+
+
+def test_the_test_activity_refuses_while_a_real_activity_is_live(world):
+    assert world.look(positions=(PENDING,))[0] is Event.START
+    sent = len(world.wire.calls)
+    ok, waited = _test_run(world)
+    assert not ok and waited == [] and len(world.wire.calls) == sent
+    assert world.journal[-1]["failures"] == [live_activity.ACTIVE_REFUSED]
+
+
+def test_the_test_activity_without_a_start_token_sends_nothing_and_fails(world):
+    world.store.remove("phone", PushTokenKind.ACTIVITY_START)
+    ok, waited = _test_run(world)
+    assert not ok and waited == [] and world.wire.calls == []
+    assert world.journal == [{"event": "start", "sent": 0,
+                              "failures": [live_activity.NO_START_TOKEN]}]

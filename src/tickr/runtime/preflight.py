@@ -17,7 +17,7 @@ Checks, all reported, the first failure is the single cause:
    start is refused (`alert-channel-missing`);
 4c. when Telegram is set up, both variables are present (a half setup is refused);
 4d. when APNs push is set up (any `[alerts] apns_*_variable` present), all three are present
-   and the key path names a readable P-256 `.p8` key (loaded, never printed). The push is only
+   and the key variable holds a P-256 `.p8` key in base64 (loaded, never printed). The push is only
    ever an extra channel: it never satisfies 4b, because it reaches nobody until a phone
    registered, its token is valid and notifications are allowed, none of which preflight can
    prove;
@@ -39,7 +39,6 @@ Exit codes: 0 ready, 1 failed, 2 config invalid, 3 no session today.
 from __future__ import annotations
 
 import json
-import os
 import shutil
 import sqlite3
 import stat
@@ -333,29 +332,25 @@ def _check_alert_telegram(cfg: config_module.Config,
 def _check_alert_push(cfg: config_module.Config,
                       environ: Mapping[str, str]) -> tuple[Check, ...]:
     """The check exists only once APNs is set up (any of its variables present): the three
-    variables present, and the key path a readable file holding a P-256 private key. The key
-    is loaded the way the sender loads it (`alerts.load_key`), so a wrong file refuses the
-    start rather than the first alert; its content never reaches the check's text."""
+    variables present, and the key variable base64 of a P-256 private key. The key is loaded
+    the way the sender loads it (`alerts.load_key`), so a wrong key refuses the start rather
+    than the first alert; its content never reaches the check's text."""
     if not apns_on(cfg.alerts, environ):
         return ()
     missing = apns_missing(cfg.alerts, environ)
     if missing:
         return (Check(CheckName.ALERT_PUSH, False,
-                      "not set: " + ", ".join(missing) + " (APNs key id, team id and key "
-                      "path); " + ENV_FILE_HINT, PreflightCause.ALERT_PUSH_MISSING),)
+                      "not set: " + ", ".join(missing) + " (APNs key id, team id and key); "
+                      + ENV_FILE_HINT, PreflightCause.ALERT_PUSH_MISSING),)
     names = apns_names(cfg.alerts)
-    key_path = environ[names[2]]
-    if not (os.path.isfile(key_path) and os.access(key_path, os.R_OK)):
-        return (Check(CheckName.ALERT_PUSH, False,
-                      f"the APNs key file named by {names[2]} is not a readable file",
-                      PreflightCause.ALERT_PUSH_KEY_UNREADABLE),)
     try:
-        load_key(key_path)
+        load_key(environ[names[2]])
     except NotifyError as exc:  # the failure kind only (`load_key` never puts content in it)
         unreadable = str(exc).startswith("apns-key-unreadable")
         return (Check(CheckName.ALERT_PUSH, False,
-                      f"the APNs key file named by {names[2]} "
-                      + ("cannot be read" if unreadable else "is not a P-256 .p8 private key"),
+                      f"the APNs key in {names[2]} "
+                      + ("is not base64 (base64 -i AuthKey_<key id>.p8)" if unreadable
+                         else "is not a P-256 .p8 private key"),
                       PreflightCause.ALERT_PUSH_KEY_UNREADABLE if unreadable
                       else PreflightCause.ALERT_PUSH_KEY_INVALID),)
     return (Check(CheckName.ALERT_PUSH, True, "set: " + ", ".join(names)),)
