@@ -24,7 +24,9 @@ On an open market day (half days too: a position after the flatten time is wrong
   day; config refuses a time inside the entry window), a bot that is not running while the
   database shows an open trade is started ONCE a day: the watchdog runs
   `watchdog_restart_command` (launchd's kickstart of the bot job: the same preflight and
-  supervised bot as the scheduled start, never a second instance). The bot then recovers,
+  supervised bot as the scheduled start, never a second instance; on the server a restart
+  request that recreates the bot container, so there a bot that is alive but judged down is
+  stopped and started again, docs/deploy-server.md). The bot then recovers,
   reconciles, and its own `flatten_due` closes the trade; the watchdog still sends nothing.
   The attempt is recorded in `<data_dir>/<watchdog_restart_file>` (the New York date) BEFORE
   the command runs, so a day never gets a second one, also across a watchdog restart. Alerts

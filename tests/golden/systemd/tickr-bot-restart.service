@@ -1,11 +1,15 @@
 # Tickr bot restart on request: started by tickr-bot-restart.path when the watchdog asked for a
 # restart. The request file (request time in UTC and cause): /srv/tickr/data/control/restart-request
 # Steps, each once: (1) take the request (rename it to .taken, so a request written during the
-# restart is a new event); (2) recreate the compose service `bot` (`up -d --force-recreate`: a
+# restart is a new event); (2) act only on a request from the current New York day (`python -m
+# tickr.runtime.restartrequest check-today`, in a throwaway container of the release image with the
+# control folder mounted read-only and no network): a request left from an earlier day, after a
+# failed path unit, never restarts a healthy bot; (3) recreate the compose service `bot` (`up -d
+# --force-recreate`: a
 # running container is stopped within its own stop_grace_period from compose.yaml, [runtime]
 # bot_exit_timeout_seconds, read when this unit was rendered; a crashed or removed one is
 # created again; the image is never pulled or built here, a missing image fails the step);
-# (3) log the request to the journal. Step (2) holds the compose lock (`flock`, waiting for it;
+# (4) log the request to the journal. Step (3) holds the compose lock (`flock`, waiting for it;
 # shared with tickr-bot-start.service, tickr-bot.service and deploy-server.sh), so no other
 # compose command acts on the bot at the same time: /srv/tickr/data/control/compose.lock
 # Never retried: no Restart=, no loop. A failed step stops the rest and stays visible in
@@ -26,5 +30,6 @@ EnvironmentFile=/srv/tickr/etc/limits.env
 Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
 Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
 ExecStart=/bin/mv -fT /srv/tickr/data/control/restart-request /srv/tickr/data/control/restart-request.taken
+ExecStart=/usr/bin/docker run --rm --pull never --network none --mount type=bind,source=/srv/tickr/data/control,target=/control,readonly --entrypoint python registry.example/tickr-bot:0123456789abcdef0123456789abcdef01234567 -m tickr.runtime.restartrequest check-today /control/restart-request.taken
 ExecStart=/usr/bin/flock /srv/tickr/data/control/compose.lock /usr/bin/docker compose -f /srv/tickr/etc/compose.yaml -p tickr --profile jobs up -d --force-recreate --no-deps --pull never --no-build -t 120 bot
 ExecStart=/bin/cat /srv/tickr/data/control/restart-request.taken

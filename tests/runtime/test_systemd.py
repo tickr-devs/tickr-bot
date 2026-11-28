@@ -507,6 +507,30 @@ def test_deploy_script_refuses_when_the_image_user_does_not_own_the_data(tmp_pat
     _nothing_changed(tmp_path)
 
 
+def test_deploy_script_refuses_when_the_service_user_is_not_the_image_user(tmp_path):
+    """Review of old repo #863: the data and the image agree, but the units run as another user,
+    who could not take a restart request from the image user's control folder."""
+    other = "1500" if os.getuid() != 1500 else "1600"
+    # The data folder reads as the image user's (a stat in front of the real one, for that path
+    # only); the image runs as `other`; the service user stays the test's own.
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    shim = fake / "stat"
+    shim.write_text(
+        '#!/bin/sh\nfor last; do :; done\n'
+        f'if [ "$last" = "{tmp_path}/data" ] && [ "$2" = "%u:%g" ]; then\n'
+        f'  echo "{other}:{other}"; exit 0\nfi\nexec /usr/bin/stat "$@"\n', "utf-8")
+    shim.chmod(0o755)
+    docker, systemctl, units, etc = _fake_server(tmp_path, True)
+    (tmp_path / "data").mkdir()
+    env = _script_env(units, systemctl, docker, IMAGE_UID=other, IMAGE_GID=other)
+    env["PATH"] = f"{fake}:{env['PATH']}"
+    done = subprocess.run([str(SCRIPT), COMMIT, str(etc), str(tmp_path / "data")],
+                          capture_output=True, text=True, env=env, check=False)
+    assert done.returncode == 1 and "refused: service-user-mismatch" in done.stderr, done.stderr
+    _nothing_changed(tmp_path)
+
+
 def test_every_unit_that_uses_the_data_folder_requires_its_mount(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
@@ -689,6 +713,10 @@ def test_the_restart_unit_restarts_once_with_the_bots_grace_and_never_retries(
     assert steps == [
         "/bin/mv -fT /srv/tickr/data/control/restart-request "
         "/srv/tickr/data/control/restart-request.taken",
+        "/usr/bin/docker run --rm --pull never --network none --mount "
+        "type=bind,source=/srv/tickr/data/control,target=/control,readonly --entrypoint python "
+        f"{_values(cfg)['IMAGE']} -m tickr.runtime.restartrequest check-today "
+        "/control/restart-request.taken",
         "/usr/bin/flock /srv/tickr/data/control/compose.lock "
         "/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml -p tickr "
         "--profile jobs up -d --force-recreate --no-deps --pull never --no-build "

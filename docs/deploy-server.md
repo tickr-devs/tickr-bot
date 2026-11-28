@@ -277,6 +277,9 @@ refuses (exit 1, nothing changed), in this order:
   release image (`docker run --rm --pull never --network none --entrypoint id`: no job runs, no
   broker is called, no file is mounted). The containers could not write the bind-mounted data
   folder.
+- `service-user-mismatch`: the service user (`TICKR_SERVICE_USER`, the units' `User=`) is not
+  that same uid:gid. The control folder is the image user's (mode 700), so the restart and start
+  units could not take a request, and restarts would stop with no alert.
 - `compose-mismatch`: `ETC/compose.yaml` differs from the image's own
   `/app/ops/docker/compose.yaml` (read with `--entrypoint cat`, no network), or the image has none.
 - `render-systemd failed in the release image` (run it by hand as above to read the cause, e.g. a
@@ -375,7 +378,11 @@ systemd, so the restart goes through a request file on the data folder:
 2. `tickr-bot-restart.path` (`PathExists=` on that file) starts `tickr-bot-restart.service`
    (`Type=oneshot`, user `tickr`), which runs each step once and stops at the first failure:
    (a) renames the request to `restart-request.taken`, so a request written during the restart
-   is a new event; (b) under the compose lock (`flock /srv/tickr/data/control/compose.lock`,
+   is a new event; (a2) acts only on a request from the current New York day: `python -m
+   tickr.runtime.restartrequest check-today /control/restart-request.taken` in a throwaway
+   container of the release image (no network, the control folder mounted read-only) refuses
+   any other day (`request-not-today`) or a file that is not one request line
+   (`request-unreadable`), and the unit stops there with the bot untouched; (b) under the compose lock (`flock /srv/tickr/data/control/compose.lock`,
    shared with the start and the scheduled bot unit, "Bot start on the server") `docker compose -f
    /srv/tickr/etc/compose.yaml -p tickr --profile jobs up -d --force-recreate --no-deps --pull never --no-build -t <grace> bot`: the
    same compose definition the scheduled `tickr-bot.service` starts. A running (hung) container
@@ -390,7 +397,9 @@ systemd, so the restart goes through a request file on the data folder:
    - If the rename (a) itself fails, the request file stays, so the path unit triggers the
      service again until systemd's trigger limit. The path unit is then failed, and **later
      requests are ignored, with no alert,** until someone runs `systemctl reset-failed
-     tickr-bot-restart.path` (after removing the cause). The restart (b) never ran in that case.
+     tickr-bot-restart.path` (after removing the cause, and after deleting the waiting request
+     file: a request from an earlier day is refused by (a2) anyway, but delete it first). The
+     restart (b) never ran in that case.
      The watchdog's own after-restart check (it alerts when the bot still is not running) is the
      backstop.
 

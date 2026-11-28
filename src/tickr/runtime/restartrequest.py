@@ -14,6 +14,11 @@ start-bot`, which writes `[runtime] server_start_request_file` the same way. The
 `docker compose up -d --no-recreate` for the bot: a running bot container is never touched, a
 stopped one is started, a missing one is created. A start request never restarts a running bot.
 
+`tickr-bot-restart.service` acts only on a request from the current New York day
+(`python -m tickr.runtime.restartrequest check-today <taken file>`, run in a throwaway container
+of the release image): a request left over after a failed path unit (docs/deploy-server.md) is
+refused, never turned into a restart of a healthy bot on a later day.
+
 The write is atomic (a temp file in the same folder, fsynced, then renamed), so the path unit
 never sees a partial file. The control folder is never created here: deploy-server.sh creates it
 with its owner and permissions, and a missing folder is a typed refusal, never a guess.
@@ -24,11 +29,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import uuid
-from datetime import datetime, timedelta
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 
+from tickr.calendar import NEW_YORK
 from tickr.config import Config, ConfigError
 
 # The suffix the restart and start units rename a request to before they act on the bot, so a
@@ -42,10 +50,13 @@ class RequestCause(StrEnum):
     CAUSE_INVALID = "cause-invalid"
     CONTROL_FOLDER_MISSING = "control-folder-missing"
     WRITE_FAILED = "write-failed"
+    REQUEST_UNREADABLE = "request-unreadable"
+    REQUEST_NOT_TODAY = "request-not-today"
 
 
 class RestartRequestRefused(Exception):
-    """No request was written; `cause` is the one recorded reason."""
+    """No request was written, or a taken request is not acted on; `cause` is the one recorded
+    reason."""
 
     def __init__(self, cause: RequestCause, detail: str) -> None:
         super().__init__(f"{cause.value}: {detail}")
@@ -124,3 +135,54 @@ def write_request(path: Path, at: datetime, cause: str) -> None:
     finally:
         if temp.exists():
             temp.unlink()
+
+
+CHECK_TODAY = "check-today"  # the subcommand tickr-bot-restart.service runs on the taken request
+
+
+def check_today(text: str, now: datetime) -> str:
+    """The request's time and cause when `text` (a taken request) is one `request_text` line
+    whose `requested_at` falls on `now`'s New York day. Raises RestartRequestRefused otherwise:
+    `request-unreadable` (not that shape), `request-not-today` (another day)."""
+    try:
+        raw = json.loads(text)
+        at = datetime.fromisoformat(raw["requested_at"])
+        cause = raw["cause"]
+    except (ValueError, TypeError, KeyError):
+        raise RestartRequestRefused(RequestCause.REQUEST_UNREADABLE,
+                                    "not one request line {requested_at, cause}") from None
+    if set(raw) != {"requested_at", "cause"} or at.utcoffset() != timedelta(0) \
+            or not isinstance(cause, str) or not _CAUSE.match(cause):
+        raise RestartRequestRefused(RequestCause.REQUEST_UNREADABLE,
+                                    "not one request line {requested_at, cause}")
+    asked, today = at.astimezone(NEW_YORK).date(), now.astimezone(NEW_YORK).date()
+    if asked != today:
+        raise RestartRequestRefused(RequestCause.REQUEST_NOT_TODAY,
+                                    f"requested {at.isoformat()} ({cause}), New York day {asked}, "
+                                    f"not today {today}: the bot is left as it is")
+    return f"requested {at.isoformat()} ({cause})"
+
+
+def main(argv: Sequence[str], clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:
+    """`check-today <file>`: exit 0 when the request in `<file>` is from today (New York), else
+    print the one refusal to stderr and exit 1."""
+    if len(argv) != 2 or argv[0] != CHECK_TODAY:
+        print(f"usage: python -m tickr.runtime.restartrequest {CHECK_TODAY} <file>",
+              file=sys.stderr)
+        return 2
+    try:
+        text = Path(argv[1]).read_text("utf-8")
+    except OSError as exc:
+        print(f"refused: {RequestCause.REQUEST_UNREADABLE.value}: {type(exc).__name__}",
+              file=sys.stderr)
+        return 1
+    try:
+        print(check_today(text, clock()))
+    except RestartRequestRefused as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
