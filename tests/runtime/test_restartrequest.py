@@ -196,3 +196,70 @@ def test_the_shipped_start_bot_command_is_this_request(config_path, capsys):
     assert main(["--config", str(config_path), *command[5:]]) == 0
     assert json.loads(capsys.readouterr().out.strip())["requested"] is True
     assert json.loads(path.read_text("utf-8"))["cause"] == "start-bot"
+
+
+# ---------------------------------------------------------------- the restart unit's day check
+
+
+def test_a_request_from_todays_new_york_day_is_acted_on():
+    text = restartrequest.request_text(AT, "watchdog")
+    later = AT + timedelta(hours=8)  # 23:35 ET, still the same New York day
+    assert restartrequest.check_today(text, later) == \
+        "requested 2026-11-26T15:35:00+00:00 (watchdog)"
+
+
+@pytest.mark.parametrize("now", [
+    AT + timedelta(days=1),                       # the next day (a path unit reset the next day)
+    datetime(2026, 11, 27, 5, 0, tzinfo=UTC),      # 00:00 ET of the next New York day
+    AT - timedelta(days=1)])                       # a request dated after the clock
+def test_a_request_from_another_new_york_day_is_refused(now):
+    text = restartrequest.request_text(AT, "watchdog")
+    with pytest.raises(RestartRequestRefused) as caught:
+        restartrequest.check_today(text, now)
+    assert caught.value.cause is RequestCause.REQUEST_NOT_TODAY
+    assert "the bot is left as it is" in str(caught.value)
+
+
+def test_the_new_york_day_not_the_utc_day_decides():
+    # 2026-11-27 03:00 UTC is still 2026-11-26 in New York: the same day as AT.
+    text = restartrequest.request_text(AT, "watchdog")
+    assert restartrequest.check_today(text, datetime(2026, 11, 27, 3, 0, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("text", [
+    "", "not json", "[]", '{"requested_at": "2026-11-26T15:35:00+00:00"}',
+    '{"requested_at": "2026-11-26T15:35:00", "cause": "watchdog"}',          # no zone
+    '{"requested_at": "2026-11-26T10:35:00-05:00", "cause": "watchdog"}',    # not UTC
+    '{"requested_at": "2026-11-26T15:35:00+00:00", "cause": "two words"}',
+    '{"requested_at": "2026-11-26T15:35:00+00:00", "cause": "watchdog", "extra": 1}',
+    '{"requested_at": 5, "cause": "watchdog"}'])
+def test_anything_but_one_request_line_is_unreadable_and_refused(text):
+    with pytest.raises(RestartRequestRefused) as caught:
+        restartrequest.check_today(text, AT)
+    assert caught.value.cause is RequestCause.REQUEST_UNREADABLE
+
+
+def test_check_today_command_exits_0_only_for_todays_request(tmp_path, capsys):
+    taken = tmp_path / "restart-request.taken"
+    taken.write_text(restartrequest.request_text(AT, "watchdog"), "utf-8")
+    assert restartrequest.main(["check-today", str(taken)], clock=lambda: AT) == 0
+    assert restartrequest.main(["check-today", str(taken)],
+                               clock=lambda: AT + timedelta(days=1)) == 1
+    assert "refused: request-not-today" in capsys.readouterr().err
+    assert restartrequest.main(["check-today", str(tmp_path / "missing")],
+                               clock=lambda: AT) == 1
+    assert "refused: request-unreadable: FileNotFoundError" in capsys.readouterr().err
+    assert restartrequest.main(["check-today"], clock=lambda: AT) == 2
+
+
+def test_the_module_runs_as_the_restart_unit_calls_it(tmp_path):
+    import subprocess
+    import sys
+    taken = tmp_path / "restart-request.taken"
+    now = datetime.now(UTC)
+    for at, code in ((now, 0), (now - timedelta(days=2), 1)):
+        taken.write_text(restartrequest.request_text(at, "watchdog"), "utf-8")
+        done = subprocess.run(
+            [sys.executable, "-m", "tickr.runtime.restartrequest", "check-today", str(taken)],
+            capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin"})
+        assert done.returncode == code, done.stderr

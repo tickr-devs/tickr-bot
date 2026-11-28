@@ -32,7 +32,9 @@
 # carry RequiresMountsFor=DATA_DIR); (1) refuse unless the data folder's owner uid:gid is the
 # release image's runtime user (`id -u` and `id -g` in a throwaway container of the image,
 # entrypoint replaced, no network, no mount: no job, no broker, no env file read), so the
-# containers can write the bind-mounted data folder; (1b) refuse unless ETC_DIR/compose.yaml is
+# containers can write the bind-mounted data folder, and unless the service user is that same
+# uid:gid (service-user-mismatch: the units, as the service user, must take requests from the
+# control folder the image's user owns); (1b) refuse unless ETC_DIR/compose.yaml is
 # byte for byte the copy the release image carries at /app/ops/docker/compose.yaml
 # (compose-mismatch: the host copy must come from COMMIT); (2) render the units, ports.env and
 # limits.env with `render-systemd --image --compose` in a throwaway container of the image (no
@@ -158,6 +160,12 @@ if ! data_owner=$(stat -c %u:%g "$data"); then
 fi
 if [ "$data_owner" != "$image_uid:$image_gid" ]; then
   echo "refused: data-owner-mismatch: $data is owned by $data_owner but the image runs as $image_uid:$image_gid (the release image runs as the server's tickr account, ops/aws/bot service_uid); nothing was changed" >&2
+  exit 1
+fi
+# The units run as the service user, and the control folder (mode 700) is the image user's: if the
+# two differ, tickr-bot-restart.service cannot take a request and restarts stop silently.
+if [ "$owner_uid:$owner_gid" != "$image_uid:$image_gid" ]; then
+  echo "refused: service-user-mismatch: the service user $user is $owner_uid:$owner_gid but the image runs as $image_uid:$image_gid (both must be the server's tickr account, ops/aws/bot service_uid); nothing was changed" >&2
   exit 1
 fi
 

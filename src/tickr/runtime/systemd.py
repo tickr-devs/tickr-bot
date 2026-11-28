@@ -37,7 +37,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from tickr.config import Config, ConfigError
@@ -54,6 +54,9 @@ COMPOSE_ENV = "limits.env"
 # to its removal of a stopped bot container), so two compose commands never act on the bot at
 # once.
 COMPOSE_LOCK = "compose.lock"
+# Where tickr-bot-restart.service mounts the control folder, read-only, in the container that
+# checks the taken request's day (`restartrequest.check_today`).
+CHECK_MOUNT = PurePosixPath("/control")
 # systemd weekday names, indexed by the launchd number (0 and 7 are both Sunday).
 _WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _WEEK_ORDER = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -184,6 +187,11 @@ def values(config: Config, paths: Paths, zone: str, compose_text: str) -> dict[s
         "IMAGE": image,
         "RESTART_REQUEST": request,
         "RESTART_TAKEN": request + restartrequest.TAKEN_SUFFIX,
+        # The control folder as the restart unit's day check mounts it (read-only, at
+        # CHECK_MOUNT in a throwaway container), and the taken request's path there.
+        "CONTROL_HOST": str(Path(request).parent),
+        "CHECK_MOUNT": str(CHECK_MOUNT),
+        "CHECK_TAKEN": str(CHECK_MOUNT / (Path(request).name + restartrequest.TAKEN_SUFFIX)),
         "START_REQUEST": start,
         "START_TAKEN": start + restartrequest.TAKEN_SUFFIX,
         "COMPOSE_LOCK": str(Path(request).parent / COMPOSE_LOCK),

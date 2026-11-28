@@ -1258,7 +1258,9 @@ watchdog_restart_before_flatten_seconds = 300
 # `launchctl kickstart gui/{uid}/local.tickr.bot` (without -k it never touches a running job). Server (2026-11-26
 # cutover): `request-restart` inside the watchdog's container writes server_restart_request_file and the host unit
 # tickr-bot-restart restarts the bot container once (docs/deploy-server.md, "Bot restart on the server"); the cause
-# word "watchdog" is logged by that unit.
+# word "watchdog" is logged by that unit. On the server the restart is stronger than the Mac's: it recreates the
+# container, so a bot that is alive but judged down (status file stale, unreadable or future-dated) is stopped within
+# its exit timeout and started again (docs/decisions.md, 2026-11-28).
 watchdog_restart_command = ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml", "request-restart", "--cause", "watchdog"]
 # Seconds the watchdog waits for the restart command to return before calling the attempt failed; read by runtime.watchdog.
 watchdog_restart_timeout_seconds = 10
