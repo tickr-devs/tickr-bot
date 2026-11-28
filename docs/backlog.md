@@ -85,7 +85,9 @@ The bot, its safety and its server:
 - **A5** Phone pairing stores its token with one confirmed Keychain update (#744); a refused write
   keeps the earlier pairing (#756).
 - **A6** VoiceOver "no data" before statistics arrive; unknown stop codes in local language (#746).
-- **A9** Apps after the repo split (2026-11-27/28, tickr-ios): native sign-in with the address built
+- **A9** Apps after the repo split (2026-11-27/28, tickr-ios): paid Apple signing under one bundle
+  id prefix `bot.tickr.*` (old repo #827), the push registration and the Live Activity widget on the
+  lock screen and Dynamic Island (#4), native sign-in with the address built
   in (tickr-ios#3, tickr-bot#18), APNs registration (#4), Telegram and push notification screens
   (#5), push settings (#16), the tickr.bot wordmark and Mac header (#17), day sessions and
   `operator_stopped` models (#20, #24), bot-off-by-schedule banner (#21), day swipe that moves only
@@ -226,6 +228,8 @@ Items from earlier versions of this file that are built:
   on the owner (date).
 - **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
   iPhone after its reinstall). Status: waiting on the owner.
+- **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
+  repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
   (A10), the iPhone after the reinstall, and an Instruments trace of the iPhone day-swipe hitch (A8).
   Status: waiting on the owner.
@@ -311,7 +315,14 @@ Unattended days:
   mockup proposal and the owner's yes come first; owner yes to start 2026-11-28); (3) the owner is
   told that the activity's content (positions, P&L) goes to Apple. Done: no start without a start
   token, one lock on the watchdog journal (tickr-bot#14); a device that stopped refreshing is told
-  once (tickr-bot#15). Status: in progress.
+  once (tickr-bot#15). In review: the APNs key as one base64 line in the server secret and the
+  `live-activity-test` command (tickr-bot#29, Fable re-review); then the owner adds the key and ids to
+  the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
+  Status: in progress.
+- **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
+  name, which needs no translation). Status: proposed.
+- **A14** iOS `Local.xcconfig` repeats `DEVELOPMENT_TEAM`, which `Team.xcconfig` holds; drop it.
+  Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
   out behind a carrier NAT, where many phones share one address (Fable note). Status: proposed.
 - **T22** The API's own alerts (old repo #874, #875) reach only the server's feed file; send them to
@@ -500,7 +511,8 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **W15** Business market-data licence before the closed beta (Massive Business, about 2,499 USD a
   month, startup discount through sales). Status: decided (2026-11-19), before the beta.
 - **W16** An early, simple build submitted to Apple to test App Store rule 3.2.1(viii) before the
-  apps are finished. Status: decided (2026-11-19).
+  apps are finished; with it the App Store listing (privacy policy, screenshots, an App Store Connect
+  record) and its review. Status: decided (2026-11-19).
 - **W17** A clear cancel and refund flow (the top complaint about competitors). Status: decided
   (2026-11-19), details in W1.
 - **P2** (W12) First-run setup after sign-up: "Connect Webull" (W7 decides how the credentials are
