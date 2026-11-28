@@ -165,7 +165,7 @@ The site:
 
 Items from earlier versions of this file that are built:
 
-- Native macOS app and iOS app over the local API (owner wish; stage 7).
+- Native macOS app and iOS app over the local API (stage 7).
 - "What if we had entered" report: `tickr.research whatif` and `outcomes` (`docs/research.md`).
 - "What if another strategy" replay: `tickr.replay`, `tickr.research decide` + `diff`
   (`docs/replay.md`), and the historical backtest (`docs/backtest.md`).
