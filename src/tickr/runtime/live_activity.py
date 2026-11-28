@@ -206,6 +206,15 @@ class Publisher:
         # changes or a start is sent.
         self._no_start: str | None = None
 
+    @property
+    def live(self) -> bool:
+        """Whether the state file says an activity is live (pushed started, not ended)."""
+        return self._sent is not None and self._sent.active
+
+    def recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
+        """The app's tokens for `event` (`_recipients`), for the owner's test."""
+        return self._recipients(event)
+
     def _load(self) -> Sent | None:
         try:
             raw = json.loads(self._state_path.read_text("utf-8"))
@@ -336,3 +345,46 @@ def start(config: Config, client: ApnsClient, journal: Journal,
                               name="live-activity", daemon=True)
     thread.start()
     return thread
+
+
+TEST_RECORD = "live-activity-test"  # the printed line's record name
+ACTIVE_REFUSED = ("refused: a real Live Activity is live (the state file says so); "
+                  "test after it ends")
+
+
+def test_activity(config: Config, client: ApnsClient, clock: Callable[[], datetime],
+                  wait: Callable[[float], None], out: Journal) -> bool:
+    """The owner's test (`python -m tickr.runtime live-activity-test`): start an activity with an
+    open, empty day on every device with a push-to-start token, wait `[live_activity]
+    test_seconds`, then end it on every device that registered the activity's update token by
+    then. Never touches the publisher's state file, and refuses while it says an activity is live.
+    Each step is one line to `out` (device hashes and causes only). True when the start reached a
+    device and the end reached one."""
+    live = config.live_activity
+    publisher = Publisher(config, client, out, clock)
+    if publisher.live:
+        out(TEST_RECORD, {"event": Event.START.value, "sent": 0, "failures": [ACTIVE_REFUSED]})
+        return False
+    reached = []
+    for event, state in ((Event.START, ActivityState.OPEN), (Event.END, ActivityState.FLAT)):
+        if event is Event.END:
+            wait(float(live.test_seconds))
+        content = ContentState(state, 0, (), None, None, None)
+        devices, failures = publisher.recipients(event)
+        body: dict[str, Any] = {"event": event.value, "sent": 0, "failures": list(failures)}
+        if event is Event.START and not devices and not failures:
+            body["failures"].append(NO_START_TOKEN)
+        data = payload(event, content, _unix(clock()), live.attributes_type,
+                       live.end_linger_seconds)
+        for device in devices:
+            error = client.send(device, data, push_type=PUSH_TYPE, priority=PRIORITY_NOW,
+                                topic_suffix=TOPIC_SUFFIX)
+            if error is None:
+                body["sent"] += 1
+            else:
+                body["failures"].append(f"device {short_hash(device.token)}: {error}")
+        out(TEST_RECORD, body)
+        reached.append(body["sent"] > 0)
+        if not reached[0]:
+            return False
+    return all(reached)

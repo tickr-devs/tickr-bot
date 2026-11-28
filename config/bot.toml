@@ -1352,9 +1352,10 @@ apns_key_id_variable = "TICKR_APNS_KEY_ID"
 # NAME of the environment variable holding the owner's Apple Developer Team ID (the JWT issuer); read by runtime.alerts and
 # preflight.
 apns_team_id_variable = "TICKR_APNS_TEAM_ID"
-# NAME of the environment variable holding the path of the APNs signing key (.p8 file, a secret: read only from that
-# path at send time, never logged or copied); read by runtime.alerts and preflight.
-apns_key_path_variable = "TICKR_APNS_KEY_PATH"
+# NAME of the environment variable holding the APNs signing key itself: the .p8 file base64-encoded on one line
+# (`base64 -i AuthKey_<key id>.p8`), a secret kept only in the env file or the server's tickr-bot/env secret, never logged
+# or copied; read by runtime.alerts and preflight.
+apns_key_variable = "TICKR_APNS_KEY"
 # APNs host by the app build's aps-environment entitlement, the only environments POST /push-token takes (400 for any
 # other): "development" (Xcode and debug builds) is served by Apple's development host, "production" (TestFlight and App
 # Store) by the production host; HTTP/2 over HTTPS port 443. A table, so that no Python source names these words (hard
@@ -1373,8 +1374,8 @@ apns_token_lifetime_seconds = 3000
 # process reads the bot's status file every [api] poll_seconds in a thread of its own and pushes start, update and end
 # to the Live Activity tokens the iOS app registers (POST /push-token); the bot's trading loop never takes part.
 # false = no thread, nothing sent. true needs the APNs variables named in [alerts] (config load refuses it otherwise);
-# read by runtime.live_activity and the watchdog.
-enabled = false
+# read by runtime.live_activity and the watchdog. On since 2026-11-28 (owner: "Да, делай!" to seeing it today).
+enabled = true
 # Bundle id of the app whose Live Activity this is, one of [alerts] apns_topics; pushes go to the topic
 # "<this>.push-type.liveactivity" and only to tokens registered with this bundle id; read by runtime.live_activity.
 app_bundle_id = "bot.tickr.ios"
@@ -1392,6 +1393,9 @@ end_linger_seconds = 0
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.
 state_file = "live-activity.json"
+# Seconds the owner's test activity stays before its end is pushed (`python -m tickr.runtime live-activity-test`: start,
+# wait this long, end), enough to see it on the Lock Screen and in the Dynamic Island; read by runtime.live_activity.
+test_seconds = 60
 
 [chart]
 # Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the API

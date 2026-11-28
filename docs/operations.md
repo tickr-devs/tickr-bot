@@ -158,14 +158,14 @@ All checks are reported; the first failure is the recorded cause.
    ```
    Then add three lines to the env file (placeholders here; never put the real ids in the repo),
    under the names in `[alerts] apns_key_id_variable`, `apns_team_id_variable` and
-   `apns_key_path_variable`:
+   `apns_key_variable`:
    ```sh
    TICKR_APNS_KEY_ID=<key id>
    TICKR_APNS_TEAM_ID=<team id>
-   TICKR_APNS_KEY_PATH=<path to AuthKey_<key id>.p8>
+   TICKR_APNS_KEY=<the .p8 file in base64 on one line: base64 -i AuthKey_<key id>.p8>
    ```
    None set = push is off. Preflight then fails with `alert-push-missing` if one of the three is
-   not set, `alert-push-key-unreadable` if the path is not a readable file and
+   not set, `alert-push-key-unreadable` if the value is not base64 and
    `alert-push-key-invalid` if it is not a P-256 `.p8` key; the key is read only to check and
    sign it, never logged. Push is an extra channel only: it never counts as the alert channel
    preflight requires (that is Telegram), because it reaches nobody until a phone has
@@ -173,10 +173,9 @@ All checks are reported; the first failure is the recorded cause.
    registers its device at `POST /push-token`; critical alerts always go to every registered
    device as time-sensitive, the rest follow the routing in the app (channel `push`). The API
    job never gets these variables (it does not push). On a server (docs/deploy-server.md) the
-   three names go into the env file the same way, and the key must be inside the container:
-   put it in the data folder (`/app/data/apns/`, folder 0700, file 0600, owned by the service
-   account) and set `TICKR_APNS_KEY_PATH` to that path. The bot, preflight and watchdog read
-   the variables at their next start.
+   three names go into the `tickr-bot/env` secret the same way (the key is one line of base64,
+   which the secret's env file can hold; no file on the server). The bot, preflight and
+   watchdog read the variables at their next start.
 3. Data and token folders: `mkdir -p data && mkdir -m 700 data/webull-token-sandbox`
    (`[environments.sandbox] token_dir`; `data/webull-token-production` before Production). A folder
    that already exists keeps its mode: `chmod 700 data/webull-token-sandbox` instead.
@@ -612,6 +611,13 @@ straight to the supervisor. Limits:
   notice a crash or a full disk (check with `pmset -g assertions` after installing).
 
 ## Alerts
+
+`python -m tickr.runtime live-activity-test` shows a test Live Activity on every iPhone that
+registered for one (an open day with no position), waits `[live_activity] test_seconds` and ends
+it. It prints one JSON line per step (`sent` and `failures`, devices by hash only) and exits 0
+when both the start and the end reached a device. It refuses while a real activity is live and
+never touches the publisher's state file. On the server, like the test alert:
+`$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml live-activity-test`.
 
 `python -m tickr.runtime alert <kind> <text>` shows one alert. Kinds (spec section 11):
 `unprotected-position`, `stop-rejected`, `unknown-order-status`, `foreign-exposure`,
