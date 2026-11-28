@@ -55,13 +55,15 @@ version beside the build work.
 
 Goal, scope and stages: `docs/spec-v1.md`. What is left:
 - **V1** Monday 2026-11-16 Sandbox probes (`docs/monday-sandbox.md`), including F5 "replace a working
-  stop", which T1 needs.
+  stop", which T1 needs. Status: done; F5 replace probed 2026-11-27 (replace edits a working stop in
+  place, `docs/webull-facts.md`, tickr-bot#9).
 - **V2** Release v1 and keep it running on Sandbox days. The 5 clean days of spec section 1 are
   collected while v1.1 and v2 are built; they do not block them.
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop is placed GTC
   instead of DAY, so it survives the session boundary. First a Sandbox probe of GTC STOP_LOSS
   (accepted, visible, cancel and replace), recorded in `docs/webull-facts.md`; then the change.
-  Trading-critical: Fable review. Status: decided, probe not run.
+  Trading-critical: Fable review. Status: decided, probe not run; to re-check against the
+  extended-hours hand-over of protection between sessions (X4, owner rules 2026-11-27) before work starts.
 - **V4** Safety controls redesign (decided 2026-11-18, own thread): a Close button per position;
   "Close all" in the positions header (pauses entries, cancels working entries, closes every
   position); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
@@ -69,9 +71,9 @@ Goal, scope and stages: `docs/spec-v1.md`. What is left:
   bot is stopped with positions open, a warning "bot stopped, N positions open" stays on screen.
   Both apps and the API. Status: decided, in progress.
 - **V5** (W9) iOS API address per build destination and the Simulator's own token (`pair-simulator`).
-  Status: in review, #673 (API, Fable) and #674 (iOS); then one `pair-simulator` run on the Mac.
+  Status: merged (old repo #673, #674); app sign-in (tickr-bot#3, #18) replaces pairing for real devices.
 - **A1** Chart: a click (Mac) or a lifted finger (iOS) holds the crosshair on its candle; pinch to
-  zoom on iOS. Status: Mac done (#663); iOS in review (#664 hold, #667 pinch).
+  zoom on iOS. Status: done (old repo #663, #664, #667).
 - **A2** (W9, W11) "System" card in both apps: watchdog, supervisor restarts, Webull link freshness, the 03:30
   preflight result, caffeinate, model training progress. Status: proposed, owner not confirmed.
 
@@ -87,7 +89,7 @@ Owner's own setup tasks (outside the repository):
   questions for W7: can a key be limited to trading without withdrawals, can it be bound to a
   server address, and how is a key revoked at once. Status: decided (2026-11-19), owner to ask.
 - **O4** Turn off "Use Tailscale DNS" on the Mac: after a Wi-Fi drop the bot is blind for about a
-  minute while names do not resolve. Status: decided (2026-11-19), owner to change.
+  minute while names do not resolve. Status: obsolete (2026-11-28): the bot runs on the AWS server.
 - **O5** Free disk space on the Mac: the old "Valentyn" account holds about 102 GB. Status: decided
   (2026-11-19), owner to clean up.
 
@@ -274,17 +276,17 @@ Platform checks (old group B):
 - **T8** Tradability and halts: instrument profile `status` and trade-instrument
   `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
   never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: in review, #800 (needs Fable), probe and check off; the owner runs the probe. Before Production it also gates price-action-v3's spike setup, which
+  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on; the owner runs the probe. Before Production it also gates price-action-v3's spike setup, which
   enters right after a sharp move, where LULD pauses are most likely (Fable review of #476,
   2026-11-16).
 - **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: in review, #807 (needs Fable), off; the owner picks the width.
+  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
 - **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
-  Status: in review, #812 (needs Fable), off; the owner picks the values.
+  Status: merged off (old repo #812); the owner picks the values.
 - T12 moved to v1.1 (2026-11-19).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them.
-- **T14** (W11) Notification settings in the apps (`docs/api-planned.md` section 4). Status: in review, #768 (routing, needs Fable) and #770 (screens).
+- **T14** (W11) Notification settings in the apps (`docs/api-planned.md` section 4). Status: done: routing merged (old repo #768), screens tickr-ios#5.
 
 The owner's own bot in the cloud (owner 2026-11-19, pulled forward from W6; plan:
 https://claude.ai/artifact/QhzoePqMNyeqFeYwUga59C):
@@ -295,22 +297,26 @@ https://claude.ai/artifact/QhzoePqMNyeqFeYwUga59C):
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
   weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
-  Trading-critical and auth parts: Fable review. Status: decided (order, Telegram alerts); domain and AWS
-  account wait for the owner. In review (all need Fable): several device tokens #794, systemd and
-  flat-only deploy #803, Telegram #809, APNs push #828, Live Activity #830. iMessage and Mac notification
-  removal (#823, #824) lands only with the server move release (owner, 2026-11-25: no iMessage on the server).
+  Trading-critical and auth parts: Fable review. Status: done 2026-11-27: the bot runs on the AWS
+  server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
+  (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
+  merged, Live Activity shipped off. Follow-ups from the Fable review of old repo #863: a restart
+  request has no age limit; a server restart also stops a live but stale bot; the service user is not
+  checked against the image uid.
 
 Trading outside the regular session (owner 2026-11-16, ids kept):
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
   LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase. Status: in review, #813 (needs Fable), off; the owner
+  only limit orders work, so the exit has to chase. Status: merged off (old repo #813); the owner
   reconfirms the 4 numbers.
 - **X4** Extended hours and half days (owner wants them, 2026-11-16; own thread "Enable premarket and
   after-hours trading"). No overnight holding (owner, 2026-11-16): every position is flat before the
   extended session ends. Needs the PRE/POST stop probe and the owner's decision on protection
   outside the regular session. Old-tracker answer, reconfirm: limit orders only in PRE/POST, smaller
-  size, no entries on stream or broker loss (old Q118, #020-12).
+  size, no entries on stream or broker loss (old Q118, #020-12). Status: in progress in its own
+  thread: entries from 04:00 ET and positions carried across sessions (tickr-bot#10), the bot-watched
+  extended stop (tickr-bot#12); owner rules 2026-11-27 in `docs/decisions.md`.
 
 Exit: T1-T3, T6-T11, T13-T19, X3 and X4 merged (T2, T3, T9, T16-T19 are merged) with their probes answered (V1 for T1, the halt probe for T8, the
 PRE/POST stop probe for X4), the
@@ -326,10 +332,10 @@ setting needs a config file. Order: design first, then macOS, then iOS.
   authorization, secrets) never changeable from an app.
 - **S3** The settings version is a fingerprint of the platform settings plus the model version (the
   bundle manifest hash), computed by the bot; the owner only names it. Every decision and trade
-  references the settings version. Status: PR #769 is being reworked.
+  references the settings version. Status: merged (old repo #769).
 - **S4** (W9, W10) Settings API: schema, current values, validate a draft, apply, history, rollback; every
   change journaled with time and device. Status: read and validate done in #773; apply, history and
-  rollback in review, #804 (needs Fable).
+  rollback (old repo #804) closed unmerged at the repo split: to be redone in tickr-bot (needs Fable).
 - **S5** Apply rules: tightening protection applies at once; model settings (threshold, size, sessions) and
   the active model version apply when flat, by a safe restart through normal startup and reconciliation;
   loosening protection applies from the next session and only after Face ID (owner 2026-11-15, 2026-11-19);
@@ -345,8 +351,10 @@ setting needs a config file. Order: design first, then macOS, then iOS.
 Several positions and risk (owner 2026-11-16, ids kept):
 - **X1** Several simultaneous positions, top-up. The cheapest of the three limits; needs the owner's
   risk-sharing design first, and a risk budget per strategy (share of the daily ceiling, position
-  limit) before two strategies are active at once.
-- **X2** Risk as percent of equity. Status: in review, #819 (needs Fable), off; the owner picks the percents.
+  limit) before two strategies are active at once. Status: done: 20 positions at once
+  (tickr-bot#9, 2026-11-27); the per-strategy budget is obsolete (the bot trades one model). Top-up is
+  not built.
+- **X2** Risk as percent of equity. Status: merged off (old repo #819); the owner picks the percents.
 - **X5** Short selling, only if the short-side research finds an edge; until the owner lifts it the
   2026-10-23 ban stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
   authority (no own SSR rule); record `shortable` as read and map short-sell rejections to typed
@@ -360,13 +368,13 @@ Goal: the bot is ready to trade the real Webull account at small size. Enabling 
 owner decision plus the authorization file (rule 5), never a code change.
 
 - **M1** Production readiness view: authorization record form, readiness checklist
-  (`docs/api-planned.md` section 3), enabling day. Status: in review, #776.
+  (`docs/api-planned.md` section 3), enabling day. Status: merged (old repo #776).
 - **M2** Account page completeness: done 2026-11-16 (balances, account kind, per-position P&L,
-  today's fills with fees); left: fee evidence on real fills against the backtest assumptions (report in review, #808).
+  today's fills with fees); left: fee evidence on real fills against the backtest assumptions (report merged, old repo #808; waits for real fills).
 - **M3** gRPC trade events (faster fill and order updates than polling), if the probe shows they are
-  reliable. Status: probe in review, #811; the owner runs it.
+  reliable. Status: probe merged (old repo #811); the owner runs it.
 - **M4** Slippage and fill quality on real fills against the Sandbox and backtest assumptions (R5
-  applied to Production). Status: report in review, #808.
+  applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
 
