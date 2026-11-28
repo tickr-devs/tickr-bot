@@ -44,10 +44,10 @@ later version by priority.
 
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
-| **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done; the items built but switched off wait only for the owner's numbers or probes |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, X4, R27, T13, T20, T21, T22, A7 and A8 merged and released |
-| **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; T1 if the owner keeps it; X5 only if its condition holds |
-| **v4** | Real money at small size | R23 passed, M2-M7 done; enabling Production stays an owner decision |
+| **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, X4, R27, T13, T20, T21, T22, A7 and A8 merged and released; T8, T10 and X3 turned on |
+| **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
+| **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
 
@@ -164,35 +164,6 @@ The site:
 - **W8** Deployment: server, domain, TLS, how the owner (with Claude) deploys and updates it.
   Status: done: the site runs on its own AWS server (Caddy, TLS, HSTS), Terraform in tickr-infra, deploys by `web/deploy/ship.sh`, releases by tag.
 
-Built and switched off; each waits only for the owner's numbers or probe, then a config change:
-- **T8** Tradability and halts: instrument profile `status` and trade-instrument
-  `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
-  never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on; the owner runs the probe. Before Production it also gates price-action-v3's spike setup, which
-  enters right after a sharp move, where LULD pauses are most likely (Fable review of #476,
-  2026-11-16).
-- **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
-- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
-  Status: merged off (old repo #812); the owner picks the values.
-- **X2** Risk as percent of equity. Status: merged off (old repo #819); the owner picks the percents.
-- **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
-  LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
-  the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
-  cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
-  the owner's choice and not needed for X4. Status: merged off (old repo #813); the owner
-  reconfirms the 4 numbers.
-- **R30** Size by model confidence (owner, 2026-11-20): a bot setting "size by confidence: off / on,
-  from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
-  Both bounds sit inside the platform's position cap (one source of truth for the cap); the setting
-  never loosens platform risk, and loosening it needs Face ID like any protection setting (S5).
-  Before it can be switched on: R29 passes, and a backtest on stored model answers shows earned,
-  lost and net with and without it, on both money lines. Earlier evidence: the legs model
-  (2026-11-17) did better sized by filter rank than flat in all three periods; liquidity of larger
-  bets in thin stocks was not checked. A config setting now, in the settings schema (S1) later.
-  Status: merged off (old repo #821); before it is switched on: R29 passes and the backtest on stored model answers; the owner picks min and max.
-
 Items from earlier versions of this file that are built:
 
 - Native macOS app and iOS app over the local API (owner wish; stage 7).
@@ -268,7 +239,8 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   Status: proposed (Reviewer, 2026-11-27).
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
-  regular session; it does not wait for R27 (owner, 2026-11-19). Status: decided, after R26.
+  regular session; it does not wait for R27 (owner, 2026-11-19). It also removes the dropped T1's
+  unused stop-tightening rule (`src/tickr/risk/trailing.py`, `[trailing_stop]`). Status: decided, after R26.
 - **R14** The apps follow mockup v126 (https://claude.ai/artifact/FzDPRpGgQPmKWi3AJyzztN): "model
   version" everywhere, confidence against the threshold with the top reasons, "Closest to entry", the
   Model lab, candidate versions and the "New model version" flow. Training runs as a job (W13).
@@ -297,6 +269,26 @@ All sessions (the thread "Enable premarket and after-hours trading" owns X4):
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
   which model fixed-time exits only as targets. Status: decided, not started.
+
+Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
+- **T8** Tradability and halts: instrument profile `status` and trade-instrument
+  `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
+  never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
+  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on. Before Production it also gates price-action-v3's spike setup, which
+  enters right after a sharp move, where LULD pauses are most likely (Fable review of #476,
+  2026-11-16).
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
+- **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
+  LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
+  the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
+  only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
+  cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
+  the owner's choice and not needed for X4. Status: merged off (old repo #813); the owner
+  reconfirms the 4 numbers.
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
+- **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
+  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
 
 Unattended days:
 - **T20** Server-move follow-ups (Fable review of old repo #863, 2026-11-26): (1) the server restart
@@ -358,15 +350,16 @@ whose history is the change history. Order: design first, then macOS, then iOS.
 - **S6** App screens: Protection, Model (mockup v126), Rules in force (every limit with its level and value),
   Change history; a "platform rule" label and value on every refusal; a count of entries the platform
   stopped, by cause.
-- **T1** **Trailing stop / stop tightening** by replace, once V1 proves Webull's replace mechanics;
-  the platform rule "a stop only moves toward the price". Starting values (old #153-34, Q10,
-  provisional): best price since entry minus 1.5 ATR, at least the fill price after +1.0 R. Planned
-  API: `docs/api-planned.md` section 2. The PR that brings stop replacement into the loop must handle
-  an operator clearing `replace-unresolved` while the broker already holds the new price (Fable
-  review of #742, 2026-11-25). The mockup's Бэклог boards MacTrailing and IOSTrailing are this item. Status: on hold, waiting on
-  the owner: it belongs to the hand-written strategy, which is no longer tuned, and the model may
-  manage its own stops (layer 2), so it may be dropped; the replace mechanics it needs are proven
-  (V1).
+- **R30** Size by model confidence (owner, 2026-11-20): a bot setting "size by confidence: off / on,
+  from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
+  Both bounds sit inside the platform's position cap (one source of truth for the cap); the setting
+  never loosens platform risk, and loosening it needs Face ID like any protection setting (S5).
+  Before it can be switched on: R29 passes, and a backtest on stored model answers shows earned,
+  lost and net with and without it, on both money lines. Earlier evidence: the legs model
+  (2026-11-17) did better sized by filter rank than flat in all three periods; liquidity of larger
+  bets in thin stocks was not checked. A config setting now, in the settings schema (S1) later.
+  Status: merged off (old repo #821); before it is switched on: R29 passes and the backtest on stored model answers; the owner picks min and max.
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
 - **X5** Short selling, only if the short-side research finds an edge; until the owner lifts it the
   2026-10-23 ban stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
   authority (no own SSR rule); record `shortable` as read and map short-sell rejections to typed
@@ -392,6 +385,11 @@ is built in v1.
   applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
+- **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
+  Status: merged off (old repo #812); the owner picks the values.
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
+- **X2** Risk as percent of equity. Status: merged off (old repo #819); the owner picks the percents.
+  Moved from v1 (built, switched off) by the owner 2026-11-28.
 - **M7** Live trading gate in the apps (mockup Бэклог boards MacGateAlerts and IOSGateAlerts):
   Settings > Environment, Paper to Live with the readiness checks and the authorization of M1. The
   notification half of these boards shipped (tickr-ios#4, #5). Status: decided (boards approved),
@@ -399,7 +397,7 @@ is built in v1.
 - **M6** Before Production (owner 2026-11-26): site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
-Exit: R23 passed and M2-M7 done. Which model version goes live, and when, is the owner's decision
+Exit: R23 passed, M2-M7 done, and T11 and X2 turned on with the owner's numbers. Which model version goes live, and when, is the owner's decision
 on the enabling day (R1's rungs inform it).
 
 ## Model research track (beside every version)
@@ -598,6 +596,11 @@ Kept for the record; ids are never reused.
 - **P5** Strategies without code for the user (templates and the advisor). Status: dropped (2026-11-25,
   model re-scope); replaced by the "New model version" flow of mockup v126.
 - **P7** Clean-machine test of the installable Mac app. Status: dropped (2026-11-19) with P1.
+- **T1** Trailing stop / stop tightening by replace (best price since entry minus 1.5 ATR, at
+  least the fill after +1.0 R), with the mockup boards MacTrailing and IOSTrailing. Status: dropped
+  (owner, 2026-11-28): it belonged to the hand-written strategy, and the model manages its own exits
+  (R17, T13). The pure rule `src/tickr/risk/trailing.py` and `[trailing_stop]` (off, never in the
+  loop) go with R28's cleanup; the replace facts (V1, F5) stay in `docs/webull-facts.md`.
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop placed GTC instead
   of DAY. Status: dropped (2026-11-28): Webull refuses every stop outside the regular session
   (`docs/webull-facts.md` F7), so a GTC stop protects nothing pre- or post-market; nothing is held
