@@ -131,6 +131,24 @@ def _routing(config_path: Path, alerts: config_module.AlertsConfig) -> Routing:
     return route_all if data is None else skipped_by(data / alerts.routing_file)
 
 
+LIVE_ACTIVITY_TEST = "live-activity-test"
+
+
+def _live_activity_test(config_path: Path) -> int:
+    """A test Live Activity on every iPhone that registered for one: start, wait
+    `[live_activity] test_seconds`, end. One JSON line per step; 0 when both reached a device."""
+    cfg = config_module.load(config_path)
+    # Imported only here, as the watchdog does: the bot's process never loads the publisher.
+    from tickr.runtime import live_activity
+    from tickr.runtime.alerts import ApnsClient, ended_to_feed
+    from tickr.runtime.push_tokens import PushTokenStore
+    store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file)
+    client = ApnsClient(cfg.alerts, store,
+                        ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
+    ok = live_activity.test_activity(cfg, client, WATCHDOG_NOW, time.sleep, _emit)
+    return int(ExitCode.READY) if ok else int(ExitCode.FAILED)
+
+
 def _alert(config_path: Path, environment: str | None, kind: AlertKind, text: str) -> None:
     alerts = _alerts_config(config_path)
     if alerts is None:
@@ -580,6 +598,9 @@ def main(argv: list[str] | None = None) -> int:
     alert = sub.add_parser("alert", help="show one alert")
     alert.add_argument("kind", choices=[k.value for k in AlertKind])
     alert.add_argument("text")
+    sub.add_parser(LIVE_ACTIVITY_TEST,
+                   help="start a test Live Activity on the iPhone, end it after "
+                        "[live_activity] test_seconds")
     render = sub.add_parser("render-launchd", help="write plists for the owner to install")
     render.add_argument("--release", type=Path, required=True,
                         help="absolute folder the jobs run from: <releases>/live on the Mac "
@@ -641,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "alert":
             _alert(args.config, None, AlertKind(args.kind), args.text)
             return 0
+        if args.command == LIVE_ACTIVITY_TEST:
+            return _live_activity_test(args.config)
         if args.command == "render-launchd":
             return _render(args)
         if args.command == "render-systemd":

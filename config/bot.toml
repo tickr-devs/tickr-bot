@@ -1352,9 +1352,10 @@ apns_key_id_variable = "TICKR_APNS_KEY_ID"
 # NAME of the environment variable holding the owner's Apple Developer Team ID (the JWT issuer); read by runtime.alerts and
 # preflight.
 apns_team_id_variable = "TICKR_APNS_TEAM_ID"
-# NAME of the environment variable holding the path of the APNs signing key (.p8 file, a secret: read only from that
-# path at send time, never logged or copied); read by runtime.alerts and preflight.
-apns_key_path_variable = "TICKR_APNS_KEY_PATH"
+# NAME of the environment variable holding the APNs signing key itself: the .p8 file base64-encoded on one line
+# (`base64 -i AuthKey_<key id>.p8`), a secret kept only in the env file or the server's tickr-bot/env secret, never logged
+# or copied; read by runtime.alerts and preflight.
+apns_key_variable = "TICKR_APNS_KEY"
 # APNs host by the app build's aps-environment entitlement, the only environments POST /push-token takes (400 for any
 # other): "development" (Xcode and debug builds) is served by Apple's development host, "production" (TestFlight and App
 # Store) by the production host; HTTP/2 over HTTPS port 443. A table, so that no Python source names these words (hard
@@ -1392,6 +1393,12 @@ end_linger_seconds = 0
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.
 state_file = "live-activity.json"
+# Seconds the test activity stays before its end is pushed (`python -m tickr.runtime live-activity-test`: start,
+# wait this long, end), enough to see it on the Lock Screen and in the Dynamic Island; read by runtime.live_activity.
+test_seconds = 60
+# Title of the alert a start push carries (iOS starts an activity by push only with an alert in it); the product name,
+# the same in every language; read by runtime.live_activity.
+start_alert_title = "Tickr"
 
 [chart]
 # Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the API

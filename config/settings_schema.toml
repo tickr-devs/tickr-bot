@@ -213,7 +213,7 @@ closed_keys = [
   "alerts.chat_id_variable",
   "alerts.apns_key_id_variable",
   "alerts.apns_team_id_variable",
-  "alerts.apns_key_path_variable",
+  "alerts.apns_key_variable",
   "alerts.push_tokens_file",
   "api.remote_token_hash_file",
   "api.remote_simulator_token_hash_file",

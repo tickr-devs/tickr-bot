@@ -1,6 +1,6 @@
 # Tickr spec, first release (v1)
 
-Status: accepted 2026-11-14. Everything not described here is out of scope for v1; the versions after it (v1.1 to v6), each with its goal, items and exit, are in `docs/backlog.md`.
+Status: accepted 2026-11-14. Everything not described here is out of scope for v1; the versions after it (v2 to v6), each with its goal, items and exit, are in `docs/backlog.md`.
 Broker facts: `docs/webull-facts.md`. Decisions: `docs/decisions.md`.
 
 ## 1. Goal

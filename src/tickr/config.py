@@ -558,7 +558,7 @@ class AlertsConfig:
     push_tokens_file: str
     apns_key_id_variable: str
     apns_team_id_variable: str
-    apns_key_path_variable: str
+    apns_key_variable: str
     apns_hosts: dict[str, str]
     apns_topics: tuple[str, ...]
     apns_token_lifetime_seconds: int
@@ -572,6 +572,8 @@ class LiveActivityConfig:
     pnl_refresh_seconds: int
     end_linger_seconds: int
     state_file: str
+    test_seconds: int
+    start_alert_title: str
 
 
 @dataclass(frozen=True)
@@ -1094,10 +1096,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if alerts_cfg.bot_token_variable and not alerts_cfg.telegram_host.strip():
         raise ConfigError("[alerts] telegram_host must name a host while Telegram has variables")
     apns_names = (alerts_cfg.apns_key_id_variable, alerts_cfg.apns_team_id_variable,
-                  alerts_cfg.apns_key_path_variable)
+                  alerts_cfg.apns_key_variable)
     if any(name.strip() for name in apns_names) and not all(name.strip() for name in apns_names):
         raise ConfigError("[alerts] apns_key_id_variable, apns_team_id_variable and "
-                          "apns_key_path_variable must all name a variable or all be empty")
+                          "apns_key_variable must all name a variable or all be empty")
     if apns_names[0].strip():
         if not alerts_cfg.apns_hosts or not all(h.strip()
                                                 for h in alerts_cfg.apns_hosts.values()):
@@ -1145,6 +1147,10 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if live.pnl_refresh_seconds < 0 or live.end_linger_seconds < 0:
         raise ConfigError("[live_activity] pnl_refresh_seconds and end_linger_seconds must be 0 "
                           "(off) or above")
+    if live.test_seconds <= 0:
+        raise ConfigError("[live_activity] test_seconds must be above 0")
+    if not live.start_alert_title.strip():
+        raise ConfigError("[live_activity] start_alert_title must not be empty")
     if not live.enabled:
         return
     if not alerts.apns_key_id_variable.strip():
@@ -1263,7 +1269,7 @@ def credential_variables(config: Config) -> frozenset[str]:
                                 config.alerts.chat_id_variable,
                                 config.alerts.apns_key_id_variable,
                                 config.alerts.apns_team_id_variable,
-                                config.alerts.apns_key_path_variable) if name}
+                                config.alerts.apns_key_variable) if name}
     for env in config.environments.values():
         names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
     return frozenset(names)
