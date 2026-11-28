@@ -39,7 +39,7 @@ from typing import Any
 
 from tickr.api import contract
 from tickr.api.contract import AccountV1, PushTokenKind, StatusV1, StopState
-from tickr.config import Config
+from tickr.config import Config, LiveActivityConfig
 from tickr.engine.core import OPERATOR_FENCES, Fence
 from tickr.runtime.alerts import ApnsClient, NotifyError
 from tickr.runtime.push_tokens import PushToken, short_hash
@@ -161,15 +161,17 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     return Observation(content, events, confirmed)
 
 
-def payload(event: Event, content: ContentState, now: int, attributes_type: str,
-            linger_seconds: int) -> bytes:
-    """The push body: aps {timestamp, event, content-state}, plus the attributes on start and
-    the dismissal date on end (none while `linger_seconds` is 0: the system default)."""
+def payload(event: Event, content: ContentState, now: int, live: LiveActivityConfig) -> bytes:
+    """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
+    alert iOS needs to start an activity by push, and on end the dismissal date (none while
+    `[live_activity] end_linger_seconds` is 0: the system default)."""
+    attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
                            "content-state": content.jsonable()}
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
+        aps["alert"] = {"title": live.start_alert_title}
     if event is Event.END and linger_seconds > 0:
         aps["dismissal-date"] = now + linger_seconds
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -313,8 +315,7 @@ class Publisher:
               devices: list[PushToken], failures: list[str]) -> None:
         body: dict[str, Any] = {"event": event.value, "state": content.state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
-        data = payload(event, content, now, self._live.attributes_type,
-                       self._live.end_linger_seconds)
+        data = payload(event, content, now, self._live)
         for device in devices:
             error = self._client.send(device, data, push_type=PUSH_TYPE, priority=priority,
                                       topic_suffix=TOPIC_SUFFIX)
@@ -374,8 +375,7 @@ def test_activity(config: Config, client: ApnsClient, clock: Callable[[], dateti
         body: dict[str, Any] = {"event": event.value, "sent": 0, "failures": list(failures)}
         if event is Event.START and not devices and not failures:
             body["failures"].append(NO_START_TOKEN)
-        data = payload(event, content, _unix(clock()), live.attributes_type,
-                       live.end_linger_seconds)
+        data = payload(event, content, _unix(clock()), live)
         for device in devices:
             error = client.send(device, data, push_type=PUSH_TYPE, priority=PRIORITY_NOW,
                                 topic_suffix=TOPIC_SUFFIX)

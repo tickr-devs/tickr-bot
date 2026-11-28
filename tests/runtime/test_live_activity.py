@@ -136,6 +136,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["timestamp"] == int(world.now.at.timestamp())
     assert aps["attributes-type"] == world.cfg.live_activity.attributes_type
     assert aps["attributes"] == {}
+    assert aps["alert"] == {"title": world.cfg.live_activity.start_alert_title}
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -167, "stops_confirmed_at": None,
@@ -338,10 +339,9 @@ def test_cents_round_half_even():
 # ---------------------------------------------------------------- config and isolation
 
 
-def test_shipped_on_and_events_only():
-    """Shipped on, events only: no periodic refresh, no linger."""
+def test_shipped_off_and_events_only():
     live = config_module.load(BOT).live_activity
-    assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (True, 0, 0)
+    assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (False, 0, 0)
 
 
 def _copy(tmp_path: Path, text: str) -> Path:
@@ -415,6 +415,8 @@ def test_the_test_activity_starts_waits_and_ends_without_the_state_file(world):
     assert _token(start) == START_TOKEN and _aps(start)["event"] == "start"
     assert _aps(start)["content-state"]["state"] == "open"
     assert _aps(start)["content-state"]["positions"] == []
+    assert _aps(start)["alert"] == {"title": world.cfg.live_activity.start_alert_title}
+    assert "alert" not in _aps(end)
     assert _token(end) == UPDATE_TOKEN and _aps(end)["event"] == "end"
     assert _aps(end)["content-state"]["state"] == "flat"
     assert start[2]["apns-priority"] == end[2]["apns-priority"] == "10"
