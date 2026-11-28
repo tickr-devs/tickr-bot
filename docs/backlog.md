@@ -11,13 +11,17 @@ decisions until recorded in `docs/decisions.md`. The full original product spec 
   its id. Prefixes: `R` strategy research, `T` trading and safety, `S` settings, `M` real money,
   `P` standalone product, `F` legal and business, `X` later trading features, `Q` open owner question,
   `V` v1 work, `A` apps, `O` owner's own setup tasks, `W` ticker.bot (site and cloud). Each item added from 2026-11-18 on carries a
-  status: decided, proposed (owner has not confirmed), in progress, in review (PR), done, frozen
-  (kept for the record, no work planned).
+  status: decided, proposed (owner has not confirmed), in progress, in review (PR), waiting on the
+  owner (for what), done, frozen (kept for the record, no work planned), dropped (with the reason).
 - Versions are built in order, and development never waits for data (owner, 2026-11-16). A version
   is done when its items are merged, reviewed and released; the released version keeps running and
   collecting data while the next one is built, and several versions may run side by side. Only
   broker and SDK probes are waited for: probe, record the fact, move on. Results gathered by a
   running version feed later decisions (R1, the enabling day of v4); they never block a merge.
+- This file is the one backlog of the whole project (owner, 2026-11-28): bot, apps, site, servers,
+  model and the owner's own tasks. Other documents, mockup pages and threads link an item by its id
+  instead of keeping their own list; detail may live there (the model plan, the mockup), the item and
+  its status live here. Dropped items stay, with the reason, under "Dropped".
 - Every setting has exactly one source of truth (owner, 2026-11-15). No item may add a value that
   already lives somewhere else.
 - The product (v5) comes before anything legal or commercial (v6), and v6 happens only if
@@ -25,7 +29,7 @@ decisions until recorded in `docs/decisions.md`. The full original product spec 
 - ticker.bot (owner, 2026-11-19) comes only after the main bot and app work (v1 to v4), in order.
   Until then every item respects the design rules W9-W14 (owner-approved 2026-11-19), so the bot
   and the apps fit ticker.bot later without being redone.
-- Done items move to "Done" at the end with the pull request that did them.
+- Done items move to v1 (the current version) with the pull request that did them.
 - Re-scope (owner, 2026-11-25): the bot trades the trained model (layer 1 plus layer 2), not hand-written
   strategies and observers. Items about strategies and observers are dropped or reworked; R28 removes
   the old strategies. The first model run is ACTIVE in the Webull Sandbox, with no shadow run, no
@@ -41,9 +45,9 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done; the items built but switched off wait only for the owner's numbers or probes |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, X4, R27, T13, T20 and A7 merged and released |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, X4, R27, T13, T20, T21, T22, A7 and A8 merged and released |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; T1 if the owner keeps it; X5 only if its condition holds |
-| **v4** | Real money at small size | R23 passed, M2-M6 done; enabling Production stays an owner decision |
+| **v4** | Real money at small size | R23 passed, M2-M7 done; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
 | **v6** | Selling it: legal and business | only if the owner still wants it after v5; O3 (Webull's answer) gates it |
 
@@ -81,6 +85,18 @@ The bot, its safety and its server:
 - **A5** Phone pairing stores its token with one confirmed Keychain update (#744); a refused write
   keeps the earlier pairing (#756).
 - **A6** VoiceOver "no data" before statistics arrive; unknown stop codes in local language (#746).
+- **A9** Apps after the repo split (2026-11-27/28, tickr-ios): paid Apple signing under one bundle
+  id prefix `bot.tickr.*` (old repo #827), the push registration and the Live Activity widget on the
+  lock screen and Dynamic Island (#4), native sign-in with the address built
+  in (tickr-ios#3, tickr-bot#18), APNs registration (#4), Telegram and push notification screens
+  (#5), push settings (#16), the tickr.bot wordmark and Mac header (#17), day sessions and
+  `operator_stopped` models (#20, #24), bot-off-by-schedule banner (#21), day swipe that moves only
+  the content (#25), Home without an idle frame loop (#26), the "Can't reach the bot" card with its
+  follow-ups (#29, #30), the iOS app on iPhone and iPad only (#31). Status: done.
+- **A10** Design-skills audit, 26 items (owner «Делаем», 2026-11-27): apps A1-A12 of the audit
+  (tickr-ios#13) and site W1-W14 of the audit (tickr-web#13-#15); detail in the audit doc
+  https://claude.ai/artifact/DqTGrYUoHZcTGKgkVbD5of. Status: done; left: the owner's live look on the
+  Mac (audit A4, A10) and on the iPhone after a reinstall.
 - **T2** Planned loss per trade lives only in `config/bot.toml [risk]` (#766).
 - **T3** Position notional cap lives only in `config/bot.toml [risk]` (#766).
 - **T6** Smaller repeats: `output_decimal_places` in `config/research.toml` and `config/replay.toml`.
@@ -103,9 +119,8 @@ The bot, its safety and its server:
   Trading-critical and auth parts: Fable review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged, Live Activity shipped off. Follow-ups from the Fable review of old repo #863: a restart
-  request has no age limit; a server restart also stops a live but stale bot; the service user is not
-  checked against the image uid.
+  merged, Live Activity shipped off. Follow-ups: T20, T21, T22; the Mac fallback
+  and Tailscale removal are owner tasks O6 and O7.
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
@@ -144,6 +159,8 @@ The site:
 - **W2** Public "coming soon" landing page on ticker.bot: clear product description, iOS / macOS /
   Android "coming soon", made to look good, with an email field for the waitlist (covers F3).
   Status: done: the tickr.bot landing page with the waitlist is live (tickr-web), invite-only, no open sign-up.
+- **W18** Site mail and brand (tickr-web#16, #18, #19): the tickr.bot name on the site and in mail.
+  Status: done.
 - **W8** Deployment: server, domain, TLS, how the owner (with Claude) deploys and updates it.
   Status: done: the site runs on its own AWS server (Caddy, TLS, HSTS), Terraform in tickr-infra, deploys by `web/deploy/ship.sh`, releases by tag.
 
@@ -162,7 +179,9 @@ Built and switched off; each waits only for the owner's numbers or probe, then a
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
   LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
-  only limit orders work, so the exit has to chase. Status: merged off (old repo #813); the owner
+  only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
+  cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
+  the owner's choice and not needed for X4. Status: merged off (old repo #813); the owner
   reconfirms the 4 numbers.
 - **R30** Size by model confidence (owner, 2026-11-20): a bot setting "size by confidence: off / on,
   from X to Y USD" that scales a position's size with the model's probability. Needs no retraining.
@@ -204,6 +223,16 @@ Items from earlier versions of this file that are built:
   server address, and how is a key revoked at once. Status: decided (2026-11-19), owner to ask.
 - **O5** Free disk space on the Mac: the old "Valentyn" account holds about 102 GB. Status: decided
   (2026-11-19), owner to clean up.
+- **O6** Mac fallback after the server move: the Mac's launchd jobs are disabled and its 6.9 GB data
+  copy is kept as a rollback; delete it about 2026-12-11, only with the owner's yes. Status: waiting
+  on the owner (date).
+- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
+  iPhone after its reinstall). Status: waiting on the owner.
+- **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
+  repository side is ready. Status: waiting on the owner.
+- **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
+  (A10), the iPhone after the reinstall, and an Instruments trace of the iPhone day-swipe hitch (A8).
+  Status: waiting on the owner.
 
 ## v2 (next): the model trades the Sandbox alone
 
@@ -243,23 +272,31 @@ Model live in the Sandbox (the model thread owns R24 to R37):
 - **R14** The apps follow mockup v126 (https://claude.ai/artifact/FzDPRpGgQPmKWi3AJyzztN): "model
   version" everywhere, confidence against the threshold with the top reasons, "Closest to entry", the
   Model lab, candidate versions and the "New model version" flow. Training runs as a job (W13).
-  Status: decided, waits for the model decision API from R24 to R26.
+  The mockup's Бэклог boards MacAdvisor and IOSAdvisor (what changed, the exam on held-out days,
+  Accept or Reject) are this item. Status: decided (boards approved), waits for the model decision
+  API from R24 to R26.
 
 All sessions (the thread "Enable premarket and after-hours trading" owns X4):
 - **X4** Extended hours and half days (owner wants them, 2026-11-16; own thread "Enable premarket and
   after-hours trading"). No overnight holding (owner, 2026-11-16): every position is flat before the
   extended session ends. Needs the PRE/POST stop probe and the owner's decision on protection
   outside the regular session. Old-tracker answer, reconfirm: limit orders only in PRE/POST, smaller
-  size, no entries on stream or broker loss (old Q118, #020-12). Status: in progress in its own
-  thread: entries from 04:00 ET and positions carried across sessions (tickr-bot#10), the bot-watched
-  extended stop (tickr-bot#12); owner rules 2026-11-27 in `docs/decisions.md`.
+  size, no entries on stream or broker loss (old Q118, #020-12). Owner rules 2026-11-27 in
+  `docs/decisions.md`. Status: in progress in its own thread. Done: entries from 04:00 ET and
+  positions carried across sessions (tickr-bot#10), the bot-watched extended stop, merged inert
+  (tickr-bot#12). Not started: (2b) LIMIT exits priced from the market and re-priced until flat
+  (owner decision A), a restart exit, a monotonic watch clock; (2c) live quotes to the watch with
+  per-symbol liveness and the watch-blind fence, its alert and app words; (3) the hand-over of
+  protection at 09:30 (broker stop confirmed, else close) and at 16:00, session ALL or CORE per
+  order; (4) the watchdog for an extended position, the app "watched by the bot" badge (mockup
+  first) and lifting the load refusal. Waiting on the owner: probe Q1 in a pre-market (one command
+  any morning 04:00-09:30 ET); decision C (hard rule 2 wording) and the numbers (half size, 2 %
+  spread, exit offset steps; watch gap, blind and confirm counts measured first); a Sandbox probe of
+  a DAY order with session ALL in each session and across 09:30 and 16:00.
 - **R27** Pre- and post-market. Status: decided, after R26 and X4.
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
-  manifest), unless an exit model replaces them.
-- **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop is placed GTC
-  instead of DAY, so it survives the session boundary. First a Sandbox probe of GTC STOP_LOSS
-  (accepted, visible, cancel and replace), recorded in `docs/webull-facts.md`; then the change.
-  Trading-critical: Fable review. Status: decided, probe not run; re-check against the extended-hours hand-over of protection between sessions (X4, owner rules 2026-11-27) before work starts.
+  manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
+  which model fixed-time exits only as targets. Status: decided, not started.
 
 Unattended days:
 - **T20** Server-move follow-ups (Fable review of old repo #863, 2026-11-26): (1) the server restart
@@ -278,7 +315,29 @@ Unattended days:
   mockup proposal and the owner's yes come first; owner yes to start 2026-11-28); (3) the owner is
   told that the activity's content (positions, P&L) goes to Apple. Done: no start without a start
   token, one lock on the watchdog journal (tickr-bot#14); a device that stopped refreshing is told
-  once (tickr-bot#15). Status: in progress.
+  once (tickr-bot#15). In review: the APNs key as one base64 line in the server secret and the
+  `live-activity-test` command (tickr-bot#29, Fable re-review); then the owner adds the key and ids to
+  the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
+  Status: in progress.
+- **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
+  name, which needs no translation). Status: proposed.
+- **A14** iOS `Local.xcconfig` repeats `DEVELOPMENT_TEAM`, which `Team.xcconfig` holds; drop it.
+  Status: proposed.
+- **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
+  out behind a carrier NAT, where many phones share one address (Fable note). Status: proposed.
+- **T22** The API's own alerts (old repo #874, #875) reach only the server's feed file; send them to
+  Telegram like every other alert. Status: proposed.
+- **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
+  `schedule.run_started_at` into the run view and `operator_stopped` as "stopped, press Start";
+  the trading-days list filtered by session; the "Next session" card with the last trading day shown
+  as history (mockup p-off, approved); Retry-After capped in sign-in renewal like in the connection
+  card (Fable note on tickr-ios#30). Status: proposed (next app PRs).
+- **A11** Home on weekends (mockup p-weekend): no last-session ticker, no "Entries blocked", and
+  "updated 2 d ago" with a grey dot while the bot is off by schedule. Branch
+  `claude/ios-refresh-jank` in tickr-ios. Status: waiting on the owner's yes on the proposal page.
+- **A12** iPhone pull-to-refresh (mockup p-refresh): the hidden system navigation bar breaks it (no
+  spinner, jumps of about 35 pt in the Simulator); A = the header moves into the system bar, B = no
+  pull. Status: waiting on the owner's choice on the proposal page.
 - **A2** (W9, W11) "System" card in both apps: watchdog, supervisor restarts, Webull link freshness, the 03:30
   preflight result, caffeinate, model training progress. Status: proposed, owner not confirmed.
 
@@ -304,7 +363,10 @@ whose history is the change history. Order: design first, then macOS, then iOS.
   provisional): best price since entry minus 1.5 ATR, at least the fill price after +1.0 R. Planned
   API: `docs/api-planned.md` section 2. The PR that brings stop replacement into the loop must handle
   an operator clearing `replace-unresolved` while the broker already holds the new price (Fable
-  review of #742, 2026-11-25). Status: on hold (owner asked 2026-11-28 whether it waits until the model manages its stops); the replace mechanics it needs are proven (V1).
+  review of #742, 2026-11-25). The mockup's Бэклог boards MacTrailing and IOSTrailing are this item. Status: on hold, waiting on
+  the owner: it belongs to the hand-written strategy, which is no longer tuned, and the model may
+  manage its own stops (layer 2), so it may be dropped; the replace mechanics it needs are proven
+  (V1).
 - **X5** Short selling, only if the short-side research finds an edge; until the owner lifts it the
   2026-10-23 ban stays. A large project; needs borrow and SSR facts. Old-tracker idea: Webull is the
   authority (no own SSR rule); record `shortable` as read and map short-sell rejections to typed
@@ -330,10 +392,14 @@ is built in v1.
   applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
+- **M7** Live trading gate in the apps (mockup Бэклог boards MacGateAlerts and IOSGateAlerts):
+  Settings > Environment, Paper to Live with the readiness checks and the authorization of M1. The
+  notification half of these boards shipped (tickr-ios#4, #5). Status: decided (boards approved),
+  not built.
 - **M6** Before Production (owner 2026-11-26): site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
-Exit: R23 passed and M2-M6 done. Which model version goes live, and when, is the owner's decision
+Exit: R23 passed and M2-M7 done. Which model version goes live, and when, is the owner's decision
 on the enabling day (R1's rungs inform it).
 
 ## Model research track (beside every version)
@@ -344,14 +410,17 @@ approved 2026-11-19 (training spec https://claude.ai/artifact/RLasCBhBcU9JiwF6QZ
 every stage: income goes up AND losses go down, on both validation periods.
 
 - **R1** Promotion ladder of MODEL versions with written criteria: exam on sealed data (R20), then the
-  Sandbox, then the real account at small size, then full size. Answers Q3 ("what counts as Sandbox
+  Sandbox, then the real account at small size, then full size. The model plan adds binding
+  promotion criteria for the exam, written before any exam result is read (proposed). Answers Q3 ("what counts as Sandbox
   proved the model version"). Written in `docs/promotion.md` (rungs, evidence, who decides, report
   format); numbers the owner has not set are listed there. Status: criteria written.
 - **R15** Stage 0: baseline, and a journal of every variant tried (includes R2's use counter).
   Status: decided.
 - **R16** Stage 1: day-level comparison with its spread, walk-forward and the sensitivity check of R2
-  and R3. Status: decided.
-- **R17** Stage 2: the second (entry) layer trained on money, not on hit rate. Status: decided.
+  and R3. Status: decided; the replay of entries and exits in the report (a secondary check, never
+  called tradable) is done in code, not yet checked against m11 on real October data.
+- **R17** Stage 2: the second (entry) layer trained on money, not on hit rate, then an exit model
+  only if it beats the exit rule in dollars. Status: waits for the first layer (R19).
 - **R18** Stage 3: market context as input to the second layer. Status: decided.
 - **R19** Stage 4: ONE final first-layer training. The plan lives only in the first section of the
   training spec, "Итоговый план первого слоя (20 ноября 2026)" (link above); this line only points
@@ -359,9 +428,16 @@ every stage: income goes up AND losses go down, on both validation periods.
   quote features inside the same models, 22 targets (barrier targets as probabilities, max rise,
   market-relative), settings searched on three early folds then frozen, uniqueness weights, a
   monthly walk-forward step. Before it: a full minute-data server run as rehearsal and as the
-  "without ticks" control. Runs on a rented server. Status: decided in principle (owner,
-  2026-11-20); start waits for the Mac checks, the measured server cost and the owner's yes on the
-  sum.
+  "without ticks" control. Runs on a rented server. Status: in progress (model plan, 2026-11-28):
+  (a) raw against spread-removed targets on fold dev-early (March 2023), heads h30e and t10e, 4 fits
+  in one paid start of at most 6 hours, about 6 USD: set 16 is being built after Codex 130, then
+  Codex, then the owner's yes on the sum; (b) the same on fold dev-mid (September 2024), only if (a)
+  asks, own card; (c) the settings search, the rate pilot (set 13b, on hold by Codex 111) and other
+  heads, held until (a) is read; (d) day-horizon labels (buy any time from the pre-market to the
+  after-hours, hold across sessions, flat 19:55 ET), fixture v9 agreed by Codex, waits for the
+  2026-11-17 tick and quote marks from the Mac; (e) converter v12 and a one-pass rebuild of ticks,
+  features (with the prior day's after-hours group) and day labels, waiting on the owner's yes (it
+  changes the frozen converter) and on a cost card.
 - **R20** Stage 5: rebuild the second layer, then ONE exam on the sealed data (2026-07-01 to
   2026-08-14 and every day from 2026-11-20), then a production refit on the whole span as the
   average of 3-5 seeds. The first layer is judged by measures that need no trading settings;
@@ -371,8 +447,18 @@ every stage: income goes up AND losses go down, on both validation periods.
   stock-minute; ticks of sealed days go to a closed prefix) and feeds R19. Massive's terms: raw
   files are deleted 30 days after the subscription ends. Status: in progress.
 - **R22** Stage 7: neural networks, only if ticks pay off in R19 against its "without ticks"
-  control. Status: decided.
+  control, and only after everything else. Status: decided, waits.
 - **R32** Free float history from SEC filings as a feature. Status: in progress.
+- **R38** Incident record of training starts 2 and 3 (the whole package was staged and Nov 2025
+  predictions were computed; no targets were read), with a date-guard test. Status: in progress
+  (model plan thread).
+- **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
+  against Webull's gainer list. Status: proposed, low priority.
+- **R40** Sealed-window guard, next touch (Codex 122): check the Eastern trading date on every
+  contributing record, including range queries and cached summaries; the operations path reads only
+  the bot's own execution records; research and replay refuse to ingest its outputs; an
+  unclassified command or output is refused on sealed days. Before R20's exam. The first guard is
+  merged (tickr-bot#4). Status: proposed.
 
 ## Design rules for ticker.bot (owner-approved 2026-11-19, apply from now on)
 
@@ -390,7 +476,7 @@ the rule.
 - **W11** The trading core stays headless and portable. Mac-only services (launchd, iMessage through
   Messages.app, caffeinate, the watchdog) sit behind small interfaces outside the core, and alerts go
   through a channel interface, so a server can run the same bot with other services. Applies to:
-  A2, T14, V3, P1, the alert code.
+  A2, T14, P1, the alert code.
 - **W12** Broker credentials are read through one provider (environment variable names today),
   never assumed to sit on the machine that runs the apps. A Keychain or a server secret store then
   replaces that provider in one place. Hard rule 4 holds everywhere. Applies to: P2, W7, M1.
@@ -425,7 +511,8 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **W15** Business market-data licence before the closed beta (Massive Business, about 2,499 USD a
   month, startup discount through sales). Status: decided (2026-11-19), before the beta.
 - **W16** An early, simple build submitted to Apple to test App Store rule 3.2.1(viii) before the
-  apps are finished. Status: decided (2026-11-19).
+  apps are finished; with it the App Store listing (privacy policy, screenshots, an App Store Connect
+  record) and its review. Status: decided (2026-11-19).
 - **W17** A clear cancel and refund flow (the top complaint about competitors). Status: decided
   (2026-11-19), details in W1.
 - **P2** (W12) First-run setup after sign-up: "Connect Webull" (W7 decides how the credentials are
@@ -476,6 +563,8 @@ Kept for the record; ids are never reused.
   hold-out was used. Status: merged into R15 and R16 (2026-11-19).
 - **R3** Parameter sweep and sensitivity report: result against each parameter moved by one step; a
   strategy must sit on a plateau, not a peak. Status: merged into R15 and R16 (2026-11-19).
+- **R41** Tuning of the hand-written strategy. Status: dropped (owner, 2026-11-27): the model
+  replaces the strategies; no more tuning.
 - **R4** Fewer parameters for new strategies. Status: dropped (2026-11-25, model re-scope); hand-written
   strategies are not extended.
 - **R6** Pre-registered R21 test (screener rank 21 and lower, `tickr/b4b5/preregistered.txt` in
@@ -509,6 +598,10 @@ Kept for the record; ids are never reused.
 - **P5** Strategies without code for the user (templates and the advisor). Status: dropped (2026-11-25,
   model re-scope); replaced by the "New model version" flow of mockup v126.
 - **P7** Clean-machine test of the installable Mac app. Status: dropped (2026-11-19) with P1.
+- **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop placed GTC instead
+  of DAY. Status: dropped (2026-11-28): Webull refuses every stop outside the regular session
+  (`docs/webull-facts.md` F7), so a GTC stop protects nothing pre- or post-market; nothing is held
+  overnight, and X4's hand-over gives each regular session its DAY stop.
 - **O4** Turn off "Use Tailscale DNS" on the Mac: after a Wi-Fi drop the bot is blind for about a
   minute while names do not resolve. Status: obsolete (2026-11-28): the bot runs on the AWS server.
 - **F2** Written answer from Webull on third-party use. Status: moved to O3 (2026-11-19), asked
