@@ -371,6 +371,10 @@
    []
   ]
  },
+ "live_activity_reasons": [
+  "bot_answering",
+  "bot_silent"
+ ],
  "not_reached_causes": [
   "DELAYED_DATA",
   "REQUEST_BUDGET"

@@ -303,7 +303,10 @@ Unattended days:
   mockup proposal is approved); (3) the owner is
   told that the activity's content (positions, P&L) goes to Apple. Done: no start without a start
   token, one lock on the watchdog journal (tickr-bot#14); a device that stopped refreshing is told
-  once (tickr-bot#15). In review: the APNs key as one base64 line in the server secret and the
+  once (tickr-bot#15). The bot side of (2): after `[runtime] watchdog_status_stale_seconds` without a
+  fresh status the watchdog pushes the alarm `bot_silent`, then `bot_answering` (contract
+  `live_activity_reasons`); left: the app's look and words, and the stale-date with a keep-alive
+  push, whose interval is measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
   `live-activity-test` command (tickr-bot#29, in review); then the owner adds the key and ids to
   the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
   Status: in progress.

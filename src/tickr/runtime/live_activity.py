@@ -23,6 +23,14 @@ device, never retried (`alerts.ApnsClient`); a 410 or BadDeviceToken drops that 
 file that is missing, unreadable or older than `[api] status_stale_seconds` pushes nothing: the
 activity keeps its last state, and `stops_confirmed_at` shows its age.
 
+The bot silent: while an activity is live and no fresh status file has been read for more than
+`[runtime] watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down), one
+update at priority 10 turns it into an alarm with reason `bot_silent`; the positions and the day
+stay as last pushed (they are under broker stops), and `status_at` says since when. It never ends
+by itself while silent. The first fresh status after it is one update with reason
+`bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal
+content once something changes or the bot has answered for that same span again.
+
 The engine never imports this module (tests/runtime/test_live_activity.py checks it).
 """
 
@@ -56,6 +64,12 @@ STATE_VERSION = 1  # version of the state file's layout
 # The journaled cause of a start not sent: the app has registered no push-to-start token.
 NO_START_TOKEN = "no-start-token: the app has registered no activity_start token"
 RECORD = "live-activity"  # the watchdog journal's record name for each push and failure
+# Reasons of the activity's own (contract/codes.json `live_activity_reasons`): no fresh status
+# for longer than the watchdog's measure of a bot that is down, and the first answer after it.
+BOT_SILENT = "bot_silent"
+BOT_ANSWERING = "bot_answering"
+SILENT = "silent"  # key in the pushed events: the silent alarm was pushed
+ANSWERING = "answering"  # key in the pushed events: unix seconds the bot_answering update went
 # Fences that say a held position has no verified stop (the bot alerts unprotected-position).
 UNPROTECTED_FENCES = frozenset({Fence.UNPROTECTED, Fence.UNPROTECTED_TIMEOUT})
 
@@ -63,7 +77,7 @@ UNPROTECTED_FENCES = frozenset({Fence.UNPROTECTED, Fence.UNPROTECTED_TIMEOUT})
 class ActivityState(StrEnum):
     OPEN = "open"
     PAUSED = "paused"  # entries blocked by something that needs the owner (`EntryBlock.attention`)
-    ALARM = "alarm"  # a position's stop is not confirmed while the bot alerts it
+    ALARM = "alarm"  # a stop not confirmed while the bot alerts it, or the bot silent
     FLAT = "flat"  # nothing open: the activity ends
 
 
@@ -92,7 +106,9 @@ class ContentState:
     positions: tuple[ActivityPosition, ...]
     stops_confirmed_at: int | None  # unix seconds of the last broker read with every stop verified
     reason_code: str | None  # paused: the entry block's cause; alarm: the fence's reason code
+    # or bot_silent; open: bot_answering on the first update after a silence
     alarm_symbol: str | None  # alarm: the position whose stop is not confirmed
+    status_at: int | None = None  # unix seconds the bot wrote the last status read fresh
 
     def jsonable(self) -> dict[str, Any]:
         return contract.to_jsonable(self)
@@ -153,7 +169,8 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     day = cents(status.result_today_gross_usd if result is None else result)
     read = status.freshness.last_broker_read_at
     confirmed = _unix(read) if held and not unverified and read is not None else None
-    content = ContentState(state, day, tuple(positions), None, reason, alarm_symbol)
+    content = ContentState(state, day, tuple(positions), None, reason, alarm_symbol,
+                           _unix(status.written_at))
     events = {"state": state.value, "day_pnl_cents": day, "reason_code": reason,
               "alarm_symbol": alarm_symbol,
               "positions": [[p.symbol, contract.to_jsonable(p.stop.price),
@@ -161,13 +178,13 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     return Observation(content, events, confirmed)
 
 
-def payload(event: Event, content: ContentState, now: int, live: LiveActivityConfig) -> bytes:
+def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityConfig) -> bytes:
     """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
     alert iOS needs to start an activity by push, and on end the dismissal date (none while
     `[live_activity] end_linger_seconds` is 0: the system default)."""
     attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
-                           "content-state": content.jsonable()}
+                           "content-state": content}
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
@@ -185,6 +202,11 @@ class Sent:
     events: dict[str, Any]
     content: dict[str, Any]
     sent_at: int
+
+
+def _prices(content: dict[str, Any]) -> dict[str, Any]:
+    """A pushed content-state without `status_at`, which changes with every status write."""
+    return {k: v for k, v in content.items() if k != "status_at"}
 
 
 Journal = Callable[[str, dict[str, Any]], None]
@@ -207,6 +229,10 @@ class Publisher:
         # one. A start with no device is never sent; the journal names a cause once until it
         # changes or a start is sent.
         self._no_start: str | None = None
+        # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
+        self._status_at: int | None = None
+        if self._sent is not None and isinstance(self._sent.content.get("status_at"), int):
+            self._status_at = self._sent.content["status_at"]
 
     @property
     def live(self) -> bool:
@@ -237,11 +263,14 @@ class Publisher:
              "content": sent.content, "sent_at": sent.sent_at}, sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
+        """The status file when fresh; a readable one also sets when the bot last wrote it."""
         try:
             status = contract.read_status(self._status_path)
         except (FileNotFoundError, contract.ContractError, OSError):
             return None
         age = contract.seconds_between(status.written_at, now)
+        if age >= 0:
+            self._status_at = _unix(status.written_at)
         return status if 0 <= age <= self._config.api.status_stale_seconds else None
 
     def _account(self, now: datetime) -> AccountV1 | None:
@@ -255,29 +284,44 @@ class Publisher:
     def step(self) -> Event | None:
         """One look; the event pushed, or None."""
         now = self._clock()
+        unix = _unix(now)
         status = self._status(now)
-        if status is None:
-            return None
-        seen = observe(status, self._account(now), now,
-                       self._config.alerts.fence_alert_after_seconds)
         sent = self._sent
         active = sent is not None and sent.active
+        silent_after = self._config.runtime.watchdog_status_stale_seconds
+        if status is None:
+            if (not active or sent.events.get(SILENT) or self._status_at is None
+                    or unix - self._status_at <= silent_after):
+                return None
+            return self._silent(sent, unix)
+        seen = observe(status, self._account(now), now,
+                       self._config.alerts.fence_alert_after_seconds)
         confirmed = seen.confirmed_at
         if confirmed is None and active:
             confirmed = sent.content.get("stops_confirmed_at")
         content = replace(seen.content, stops_confirmed_at=confirmed)
-        unix = _unix(now)
+        events = seen.events
         refresh = self._live.pnl_refresh_seconds
+        answering = None if sent is None else sent.events.get(ANSWERING)
+        before = None if sent is None else {
+            k: v for k, v in sent.events.items() if k != ANSWERING}
         if not active:
             if content.state is ActivityState.FLAT:
                 return None
             event = Event.START
         elif content.state is ActivityState.FLAT:
             event = Event.END
-        elif seen.events != sent.events:
+        elif sent.events.get(SILENT):
             event = Event.UPDATE
-        elif (refresh > 0 and unix - sent.sent_at >= refresh
-              and content.jsonable() != sent.content):
+            if content.state is ActivityState.OPEN:
+                content = replace(content, reason_code=BOT_ANSWERING)
+                events = {**events, ANSWERING: unix}
+        elif events != before:
+            event = Event.UPDATE
+        elif answering is not None and unix - answering >= silent_after:
+            event = Event.UPDATE
+        elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
+              and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
         else:
             return None
@@ -292,12 +336,25 @@ class Publisher:
             return None
         if event is Event.START:
             self._no_start = None
-        self._sent = Sent(event is not Event.END, seen.events, content.jsonable(), unix)
+        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
-        urgent = event is Event.END or content.state is ActivityState.ALARM
+        recovered = active and bool(sent.events.get(SILENT))
+        urgent = event is Event.END or content.state is ActivityState.ALARM or recovered
         self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
                    devices, failures)
         return event
+
+    def _silent(self, sent: Sent, unix: int) -> Event | None:
+        """The silent alarm: the last pushed content as an alarm with reason bot_silent and the
+        time of the last fresh status, at priority 10; once per silence."""
+        devices, failures = self._recipients(Event.UPDATE)
+        content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
+                   "alarm_symbol": None, "status_at": self._status_at}
+        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix)
+        self._save(self._sent)  # before the push: never pushed twice, also across a restart
+        data = payload(Event.UPDATE, content, unix, self._live)
+        self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
+        return Event.UPDATE
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live
@@ -313,9 +370,13 @@ class Publisher:
 
     def _push(self, event: Event, content: ContentState, now: int, priority: str,
               devices: list[PushToken], failures: list[str]) -> None:
-        body: dict[str, Any] = {"event": event.value, "state": content.state.value,
+        self._send(event, content.state, payload(event, content.jsonable(), now, self._live),
+                   priority, devices, failures)
+
+    def _send(self, event: Event, state: ActivityState, data: bytes, priority: str,
+              devices: list[PushToken], failures: list[str]) -> None:
+        body: dict[str, Any] = {"event": event.value, "state": state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
-        data = payload(event, content, now, self._live)
         for device in devices:
             error = self._client.send(device, data, push_type=PUSH_TYPE, priority=priority,
                                       topic_suffix=TOPIC_SUFFIX)
@@ -375,7 +436,7 @@ def test_activity(config: Config, client: ApnsClient, clock: Callable[[], dateti
         body: dict[str, Any] = {"event": event.value, "sent": 0, "failures": list(failures)}
         if event is Event.START and not devices and not failures:
             body["failures"].append(NO_START_TOKEN)
-        data = payload(event, content, _unix(clock()), live)
+        data = payload(event, content.jsonable(), _unix(clock()), live)
         for device in devices:
             error = client.send(device, data, push_type=PUSH_TYPE, priority=PRIORITY_NOW,
                                 topic_suffix=TOPIC_SUFFIX)
