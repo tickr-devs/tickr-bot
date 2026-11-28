@@ -334,10 +334,10 @@ Unattended days:
   card (Fable note on tickr-ios#30). Status: proposed (next app PRs).
 - **A11** Home on weekends (mockup p-weekend): no last-session ticker, no "Entries blocked", and
   "updated 2 d ago" with a grey dot while the bot is off by schedule. Branch
-  `claude/ios-refresh-jank` in tickr-ios. Status: waiting on the owner's yes on the proposal page.
+  `claude/ios-refresh-jank` in tickr-ios. Status: decided (owner yes 2026-11-28), in progress.
 - **A12** iPhone pull-to-refresh (mockup p-refresh): the hidden system navigation bar breaks it (no
   spinner, jumps of about 35 pt in the Simulator); A = the header moves into the system bar, B = no
-  pull. Status: waiting on the owner's choice on the proposal page.
+  pull. Status: in progress: the owner chose A with our spinner (2026-11-28), tickr-ios#32.
 - **A2** (W9, W11) "System" card in both apps: watchdog, supervisor restarts, Webull link freshness, the 03:30
   preflight result, caffeinate, model training progress. Status: proposed, owner not confirmed.
 
