@@ -42,7 +42,7 @@ from decimal import Decimal
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, overload
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import tickr.version as running_code
@@ -1646,22 +1646,30 @@ class Handler(BaseHTTPRequestHandler):
 
     def _alert_routing(self) -> None:
         """PUT /alerts/routing with {"kind": "<alert kind>", "channel": "telegram"|"push",
-        "on": true|false}: change that one cell of the owner's alert routing, 200 alerts-v1;
-        400 for an unknown kind or channel, 409 for a critical kind turned off or a routing
-        file that cannot be used. A preference about where to be told, never a bot command."""
-        body = self._read_json_body()
+        "on": true|false}, or a non-empty array of such objects: change those cells of the
+        owner's alert routing, all or nothing, 200 alerts-v1; 400 for a body out of shape, an
+        unknown kind or channel or the same cell twice, 409 for a critical kind turned off or a
+        routing file that cannot be used (nothing is written then). A preference about where
+        to be told, never a bot command."""
+        body = self._read_json_body(allow_list=True)
         if body is None:
             return
-        if (set(body) != {"kind", "channel", "on"} or not isinstance(body["kind"], str)
-                or not isinstance(body["channel"], str) or not isinstance(body["on"], bool)):
-            self._error("bad_request", 'body must be exactly {"kind": "<alert kind>", '
-                        '"channel": "telegram" | "push", "on": true | false}')
+        items = body if isinstance(body, list) else [body]
+        if not items or not all(
+                isinstance(item, dict) and set(item) == {"kind", "channel", "on"}
+                and isinstance(item["kind"], str) and isinstance(item["channel"], str)
+                and isinstance(item["on"], bool) for item in items):
+            self._error("bad_request", 'body must be {"kind": "<alert kind>", '
+                        '"channel": "telegram" | "push", "on": true | false} or a non-empty '
+                        'array of them')
             return
         settings = self.server.settings.alerts
         try:
-            routing = settings.routing.set(body["kind"], body["channel"], body["on"])
+            routing = settings.routing.set_many(
+                [(item["kind"], item["channel"], item["on"]) for item in items])
         except RoutingRefused as exc:
-            bad = exc.cause in (RefusalCause.UNKNOWN_KIND, RefusalCause.UNKNOWN_CHANNEL)
+            bad = exc.cause in (RefusalCause.UNKNOWN_KIND, RefusalCause.UNKNOWN_CHANNEL,
+                                RefusalCause.REPEATED_CELL)
             self._error("bad_request" if bad else "conflict", safe_cause(exc))
             return
         self._json(200, alerts_document(settings, routing))
@@ -2340,7 +2348,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json(200, document)
 
-    def _read_json_body(self) -> dict[str, Any] | None:
+    @overload
+    def _read_json_body(self) -> dict[str, Any] | None: ...
+
+    @overload
+    def _read_json_body(self, allow_list: bool) -> dict[str, Any] | list[Any] | None: ...
+
+    def _read_json_body(self, allow_list: bool = False) -> dict[str, Any] | list[Any] | None:
+        """The request's JSON body: an object, or also an array with `allow_list`; None after
+        answering the error."""
         media = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
         if media != JSON_TYPE:
             self._error("unsupported_media_type", f"Content-Type must be {JSON_TYPE}")
@@ -2359,7 +2375,7 @@ class Handler(BaseHTTPRequestHandler):
         except ContractError as exc:
             self._error("bad_request", safe_cause(exc))
             return None
-        if not isinstance(body, dict):
+        if not isinstance(body, dict) and not (allow_list and isinstance(body, list)):
             self._error("bad_request", "body must be a JSON object")
             return None
         return body
