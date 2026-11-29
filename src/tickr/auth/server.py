@@ -22,21 +22,32 @@ from __future__ import annotations
 import json
 import sys
 import threading
-from dataclasses import dataclass
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import passkey
+from tickr.auth import flows, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
-from tickr.auth.store import Refusal, Store
+from tickr.auth.password import HashBusy
+from tickr.auth.store import SECONDS_PER_DAY, Account, Refusal, Store
 
 JSON = "application/json"
-STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED, passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
+STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
+          flows.PASSWORD_REFUSED: HTTPStatus.UNAUTHORIZED,
+          flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
+          passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
           passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE}
+# Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
+# with the owner's address) can never block another (the owner's passkey).
+FACTORS = ("passkey", "password", "totp")
+# Refusals that count as a failed credential check against the address and account budgets.
+FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
 
 
 @dataclass
@@ -45,20 +56,35 @@ class Service:
     store: Store
     signer: Signer
     address_failures: authlimit.AuthLimiter
-    account_failures: authlimit.AuthLimiter
+    account_failures: dict[str, authlimit.AuthLimiter]  # one budget per factor (FACTORS)
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
+    factors: flows.Factors | None = None
+    pruned_at: float = 0.0
+    prune_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def maybe_prune(self) -> None:
+        """Delete journal lines older than `[store] journal_days`, at most once a day."""
+        now = time.time()
+        with self.prune_lock:
+            if now - self.pruned_at < SECONDS_PER_DAY:
+                return
+            self.pruned_at = now
+        with self.store.ceremony() as work:
+            work.prune_journal(datetime.now(UTC), self.cfg.store.journal_days)
 
     @classmethod
-    def build(cls, cfg: AuthConfig, store: Store, signer: Signer) -> Service:
+    def build(cls, cfg: AuthConfig, store: Store, signer: Signer,
+              factors: flows.Factors | None = None) -> Service:
         lim = cfg.limits
 
         def limiter(count: int) -> authlimit.AuthLimiter:
             return authlimit.AuthLimiter(count, lim.window_seconds, lim.max_tracked)
 
         return cls(cfg, store, signer, limiter(lim.failures_per_address),
-                   limiter(lim.failures_per_account), limiter(lim.challenges_per_address),
-                   threading.BoundedSemaphore(cfg.server.max_concurrent_requests))
+                   {factor: limiter(lim.failures_per_account) for factor in FACTORS},
+                   limiter(lim.challenges_per_address),
+                   threading.BoundedSemaphore(cfg.server.max_concurrent_requests), factors)
 
 
 class Answer(Exception):
@@ -84,10 +110,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._answer(Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"}))
 
         def do_POST(self) -> None:  # noqa: N802
+            # The body is read before a slot is taken, so connections that stall while sending
+            # (each bounded by the socket timeout) never hold the slots that do the work.
+            try:
+                self._payload = self._body()
+            except Answer as answer:
+                self._answer(answer)
+                return
             if not service.slots.acquire(blocking=False):
                 self._answer(Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"}))
                 return
             try:
+                service.maybe_prune()
                 self._answer(self._route())
             finally:
                 service.slots.release()
@@ -97,23 +131,34 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 return self._handle()
             except Answer as answer:
                 return answer
+            except Exception as exc:  # noqa: BLE001 - e.g. a store locked past its timeout
+                print(f"tickr-auth: request failed ({type(exc).__name__})", file=sys.stderr)
+                return Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY})
 
         def _handle(self) -> Answer:
             if self.headers.get("Host") not in cfg.server.hosts:
                 raise Answer(HTTPStatus.MISDIRECTED_REQUEST, {"error": "misdirected"})
-            routes = {f"{prefix}/passkey/challenge": self._challenge,
-                      f"{prefix}/passkey/sign-in": self._sign_in}
-            route = routes.get(self.path)
-            if route is None or not cfg.passkey.enabled:
+            passwords_on = cfg.password.enabled and cfg.totp.enabled
+            routes = {
+                "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
+                "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
+                "/password/sign-in": (passwords_on, self._password_sign_in),
+                "/totp/sign-in": (passwords_on, self._totp_sign_in),
+                "/password/set": (cfg.password.enabled, self._set_password),
+                "/totp/enroll": (cfg.totp.enabled, self._totp_enroll),
+                "/totp/enroll/confirm": (cfg.totp.enabled, self._totp_confirm),
+            }
+            found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
+            if found is None or not found[0]:
                 raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-            body = self._body()
+            body = self._payload
             try:
                 address = authlimit.client_key(
                     self.client_address[0], self.headers.get_all(authlimit.FORWARDED_FOR) or [],
                     cfg.server.trusted_proxy, cfg.limits.ipv6_prefix_length)
             except (authlimit.BadForwardedFor, ValueError):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"}) from None
-            return route(body, address)
+            return found[1](body, address)
 
         def _body(self) -> dict[str, Any]:
             if self.headers.get_content_type() != JSON:
@@ -133,7 +178,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return value
 
         def _challenge(self, body: dict[str, Any], address: str) -> Answer:
-            if body:
+            purpose = passkey.PURPOSES.get(body.get("purpose", "sign-in"))
+            if set(body) - {"purpose"} or purpose is None:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
             held = service.address_challenges.acquire(address)
             if held is not None:
@@ -141,44 +187,106 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                              held.retry_after)
             service.address_challenges.release(address, failed=True)  # every one counts
             try:
-                return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey))
+                return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey,
+                                                               purpose=purpose,
+                                                               requester=address))
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
 
-        def _sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            if set(body) != {"credential", "client"} \
-                    or body["client"] not in cfg.grant.clients:
+        def _passkey_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"credential", "client"})
+            return self._guarded(address, lambda: self._grant(passkey.sign_in(
+                service.store, cfg.passkey, body["credential"],
+                account_allowed=self._budget("passkey")).account, body["client"]),
+                "passkey")
+
+        def _password_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"email", "password"})
+
+            def run() -> Answer:
+                token = service.factors.password_sign_in(body["email"], body["password"],
+                                                         address_allowed=self._budget("password"))
+                return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
+                                              "expires_in": cfg.pending.seconds})
+            return self._guarded(address, run, "password")
+
+        def _totp_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"pending", "code", "client"})
+            return self._guarded(address, lambda: self._grant(
+                service.factors.totp_sign_in(body["pending"], body["code"],
+                                             account_allowed=self._budget("totp")),
+                body["client"]), "totp")
+
+        def _set_password(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof", "password"})
+
+            def run() -> Answer:
+                service.factors.set_password(body["proof"], body["password"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _totp_enroll(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, service.factors.totp_enroll_start(body["proof"])))
+
+        def _totp_confirm(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"enrollment", "code"})
+
+            def run() -> Answer:
+                service.factors.totp_enroll_confirm(body["enrollment"], body["code"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
+            if set(body) != keys or ("client" in keys
+                                     and body["client"] not in cfg.grant.clients):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+
+        def _grant(self, account: Account, client: str) -> Answer:
+            grant, lifetime = service.signer.grant(account.id, client, datetime.now(UTC))
+            return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
+                                          "email": account.email})
+
+        def _guarded(self, address: str, run: Callable[[], Answer],
+                     factor: str = "passkey") -> Answer:
+            """Run one credential check under the address's failure budget; a refusal that
+            counts as a failed check is charged to the address and, when known, the account."""
             held = service.address_failures.acquire(address)
             if held is not None:
                 raise Answer(HTTPStatus.TOO_MANY_REQUESTS, {"error": passkey.LIMITED},
                              held.retry_after)
             failed = True
             try:
-                signed = passkey.sign_in(service.store, cfg.passkey, body["credential"],
-                                         account_allowed=self._account_budget)
-                grant, lifetime = service.signer.grant(signed.account.id, body["client"],
-                                                      datetime.now(UTC))
+                answer = run()
                 failed = False
+                return answer
             except Refusal as refusal:
-                if refusal.account_id is not None and refusal.code == passkey.REFUSED:
-                    self._account_failed(refusal.account_id)
-                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
+                failed = refusal.code in FAILED_CHECKS
+                if failed and refusal.account_id is not None:
+                    self._account_failed(factor, refusal.account_id)
+                raise Answer(STATUS.get(refusal.code, HTTPStatus.BAD_REQUEST),
+                             {"error": refusal.code}) from None
+            except HashBusy:
+                failed = False
+                raise Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY}) from None
             finally:
                 service.address_failures.release(address, failed)
-            return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
-                                          "email": signed.account.email})
 
-        def _account_budget(self, account_id: str) -> bool:
-            held = service.account_failures.acquire(account_id)
-            if held is not None:
-                return False
-            service.account_failures.release(account_id, failed=False)
-            return True
+        def _budget(self, factor: str) -> Callable[[str], bool]:
+            limiter = service.account_failures[factor]
 
-        def _account_failed(self, account_id: str) -> None:
-            if service.account_failures.acquire(account_id) is None:
-                service.account_failures.release(account_id, failed=True)
+            def allowed(key: str) -> bool:
+                if limiter.acquire(key) is not None:
+                    return False
+                limiter.release(key, failed=False)
+                return True
+            return allowed
+
+        def _account_failed(self, factor: str, key: str) -> None:
+            limiter = service.account_failures[factor]
+            if limiter.acquire(key) is None:
+                limiter.release(key, failed=True)
 
         def _answer(self, answer: Answer) -> None:
             data = json.dumps(answer.body, separators=(",", ":")).encode("utf-8")

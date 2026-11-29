@@ -235,6 +235,10 @@ NETWORK_IMPORTERS = {
                          "the apps' APNs push: one HTTP/2 POST per registered device to the "
                          "[alerts] apns_hosts host of its environment, key by variable name "
                          "only, never retried",
+    "auth/password.py": "tickr-auth's breached-password check: one HTTPS GET to [password] "
+                        "breach_check_url from config/auth.toml with only a 5-hex SHA-1 prefix, "
+                        "no redirects, capped read; tickr-auth is its own process and nothing "
+                        "outside tickr/auth imports it (checked below)",
     "model/features/pinned/l1labels.py": "byte copy of the training's label builder (md5 "
                                          "0a22137f, never edited): socket only for "
                                          "gethostname() in its build claim files, which the "
@@ -283,6 +287,16 @@ def test_the_bot_never_imports_the_advisor():
     offenders = [path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
                  if path.relative_to(SRC).parts[0] != "advisor"
                  and any(n == "tickr.advisor" or n.startswith("tickr.advisor.")
+                         for n in imports(path))]
+    assert offenders == []
+
+
+def test_the_bot_never_imports_tickr_auth():
+    """tickr-auth is a separate process with its own environment and secrets: the bot, its API,
+    the watchdog and every other module stay out of it."""
+    offenders = [path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
+                 if path.relative_to(SRC).parts[0] != "auth"
+                 and any(n == "tickr.auth" or n.startswith("tickr.auth.")
                          for n in imports(path))]
     assert offenders == []
 

@@ -37,7 +37,9 @@ from webauthn.helpers.exceptions import WebAuthnException
 from tickr.auth.config import PasskeyConfig
 from tickr.auth.store import Account, Passkey, Refusal, Store
 
-PURPOSE = "passkey-sign-in"  # the one ceremony these challenges are good for
+PURPOSE = "passkey-sign-in"  # a challenge for signing in
+PROOF = "passkey-proof"  # a challenge for proving presence before a factor change
+PURPOSES = {"sign-in": PURPOSE, "proof": PROOF}  # the names the challenge route takes
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent
@@ -76,13 +78,20 @@ def algorithm(public_key: bytes) -> int:
     return alg
 
 
-def challenge(store: Store, rules: PasskeyConfig, now: float | None = None) -> dict[str, Any]:
+def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
+              purpose: str = PURPOSE, requester: str = "") -> dict[str, Any]:
+    """A new challenge for `requester` (the client address key): at most
+    `max_waiting_per_address` waiting per requester (LIMITED) and `max_waiting_challenges`
+    in all (BUSY)."""
     now = time.time() if now is None else now
     value = secrets.token_bytes(rules.challenge_bytes)
     with store.ceremony() as work:
-        if work.waiting_challenges(now) >= rules.max_waiting_challenges:
+        total, mine = work.waiting_challenges(now, requester)
+        if mine >= rules.max_waiting_per_address:
+            raise Refusal(LIMITED, "this address holds its waiting challenges")
+        if total >= rules.max_waiting_challenges:
             raise Refusal(BUSY, "too many challenges waiting")
-        work.add_challenge(value, PURPOSE, now + rules.challenge_seconds)
+        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester)
     return {"challenge": b64url(value), "rp_id": rules.rp_id,
             "timeout_ms": rules.challenge_seconds * MILLISECONDS,
             "user_verification": "required"}
@@ -90,15 +99,15 @@ def challenge(store: Store, rules: PasskeyConfig, now: float | None = None) -> d
 
 def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
             account_allowed: Callable[[str], bool] = lambda _: True,
-            now: datetime | None = None) -> SignedIn:
+            now: datetime | None = None, purpose: str = PURPOSE) -> SignedIn:
     """The account a valid assertion signs in, or Refusal(REFUSED, cause). `account_allowed`
     is asked once the credential names its account and before any signature work: False (the
     account's failure budget is spent) refuses with LIMITED."""
     now = now or datetime.now(UTC)
     with store.ceremony() as work:
-        def refuse(cause: str, account_id: str | None = None) -> Refusal:
+        def refuse(cause: str, account_id: str | None = None, charged: bool = True) -> Refusal:
             work.journal(now, "passkey_refused", account_id, cause)
-            return Refusal(REFUSED, cause, account_id)
+            return Refusal(REFUSED, cause, account_id if charged else None)
 
         try:
             parts = _parts(credential)
@@ -111,7 +120,7 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         except (ValueError, UnicodeDecodeError, AttributeError, binascii.Error):
             raise refuse("clientDataJSON is not readable") from None
         # Consumed first, whatever follows: a challenge is good for one attempt.
-        if not work.consume_challenge(offered, PURPOSE, now.timestamp()):
+        if not work.consume_challenge(offered, purpose, now.timestamp()):
             raise refuse("challenge unknown, used or expired")
         if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
             raise refuse("cross-origin or embedded ceremony")
@@ -119,7 +128,10 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         if key is None:
             raise refuse("unknown credential")
         if user_handle != key.user_handle:
-            raise refuse("userHandle does not match the credential", key.account_id)
+            # Not charged to the account: a credential id alone must not let anyone spend
+            # the owner's budget. Only a matching userHandle with a failed check counts.
+            raise refuse("userHandle does not match the credential", key.account_id,
+                         charged=False)
         if not account_allowed(key.account_id):
             work.journal(now, "passkey_refused", key.account_id, "account budget spent")
             raise Refusal(LIMITED, "account budget spent")
@@ -143,7 +155,8 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
             # ceremony would roll back the consumed challenge and make it redeemable again.
             raise refuse(f"assertion refused ({type(exc).__name__})", account.id) from None
         work.used_passkey(raw_id, verified.new_sign_count, now)
-        work.journal(now, "passkey_signed_in", account.id, "ok")
+        work.journal(now, "passkey_signed_in" if purpose == PURPOSE else "passkey_proved",
+                     account.id, "ok")
     return SignedIn(account, raw_id)
 
 

@@ -42,6 +42,44 @@ class PasskeyConfig:
     challenge_bytes: int
     challenge_seconds: int
     max_waiting_challenges: int
+    max_waiting_per_address: int
+
+
+@dataclass(frozen=True)
+class SecretsConfig:
+    data_key_variable: str
+
+
+@dataclass(frozen=True)
+class PasswordConfig:
+    enabled: bool
+    time_cost: int
+    memory_kib: int
+    parallelism: int
+    min_length: int
+    max_length: int
+    max_concurrent_hashes: int
+    breach_check_url: str
+    breach_timeout_seconds: int
+    breach_max_bytes: int
+
+
+@dataclass(frozen=True)
+class TotpConfig:
+    enabled: bool
+    digits: int
+    step_seconds: int
+    skew_steps: int
+    secret_bytes: int
+    issuer_label: str
+
+
+@dataclass(frozen=True)
+class PendingConfig:
+    seconds: int
+    max_attempts: int
+    max_waiting: int
+    max_per_account: int
 
 
 @dataclass(frozen=True)
@@ -70,6 +108,10 @@ class AuthConfig:
     server: ServerConfig
     store: StoreConfig
     passkey: PasskeyConfig
+    secrets: SecretsConfig
+    password: PasswordConfig
+    totp: TotpConfig
+    pending: PendingConfig
     grant: GrantConfig
     limits: LimitsConfig
     root: Path  # the repo root: relative paths in [store] are under it
@@ -98,7 +140,8 @@ def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
 
 def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
-                "grant": GrantConfig, "limits": LimitsConfig}
+                "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
+                "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -154,5 +197,9 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError(f"[passkey] challenge_bytes: at least {MIN_CHALLENGE_BYTES}")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
+    if cfg.password.min_length > cfg.password.max_length:
+        raise ConfigError("[password] min_length: above max_length")
+    if not cfg.password.breach_check_url.startswith("https://"):
+        raise ConfigError("[password] breach_check_url: must be https")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")
