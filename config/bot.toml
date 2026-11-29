@@ -598,6 +598,15 @@ remote_auth_max_addresses = 65536
 # interface identifiers are 64 bits, RFC 4291; RFC 6177 assigns end sites /48 to /56), so a host cannot get a fresh
 # budget from each of its 2^64 addresses; read by the api server.
 remote_auth_ipv6_prefix_length = 64
+# Oldest iOS/iPadOS app build (CFBundleVersion, a whole number) a signed-in app may use on the remote port; a lower
+# build, or a request without the Tickr-App header while any minimum is above 0, gets 409 app_update_required and the
+# app shows "Update required". 0 = no minimum. Raise it only after the build that meets it can be installed from
+# TestFlight or the App Store; lower it (and restart the API) to undo a mistake; read by the api server and served at
+# GET /app-support.
+app_min_build_ios = 0
+# Oldest macOS app build (CFBundleVersion, a whole number), the same rule as app_min_build_ios for the Mac app; read
+# by the api server and served at GET /app-support.
+app_min_build_macos = 0
 # Status file the bot writes and the API serves, relative to data_dir; read by the bot's status writer and the api server.
 status_file = "status.json"
 # Account file the bot writes after each successful broker read of positions and open orders (reconciliation) and the API serves at GET /account, relative to data_dir; read by the bot's account writer and the api server.

@@ -1,0 +1,5 @@
+{
+  "min_build_ios": 12,
+  "min_build_macos": 7,
+  "api_version": 1
+}

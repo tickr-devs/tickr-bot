@@ -272,6 +272,8 @@ class ApiConfig:
     remote_session_max_seconds: int
     remote_auth_max_addresses: int
     remote_auth_ipv6_prefix_length: int
+    app_min_build_ios: int
+    app_min_build_macos: int
     demo_port: int
     status_file: str
     account_file: str

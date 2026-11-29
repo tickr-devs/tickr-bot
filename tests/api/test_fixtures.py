@@ -606,6 +606,8 @@ def documents() -> dict[str, object]:
                                     contract.AlertChannelCause.NO_PREFLIGHT)),
             alerts_api._kinds(Routing(frozenset())),
             "routing-file-unreadable: Expecting value: line 1 column 1 (char 0)"),
+        # GET /app-support: iOS builds below 12 and Mac builds below 7 must update.
+        "app-support-v1": contract.AppSupportV1(min_build_ios=12, min_build_macos=7),
         # POST /push-token: the iPhone's TestFlight build registered; DELETE: nothing left.
         "push-token-v1": contract.PushTokenV1(True, contract.PushTokenKind.ALERT, "production",
                                               "bot.tickr.ios", contract.PushPlatform.IOS, T0),

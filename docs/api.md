@@ -248,6 +248,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/commands/pending` | `200` `pending-commands-v1`: commands written but not yet consumed. |
 | GET | `/commands/receipt` | Header `Idempotency-Key`. `200` `command-receipt-v1`: what the `POST /commands/*` with that key was answered (`queued` true, `accepted` its `command-accepted-v1`), or `queued` false when no command was queued with it within its lifetime; writes nothing (see Idempotency-Key below). `400` without a well-formed key. |
 | GET | `/schema` | `200` all schemas by name. |
+| GET | `/app-support` | `200` `app-support-v1`: the oldest app build per platform this bot serves (see App builds below). On the remote port it needs no token. |
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
@@ -302,6 +303,8 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 "Failed authentication limit"),
 `conflict` 409 (an `Idempotency-Key` already used for another command; a Lab replay that cannot
 start now; an alert routing write refused),
+`app_update_required` 409 (remote port: the app build is older than the oldest this bot serves, see
+"App builds"),
 `internal` 500, `unavailable` 503 (history cannot be read now: database of another schema
 version, unreadable capture file).
 
@@ -1300,6 +1303,31 @@ sender).
   with `aps.alert {title, body}`, sound `default`, `thread-id` and a top-level `kind` set to the
   alert kind, and `interruption-level` `time-sensitive` for locked kinds. A `410` or
   `BadDeviceToken` answer removes that device's token; the journal says so.
+
+### App builds: GET /app-support and the Tickr-App header
+
+Every request of the apps carries `Tickr-App: <platform> <marketing version> (<build>)`, for
+example `ios 1.2 (45)`; the platform is `ios` (iPhone and iPad) or `macos`, the build is the
+app's `CFBundleVersion`. `[api] app_min_build_ios` and `app_min_build_macos` name the oldest
+build each platform may use; `0` is no minimum.
+
+- `GET /app-support` answers `app-support-v1` `{"min_build_ios", "min_build_macos",
+  "api_version"}` on both ports, on the remote port without a token (Host and Origin are still
+  checked). It writes nothing. The app compares its own build with its platform's minimum: before
+  sign-in, at launch and for "Check again". A failed request decides nothing.
+- On the remote port, after authentication (paired, signed-in and Simulator tokens alike) and
+  before anything is read or recorded, a request is refused `409 app_update_required` when its
+  build is below its platform's minimum, or when it has no `Tickr-App` header while any minimum is
+  above 0. A malformed header or an unknown platform is `400 bad_request`. A refused command is
+  never queued.
+- A too-old build may still `GET /app-support`, `DELETE /session` (sign out) and `POST` or
+  `DELETE /push-token`, so it keeps its push alerts and can sign out.
+- The local port (the bot's own host: the status page, the demo recorder, a development app on
+  `127.0.0.1`) is not checked.
+- The header is self-reported: it never grants access, it only stops an outdated app.
+- Raise a minimum only after the build that meets it can be installed (TestFlight or the App
+  Store), and only after the apps that send the header have shipped. To undo a mistake, lower it
+  and restart the API.
 
 ### Live Activity (pushed, not served)
 

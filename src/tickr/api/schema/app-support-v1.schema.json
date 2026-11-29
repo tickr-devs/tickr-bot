@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:app-support-v1",
+  "title": "AppSupportV1",
+  "type": "object",
+  "properties": {
+    "min_build_ios": {
+      "type": "integer"
+    },
+    "min_build_macos": {
+      "type": "integer"
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "required": [
+    "min_build_ios",
+    "min_build_macos",
+    "api_version"
+  ],
+  "additionalProperties": false
+}
