@@ -634,10 +634,23 @@ class ApiServer(ThreadingHTTPServer):
         The whole warm holds the past-day build lock, so requests for any past day wait for it
         instead of parsing beside it."""
         with self.settled.build_lock:
-            for route in settled.ROUTES:
-                with contextlib.suppress(*WARM_ERRORS):
-                    self.settled_body(route, day, today)
-            self.history.day(day, today)
+            try:
+                for route in settled.ROUTES:
+                    with contextlib.suppress(*WARM_ERRORS):
+                        self.settled_body(route, day, today)
+                self.history.day(day, today)
+            finally:
+                self.release_past_day()
+
+    def release_past_day(self) -> None:
+        """Drop every reader's parse of a past day once its answers and bars index are built
+        (they are on disk): the API keeps no past day's files in memory between picks. Today's
+        reads are kept; a later request for that past day reads its kept answers, and the few
+        routes built per request (a trade's what-if) parse it again."""
+        self.captured_bars.release_past()
+        self.decisions.release_past()
+        self.screener_chips.release_past()
+        self.discovery_day.release_past()
 
     @property
     def allowed_host_headers(self) -> frozenset[str]:
@@ -798,7 +811,10 @@ class ApiServer(ThreadingHTTPServer):
             found = self.settled.get(day, key, path)  # built while this request waited
             if found is not None:
                 return found
-            return self._settle(path, day, today, key)
+            try:
+                return self._settle(path, day, today, key)
+            finally:
+                self.release_past_day()
 
     def _settle(self, path: str, day: date, today: date, key: str) -> bytes:
         """Build every route of `day` from one read of its records per role, keep the answers

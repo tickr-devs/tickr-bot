@@ -228,6 +228,12 @@ class ScreenerChips:
         self._key: tuple[object, ...] | None = None
         self._chips: tuple[api.FlowChipV1, ...] = ()
 
+    def release_past(self) -> None:
+        """Drop the fold of a past day's file (one read without `open_tail`); today's is kept."""
+        with self._lock:
+            if self._identity is not None and not self._identity[-1]:
+                self._reset(None)
+
     def chips(self, path: Path | None, open_tail: bool) -> tuple[api.FlowChipV1, ...]:
         if path is None:
             return chips([], self.settings, self.places)

@@ -470,6 +470,12 @@ class CapturedBarsDays:
                 raise
 
 
+    def release_past(self) -> None:
+        """Drop the past day's file held in the closed slot (today's is kept): called once a
+        past day's answers and bars index are on disk, so the API does not keep its parse."""
+        with self._locks["_closed"]:
+            self._closed = None
+
     def _taken_over(self, captured: Path) -> _BarsTail | None:
         """Today's tail of `captured`, removed from its slot, when that slot holds it; it then
         reads on to the end as a closed file. Called with the closed slot's lock held; the lock

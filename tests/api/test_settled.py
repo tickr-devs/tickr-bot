@@ -229,6 +229,28 @@ def test_warming_holds_the_build_lock_for_the_whole_day(api, cfg, monkeypatch): 
     assert seen == [True]
 
 
+def test_a_past_day_build_keeps_no_parse_of_that_day(api, cfg):  # noqa: F811
+    """Once a past day's answers and bars index are on disk, no reader holds its files: the
+    API returns that memory instead of carrying a past day between picks."""
+    _records(cfg)
+    _past(api)
+    api._warm_past_day(DAY, NEXT)
+    assert api.captured_bars._closed is None
+    assert api.decisions._past is None
+    assert api.screener_chips._identity is None and api.discovery_day._identity is None
+    _body(api, "/flow")  # served from the kept answers: nothing parsed again
+    assert api.captured_bars._closed is None and api.decisions._past is None
+
+
+def test_a_request_built_past_day_is_released_too(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _body(api, "/symbols")
+    assert api.captured_bars._closed is None and api.decisions._past is None
+    api.history.day(DAY, NEXT)  # the bars index, built by GET /days/<date>
+    assert api.captured_bars._closed is None
+
+
 def test_the_phone_listener_shares_the_kept_answers(api, cfg):  # noqa: F811
     api.settings = replace(api.settings, remote_port=0)
     remote = make_remote_server(api)

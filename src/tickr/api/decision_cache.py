@@ -98,6 +98,11 @@ class DecisionCache:
             past = self._past_day(path, found)
         return _filtered(path, past.records, past.bad, symbol, role)
 
+    def release_past(self) -> None:
+        """Drop the kept past day's records (today's are kept): see `CapturedBarsDays`."""
+        with self._past_lock:
+            self._past = None
+
     def _past_day(self, path: Path, found: Path) -> _PastDay:
         """The parsed past day file `found` (the plain or archived file of `path`), parsed now
         unless it is the one kept. Parses as `DecisionLog.records` reads: a line without its

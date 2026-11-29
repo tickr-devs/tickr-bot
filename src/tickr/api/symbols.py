@@ -237,6 +237,12 @@ class DiscoveryDay:
         self._lines = 0
         self._day = DiscoveryFolded()
 
+    def release_past(self) -> None:
+        """Drop the fold of a past day's file (one read without `open_tail`); today's is kept."""
+        with self._lock:
+            if self._identity is not None and not self._identity[-1]:
+                self._reset(None)
+
     def read(self, path: Path | None, open_tail: bool) -> DiscoveryFolded:
         if path is None:
             return DiscoveryFolded()
