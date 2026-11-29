@@ -40,6 +40,7 @@ B64URL = re.compile(r"[A-Za-z0-9_-]*")  # base64url without padding (RFC 7515, s
 SEQUENCE, INTEGER, BIT_STRING, OID, NULL = 0x30, 0x02, 0x03, 0x06, 0x05
 LONG_LENGTH = 0x80  # a DER length byte with this bit set counts the length bytes that follow
 JWS_PARTS = 3  # header, payload, signature
+VERSION_CLAIM = "sv"  # the account's security version when the grant was signed (tickr-auth)
 
 
 class SignInRefused(Exception):
@@ -75,6 +76,8 @@ class Rules:
     accounts: frozenset[str]
     max_lifetime_seconds: int  # exp - iat may not exceed this (the provider's token lifetime)
     clock_skew_seconds: int  # how far the provider's clock may run ahead of the bot's (iat check)
+    # Whether a grant without VERSION_CLAIM is refused (on once the issuer always sends it).
+    require_version: bool = False
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ class Grant:
     client: str  # `client_id`: which app
     jti: str
     expires_at: datetime
+    security_version: int | None = None  # VERSION_CLAIM; None when the grant carries none
 
 
 def load_key(text: str) -> PublicKey:
@@ -172,7 +176,12 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
         raise SignInRefused("this tickr.bot account may not reach the bot")
     if not isinstance(jti, str) or not jti:
         raise SignInRefused("the grant has no id")
-    return Grant(account, client, jti, expires_at)
+    version = payload.get(VERSION_CLAIM)
+    if version is None and rules.require_version:
+        raise SignInRefused("the grant carries no security version")
+    if version is not None and not (_whole(version) and version >= 0):
+        raise SignInRefused("the grant's security version is malformed")
+    return Grant(account, client, jti, expires_at, version)
 
 
 def jti_digest(jti: str) -> str:

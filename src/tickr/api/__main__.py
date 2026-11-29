@@ -36,6 +36,7 @@ from pathlib import Path
 from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
+from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
     ApiServer,
     list_devices,
@@ -280,12 +281,20 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=remote.serve_forever, daemon=True).start()
         print(f"tickr api for the phone on http://{settings.host}:{remote.server_port}/ "
               "(bearer token required; point tailscale serve here)", file=sys.stderr)
+    revoker = make_revoke_server(server)
+    if revoker is not None:
+        threading.Thread(target=revoker.serve_forever, daemon=True).start()
+        print(f"tickr api revoke listener on http://{settings.host}:{revoker.server_port}/ "
+              "(tickr-auth only, never behind a proxy)", file=sys.stderr)
     attach_chart_source(server, cfg)  # in the background: serving does not wait for it
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if revoker is not None:
+            revoker.shutdown()
+            revoker.server_close()
         if remote is not None:
             remote.shutdown()
             remote.server_close()

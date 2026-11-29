@@ -1,0 +1,195 @@
+"""The revoke listener: a third loopback port (`[api] revoke_port`, 0 = off) that answers one
+request, POST /internal/revoke, from tickr-auth only. It is never put behind a proxy.
+
+tickr-auth sends {"event_id", "account", "security_version", "cause"} after a security change on
+the account, with a bearer token whose SHA-256 is in `[api] revoke_token_hash_file` (the token is
+only in tickr-auth's secret). Under the pairing locks, the account's floor rises to the version
+and is written first (api/revocation.py), so every sign-in below it loses access and refresh at
+that moment. Then the device list drops them in one write, their open challenges are voided,
+their push tokens dropped, and push tokens left by any ended sign-in are swept. The answer is 204
+only after all of that. The operation is idempotent: a repeated or older event leaves the floor
+where it is and only finishes cleanup, so duplicate or out-of-order delivery never ends a later
+sign-in. Nothing secret is logged; the token is never echoed.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import ipaddress
+import json
+import re
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from tickr.api import devices, revocation
+from tickr.api.server import (
+    LOCAL_DEVICE,
+    SIMULATOR_DEVICE,
+    ApiServer,
+    _pairing_lock,
+    _write_private,
+    drop_push_tokens,
+    load_devices,
+)
+from tickr.runtime.alerts import AlertKind
+from tickr.runtime.push_tokens import StoreError
+
+ROUTE = "/internal/revoke"
+BEARER = "Bearer "
+FIELDS = frozenset({"event_id", "account", "security_version", "cause"})
+EVENT_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")  # tickr-auth's outbox row id
+CAUSE = re.compile(r"^[a-z_]{1,32}$")  # e.g. password_set, passkey_removed, account_disabled
+MIN_VERSION = 1  # a revoke always raises the floor above a fresh account's 0
+
+
+class RevokeServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, api: ApiServer) -> None:
+        self.api = api  # the local listener: its settings, locks, challenges and alerter
+        settings = api.settings
+        super().__init__((settings.host, settings.revoke_port), RevokeHandler)
+
+
+def make_revoke_server(api: ApiServer) -> RevokeServer | None:
+    """The revoke listener next to `api`, or None while `[api] revoke_port` is 0."""
+    if api.settings.revoke_port == 0:
+        return None
+    return RevokeServer(api)
+
+
+class RevokeHandler(BaseHTTPRequestHandler):
+    server: RevokeServer
+
+    def setup(self) -> None:
+        self.timeout = float(self.server.api.settings.request_timeout_seconds)
+        super().setup()
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002 - the base's name
+        sys.stderr.write(f"api revoke: {self.command} {self.path.split('?')[0]}\n")
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server's name
+        self._error(404, "not_found")
+
+    do_PUT = do_DELETE = do_PATCH = do_GET  # noqa: N815
+
+    def do_POST(self) -> None:  # noqa: N802 - http.server's name
+        settings = self.server.api.settings
+        if self.path != ROUTE:
+            self._error(404, "not_found")
+            return
+        if not ipaddress.ip_address(self.client_address[0]).is_loopback \
+                or self.headers.get("Host") != f"{settings.host}:{self.server.server_port}":
+            self._error(403, "forbidden_host")
+            return
+        if not self._token_matches():
+            self._error(401, "unauthorized")
+            return
+        body = self._body()
+        if body is None:
+            return
+        if settings.signin_rules is None or body["account"] not in settings.signin_rules.accounts:
+            self._error(409, "unknown_account")
+            return
+        try:
+            ended = apply(self.server.api, body["account"], body["security_version"])
+        except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
+            sys.stderr.write(f"api revoke: event {body['event_id']} not applied "
+                             f"({type(exc).__name__})\n")
+            self._error(503, "unavailable")
+            return
+        sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
+                         f"account {body['account']!r} at version {body['security_version']}: "
+                         f"{len(ended)} sign-in(s) ended\n")
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _token_matches(self) -> bool:
+        header = self.headers.get("Authorization") or ""
+        try:
+            expected = self.server.api.settings.revoke_token_hash_path.read_text("ascii").strip()
+        except (OSError, UnicodeDecodeError):
+            return False  # not set up: every revoke is refused
+        if not header.startswith(BEARER) or not devices.HEX_DIGEST.match(expected):
+            return False
+        presented = hashlib.sha256(header[len(BEARER):].encode("utf-8")).hexdigest()
+        return hmac.compare_digest(presented, expected)
+
+    def _body(self) -> dict[str, Any] | None:
+        settings = self.server.api.settings
+        if self.headers.get_content_type() != "application/json":
+            self._error(415, "unsupported_media_type")
+            return None
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError:
+            self._error(411, "length_required")
+            return None
+        if not 0 < length <= settings.max_request_body_bytes:
+            self._error(413, "too_large")
+            return None
+        try:
+            body = json.loads(self.rfile.read(length))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        if not isinstance(body, dict) or set(body) != FIELDS \
+                or not isinstance(body["event_id"], str) or not EVENT_ID.match(body["event_id"]) \
+                or not isinstance(body["account"], str) or not body["account"] \
+                or type(body["security_version"]) is not int \
+                or body["security_version"] < MIN_VERSION \
+                or not isinstance(body["cause"], str) or not CAUSE.match(body["cause"]):
+            self._error(400, "bad_request")
+            return None
+        return body
+
+    def _error(self, status: int, code: str) -> None:
+        payload = json.dumps({"error": code}).encode("ascii")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
+    """Raise `account`'s floor to `version` and end every sign-in below it (and every unbound
+    one); the names ended by this call. Repeating it only finishes what a crash left undone."""
+    settings = api.settings
+    with api.pair_lock, _pairing_lock(settings):
+        floors = revocation.load(settings.revocation_path)
+        new = revocation.raised(floors, account, version, unbound=True)
+        if new != floors:
+            # The floor first: from this write on, every sign-in below it is refused.
+            _write_private(settings.revocation_path, revocation.render(new))
+        kept, ended = revocation.swept(load_devices(settings), new)
+        if ended:
+            _write_private(settings.devices_path, devices.render(kept))
+        left = ""
+        for name in ended:
+            api.challenges.void(name)
+            left += drop_push_tokens(settings, name)
+        try:
+            # Tokens of a sign-in an earlier, interrupted revoke ended.
+            settings.alerts.push_tokens.keep_devices(
+                frozenset({d.name for d in kept} | {LOCAL_DEVICE, SIMULATOR_DEVICE}))
+        except StoreError as exc:
+            left += f"; push tokens not swept ({type(exc).__name__})"
+    if ended or left:
+        _alert(api, f"a security change on account {account!r} ended the sign-in of "
+                    f"{', '.join(repr(n) for n in ended) or 'no device'}{left}")
+    return ended
+
+
+def _alert(api: ApiServer, text: str) -> None:
+    """One `device-session` alert; a failing alert never undoes the revoke."""
+    if api.alerter is None:
+        return
+    try:
+        with api.alert_lock:
+            api.alerter.alert(AlertKind.DEVICE_SESSION, text)
+            api.alerter.completed()
+    except Exception as exc:  # noqa: BLE001 - the revoke stands whatever the alert does
+        sys.stderr.write(f"api revoke: alert failed ({type(exc).__name__})\n")

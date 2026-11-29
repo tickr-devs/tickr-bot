@@ -51,6 +51,7 @@ from tickr.api import (
     contract,
     devices,
     flow,
+    revocation,
     sessions,
     settled,
     signin,
@@ -216,6 +217,9 @@ class ApiSettings:
     signin_rules: signin.Rules | None
     signin_key: signin.PublicKey | None
     signin_used_path: Path  # SHA-256 of each redeemed grant id until the grant expires
+    revocation_path: Path  # each account's revocation floor (api/revocation.py)
+    revoke_port: int  # tickr-auth's loopback port for POST /internal/revoke; 0 = off
+    revoke_token_hash_path: Path  # SHA-256 of tickr-auth's revoke bearer token
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
     auth_ipv6_prefix_length: int  # an IPv6 client counts as its network of this length
@@ -372,6 +376,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if PurePosixPath(api.lab_replay_data_dir) == PurePosixPath(api.lab_replay_results_dir):
         raise ConfigError("[api] lab_replay_data_dir and lab_replay_results_dir must be "
                           "two different folders")
+    if api.revoke_port and api.revoke_port in (api.port, api.remote_port, api.demo_port):
+        raise ConfigError("[api] revoke_port must be 0 or a port of its own")
     signin_rules, signin_key = _signin(cfg)
     return ApiSettings(
         host=api.host,
@@ -398,6 +404,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         signin_rules=signin_rules,
         signin_key=signin_key,
         signin_used_path=data / api.remote_signin_used_file,
+        revocation_path=data / api.remote_revocation_file,
+        revoke_port=api.revoke_port,
+        revoke_token_hash_path=data / api.revoke_token_hash_file,
         session_lifetimes=_session_lifetimes(cfg),
         auth_max_addresses=api.remote_auth_max_addresses,
         auth_ipv6_prefix_length=api.remote_auth_ipv6_prefix_length,
@@ -1243,8 +1252,14 @@ class Handler(BaseHTTPRequestHandler):
             if refused is None:
                 paired: tuple[devices.Device, ...] | Exception = ()
                 device = None
+                ended: str | None = None
                 try:
                     paired, device = self._match_device(header)
+                    if device is not None and device.session is not None:
+                        ended = revocation.refused(
+                            device.session, revocation.load(settings.revocation_path))
+                except revocation.FloorFileError as exc:
+                    paired = exc
                 finally:  # every answer below for a readable list without a match is a 401
                     self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None)
         if refused is not None:
@@ -1262,6 +1277,9 @@ class Handler(BaseHTTPRequestHandler):
             return False
         if device is None:
             self._error("unauthorized", "the bearer token is not the paired one", challenge)
+            return False
+        if ended is not None:
+            self._error("unauthorized", ended, challenge)
             return False
         if sessions.access_expired(device, self.server.clock()):
             self._error("unauthorized", "the access token has expired; renew it at POST "
@@ -1894,30 +1912,48 @@ class Handler(BaseHTTPRequestHandler):
         try:
             used = _used_grants(settings.signin_used_path, now)
             paired = load_devices(settings)
+            floors = revocation.load(settings.revocation_path)
         except (OSError, ValueError, TypeError, ContractError) as exc:
             self._error("unavailable", f"the used-grant file is unreadable ({type(exc).__name__})")
             return None
-        except devices.DeviceFileError as exc:
+        except (devices.DeviceFileError, revocation.FloorFileError) as exc:
             self._device_list_unreadable(exc)
             return None
         digest = signin.jti_digest(checked.jti)
         if digest in used:
             self._error("unauthorized", "this grant was used already; sign in again")
             return None
+        version = checked.security_version or 0
+        if version < floors.accounts.get(checked.account, 0):
+            self._error("unauthorized", "the grant was signed before a security change on the "
+                        "account; sign in again")
+            return None
         used[digest] = checked.expires_at
         # The grant is spent before the token exists: a crash between the two loses a grant
         # (the app signs in again), never lets one buy two tokens.
         _write_private(settings.signin_used_path, json.dumps(
             {d: contract.format_time(t) for d, t in sorted(used.items())}) + "\n")
+        # The account's floor is written before the device that relies on it: a bound sign-in
+        # never exists without its floor (api/revocation.py refuses one that does).
+        floors = revocation.raised(floors, checked.account, version)
+        _write_private(settings.revocation_path, revocation.render(floors))
         device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
                                           settings.token_bytes)
         if device.session is not None:  # a sign-in always has one; the key belongs to it
-            device = replace(device, session=replace(device.session, step_up_key=step_up_key))
+            device = replace(device, session=replace(
+                device.session, step_up_key=step_up_key, account=checked.account,
+                client=checked.client, security_version=version))
         # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
         self.server.challenges.void(name)
+        kept, ended = revocation.swept(paired, floors)
         _write_private(settings.devices_path,
-                       devices.render(devices.with_device(paired, device)))
-        return issued, checked.account, checked.client, drop_push_tokens(settings, name)
+                       devices.render(devices.with_device(kept, device)))
+        left = drop_push_tokens(settings, name)
+        for other in ended:  # sign-ins a raised floor ended, swept with this write
+            if other != name:
+                self.server.challenges.void(other)
+                left += drop_push_tokens(settings, other)
+        return issued, checked.account, checked.client, left
 
     def _refresh(self) -> None:
         """POST /session/refresh with {"refresh_token": "<token>"} on the remote port, no bearer
@@ -1955,9 +1991,20 @@ class Handler(BaseHTTPRequestHandler):
         settings = self.server.settings
         try:
             paired = load_devices(settings)
-        except (OSError, devices.DeviceFileError) as exc:
+            floors = revocation.load(settings.revocation_path)
+        except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
             self._device_list_unreadable(exc)
             return None, False
+        paired, ended = revocation.swept(paired, floors)
+        if ended:
+            # A sign-in a floor ended never refreshes: it is removed here (its token then belongs
+            # to no device), the cleanup a crash after the floor write may have left undone.
+            _write_private(settings.devices_path, devices.render(paired))
+            for name in ended:
+                self.server.challenges.void(name)
+                left = drop_push_tokens(settings, name)
+                self._device_session_alert(f"device {name!r} signed out: a security change on "
+                                           f"its account ended its sign-in{left}")
         try:
             renewed, issued = sessions.refresh(paired, presented, self.server.clock(),
                                                settings.session_lifetimes, settings.token_bytes)
@@ -2428,7 +2475,8 @@ def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
         scope=api.remote_signin_scope, clients=frozenset(api.remote_signin_clients),
         accounts=frozenset(api.remote_signin_accounts),
         max_lifetime_seconds=api.remote_signin_max_lifetime_seconds,
-        clock_skew_seconds=api.remote_signin_clock_skew_seconds)
+        clock_skew_seconds=api.remote_signin_clock_skew_seconds,
+        require_version=api.remote_signin_require_version)
     return rules, key
 
 

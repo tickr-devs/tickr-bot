@@ -268,6 +268,10 @@ class ApiConfig:
     remote_signin_max_lifetime_seconds: int
     remote_signin_clock_skew_seconds: int
     remote_signin_used_file: str
+    remote_signin_require_version: bool
+    remote_revocation_file: str
+    revoke_port: int
+    revoke_token_hash_file: str
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int

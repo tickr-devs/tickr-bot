@@ -268,6 +268,16 @@ class PushTokenStore:
                 _write_private(self.path, _text(kept))
             return len(tokens) - len(kept)
 
+    def keep_devices(self, devices: frozenset[str]) -> tuple[str, ...]:
+        """Drop every token of a device not in `devices` (a sign-in that ended while its tokens
+        could not be dropped); the names whose tokens were dropped, sorted. Safe to repeat."""
+        with self._locked():
+            tokens = self.read()
+            kept = {k: t for k, t in tokens.items() if k[0] in devices}
+            if len(kept) < len(tokens):
+                _write_private(self.path, _text(kept))
+            return tuple(sorted({k[0] for k in tokens if k not in kept}))
+
     def renew(self, device: str, expires_at: datetime) -> int:
         """Move the expiry of `device`'s expiring tokens to `expires_at` (it refreshed); how
         many there were. A token without an expiry is left without one."""
