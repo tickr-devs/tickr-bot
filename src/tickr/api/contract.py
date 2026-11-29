@@ -814,8 +814,10 @@ class SessionV1:
 class CommandChallengeV1:
     """POST /commands/challenge: a one-use challenge for a command that needs a step-up
     (live-on). The app signs `tickr-live-on\n{challenge}\n{environment}\n{generation}\n
-    {device_id}` (UTF-8, ECDSA P-256 SHA-256, DER, base64) with its step-up key, which needs
-    Face ID or Touch ID, and sends it with the command before `expires_at`. `challenge` is
+    {account_digest}\n{device}` (UTF-8, ECDSA P-256 SHA-256, DER, base64; api/stepup.py) with
+    its step-up key, which needs Face ID or Touch ID, and sends it with the command before
+    `expires_at`. `account_digest` is the active key's in broker-v1; `device` is the device
+    name the app signed in with. `challenge` is
     base64url of random bytes; the server keeps only its SHA-256."""
 
     challenge: str
@@ -861,6 +863,10 @@ class BrokerKeyV1:
     cause: str | None
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+    # The chosen account's keyed digest (hex HMAC-SHA256 over owner, environment and account id
+    # with a server-held key, so the id cannot be found from it), signed verbatim in the live-on
+    # step-up text. Added after v1 shipped; null from an older API, which serves no live-on.
+    account_digest: str | None = _added_later(None)
 
 
 @dataclass(frozen=True)

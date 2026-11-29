@@ -231,11 +231,13 @@ def _broker() -> dict[str, object]:
     """GET /broker in the states the apps show: working, a replacement waiting for a restart,
     a removal waiting until flat, disconnected, and a live key checked but off or on."""
     key = contract.BrokerKeyV1("8K2Q", "\u2022\u2022\u2022\u20224417", 3,
-                               T0 - timedelta(seconds=4), contract.BrokerKeyState.WORKING, None)
+                               T0 - timedelta(seconds=4), contract.BrokerKeyState.WORKING, None,
+                               account_digest="5f" * 32)
     paper = contract.BrokerEnvironmentV1("sandbox", False, key, None, None, None)
     live = contract.BrokerEnvironmentV1(
         "production", True,
-        replace(key, key_last4="M3V9", account_label="\u2022\u2022\u2022\u20229021", generation=1),
+        replace(key, key_last4="M3V9", account_label="\u2022\u2022\u2022\u20229021", generation=1,
+                account_digest="c3" * 32),
         None, True, False)
     replacing = contract.BrokerChangeV1(
         contract.BrokerChangeKind.REPLACE, contract.BrokerChangeState.RESTART_PENDING, "7Z1A",

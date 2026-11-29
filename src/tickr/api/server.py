@@ -1806,8 +1806,9 @@ class Handler(BaseHTTPRequestHandler):
         elif issued is not None:
             # Tokens were dropped, then the alert is recorded, then the answer: a client never
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
+            key = ", step-up key registered" if step_up_key is not None else ""
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
-                                       f"(account {account!r}, app {client!r}){left}")
+                                       f"(account {account!r}, app {client!r}{key}){left}")
             self._json(200, self._session_answer(issued, step_up_key is not None))
 
     def _session_answer(self, issued: sessions.Issued, step_up_key: bool) -> SessionV1:

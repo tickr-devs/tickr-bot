@@ -2271,8 +2271,9 @@ arrive with the enrollment wiring.
 - **live-on** carries `environment`, `generation` (as GET /broker showed it) and
   `step_up: {challenge, signature}`, the signature over the UTF-8 bytes of
   `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{account_digest}\n{device}`
-  (ECDSA P-256 SHA-256, DER, base64). `account_digest` is the keyed digest of the chosen
-  account as GET /broker shows it; `device` is the device name of the session, never a body
+  (ECDSA P-256 SHA-256, DER, base64). `account_digest` is the active key's
+  `account_digest` in GET /broker, verbatim (a keyed digest: the account id cannot be found
+  from it); `device` is the device name of the session, never a body
   field. A challenge is spent by its first use, whatever the outcome. It is accepted only
   with a valid production authorization bound to owner, environment, account and generation,
   checked again before the first order; a later key, account or generation change, a restart or

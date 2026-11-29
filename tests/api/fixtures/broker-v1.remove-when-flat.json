@@ -10,7 +10,8 @@
         "checked_at": "2026-11-16T14:59:56.123Z",
         "state": "working",
         "cause": null,
-        "cause_codes": []
+        "cause_codes": [],
+        "account_digest": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f"
       },
       "change": {
         "kind": "remove_when_flat",

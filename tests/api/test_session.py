@@ -483,7 +483,7 @@ def _step_up_key() -> str:
     return base64.b64encode(point).decode("ascii")
 
 
-def test_a_sign_in_registers_its_step_up_key_and_a_refresh_keeps_it(settings, serve):
+def test_a_sign_in_registers_its_step_up_key_and_a_refresh_keeps_it(settings, serve, alerts):
     clock = Clock(ISSUED + timedelta(seconds=1))
     server = serve(settings, clock=clock)
     key = _step_up_key()
@@ -492,6 +492,8 @@ def test_a_sign_in_registers_its_step_up_key_and_a_refresh_keeps_it(settings, se
     assert resp.status == 200, payload
     first = doc(payload)
     assert first["step_up_key"] is True
+    ((_, text),) = alerts.shown
+    assert "step-up key registered" in text and key not in text
     (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
     assert device.session is not None and device.session.step_up_key == key
     resp, payload = refresh(server, first["refresh_token"])
