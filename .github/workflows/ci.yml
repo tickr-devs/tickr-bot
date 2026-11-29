@@ -83,7 +83,15 @@ jobs:
       # --dist worksteal: an idle worker takes tests queued on a busy one, so the slow model
       # modules no longer end the run on one worker alone (2026-11-27, 4 cores: 435 s -> 330 s).
       - if: needs.python-changes.outputs.python == 'true'
-        run: uv run --no-sync pytest -q -n auto --dist worksteal
+        run: uv run --no-sync pytest -q -n auto --dist worksteal --ignore=tests/auth
+      # tickr-auth (src/tickr/auth) runs from its own environment: its WebAuthn verifier needs a
+      # cryptography the Webull SDK refuses, so it is tested with exactly the hashed pins its
+      # image installs (ops/auth/requirements-test.txt), outside the bot's environment.
+      - if: needs.python-changes.outputs.python == 'true'
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/auth-env"
+          uv pip install --python "$RUNNER_TEMP/auth-env" --require-hashes -r ops/auth/requirements-test.txt
+          PYTHONPATH=src "$RUNNER_TEMP/auth-env/bin/python" -m pytest -q -p no:cacheprovider --confcutdir=tests/auth tests/auth
   demo-fixture:
     # Builds the real demo fixture from the committed inputs (docs/demo.md): the fixture is never
     # committed, every Mac builds its own, so a change that breaks the build (the demo day not flat

@@ -1,0 +1,106 @@
+"""The bot grant tickr-auth signs after a strong sign-in: the same 60-second RS256 JWT the bot's
+POST /session already checks (tickr.api.signin), so the trading API keeps every check it has
+(owner account, app, single-use jti, lifetime) and never sees a factor.
+
+The signing key comes from one environment variable (`[grant] key_variable`) as base64 of a
+PKCS#8 DER RSA key. It is read once at start, never logged or printed; only its public half
+leaves this module (`public_pem`, for the bot's pinned `remote_signin_key_file`).
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import os
+import secrets
+from dataclasses import dataclass
+from datetime import datetime
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from tickr.auth.config import GrantConfig
+
+ALGORITHM = "RS256"
+TOKEN_USE = "access"  # the claim the bot's signin.check expects
+JTI_BYTES = 16  # 128 random bits per grant id
+NEW_KEY_EXPONENT = 65537  # the usual RSA public exponent (F4)
+
+
+class GrantKeyError(Exception):
+    """The signing key variable is missing or holds no RSA private key of the minimum size;
+    the text names the variable, never its value."""
+
+
+@dataclass(frozen=True)
+class Signer:
+    key: rsa.RSAPrivateKey
+    kid: str
+    rules: GrantConfig
+
+    def grant(self, account_id: str, client: str, now: datetime) -> tuple[str, int]:
+        """A signed grant for `account_id` and app `client`, and its lifetime in seconds."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": self.rules.audience, "sub": account_id,
+            "client_id": client, "scope": self.rules.scope, "token_use": TOKEN_USE,
+            "iat": issued, "exp": issued + self.rules.lifetime_seconds,
+            "jti": secrets.token_urlsafe(JTI_BYTES),
+        }
+        header = {"alg": ALGORITHM, "typ": "JWT", "kid": self.kid}
+        signing_input = f"{_b64(_json(header))}.{_b64(_json(claims))}".encode("ascii")
+        signature = self.key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
+        return f"{signing_input.decode('ascii')}.{_b64(signature)}", self.rules.lifetime_seconds
+
+
+def from_environment(rules: GrantConfig) -> Signer:
+    value = os.environ.get(rules.key_variable)
+    if not value:
+        raise GrantKeyError(f"{rules.key_variable} is not set")
+    try:
+        der = base64.b64decode(value.strip(), validate=True)
+        key = serialization.load_der_private_key(der, password=None)
+    except (ValueError, TypeError, binascii.Error) as exc:
+        raise GrantKeyError(f"{rules.key_variable} holds no PKCS#8 DER key "
+                        f"({type(exc).__name__})") from exc
+    return signer(key, rules)
+
+
+def signer(key: object, rules: GrantConfig) -> Signer:
+    if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < rules.min_key_bits:
+        raise GrantKeyError(f"{rules.key_variable}: not an RSA key of at least "
+                        f"{rules.min_key_bits} bits")
+    return Signer(key, thumbprint(key.public_key()), rules)
+
+
+def new_key_der(bits: int) -> bytes:
+    key = rsa.generate_private_key(public_exponent=NEW_KEY_EXPONENT, key_size=bits)
+    return key.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption())
+
+
+def public_pem(signer_: Signer) -> bytes:
+    return signer_.key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def thumbprint(public: rsa.RSAPublicKey) -> str:
+    """RFC 7638 JWK thumbprint (SHA-256), the grant's `kid`."""
+    numbers = public.public_numbers()
+    jwk = json.dumps({"e": _b64(_int(numbers.e)), "kty": "RSA", "n": _b64(_int(numbers.n))},
+                     separators=(",", ":"), sort_keys=True)
+    return _b64(hashlib.sha256(jwk.encode("ascii")).digest())
+
+
+def _int(value: int) -> bytes:
+    return value.to_bytes((value.bit_length() + 7) // 8, "big")
+
+
+def _json(value: dict) -> bytes:
+    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")

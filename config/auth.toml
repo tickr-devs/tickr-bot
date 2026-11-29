@@ -1,0 +1,76 @@
+# tickr-auth settings: the account service behind api.tickr.bot/auth (src/tickr/auth). Every key has a
+# comment: what it is, its unit, who reads it. Secrets never live here: only the NAMES of the
+# environment variables that hold them. Read only by `python -m tickr.auth`; the trading bot and
+# its API never read this file, and tickr-auth never reads config/bot.toml.
+
+[server]
+# Address the service binds; loopback only (the HTTPS proxy in front publishes it); read by the server at start.
+listen_host = "127.0.0.1"
+# TCP port of the service on that address; read by the server at start and by the proxy's config.
+listen_port = 8770
+# Host header values the service answers to (the proxy's public name), one per entry; any other Host gets 421; read by the server.
+hosts = ["api.tickr.bot"]
+# Address of the one proxy whose X-Forwarded-For is trusted (Caddy on the same host); read by the server (client address).
+trusted_proxy = "127.0.0.1"
+# Path prefix the proxy forwards to this service unchanged; read by the server (routes).
+path_prefix = "/auth/v1"
+# Largest request body accepted, bytes; larger gets 413 before it is read; read by the server.
+max_body_bytes = 16384
+# Requests handled at once; one more gets 503 at once rather than queueing (bounds CPU and memory); read by the server.
+max_concurrent_requests = 8
+# Seconds a client may take to send its request before the connection is dropped; read by the server.
+request_timeout_seconds = 10
+
+[store]
+# The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
+store_dir = "data-auth"
+# SQLite file of accounts, passkeys, one-time challenges and the journal, relative to data_dir, written 0600; read by the store.
+database_file = "auth.sqlite3"
+# Seconds a write waits for another connection's write lock before the ceremony fails (503); read by the store.
+busy_timeout_seconds = 5
+# Days a journal entry is kept, then deleted at the next start or ceremony; read by the store.
+journal_days = 90
+
+[passkey]
+# Whether POST <prefix>/passkey/* answers; false = 404 for both routes (the switch stays off until the native checks pass); read by the server.
+enabled = false
+# WebAuthn relying party id: the domain the owner's passkeys are registered for (apps: webcredentials:tickr.bot); read by passkey.
+rp_id = "tickr.bot"
+# The exact origin signed into clientDataJSON: Apple's native API signs https://<rp_id>, the site's pages sign the same; read by passkey.
+origin = "https://tickr.bot"
+# Random bytes in one challenge (WebAuthn asks for at least 16); read by passkey.
+challenge_bytes = 32
+# Seconds a challenge stays redeemable; also the timeout handed to the device's passkey sheet; read by passkey.
+challenge_seconds = 120
+# Challenges waiting at once across all callers; one more is refused (503) so a flood cannot grow the table; read by passkey.
+max_waiting_challenges = 64
+
+[grant]
+# `iss` of the grants this service signs; the bot's [api] remote_signin_issuer must equal it; read by grant.
+issuer = "https://api.tickr.bot/auth"
+# `aud` of the grants: the bot API; equals the bot's [api] remote_signin_audience; read by grant.
+audience = "https://api.tickr.bot"
+# The one scope a grant carries; equals the bot's [api] remote_signin_scope; read by grant.
+scope = "bot"
+# Apps that may ask for a grant (`client_id`); equals the bot's [api] remote_signin_clients; read by the server.
+clients = ["tickr-ios", "tickr-mac"]
+# Seconds a grant lives (exp - iat); at most the bot's [api] remote_signin_max_lifetime_seconds; read by grant.
+lifetime_seconds = 60
+# Environment variable holding the grant signing key (base64 of a PKCS#8 DER RSA 3072 key); its value is never read elsewhere or printed; read by grant at start.
+key_variable = "TICKR_AUTH_GRANT_KEY"
+# Smallest RSA key accepted for signing grants, bits (NIST SP 800-131A minimum is 2048; the provider key is 3072); read by grant.
+min_key_bits = 3072
+
+[limits]
+# Failed sign-ins per client address inside window_seconds before that address is refused (429); read by the server.
+failures_per_address = 5
+# Failed sign-ins per account inside window_seconds before that account's sign-ins are refused (429); read by the server.
+failures_per_account = 10
+# Challenges one client address may ask for inside window_seconds (each one counts); read by the server.
+challenges_per_address = 20
+# Sliding window of the three budgets above, seconds (15 minutes, the site's password window); read by the server.
+window_seconds = 900
+# Addresses and accounts each limiter tracks at once; a full table refuses new keys (fail closed); read by the server.
+max_tracked = 4096
+# IPv6 addresses count per prefix of this length, bits (one host may use any address of its /64); read by the server.
+ipv6_prefix_length = 64
