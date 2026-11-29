@@ -212,3 +212,51 @@ def test_shared_bars_refuse_a_malformed_line_and_read_anew_after(tmp_path):
         reader.by_symbol(captured, open_tail=True)
     captured.write_text(good, "utf-8")
     assert reader.by_symbol(captured, open_tail=True) == _by_symbol(captured)
+
+
+def test_shared_bars_keep_each_equal_value_once_and_exactly_as_written(tmp_path):
+    w = CaptureWriter(tmp_path, "fake")
+    w.bars(bars("AAA", 3) + bars("BBB", 3), "fake", NOW)
+    w.close()
+    captured = tmp_path / DAY / "bars.jsonl"
+    with open(captured, "a", encoding="utf-8") as handle:  # an equal price written another way
+        first = json.loads(captured.read_text("utf-8").splitlines()[0])
+        longer = first["close"] + ("0" if "." in first["close"] else ".0")
+        handle.write(json.dumps({**first, "symbol": "CCC", "close": longer}) + "\n")
+    found = CapturedBarsDays().by_symbol(captured, open_tail=False)
+    assert found == _by_symbol(captured)
+    a, b = found["AAA"][0], found["BBB"][0]
+    assert a.start == b.start and a.start is b.start  # one datetime for the minute
+    assert all(bar.symbol is found["AAA"][0].symbol for bar in found["AAA"])
+    c = found["CCC"][0]
+    assert c.close == a.close and str(c.close) == longer  # kept as written
+    assert c.close is not a.close
+
+
+def test_a_past_day_read_takes_over_todays_copy_of_the_same_file(tmp_path):
+    w = CaptureWriter(tmp_path, "fake")
+    w.bars(bars("AAA", 3), "fake", NOW)
+    w.close()
+    captured = tmp_path / DAY / "bars.jsonl"
+    reader = CapturedBarsDays()
+    today = reader.by_symbol(captured, open_tail=True)
+    with open(captured, "a", encoding="utf-8") as handle:  # the last line, written in full now
+        handle.write(captured.read_text("utf-8").splitlines()[0].replace('"AAA"', '"DDD"'))
+    past = reader.by_symbol(captured, open_tail=False)  # after midnight: a past day
+    assert reader._open is None and reader._closed is not None  # one copy, never two
+    assert past["AAA"] == today["AAA"] and past["AAA"][0] is today["AAA"][0]
+    assert past == _by_symbol(captured) | {"DDD": past["DDD"]}
+    assert len(past["DDD"]) == 1  # read on to the end as a closed file
+
+
+def test_a_past_day_read_of_another_file_leaves_todays_alone(tmp_path):
+    w = CaptureWriter(tmp_path, "fake")
+    w.bars(bars("AAA", 2), "fake", NOW)
+    w.close()
+    captured = tmp_path / DAY / "bars.jsonl"
+    other = tmp_path / "other.jsonl"
+    other.write_text(captured.read_text("utf-8"), "utf-8")
+    reader = CapturedBarsDays()
+    reader.by_symbol(captured, open_tail=True)
+    reader.by_symbol(other, open_tail=False)
+    assert reader._open is not None and reader._open.captured == captured
