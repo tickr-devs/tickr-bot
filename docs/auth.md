@@ -44,7 +44,10 @@ once, where the sign-in starts (the sign-in challenge, or the password step), an
 the challenge or the pending sign-in; the finishing request cannot change it. It is one of
 `[grant] clients` (the apps) or, while `[grant] web_enabled`, `[grant] web_clients` (the site).
 An app's grant has `aud` `[grant] audience` and is traded at the bot's `POST /session` as before;
-the site's has `[grant] web_audience`, which only the bot's web session route accepts. `proof` is a
+the site's has `[grant] web_audience`, which only the bot's web session route accepts. The client is
+declared by the caller and proves nothing about which program asked: the apps and the site share
+one WebAuthn origin, so a page on it can name an app client. The audience split limits what a
+grant opens; nothing downstream may treat `client_id` as proof of the app. `proof` is a
 passkey assertion over a challenge asked for with purpose `proof`: a proof never signs in, and a
 sign-in challenge never proves.
 
