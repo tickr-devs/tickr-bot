@@ -2266,8 +2266,13 @@ arrive with the enrollment wiring.
   trading on. The server cannot prove from a public key that it lives in the Secure Enclave:
   that is trusted from the signed-in app (attestation is backlog M8), and the owner
   authorization file stays the control that does not depend on it.
-- **POST /commands/challenge** with `{"kind": "live-on"}` answers `command-challenge-v1`: a
-  one-use `challenge` (base64url of random bytes) and its `expires_at`.
+- **POST /commands/challenge** (served now, remote port) with exactly `{"kind": "live-on"}`
+  answers `command-challenge-v1`: a one-use `challenge` (base64url of `[api]
+  step_up_challenge_bytes` random bytes) and its `expires_at` (`[api]
+  step_up_challenge_seconds` later). A device holds one open challenge; a new one replaces it,
+  and a sign-in, a sign-out or a refresh that signs the device out voids it, as does a
+  restart. A device without a step-up key gets 403 `biometric_required`
+  (`step_up_key_missing`). Nothing is queued.
 - **live-on** carries `environment`, `generation` (as GET /broker showed it) and
   `step_up: {challenge, signature}`, the signature over the UTF-8 bytes of
   `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{account_digest}\n{device}`

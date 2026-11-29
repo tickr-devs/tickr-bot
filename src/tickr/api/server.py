@@ -172,6 +172,8 @@ PAIR_ROUTE = "/pair"  # POST on the remote port only: redeem the one-time pairin
 SESSION_ROUTE = "/session"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
+# POST on the remote port: a one-use live-on challenge for a signed-in device with a step-up key.
+CHALLENGE_ROUTE = "/commands/challenge"
 # The remote routes that take no bearer token: the code, grant or refresh token is in the body.
 BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
@@ -179,6 +181,13 @@ MIN_SECRET_BYTES = 16
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
 TOKEN_ROUTE_KIND = "token"  # the budget names in the block log line and the alert
 PAIR_ROUTE_KIND = "pair"
+
+
+@dataclass(frozen=True)
+class StepUpSettings:
+    challenge_seconds: int  # [api] step_up_challenge_seconds
+    challenge_bytes: int  # [api] step_up_challenge_bytes
+    max_open: int  # [api] step_up_max_open_challenges
 
 
 @dataclass(frozen=True)
@@ -194,6 +203,7 @@ class ApiSettings:
     simulator_token_hash_path: Path  # the Simulator's own token (`pair-simulator`), beside it
     simulator_token_path: Path  # the Simulator's token itself, 0600, for the app to read
     token_bytes: int
+    step_up: StepUpSettings  # live-on challenges (api/stepup.py)
     pairing_path: Path
     pairing_code_path: Path  # SHA-256 of the waiting one-time code and its expiry
     pairing_code_ttl_seconds: int
@@ -302,6 +312,11 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
                           "port and remote_port")
     if api.remote_token_bytes < MIN_SECRET_BYTES:
         raise ConfigError(f"[api] remote_token_bytes must be at least {MIN_SECRET_BYTES}")
+    if api.step_up_challenge_bytes < MIN_SECRET_BYTES:
+        raise ConfigError(f"[api] step_up_challenge_bytes must be at least {MIN_SECRET_BYTES}")
+    if min(api.step_up_challenge_seconds, api.step_up_max_open_challenges) <= 0:
+        raise ConfigError("[api] step_up_challenge_seconds and step_up_max_open_challenges must "
+                          "be positive")
     if api.remote_pairing_code_ttl_seconds <= 0:
         raise ConfigError("[api] remote_pairing_code_ttl_seconds must be positive")
     try:
@@ -370,6 +385,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         simulator_token_hash_path=data / api.remote_simulator_token_hash_file,
         simulator_token_path=data / api.remote_simulator_token_file,
         token_bytes=api.remote_token_bytes,
+        step_up=StepUpSettings(api.step_up_challenge_seconds, api.step_up_challenge_bytes,
+                               api.step_up_max_open_challenges),
         pairing_path=data / api.remote_pairing_file,
         pairing_code_path=data / api.remote_pairing_code_file,
         pairing_code_ttl_seconds=api.remote_pairing_code_ttl_seconds,
@@ -509,6 +526,11 @@ class ApiServer(ThreadingHTTPServer):
         self.start_lock = start_lock or threading.Lock()
         # One redemption at a time, so a pairing code can never yield two tokens.
         self.pair_lock = threading.Lock()
+        # Open live-on challenges, one book for both listeners (in memory: a restart voids them).
+        step_up = settings.step_up
+        self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
+            lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
+            max_open=step_up.max_open)
         # The alert for a command that raises risk (see _risk_used); one Alerter for both
         # listeners (set by python -m tickr.api; None = no alert, as in most tests).
         self.alerter: Alerter | None = shared.alerter if shared is not None else None
@@ -1434,6 +1456,9 @@ class Handler(BaseHTTPRequestHandler):
             if path == REFRESH_ROUTE and self.server.remote:
                 self._refresh()
                 return
+            if path == CHALLENGE_ROUTE and self.server.remote:
+                self._challenge()
+                return
             if path not in COMMAND_ROUTES:
                 if path in GET_ROUTES or path.startswith(DAY_PREFIX):
                     self._error("method_not_allowed", "use GET", {"Allow": "GET"})
@@ -1856,6 +1881,8 @@ class Handler(BaseHTTPRequestHandler):
                                           settings.token_bytes)
         if device.session is not None:  # a sign-in always has one; the key belongs to it
             device = replace(device, session=replace(device.session, step_up_key=step_up_key))
+        # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
+        self.server.challenges.void(name)
         _write_private(settings.devices_path,
                        devices.render(devices.with_device(paired, device)))
         return issued, checked.account, checked.client, drop_push_tokens(settings, name)
@@ -1904,6 +1931,7 @@ class Handler(BaseHTTPRequestHandler):
                                                settings.session_lifetimes, settings.token_bytes)
         except sessions.RefreshRefused as exc:
             if exc.revoked is not None:
+                self.server.challenges.void(exc.revoked)
                 kept = devices.without(paired, exc.revoked)
                 if kept is not None:
                     _write_private(settings.devices_path, devices.render(kept))
@@ -1930,6 +1958,34 @@ class Handler(BaseHTTPRequestHandler):
                              f"({type(exc).__name__})\n")
         return issued, device.session is not None and device.session.step_up_key is not None
 
+    def _challenge(self) -> None:
+        """POST /commands/challenge with {"kind": "live-on"} on the remote port: 200
+        command-challenge-v1, a one-use challenge for this signed-in device (api/stepup.py),
+        replacing any it had open. A device without a step-up key gets 403
+        `biometric_required` (sign in again from an app with Face ID or Touch ID). Nothing is
+        queued and nothing changes trading; the challenge is not logged."""
+        body = self._read_json_body()
+        if body is None:
+            return
+        if body != {"kind": str(CommandKind.LIVE_ON)}:
+            self._error("bad_request", f'body must be exactly {{"kind": "{CommandKind.LIVE_ON}"}}')
+            return
+        name = self.device_name
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            try:
+                paired = load_devices(settings)
+            except (OSError, devices.DeviceFileError) as exc:
+                self._device_list_unreadable(exc)
+                return
+            device = next((d for d in paired if d.name == name), None)
+            if device is None or device.session is None or device.session.step_up_key is None:
+                self._error("biometric_required",
+                            stepup.CAUSE_TEXT[stepup.StepUpCause.KEY_MISSING])
+                return
+            issued = self.server.challenges.issue(name, self.server.clock())
+        self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
+
     def _sign_out(self) -> None:
         """DELETE /session with a device's bearer token: that device's token is revoked, 204.
         The Simulator's token is not a signed-in device and is refused."""
@@ -1946,6 +2002,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if kept is not None:
                 _write_private(settings.devices_path, devices.render(kept))
+        self.server.challenges.void(name)  # no challenge outlives its device's sign-in
         # Tokens are dropped, then the alert is recorded, then the answer.
         left = drop_push_tokens(settings, name)
         self._device_session_alert(f"device {name!r} signed out{left}")

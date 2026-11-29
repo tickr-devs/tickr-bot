@@ -129,6 +129,11 @@ class ChallengeBook:
             self._open[_digest(text)] = (device, expires)
         return Challenge(text, expires)
 
+    def void(self, device: str) -> None:
+        """Drop `device`'s open challenge: its sign-in ended or was replaced."""
+        with self._lock:
+            self._open = {d: v for d, v in self._open.items() if v[0] != device}
+
     def redeem(self, text: str, device: str, now: datetime) -> None:
         """Spend `text` for `device`; StepUpRefused(EXPIRED) when it is unknown, used,
         expired or another device's. Spent even when the signature later fails."""
