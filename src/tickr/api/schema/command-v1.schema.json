@@ -15,7 +15,9 @@
         "cancel-own-orders",
         "flatten",
         "stop-bot",
-        "emergency"
+        "emergency",
+        "live-on",
+        "live-off"
       ]
     },
     "requested_at": {
@@ -43,6 +45,26 @@
             "close_and_stop",
             "leave_open"
           ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "environment": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "anyOf": [
+        {
+          "type": "integer"
         },
         {
           "type": "null"

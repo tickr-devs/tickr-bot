@@ -1,0 +1,14 @@
+{
+  "error": "conflict",
+  "cause": "the key changed since you looked: generation 3 was shown, 4 is active",
+  "api_version": 1,
+  "cause_codes": [
+    {
+      "code": "generation_changed",
+      "params": {
+        "expected": "3",
+        "generation": "4"
+      }
+    }
+  ]
+}

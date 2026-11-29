@@ -407,6 +407,9 @@
   "api_without_config": [
    []
   ],
+  "authorization_missing": [
+   []
+  ],
   "backtest_refused": [
    [
     "detail"
@@ -782,6 +785,12 @@
     "fence"
    ]
   ],
+  "generation_changed": [
+   [
+    "expected",
+    "generation"
+   ]
+  ],
   "half_day_off": [
    [
     "day"
@@ -1100,6 +1109,14 @@
   "not_computed": [
    []
   ],
+  "not_for_bot": [
+   [
+    "kind"
+   ]
+  ],
+  "not_owner": [
+   []
+  ],
   "not_read": [
    []
   ],
@@ -1391,6 +1408,15 @@
    ]
   ],
   "step_done": [
+   []
+  ],
+  "step_up_expired": [
+   []
+  ],
+  "step_up_invalid": [
+   []
+  ],
+  "step_up_key_missing": [
    []
   ],
   "steps_done": [

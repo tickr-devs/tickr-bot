@@ -2238,6 +2238,43 @@ between the two, a repeat queues the command again, which every command tolerate
 the entry-stop fence and entry cancels are idempotent; a second stop-bot only writes the marker
 again).
 
+### Broker keys and live trading (contract only, not served yet)
+
+The contract for per-environment broker keys entered on the site and for turning live trading
+on from any signed-in app. The schemas exist so the apps can be built against them; the routes
+arrive with the enrollment wiring.
+
+- **GET /broker** answers `broker-v1`: per environment (its `[broker]` name) an `active` key and
+  a separate pending `change`. Neither carries the key, the secret or the full account id:
+  `key_last4`, a masked `account_label` and a `generation` (counts activations). `active` and
+  `change` both null is a disconnected environment. `change.kind` is `replace`,
+  `remove_when_flat` (waits until the broker shows no position, no working order and no unknown
+  outcome) or `remove_now`; `change.state` is `waiting_flat`, `restart_pending`, `applying` or
+  `refused`. The active key keeps trading until a change completes. `live_ready` (a checked key
+  with a chosen account) and `live_on` are null unless `real_money` is true.
+- **Step-up key.** At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a
+  P-256 public key (X9.63 uncompressed, 65 bytes) held in the Secure Enclave and usable only
+  after Face ID or Touch ID, with no passcode fallback. `session-v1.step_up_key` says whether the
+  server registered it. It is never registered on its own route, so a stolen refresh token
+  cannot add one; a new key needs a new sign-in. A device without biometry registers none and
+  cannot turn live trading on.
+- **POST /commands/challenge** with `{"kind": "live-on"}` answers `command-challenge-v1`: a
+  one-use `challenge` (base64url of random bytes) and its `expires_at`.
+- **live-on** carries `environment`, `generation` (as GET /broker showed it) and
+  `step_up: {challenge, signature}`, the signature over the UTF-8 bytes of
+  `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{device_id}` (ECDSA P-256 SHA-256,
+  DER, base64); `device_id` is the session's device, never a body field. It is accepted only
+  with a valid production authorization bound to owner, environment, account and generation,
+  checked again before the first order; a later key, account or generation change, a restart or
+  a revoked device voids it. Refusal causes: `step_up_key_missing`, `step_up_expired`,
+  `step_up_invalid`, `generation_changed`, `authorization_missing`, `not_owner`.
+- **live-off** carries `environment` and needs no step-up.
+
+The bot loop carries out neither: it refuses both as `not_for_bot`, never as another kind.
+
+`settings-v1.decider_trained_at` is when the deciding model bundle was trained; null for a
+strategy.
+
 ## Bot side
 
 - Status: after each loop step that changes what `/status` shows, the bot calls

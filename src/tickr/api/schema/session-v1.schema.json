@@ -19,6 +19,9 @@
     "api_version": {
       "type": "integer",
       "const": 1
+    },
+    "step_up_key": {
+      "type": "boolean"
     }
   },
   "required": [

@@ -91,6 +91,9 @@ CLOSE_FAILED_FENCES = tuple(sorted(OPERATOR_FENCES))
 STOP_RUNNING = "a close-and-stop is already running ({command})"
 # A cancel-own-orders for one symbol with no entry of it working (Cancel entry, 2026-11-26).
 NO_WORKING_ENTRY = "no working entry in {symbol}"
+# A command kind the bot loop does not carry out (live-on and live-off are the API's, through
+# the activation worker): refused, never read as another kind.
+NOT_FOR_BOT = "{kind} is not a bot command"
 TRADES_LEFT_OPEN = ("{count} trade(s) left open: nothing closes them; their broker stops are "
                     "DAY orders")
 # A close_and_stop that a fence ended: one `; `-joined part per kind of fence, saying what is
@@ -369,6 +372,10 @@ class Service:
             return
         if kind is api.CommandKind.EMERGENCY:
             self._emergency(command)
+            return
+        if kind is not api.CommandKind.FLATTEN:
+            with store.transaction():
+                self._record(command, api.CommandOutcome.REFUSED, NOT_FOR_BOT.format(kind=kind))
             return
         with store.transaction():  # the record and the exit requests are one write
             outcome, cause = self._flatten_rows(command.symbol, "operator-flatten")

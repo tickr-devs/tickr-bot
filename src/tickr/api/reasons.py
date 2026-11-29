@@ -675,6 +675,7 @@ _PROSE = _shapes(
                          r"entry-stop stays on; send stop-bot again"),
     ("no_open_position", r"no open position in (?P<symbol>\S+)"),
     ("no_working_entry", r"no working entry in (?P<symbol>\S+)"),
+    ("not_for_bot", r"(?P<kind>[a-z-]+) is not a bot command"),
     ("close_refused_before", r"closing order refused before for (?P<trades>.+): look in the "
                              r"Webull app, then clear the fence"),
     ("close_held_outside_session",
@@ -694,6 +695,15 @@ _PROSE = _shapes(
     ("command_from_future", r"requested (?P<seconds>" + _NUM + r") s in the future"),
     ("command_expired", r"expired: requested (?P<seconds>" + _NUM + r") s ago \(limit "
                         r"(?P<limit>" + _NUM + r") s\)"),
+    # live-on refused by the API (error-v1 `cause`)
+    ("step_up_key_missing", r"this device has no step-up key: sign in again on a device with "
+                            r"Face ID or Touch ID"),
+    ("step_up_expired", r"the challenge expired or was used: ask for a new one"),
+    ("step_up_invalid", r"the step-up signature does not verify"),
+    ("generation_changed", r"the key changed since you looked: generation (?P<expected>"
+                           + _NUM + r") was shown, (?P<generation>" + _NUM + r") is active"),
+    ("authorization_missing", r"no valid authorization for live trading with this key"),
+    ("not_owner", r"only the owner can turn live trading on"),
     # a display part that failed unexpectedly: `TypeName: message`
     ("display_failed", r"(?P<error>" + _ERROR + r"): (?P<detail>.*)"),
 )

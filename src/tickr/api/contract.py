@@ -185,6 +185,10 @@ class CommandKind(StrEnum):
     FLATTEN = "flatten"
     STOP_BOT = "stop-bot"  # graceful stop, only when flat; start refused until cleared
     EMERGENCY = "emergency"  # entry-stop on, then cancel own orders, then flatten all
+    # Turn trading on for a real-money environment's active key generation (broker-v1
+    # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
+    LIVE_ON = "live-on"
+    LIVE_OFF = "live-off"  # turn it off again; no step-up, always queued
 
 
 class CommandOutcome(StrEnum):
@@ -672,6 +676,11 @@ class CommandV1:
     # stop-bot only (added after version 1 shipped, backlog V4): what to do with open
     # positions; null = the old rule (refused while any trade is open).
     mode: StopMode | None = _added_later(None)
+    # live-on and live-off only: the environment (its `[broker]` name) and, for live-on, the
+    # key generation the owner saw in GET /broker; any other generation is refused. Null for
+    # every other kind. Added after v1 shipped.
+    environment: str | None = _added_later(None)
+    generation: int | None = _added_later(None)
     schema_version: int = _const(COMMAND_SCHEMA_VERSION)
 
 
@@ -794,6 +803,102 @@ class SessionV1:
     access_expires_in: int
     refresh_token: str
     refresh_expires_in: int
+    api_version: int = _const(API_VERSION)
+    # Whether the server registered the step-up key this sign-in sent (`step_up_key`): without
+    # one this device cannot turn live trading on. Added after v1 shipped; false from an older
+    # API, which registers none.
+    step_up_key: bool = _added_later(False)
+
+
+@dataclass(frozen=True)
+class CommandChallengeV1:
+    """POST /commands/challenge: a one-use challenge for a command that needs a step-up
+    (live-on). The app signs `tickr-live-on\n{challenge}\n{environment}\n{generation}\n
+    {device_id}` (UTF-8, ECDSA P-256 SHA-256, DER, base64) with its step-up key, which needs
+    Face ID or Touch ID, and sends it with the command before `expires_at`. `challenge` is
+    base64url of random bytes; the server keeps only its SHA-256."""
+
+    challenge: str
+    expires_at: datetime
+    api_version: int = _const(API_VERSION)
+
+
+# ---------------------------------------------------------------- broker keys
+
+
+class BrokerKeyState(StrEnum):
+    """The active key of one environment, as the bot last used it."""
+
+    WORKING = "working"  # the last broker read with it succeeded
+    CHECKING = "checking"  # in use, no read finished with it yet
+    REFUSED = "refused"  # the broker refused it; `cause` says why
+
+
+class BrokerChangeKind(StrEnum):
+    REPLACE = "replace"  # a checked new key waits to take the active key's place
+    REMOVE_WHEN_FLAT = "remove_when_flat"  # removed once no position, order or unknown is left
+    REMOVE_NOW = "remove_now"  # local use stopped at once; removal is being completed
+
+
+class BrokerChangeState(StrEnum):
+    WAITING_FLAT = "waiting_flat"  # broker positions, working orders or unknown outcomes remain
+    RESTART_PENDING = "restart_pending"  # committed; the bot adopts it at its next start
+    APPLYING = "applying"  # the bot is confirming the new generation
+    REFUSED = "refused"  # the change failed; the active key is unchanged; `cause` says why
+
+
+@dataclass(frozen=True)
+class BrokerKeyV1:
+    """A broker key as clients may see it: never the key, the secret or the full account id.
+    `key_last4` is the key's last four characters, `account_label` the masked account
+    (`••••4417`), `generation` counts the activations of this environment."""
+
+    key_last4: str
+    account_label: str
+    generation: int
+    checked_at: datetime | None
+    state: BrokerKeyState
+    cause: str | None
+
+    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class BrokerChangeV1:
+    """A change waiting on an environment's key, kept apart from the active key that still
+    trades until the change completes. `key_last4` and `account_label` are the new key's for a
+    replacement, null for a removal."""
+
+    kind: BrokerChangeKind
+    state: BrokerChangeState
+    key_last4: str | None
+    account_label: str | None
+    requested_at: datetime
+    cause: str | None
+
+    cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class BrokerEnvironmentV1:
+    """One environment (its `[broker]` name in config/bot.toml). `active` null and `change` null
+    is a disconnected environment. `real_money` comes from config; `live_ready` (a checked key
+    with a chosen account, so live trading can be turned on) and `live_on` (live trading is on
+    for the active generation) are null when it is false."""
+
+    environment: str
+    real_money: bool
+    active: BrokerKeyV1 | None
+    change: BrokerChangeV1 | None
+    live_ready: bool | None
+    live_on: bool | None
+
+
+@dataclass(frozen=True)
+class BrokerV1:
+    """GET /broker: the owner's broker keys per environment."""
+
+    environments: tuple[BrokerEnvironmentV1, ...]
     api_version: int = _const(API_VERSION)
 
 
@@ -1433,6 +1538,9 @@ class SettingsV1:
     # Added after v1 shipped (2026-11-25); null from an older API.
     decider: DeciderV1 | None = _added_later(None)
     decider_cause: str | None = _added_later(None)
+    # When the deciding model bundle was trained (its manifest); null for a strategy, which is
+    # written, not trained, and null from an older API.
+    decider_trained_at: datetime | None = _added_later(None)
 
 
 # Settings `decider_cause` when the active strategy's strategy.toml cannot be read.
@@ -3367,6 +3475,8 @@ SCHEMA_TYPES: dict[str, type] = {
     "bot-start-v1": BotStartV1,
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
+    "command-challenge-v1": CommandChallengeV1,
+    "broker-v1": BrokerV1,
     "pending-commands-v1": PendingCommandsV1,
     "error-v1": ErrorV1,
     "days-v1": DaysV1,

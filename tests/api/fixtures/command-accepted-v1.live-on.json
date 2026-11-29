@@ -1,0 +1,15 @@
+{
+  "command": {
+    "command_id": "3c9f1a7e-2d4b-4f8a-9e6c-1b5d7a3f9c2e",
+    "kind": "live-on",
+    "requested_at": "2026-11-16T15:00:00.123Z",
+    "source": "api",
+    "symbol": null,
+    "mode": null,
+    "environment": "production",
+    "generation": 3,
+    "schema_version": 1
+  },
+  "warning": null,
+  "api_version": 1
+}

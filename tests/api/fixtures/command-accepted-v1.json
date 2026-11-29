@@ -6,6 +6,8 @@
     "source": "api",
     "symbol": null,
     "mode": null,
+    "environment": null,
+    "generation": null,
     "schema_version": 1
   },
   "warning": null,
