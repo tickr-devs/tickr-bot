@@ -348,7 +348,11 @@ class _BarsTail:
     """One captured bars.jsonl read on as the bot appends: only the lines added since the last
     read are parsed. Each symbol's bars (one per start, the last version received, as
     `read_captured_bars` keeps them) are kept in start order and sorted again only when a new
-    line touches that symbol. Not thread safe: `CapturedBarsDays` holds the lock."""
+    line touches that symbol. Equal values (a symbol, a start, a price or volume written the same
+    way) are kept once and shared by every bar that has them: with an object per field of each
+    bar, a generated 256 MB file of 1.2 million bars shaped like a capture took 1.1 GB, shared
+    0.3 GB (tests/data/test_capture.py keeps the sharing). Not thread safe:
+    `CapturedBarsDays` holds the lock."""
 
     def __init__(self, captured: Path) -> None:
         self.captured = captured
@@ -361,6 +365,16 @@ class _BarsTail:
         self._lines = 0  # lines parsed so far, for the line number of a malformed one
         self._latest: dict[str, dict[datetime, Bar]] = {}
         self._by_symbol: dict[str, tuple[Bar, ...]] = {}
+        # Each distinct value read so far, by its type and text: `_share`.
+        self._values: dict[tuple[type, str], Any] = {}
+
+    def _share(self, bar: Bar) -> Bar:
+        """`bar` built from the values already kept, when equal ones were read before. A value
+        is the same when its type and text are: an equal Decimal written another way ("12.3",
+        "12.30") stays its own, so every bar keeps exactly what was captured."""
+        values = self._values
+        fields = (bar.symbol, bar.start, bar.open, bar.high, bar.low, bar.close, bar.volume)
+        return Bar(*(values.setdefault((type(v), str(v)), v) for v in fields))
 
     def by_symbol(self, open_tail: bool) -> dict[str, tuple[Bar, ...]]:
         if self.captured.name.endswith(GZ_SUFFIX):  # archived: read once, never appended to
@@ -407,7 +421,7 @@ class _BarsTail:
                 text = raw
             number += 1
             if text.strip():
-                bar = _captured_bar(self.captured, number, text)
+                bar = self._share(_captured_bar(self.captured, number, text))
                 found.setdefault(bar.symbol, {})[bar.start] = bar
         return found, consumed, number
 
@@ -429,7 +443,9 @@ class CapturedBarsDays:
     what-if). Today's file is read on as the bot appends (`_BarsTail`): re-reading all of it
     whenever it grew cost the API tens of seconds of CPU per request on a busy day. Holds the
     file read with `open_tail` (today's) and the last other one. Thread safe: each of the two has
-    its own lock, so today's reads never wait for a past day's file being parsed."""
+    its own lock, so today's reads never wait for a past day's file being parsed. A file is never
+    held twice: after New York midnight the first read of yesterday's file as a past day takes it
+    over from today's slot, which held it until then, instead of parsing a second copy."""
 
     def __init__(self) -> None:
         self._locks = {"_open": threading.Lock(), "_closed": threading.Lock()}
@@ -444,13 +460,26 @@ class CapturedBarsDays:
         with self._locks[slot]:
             tail: _BarsTail | None = getattr(self, slot)
             if tail is None or tail.captured != captured:
-                tail = _BarsTail(captured)
+                tail = self._taken_over(captured) if slot == "_closed" else None
+                tail = tail or _BarsTail(captured)
                 setattr(self, slot, tail)
             try:
                 return tail.by_symbol(open_tail)
             except CaptureError:
                 setattr(self, slot, None)
                 raise
+
+
+    def _taken_over(self, captured: Path) -> _BarsTail | None:
+        """Today's tail of `captured`, removed from its slot, when that slot holds it; it then
+        reads on to the end as a closed file. Called with the closed slot's lock held; the lock
+        order is always closed, then open."""
+        with self._locks["_open"]:
+            tail = self._open
+            if tail is None or tail.captured != captured:
+                return None
+            self._open = None
+            return tail
 
 
 def export_replay_bars(captured: Path, out: Path) -> ExportResult:
