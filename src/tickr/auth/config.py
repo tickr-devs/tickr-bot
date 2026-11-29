@@ -127,6 +127,7 @@ class AuthConfig:
 
 
 MIN_CHALLENGE_BYTES = 16  # WebAuthn L3 section 13.4.3: at least 16 random bytes
+MAX_CHALLENGE_BYTES = 255  # a pending registration stores the challenge length in one byte
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -193,8 +194,9 @@ def _check(cfg: AuthConfig) -> None:
         loopback = False
     if not loopback:
         raise ConfigError("[server] listen_host: must be a loopback address")
-    if cfg.passkey.challenge_bytes < MIN_CHALLENGE_BYTES:
-        raise ConfigError(f"[passkey] challenge_bytes: at least {MIN_CHALLENGE_BYTES}")
+    if not MIN_CHALLENGE_BYTES <= cfg.passkey.challenge_bytes <= MAX_CHALLENGE_BYTES:
+        raise ConfigError(f"[passkey] challenge_bytes: {MIN_CHALLENGE_BYTES} to "
+                          f"{MAX_CHALLENGE_BYTES}")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:

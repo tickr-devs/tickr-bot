@@ -38,7 +38,7 @@ enabled = false
 rp_id = "tickr.bot"
 # The exact origin signed into clientDataJSON: Apple's native API signs https://<rp_id>, the site's pages sign the same; read by passkey.
 origin = "https://tickr.bot"
-# Random bytes in one challenge (WebAuthn asks for at least 16); read by passkey.
+# Random bytes in one challenge, 16 to 255 (WebAuthn asks for at least 16; a pending registration stores the length in one byte); read by passkey.
 challenge_bytes = 32
 # Seconds a challenge stays redeemable; also the timeout handed to the device's passkey sheet; read by passkey.
 challenge_seconds = 120
