@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import gzip
 import io
 import json
 import os
@@ -194,6 +195,57 @@ def test_same_inputs_give_zero_difference_with_the_marker(day, tmp_path, capsys)
     assert differ
     assert report["variants"]["plain"]["12:00"]["symbols"].get(QUIET)
     assert parity.main(_args(given, tmp_path)) == 2  # never written over
+
+
+LATER = "2024-03-08"  # a research file of the synthetic Benzinga folder runs on to this date
+
+
+def _past_the_day(source, folder):
+    """The synthetic Benzinga files renamed to run past DAY (as the research archive's
+    news-2026-11-01_2026-11-19 runs past 2026-11-17), with one article of the next day."""
+    folder.mkdir()
+    for path in sorted(source.iterdir()):
+        first = path.name.split("-", 1)[1].split("_")[0]
+        kind = path.name.split("-", 1)[0]
+        target = folder / f"{kind}-{first}_{LATER}{parity.BZ_SUFFIX}"
+        lines = gzip.decompress(path.read_bytes()).decode("utf-8")
+        if kind == "news":
+            lines += json.dumps({"benzinga_id": "next", "published": "2024-03-07T15:00:00Z",
+                                 "tickers": [SYMBOLS[0]], "channels": ["movers"]}) + "\n"
+        target.write_bytes(gzip.compress(lines.encode("utf-8")))
+    return folder
+
+
+def test_a_research_file_named_past_the_day_is_held_as_the_bot_names_it(day, tmp_path):
+    """The live context refuses a file named past its day as sealed (the training's rule with
+    HARD_LAST = the day); the bot's capture names its files up to the day. The snapshot holds
+    a research file that runs past the day under the bot's name, and the minute is exact."""
+    given = day[0]
+    later = _past_the_day(given.benzinga, tmp_path / "bz-later")
+    moved = dataclasses.replace(given, benzinga=later)
+    out = tmp_path / "out"
+    args = _args(moved, out, "--mode", "marker")
+    args[args.index("--minutes") + 1:args.index("--minutes") + 1 + len(MINUTES)] = ["12:00"]
+    assert parity.main(args) == 0
+    report = json.loads((out / f"parity-{DAY}.json").read_text())
+    assert report["variants"]["marker"]["12:00"]["exact"]
+    assert sorted(p.name for p in later.iterdir()) == [
+        f"earnings-2023-01-02_{LATER}{parity.BZ_SUFFIX}",
+        f"news-2023-01-02_{LATER}{parity.BZ_SUFFIX}"]  # the research folder is left as it was
+
+
+def test_the_held_name_ends_at_the_day_and_keeps_the_records_dated_up_to_it():
+    name, keep = parity.held_name("news-2026-11-01_2026-11-19.jsonl.gz", "2026-11-17")
+    assert name == "news-2026-11-01_2026-11-17.jsonl.gz"
+    assert keep({"published": "2026-11-17T23:00:00Z"})  # 18:00 New York, still the 17th
+    assert not keep({"published": "2026-11-18T05:30:00Z"})
+    name, keep = parity.held_name("earnings-2026-08-15_2026-11-19.jsonl.gz", "2026-11-17")
+    assert name == "earnings-2026-08-15_2026-11-17.jsonl.gz"
+    assert keep({"date": "2026-11-17"}) and not keep({"date": "2026-11-18"})
+    for kept in ("news-2026-10-01_2026-10-31.jsonl.gz", "news-2026-11-01_2026-11-17.jsonl.gz",
+                 "news-2026-11-18_2026-11-30.jsonl.gz", "notes.txt"):
+        name, keep = parity.held_name(kept, "2026-11-17")
+        assert name == kept and keep({"date": "2099-01-01"})
 
 
 def test_a_perturbed_trade_gives_a_located_difference(day, tmp_path):
