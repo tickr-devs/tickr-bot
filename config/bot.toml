@@ -1433,9 +1433,15 @@ end_linger_seconds = 0
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.
 state_file = "live-activity.json"
-# Seconds the test activity stays before its end is pushed (`python -m tickr.runtime live-activity-test`: start,
-# wait this long, end), enough to see it on the Lock Screen and in the Dynamic Island; read by runtime.live_activity.
+# Seconds between the test activity's steps (`python -m tickr.runtime live-activity-test`: start, then each update,
+# then the end, this far apart), enough to see it on the Lock Screen and in the Dynamic Island; read by
+# runtime.live_activity.
 test_seconds = 60
+# Priority 5 updates the test activity pushes between its start and its end, each one test_seconds after the last,
+# with the update's number as the day's result in cents so each is visible; each printed line carries its send time,
+# so the iPhone log's receive times give the priority 5 delivery delay that sizes keepalive_seconds and
+# stale_after_seconds; 0 = start and end only; read by runtime.live_activity.
+test_updates = 10
 # Title of the alert a start push carries (iOS starts an activity by push only with an alert that has a title and a
 # body); the product name, the same in every language; read by runtime.live_activity.
 start_alert_title = "Tickr"

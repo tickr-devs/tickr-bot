@@ -582,6 +582,7 @@ class LiveActivityConfig:
     end_linger_seconds: int
     state_file: str
     test_seconds: int
+    test_updates: int
     start_alert_title: str
     start_alert_body: str
 
@@ -1170,6 +1171,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
                           "(off) or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
+    if live.test_updates < 0:
+        raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
     if live.keepalive_seconds > 0 and live.stale_after_seconds <= live.keepalive_seconds:
