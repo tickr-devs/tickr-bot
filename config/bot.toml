@@ -1416,6 +1416,16 @@ attributes_type = "TickrActivityAttributes"
 # refresh, events only (start, fill, stop confirmed, pause, alarm, close, end). Apple budgets how often an activity
 # may be updated, so the owner picks this; read by runtime.live_activity.
 pnl_refresh_seconds = 0
+# Seconds without any push after which the watchdog pushes the unchanged content again, at priority 5, so the
+# activity's stale date (below) moves on while everything is calm; 0 = no keep-alive and no stale date. The same as
+# [runtime] watchdog_status_stale_seconds until the iPhone test measures how late a priority 5 push arrives; read by
+# runtime.live_activity.
+keepalive_seconds = 60
+# Seconds after each start or update push at which iOS marks the activity stale (aps.stale-date) unless another push
+# came: the app then shows "Bot silent", also when the server itself is down and nothing can push. The keep-alive plus
+# the same 60 s the watchdog allows the bot, for a late delivery; must be above keepalive_seconds; read by
+# runtime.live_activity.
+stale_after_seconds = 120
 # Seconds the ended activity stays on the Lock Screen after the day goes flat (aps.dismissal-date = end time plus
 # this); 0 = no dismissal-date, the system default applies; read by runtime.live_activity.
 end_linger_seconds = 0

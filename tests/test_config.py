@@ -315,6 +315,15 @@ def test_backup_retry_delay_must_be_positive(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value", "cause"), [
+    ("stale_after_seconds", "60", "stale_after_seconds must be above"),
+    ("keepalive_seconds", "-1", "keepalive_seconds must be 0")])
+def test_the_stale_date_must_outlast_the_keep_alive(tmp_path, key, value, cause):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=cause):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_api_memory_limit_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^api_memory_limit_mb = \S+", f"api_memory_limit_mb = {value}",

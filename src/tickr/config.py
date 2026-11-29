@@ -577,6 +577,8 @@ class LiveActivityConfig:
     app_bundle_id: str
     attributes_type: str
     pnl_refresh_seconds: int
+    keepalive_seconds: int
+    stale_after_seconds: int
     end_linger_seconds: int
     state_file: str
     test_seconds: int
@@ -1168,6 +1170,11 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
                           "(off) or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
+    if live.keepalive_seconds < 0:
+        raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
+    if live.keepalive_seconds > 0 and live.stale_after_seconds <= live.keepalive_seconds:
+        # A stale date the next keep-alive cannot beat would mark every calm activity stale.
+        raise ConfigError("[live_activity] stale_after_seconds must be above keepalive_seconds")
     if not live.start_alert_title.strip() or not live.start_alert_body.strip():
         raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
                           "empty")

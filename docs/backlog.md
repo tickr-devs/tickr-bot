@@ -307,8 +307,11 @@ Unattended days:
   fresh status the watchdog pushes the alarm `bot_silent`, then `bot_answering` (contract
   `live_activity_reasons`, tickr-bot#36); the app's look and words (tickr-ios#43); a silent alarm
   with no device to push to is tried again at the next look (like a start), and a state file
-  without `status_at` counts the silence from `sent_at` (in review). Left: the stale-date with a
-  keep-alive push, whose interval is measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
+  without `status_at` counts the silence from `sent_at` (tickr-bot#48). The server silent: every
+  start and update carries `aps.stale-date`, and a priority 5 keep-alive moves it on while the day
+  is calm (`[live_activity] keepalive_seconds`, `stale_after_seconds`; in review), with the app
+  showing the silent look on a stale activity next; the interval is checked against the delivery
+  delay measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
   `live-activity-test` command (tickr-bot#29, in review); then the owner adds the key and ids to
   the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
   Status: in progress.

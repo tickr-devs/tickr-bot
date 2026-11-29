@@ -1351,8 +1351,14 @@ default (`[live_activity] enabled = false`); config load refuses `enabled = true
   token. Each push is one `live-activity` line in the watchdog journal.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
   (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
-  (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `end` also `dismissal-date` =
+  (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`
+  and `update` also `stale-date` = now + `stale_after_seconds` while `keepalive_seconds` is above
+  0 (iOS marks the activity stale at that time unless another push came; the app then shows the
+  bot silent, also when the server itself is down); on `end` also `dismissal-date` =
   now + `end_linger_seconds` when that is above 0.
+- Keep-alive: with `keepalive_seconds` above 0, an activity with no push for that long gets the
+  last pushed content again as an `update` at priority `5`: nothing on screen changes, only the
+  stale date moves on.
 - Events: `start` when a position is open and no activity is live (the day's first fill, or
   the first after the activity ended); `update` when the state, the day's result, the positions,
   a stop price or a stop's confirmation changes, and, with `pnl_refresh_seconds` above 0, at

@@ -32,6 +32,12 @@ by itself while silent. The first fresh status after it is one update with reaso
 `bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal
 content once something changes or the bot has answered for that same span again.
 
+The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
+carries `aps.stale-date` = push time + `stale_after_seconds`, and after `keepalive_seconds`
+without a push the watchdog pushes the last content again at priority 5. A calm day so never
+goes stale; when the watchdog or the whole server stops, iOS marks the activity stale by itself
+and the app shows the bot silent, with no push needed.
+
 The engine never imports this module (tests/runtime/test_live_activity.py checks it).
 """
 
@@ -182,8 +188,10 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
 
 def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityConfig) -> bytes:
     """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
-    alert iOS needs to start an activity by push, and on end the dismissal date (none while
-    `[live_activity] end_linger_seconds` is 0: the system default)."""
+    alert iOS needs to start an activity by push, on start and update the stale date
+    (`[live_activity] stale_after_seconds` on; none while keepalive_seconds is 0), and on end the
+    dismissal date
+    (none while `[live_activity] end_linger_seconds` is 0: the system default)."""
     attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
                            "content-state": content}
@@ -191,6 +199,8 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
         aps["alert"] = {"title": live.start_alert_title, "body": live.start_alert_body}
+    if event is not Event.END and live.keepalive_seconds > 0:
+        aps["stale-date"] = now + live.stale_after_seconds
     if event is Event.END and linger_seconds > 0:
         aps["dismissal-date"] = now + linger_seconds
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -310,6 +320,7 @@ class Publisher:
         content = replace(seen.content, stops_confirmed_at=confirmed)
         events = seen.events
         refresh = self._live.pnl_refresh_seconds
+        keepalive = self._live.keepalive_seconds
         answering = None if sent is None else sent.events.get(ANSWERING)
         before = None if sent is None else {
             k: v for k, v in sent.events.items() if k != ANSWERING}
@@ -331,6 +342,8 @@ class Publisher:
         elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
+        elif keepalive > 0 and unix - sent.sent_at >= keepalive:
+            return self._keepalive(sent, unix)
         else:
             return None
         devices, failures = self._recipients(event)
@@ -351,6 +364,17 @@ class Publisher:
         self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
                    devices, failures)
         return event
+
+    def _keepalive(self, sent: Sent, unix: int) -> Event:
+        """The last pushed content again, unchanged, at priority 5: only its stale date moves on,
+        so a calm day never looks stale while the watchdog runs."""
+        devices, failures = self._recipients(Event.UPDATE)
+        self._sent = Sent(True, sent.events, sent.content, unix)
+        self._save(self._sent)  # before the push, like every other event
+        data = payload(Event.UPDATE, sent.content, unix, self._live)
+        state = ActivityState(sent.content["state"])
+        self._send(Event.UPDATE, state, data, PRIORITY_BUDGETED, devices, failures)
+        return Event.UPDATE
 
     def _silent(self, sent: Sent, unix: int) -> Event | None:
         """The silent alarm: the last pushed content as an alarm with reason bot_silent and the
