@@ -47,7 +47,7 @@ class Signer:
         (claim `sv`, which the bot binds the sign-in to), and its lifetime in seconds."""
         issued = int(now.timestamp())
         claims = {
-            "iss": self.rules.issuer, "aud": self.rules.audience, "sub": account_id,
+            "iss": self.rules.issuer, "aud": self.rules.audience_of(client), "sub": account_id,
             "client_id": client, "scope": self.rules.scope, "token_use": TOKEN_USE,
             "iat": issued, "exp": issued + self.rules.lifetime_seconds,
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,

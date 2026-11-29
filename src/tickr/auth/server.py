@@ -36,7 +36,7 @@ from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
 from tickr.auth.revoker import Revoker
-from tickr.auth.store import SECONDS_PER_DAY, Account, Refusal, Store
+from tickr.auth.store import SECONDS_PER_DAY, Refusal, Store
 
 JSON = "application/json"
 # A grant is refused while a revoke of its account waits to reach the trading API.
@@ -193,7 +193,11 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def _challenge(self, body: dict[str, Any], address: str) -> Answer:
             purpose = passkey.PURPOSES.get(body.get("purpose", "sign-in"))
-            if set(body) - {"purpose"} or purpose is None:
+            client = body.get("client", "")
+            # A sign-in names its app or site here, at the start; a proof names none.
+            wanted = client in cfg.grant.signing_clients() if purpose == passkey.PURPOSE \
+                else "client" not in body
+            if set(body) - {"purpose", "client"} or purpose is None or not wanted:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
             held = service.address_challenges.acquire(address)
             if held is not None:
@@ -203,33 +207,33 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             try:
                 return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey,
                                                                purpose=purpose,
-                                                               requester=address))
+                                                               requester=address,
+                                                               client=client))
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
 
         def _passkey_sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            self._shape(body, {"credential", "client"})
+            self._shape(body, {"credential"})
             return self._guarded(address, lambda: self._grant(passkey.sign_in(
                 service.store, cfg.passkey, body["credential"],
-                account_allowed=self._budget("passkey")).account, body["client"]),
-                "passkey")
+                account_allowed=self._budget("passkey"))), "passkey")
 
         def _password_sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            self._shape(body, {"email", "password"})
+            self._shape(body, {"email", "password", "client"})
 
             def run() -> Answer:
                 token = service.factors.password_sign_in(body["email"], body["password"],
-                                                         address_allowed=self._budget("password"))
+                                                         address_allowed=self._budget("password"),
+                                                         client=body["client"])
                 return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
                                               "expires_in": cfg.pending.seconds})
             return self._guarded(address, run, "password")
 
         def _totp_sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            self._shape(body, {"pending", "code", "client"})
+            self._shape(body, {"pending", "code"})
             return self._guarded(address, lambda: self._grant(
                 service.factors.totp_sign_in(body["pending"], body["code"],
-                                             account_allowed=self._budget("totp")),
-                body["client"]), "totp")
+                                             account_allowed=self._budget("totp"))), "totp")
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})
@@ -270,12 +274,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
             if set(body) != keys or ("client" in keys
-                                     and body["client"] not in cfg.grant.clients):
+                                     and body["client"] not in cfg.grant.signing_clients()):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
 
-        def _grant(self, account: Account, client: str) -> Answer:
+        def _grant(self, signed: passkey.SignedIn) -> Answer:
+            """A grant for the account, for the client the ceremony was started for (bound
+            at its start, never taken from the finishing request)."""
             now = datetime.now(UTC)
+            account, client = signed.account, signed.client
             with service.store.ceremony() as work:
+                if client not in cfg.grant.signing_clients():
+                    work.journal(now, "grant_refused", account.id, "client not allowed")
+                    raise Refusal(passkey.REFUSED, "client not allowed")
                 # The version the owner proved at must still be the account's, and no revoke of
                 # it may be waiting for the trading API, when the grant is signed.
                 if flows.current(work, account.id, account.security_version) is None:

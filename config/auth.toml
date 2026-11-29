@@ -109,6 +109,12 @@ audience = "https://api.tickr.bot"
 scope = "bot"
 # Apps that may ask for a grant (`client_id`); equals the bot's [api] remote_signin_clients; read by the server.
 clients = ["tickr-ios", "tickr-mac"]
+# Whether the tickr.bot site may start a sign-in (its grants open a browser session at the bot's web route); read by the server.
+web_enabled = false
+# The site's client ids; never one of `clients`; a ceremony started for one gets a grant with `web_audience`; read by the server and grant.
+web_clients = ["tickr-web"]
+# `aud` of the site's grants: only the bot's web session route accepts it, never POST /session; must differ from `audience`; read by grant.
+web_audience = "https://api.tickr.bot/web"
 # Seconds a grant lives (exp - iat); at most the bot's [api] remote_signin_max_lifetime_seconds; read by grant.
 lifetime_seconds = 60
 # Environment variable holding the grant signing key (base64 of a PKCS#8 DER RSA 3072 key); its value is never read elsewhere or printed; read by grant at start.

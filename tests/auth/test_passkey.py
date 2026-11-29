@@ -169,11 +169,10 @@ def _post(port: int, path: str, body: object, host: str = "api.tickr.bot"):
 
 def test_the_grant_passes_the_bot_check(service, cfg):
     port, device, signer = service
-    status, body, _ = _post(port, "/passkey/challenge", {})
+    status, body, _ = _post(port, "/passkey/challenge", {"client": "tickr-ios"})
     assert status == 200 and body["rp_id"] == "tickr.bot"
     status, body, _ = _post(port, "/passkey/sign-in",
-                            {"credential": device.assertion(body["challenge"]),
-                             "client": "tickr-ios"})
+                            {"credential": device.assertion(body["challenge"])})
     assert status == 200 and body["email"] == "owner@example.invalid"
     key = signin.load_key(grant.public_pem(signer).decode())
     rules = signin.Rules(issuer=cfg.grant.issuer, audience=cfg.grant.audience,
@@ -190,21 +189,27 @@ def test_refusals_are_uniform_and_rate_limited(service, cfg):
     port, device, _ = service
     statuses = []
     for _ in range(cfg.limits.failures_per_address + 1):
-        _, body, _ = _post(port, "/passkey/challenge", {})
+        _, body, _ = _post(port, "/passkey/challenge", {"client": "tickr-ios"})
         statuses.append(_post(port, "/passkey/sign-in",
                               {"credential": device.assertion(body["challenge"],
-                                                              origin="https://evil.example"),
-                               "client": "tickr-ios"})[:2])
+                                                              origin="https://evil.example")})[:2])
     assert statuses[:-1] == [(401, {"error": "passkey_refused"})] * cfg.limits.failures_per_address
     assert statuses[-1] == (429, {"error": "rate_limited"})
 
 
 def test_wrong_host_unknown_client_and_off_switch(service, cfg):
     port, device, _ = service
-    assert _post(port, "/passkey/challenge", {}, host="evil.example")[0] == 421
-    _, body, _ = _post(port, "/passkey/challenge", {})
+    assert _post(port, "/passkey/challenge", {"client": "tickr-ios"},
+                 host="evil.example")[0] == 421
+    # The client is named when the ceremony starts, and only there.
+    assert _post(port, "/passkey/challenge", {"client": "someone"})[0] == 400
+    assert _post(port, "/passkey/challenge", {})[0] == 400
+    assert _post(port, "/passkey/challenge", {"purpose": "proof", "client": "tickr-ios"})[0] \
+        == 400
+    assert _post(port, "/passkey/challenge", {"client": "tickr-web"})[0] == 400  # web is off
+    _, body, _ = _post(port, "/passkey/challenge", {"client": "tickr-ios"})
     assert _post(port, "/passkey/sign-in", {"credential": device.assertion(body["challenge"]),
-                                            "client": "someone"})[0] == 400
+                                            "client": "tickr-mac"})[0] == 400
     assert _post(port, "/nothing", {})[0] == 404
 
 
@@ -262,7 +267,8 @@ def test_an_unexpected_error_answers_503_without_its_text(service, monkeypatch, 
         raise sqlite3.OperationalError("database is locked /secret/path")
 
     monkeypatch.setattr(passkey, "challenge", locked)
-    assert _post(port, "/passkey/challenge", {})[:2] == (503, {"error": "busy"})
+    assert _post(port, "/passkey/challenge", {"client": "tickr-ios"})[:2] == \
+        (503, {"error": "busy"})
     assert "secret" not in capsys.readouterr().err
 
 

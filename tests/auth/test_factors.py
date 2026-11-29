@@ -27,6 +27,13 @@ def factors(cfg, setup, monkeypatch):
     return flows.Factors(cfg, store, passwords, box), store, device
 
 
+def _claims(token):
+    import base64
+    import json
+    part = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
 def _proof(store, cfg, device):
     challenge = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF)["challenge"]
     return device.assertion(challenge)
@@ -59,7 +66,7 @@ def test_password_then_totp_signs_in_once_per_code(factors, cfg):
     secret = _enrolled(factors, cfg, device, now)
     later = now + timedelta(seconds=cfg.totp.step_seconds)
     pending = f.password_sign_in("Owner@Example.invalid", GOOD, now=later)
-    assert f.totp_sign_in(pending, _code(secret, cfg, later), now=later).id == OWNER
+    assert f.totp_sign_in(pending, _code(secret, cfg, later), now=later).account.id == OWNER
     again = f.password_sign_in("owner@example.invalid", GOOD, now=later)
     with pytest.raises(Refusal, match="code refused"):  # the same step never works twice
         f.totp_sign_in(again, _code(secret, cfg, later), now=later)
@@ -202,14 +209,14 @@ def test_password_and_totp_through_the_service(factors, cfg, rsa_key):
 
     try:
         assert post("/password/sign-in", {"email": "owner@example.invalid",
-                                          "password": "wrong"}) == (
+                                          "password": "wrong", "client": "tickr-mac"}) == (
             401, {"error": "password_refused"})
         status, body = post("/password/sign-in", {"email": "owner@example.invalid",
-                                                  "password": GOOD})
+                                                  "password": GOOD, "client": "tickr-mac"})
         assert status == 200 and body["second_step"] == "totp"
-        status, body = post("/totp/sign-in", {"pending": body["pending"], "client": "tickr-mac",
+        status, body = post("/totp/sign-in", {"pending": body["pending"],
                                               "code": _code(secret, cfg, datetime.now(UTC))})
-        assert status == 200 and body["grant"].count(".") == 2
+        assert status == 200 and _claims(body["grant"])["client_id"] == "tickr-mac"
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -310,13 +317,14 @@ def test_wrong_passwords_never_block_the_owners_passkey(factors, cfg, rsa_key):
 
     try:
         for n in range(cfg.limits.failures_per_account + 1):  # from many addresses
-            post("/password/sign-in", {"email": "owner@example.invalid", "password": "x"},
-                 f"198.51.100.{n}")
-        assert post("/password/sign-in", {"email": "owner@example.invalid", "password": "x"},
+            post("/password/sign-in", {"email": "owner@example.invalid", "password": "x",
+                                       "client": "tickr-ios"}, f"198.51.100.{n}")
+        assert post("/password/sign-in", {"email": "owner@example.invalid", "password": "x",
+                                          "client": "tickr-ios"},
                     "198.51.100.250") == (429, {"error": "rate_limited"})
-        _, body = post("/passkey/challenge", {}, "203.0.113.9")
-        status, _ = post("/passkey/sign-in", {"credential": device.assertion(body["challenge"]),
-                                              "client": "tickr-ios"}, "203.0.113.9")
+        _, body = post("/passkey/challenge", {"client": "tickr-ios"}, "203.0.113.9")
+        status, _ = post("/passkey/sign-in", {"credential": device.assertion(body["challenge"])},
+                         "203.0.113.9")
         assert status == 200
     finally:
         httpd.shutdown()
