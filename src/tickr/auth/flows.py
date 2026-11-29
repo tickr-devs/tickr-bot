@@ -16,7 +16,9 @@ one. Each change is journaled.
 
 from __future__ import annotations
 
+import hashlib
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -43,10 +45,16 @@ class Factors:
     box: SecretBox
 
     def password_sign_in(self, email: object, password: object,
-                         now: datetime | None = None) -> str:
+                         now: datetime | None = None,
+                         address_allowed: Callable[[str], bool] = lambda _: True) -> str:
+        """`address_allowed` is asked with `email_key(email)` before any hashing: False (that
+        address's failure budget is spent) refuses with LIMITED, for known and unknown
+        addresses alike."""
         now = now or datetime.now(UTC)
-        address = email if isinstance(email, str) else ""
+        address = email.strip() if isinstance(email, str) else ""
         given = password if isinstance(password, str) else ""
+        if not address_allowed(email_key(address)):
+            raise Refusal(passkey.LIMITED, "address budget spent")
         with self.store.ceremony() as work:
             account = work.account_by_email(address) if address else None
             stored = work.password_hash(account.id) if account else None
@@ -56,14 +64,13 @@ class Factors:
                     or account.role not in passkey.SIGNING_ROLES:
                 work.journal(now, "password_refused", account.id if account else None,
                              "wrong address or password" if not ok else "account may not sign in")
-                raise Refusal(PASSWORD_REFUSED, "password refused",
-                              account.id if account else None)
+                raise Refusal(PASSWORD_REFUSED, "password refused", email_key(address))
             token = self._pending(work, account.id, SIGN_IN, None, now)
             work.journal(now, "password_accepted", account.id, "second step pending")
         return token
 
-    def totp_sign_in(self, token: object, given: object,
-                     now: datetime | None = None) -> Account:
+    def totp_sign_in(self, token: object, given: object, now: datetime | None = None,
+                     account_allowed: Callable[[str], bool] = lambda _: True) -> Account:
         now = now or datetime.now(UTC)
         raw = _token(token)
         with self.store.ceremony() as work:
@@ -72,6 +79,8 @@ class Factors:
                 work.journal(now, "totp_refused", None, "no such pending sign-in")
                 raise Refusal(CODE_REFUSED, "no pending sign-in")
             account_id, _, attempts = found
+            if not account_allowed(account_id):
+                raise Refusal(passkey.LIMITED, "account budget spent")
             stored = work.totp(account_id)
             step = None
             if stored is not None:
@@ -150,12 +159,21 @@ class Factors:
 
     def _pending(self, work: Any, account_id: str, kind: str, data: bytes | None,
                  now: datetime) -> str:
-        if work.waiting_pending(now.timestamp()) >= self.cfg.pending.max_waiting:
+        total, mine = work.waiting_pending(now.timestamp(), account_id)
+        if mine >= self.cfg.pending.max_per_account:
+            raise Refusal(passkey.LIMITED, "this account holds its pending sign-ins")
+        if total >= self.cfg.pending.max_waiting:
             raise Refusal(passkey.BUSY, "too many pending sign-ins")
         token = secrets.token_bytes(PENDING_TOKEN_BYTES)
         work.add_pending(token, account_id, kind, data,
                          now.timestamp() + self.cfg.pending.seconds)
         return passkey.b64url(token)
+
+
+def email_key(email: str) -> str:
+    """The budget key of a typed address (case and outer spaces ignored), the same for an
+    address with or without an account, so the budget does not show which have one."""
+    return "email:" + hashlib.sha256(email.strip().lower().encode("utf-8")).hexdigest()
 
 
 def _token(value: object) -> bytes | None:

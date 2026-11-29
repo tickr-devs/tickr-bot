@@ -282,9 +282,13 @@ class Ceremony:
 
     # half-finished sign-ins and enrolments
 
-    def waiting_pending(self, now: float) -> int:
+    def waiting_pending(self, now: float, account_id: str = "") -> tuple[int, int]:
+        """(all live pending entries, those of `account_id`), after dropping expired ones."""
         self.db.execute("DELETE FROM pending WHERE expires_at <= ?", (now,))
-        return self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+        total = self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+        mine = self.db.execute("SELECT COUNT(*) FROM pending WHERE account_id = ?",
+                               (account_id,)).fetchone()[0]
+        return total, mine
 
     def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
                     expires_at: float) -> None:

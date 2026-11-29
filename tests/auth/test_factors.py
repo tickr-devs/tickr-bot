@@ -206,3 +206,24 @@ def test_password_and_totp_through_the_service(factors, cfg, rsa_key):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_the_address_budget_is_asked_before_any_hashing(factors, cfg, monkeypatch):
+    f, _, _ = factors
+    asked = []
+    monkeypatch.setattr(f.passwords, "verify", lambda *a: pytest.fail("hashed"))
+    for email in ("Owner@Example.invalid ", "nobody@example.invalid"):
+        with pytest.raises(Refusal) as refused:
+            f.password_sign_in(email, GOOD, address_allowed=lambda key: asked.append(key))
+        assert refused.value.code == passkey.LIMITED
+    assert asked[0] == flows.email_key("owner@example.invalid")
+
+
+def test_one_account_holds_only_a_few_pending_sign_ins(factors, cfg):
+    f, store, device = factors
+    f.set_password(_proof(store, cfg, device), GOOD)
+    for _ in range(cfg.pending.max_per_account):
+        f.password_sign_in("owner@example.invalid", GOOD)
+    with pytest.raises(Refusal) as refused:
+        f.password_sign_in("owner@example.invalid", GOOD)
+    assert refused.value.code == passkey.LIMITED

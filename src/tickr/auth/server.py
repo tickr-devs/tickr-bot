@@ -199,7 +199,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"email", "password"})
 
             def run() -> Answer:
-                token = service.factors.password_sign_in(body["email"], body["password"])
+                token = service.factors.password_sign_in(body["email"], body["password"],
+                                                         address_allowed=self._account_budget)
                 return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
                                               "expires_in": cfg.pending.seconds})
             return self._guarded(address, run)
@@ -207,7 +208,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _totp_sign_in(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"pending", "code", "client"})
             return self._guarded(address, lambda: self._grant(
-                service.factors.totp_sign_in(body["pending"], body["code"]), body["client"]))
+                service.factors.totp_sign_in(body["pending"], body["code"],
+                                             account_allowed=self._account_budget),
+                body["client"]))
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})

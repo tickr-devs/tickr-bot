@@ -93,6 +93,8 @@ seconds = 300
 max_attempts = 3
 # Pending sign-ins and enrolments waiting at once across all callers; one more is refused (503); read by password and totp.
 max_waiting = 64
+# Pending sign-ins and enrolments one account may hold at once; one more is refused (429) until one ends or expires; read by flows.
+max_per_account = 3
 
 [grant]
 # `iss` of the grants this service signs; the bot's [api] remote_signin_issuer must equal it; read by grant.

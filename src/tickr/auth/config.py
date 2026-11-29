@@ -78,6 +78,7 @@ class PendingConfig:
     seconds: int
     max_attempts: int
     max_waiting: int
+    max_per_account: int
 
 
 @dataclass(frozen=True)
