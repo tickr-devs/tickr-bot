@@ -1,0 +1,158 @@
+"""config/auth.toml, read into frozen sections. Every key is required and typed: a missing,
+extra or mistyped key is a ConfigError naming it (refuse, never guess)."""
+
+from __future__ import annotations
+
+import ipaddress
+import tomllib
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any, get_type_hints
+
+
+class ConfigError(ValueError):
+    """config/auth.toml is not one this service runs with; the text names the key."""
+
+
+@dataclass(frozen=True)
+class ServerConfig:
+    listen_host: str
+    listen_port: int
+    hosts: tuple[str, ...]
+    trusted_proxy: str
+    path_prefix: str
+    max_body_bytes: int
+    max_concurrent_requests: int
+    request_timeout_seconds: int
+
+
+@dataclass(frozen=True)
+class StoreConfig:
+    store_dir: str
+    database_file: str
+    busy_timeout_seconds: int
+    journal_days: int
+
+
+@dataclass(frozen=True)
+class PasskeyConfig:
+    enabled: bool
+    rp_id: str
+    origin: str
+    challenge_bytes: int
+    challenge_seconds: int
+    max_waiting_challenges: int
+
+
+@dataclass(frozen=True)
+class GrantConfig:
+    issuer: str
+    audience: str
+    scope: str
+    clients: tuple[str, ...]
+    lifetime_seconds: int
+    key_variable: str
+    min_key_bits: int
+
+
+@dataclass(frozen=True)
+class LimitsConfig:
+    failures_per_address: int
+    failures_per_account: int
+    challenges_per_address: int
+    window_seconds: int
+    max_tracked: int
+    ipv6_prefix_length: int
+
+
+@dataclass(frozen=True)
+class AuthConfig:
+    server: ServerConfig
+    store: StoreConfig
+    passkey: PasskeyConfig
+    grant: GrantConfig
+    limits: LimitsConfig
+    root: Path  # the repo root: relative paths in [store] are under it
+
+    @property
+    def data_dir(self) -> Path:
+        folder = Path(self.store.store_dir)
+        return folder if folder.is_absolute() else self.root / folder
+
+    @property
+    def database_path(self) -> Path:
+        return self.data_dir / self.store.database_file
+
+
+MIN_CHALLENGE_BYTES = 16  # WebAuthn L3 section 13.4.3: at least 16 random bytes
+
+
+def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
+    path = Path(path)
+    try:
+        raw = tomllib.loads(path.read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise ConfigError(f"{path.name}: unreadable ({type(exc).__name__})") from exc
+    return parse(raw, Path(root) if root is not None else path.resolve().parent.parent)
+
+
+def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
+    sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
+                "grant": GrantConfig, "limits": LimitsConfig}
+    extra = sorted(set(raw) - set(sections))
+    if extra:
+        raise ConfigError(f"unknown section [{extra[0]}]")
+    built = {name: _section(name, raw.get(name), cls) for name, cls in sections.items()}
+    cfg = AuthConfig(root=root, **built)
+    _check(cfg)
+    return cfg
+
+
+def _section(name: str, table: Any, cls: type) -> Any:
+    if not isinstance(table, dict):
+        raise ConfigError(f"missing section [{name}]")
+    hints = get_type_hints(cls)
+    names = {f.name for f in fields(cls)}
+    extra = sorted(set(table) - names)
+    if extra:
+        raise ConfigError(f"[{name}] {extra[0]}: unknown key")
+    values = {}
+    for key in sorted(names):
+        if key not in table:
+            raise ConfigError(f"[{name}] {key}: missing")
+        values[key] = _typed(f"[{name}] {key}", table[key], hints[key])
+    return cls(**values)
+
+
+def _typed(where: str, value: Any, target: Any) -> Any:
+    if target is bool:
+        if not isinstance(value, bool):
+            raise ConfigError(f"{where}: expected true or false")
+        return value
+    if target is int:
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ConfigError(f"{where}: expected a whole number above 0")
+        return value
+    if target is str:
+        if not isinstance(value, str) or not value:
+            raise ConfigError(f"{where}: expected a non-empty string")
+        return value
+    if not isinstance(value, list) or not value \
+            or not all(isinstance(v, str) and v for v in value):
+        raise ConfigError(f"{where}: expected a non-empty list of strings")
+    return tuple(value)
+
+
+def _check(cfg: AuthConfig) -> None:
+    try:
+        loopback = ipaddress.ip_address(cfg.server.listen_host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback:
+        raise ConfigError("[server] listen_host: must be a loopback address")
+    if cfg.passkey.challenge_bytes < MIN_CHALLENGE_BYTES:
+        raise ConfigError(f"[passkey] challenge_bytes: at least {MIN_CHALLENGE_BYTES}")
+    if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
+        raise ConfigError("[passkey] origin: must be https://<rp_id>")
+    if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
+        raise ConfigError("[server] path_prefix: starts with / and does not end with /")

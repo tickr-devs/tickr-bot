@@ -1,0 +1,116 @@
+"""`python -m tickr.auth <command>` (each takes `--config`, default config/auth.toml):
+
+- `serve`: run the service (needs the grant key variable).
+- `add-account --id <account id> --email <address> --role owner|admin`: add an account. The id
+  is the one the bot lists in `[api] remote_signin_accounts` (the grant's `sub`).
+- `import-passkeys --file <export.json>`: add the login passkeys of a JSON export (a list of
+  {account_id, credential_id, user_handle, public_key (COSE), sign_count, backup_eligible,
+  passwordless}, base64url bytes). The whole file is checked first; one bad row imports nothing.
+- `list-passkeys --id <account id>`: each passkey's credential id (base64url), counter and
+  last use.
+- `remove-passkey --credential <base64url id>`: withdraw one passkey at once.
+- `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
+  grant key variable) to a new 0600 file, never to the terminal.
+- `public-key`: print the public half of the current grant key (PEM, not a secret), for the
+  bot's `[api] remote_signin_key_file`.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from tickr.auth import config, grant, passkey, server
+from tickr.auth.store import Account, Store
+
+DEFAULT_CONFIG = Path("config/auth.toml")
+SECRET_FILE_MODE = 0o600
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m tickr.auth")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("serve")
+    add = commands.add_parser("add-account")
+    add.add_argument("--id", required=True)
+    add.add_argument("--email", required=True)
+    add.add_argument("--role", required=True, choices=sorted(passkey.SIGNING_ROLES))
+    imp = commands.add_parser("import-passkeys")
+    imp.add_argument("--file", type=Path, required=True)
+    listing = commands.add_parser("list-passkeys")
+    listing.add_argument("--id", required=True)
+    remove = commands.add_parser("remove-passkey")
+    remove.add_argument("--credential", required=True)
+    new_key = commands.add_parser("new-grant-key")
+    new_key.add_argument("--out", type=Path, required=True)
+    commands.add_parser("public-key")
+    args = parser.parse_args(argv)
+
+    cfg = config.load(args.config)
+    if args.command == "new-grant-key":
+        fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
+        with os.fdopen(fd, "wb") as out:
+            out.write(base64.b64encode(grant.new_key_der(cfg.grant.min_key_bits)) + b"\n")
+        print(f"wrote a new grant key to {args.out} (0600); put it in {cfg.grant.key_variable}")
+        return 0
+    if args.command == "public-key":
+        sys.stdout.write(grant.public_pem(grant.from_environment(cfg.grant)).decode("ascii"))
+        return 0
+
+    store = Store(cfg.database_path, cfg.store.busy_timeout_seconds)
+    store.open()
+    now = datetime.now(UTC)
+    if args.command == "serve":
+        signer = grant.from_environment(cfg.grant)
+        with store.ceremony() as work:
+            work.prune_journal(now, cfg.store.journal_days)
+        server.serve(server.Service.build(cfg, store, signer))
+        return 0
+    if args.command == "add-account":
+        with store.ceremony() as work:
+            work.add_account(Account(args.id, args.email, args.role, True), now)
+            work.journal(now, "account_added", args.id, args.role)
+        print(f"added account {args.id}")
+        return 0
+    if args.command == "import-passkeys":
+        rows = json.loads(args.file.read_text("utf-8"))
+        if not isinstance(rows, list) or not rows:
+            print("the export is not a non-empty list", file=sys.stderr)
+            return 1
+        with store.ceremony() as work:
+            known = {r[0] for r in work.db.execute("SELECT id FROM accounts")}
+            keys = []
+            for number, row in enumerate(rows, start=1):
+                try:
+                    keys.append(passkey.imported(row if isinstance(row, dict) else {}, known))
+                except ValueError as exc:
+                    raise SystemExit(f"row {number}: {exc}; nothing imported") from None
+            for key in keys:
+                work.add_passkey(key, now)
+                work.journal(now, "passkey_imported", key.account_id, "ok")
+        print(f"imported {len(keys)} passkey(s)")
+        return 0
+    if args.command == "list-passkeys":
+        with store.ceremony() as work:
+            for key in work.passkeys_of(args.id):
+                print(passkey.b64url(key.credential_id), key.sign_count)
+        return 0
+    if args.command == "remove-passkey":
+        credential = passkey.unb64url(args.credential)
+        with store.ceremony() as work:
+            removed = work.remove_passkey(credential)
+            if removed:
+                work.journal(now, "passkey_removed", None, "command")
+        print("removed" if removed else "no such passkey")
+        return 0 if removed else 1
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
