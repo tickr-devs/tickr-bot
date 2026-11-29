@@ -65,7 +65,8 @@ _GATE = _shapes(
      r"broker credential state is for another environment"),
     ("credentials_changing", r"broker credentials are changing \((?P<change>[A-Za-z0-9_-]+)\)"),
     ("no_broker_key", r"no broker key is connected"),
-    ("generation_variable_missing", r"(?P<variable>[A-Za-z0-9_]+) is not set"),
+    ("generation_variable_missing",
+     r"broker key generation variable (?P<variable>[A-Za-z0-9_]+) is not set"),
     ("restart_pending", r"restart pending: broker key generation (?P<generation>[0-9]+) is "
                         r"committed, this process runs another"),
 )

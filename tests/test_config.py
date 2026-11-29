@@ -928,6 +928,13 @@ def test_a_live_authorization_for_another_key_is_refused(live, overrides):
     assert _code(live) == "authorization_other_key"
 
 
+def test_a_live_authorization_with_true_for_generation_one_is_refused(live, monkeypatch):
+    _write(live, generation=1)
+    monkeypatch.setenv(live.environment.generation_variable, "1")
+    _authorize_key(live, generation=True)  # TOML true equals 1 in Python
+    assert _code(live) == "authorization_other_key"
+
+
 def test_a_live_authorization_without_the_key_binding_is_refused(live):
     _authorize(live)
     assert _code(live) == "authorization_keys_wrong"

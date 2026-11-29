@@ -1275,6 +1275,7 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
         return GateResult(False, "owner authorization does not match the current config digest")
     if state is not None and (record["owner"] != state.owner
                               or record["account_digest"] != state.account_digest
+                              or type(record["generation"]) is not int  # TOML true == 1
                               or record["generation"] != state.generation):
         return GateResult(False, "owner authorization is for another broker key")
     return GateResult(True, "owner authorization valid")
@@ -1367,7 +1368,8 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
         return GateResult(False, "broker credential state is malformed")
     running = os.environ.get(env.generation_variable)
     if running is None:
-        return GateResult(False, f"{env.generation_variable} is not set")
+        return GateResult(False, f"broker key generation variable {env.generation_variable} is "
+                                 "not set")
     if not running.isdigit() or int(running) != generation:
         return GateResult(False, f"restart pending: broker key generation {generation} is "
                                  "committed, this process runs another")
