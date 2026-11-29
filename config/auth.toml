@@ -28,7 +28,7 @@ store_dir = "data-auth"
 database_file = "auth.sqlite3"
 # Seconds a write waits for another connection's write lock before the ceremony fails (503); read by the store.
 busy_timeout_seconds = 5
-# Days a journal entry is kept, then deleted at the next start or ceremony; read by the store.
+# Days a journal entry is kept; older ones are deleted at start and then once a day while serving; read by the store and the server.
 journal_days = 90
 
 [passkey]
@@ -42,8 +42,11 @@ origin = "https://tickr.bot"
 challenge_bytes = 32
 # Seconds a challenge stays redeemable; also the timeout handed to the device's passkey sheet; read by passkey.
 challenge_seconds = 120
-# Challenges waiting at once across all callers; one more is refused (503) so a flood cannot grow the table; read by passkey.
-max_waiting_challenges = 64
+# Challenges waiting at once across all callers (a row each, so memory stays small); one more is refused (503). Far above
+# what the per-address limit below lets one caller hold, so filling it takes over a thousand addresses; read by passkey.
+max_waiting_challenges = 4096
+# Challenges one client address may hold waiting at once; one more is refused (429) until one is used or expires; read by passkey.
+max_waiting_per_address = 3
 
 [secrets]
 # Environment variable holding the data key (base64 of 32 random bytes) that encrypts TOTP secrets in the store with AES-256-GCM; never read elsewhere or printed; read by secretbox at start.

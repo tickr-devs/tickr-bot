@@ -79,13 +79,19 @@ def algorithm(public_key: bytes) -> int:
 
 
 def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
-              purpose: str = PURPOSE) -> dict[str, Any]:
+              purpose: str = PURPOSE, requester: str = "") -> dict[str, Any]:
+    """A new challenge for `requester` (the client address key): at most
+    `max_waiting_per_address` waiting per requester (LIMITED) and `max_waiting_challenges`
+    in all (BUSY)."""
     now = time.time() if now is None else now
     value = secrets.token_bytes(rules.challenge_bytes)
     with store.ceremony() as work:
-        if work.waiting_challenges(now) >= rules.max_waiting_challenges:
+        total, mine = work.waiting_challenges(now, requester)
+        if mine >= rules.max_waiting_per_address:
+            raise Refusal(LIMITED, "this address holds its waiting challenges")
+        if total >= rules.max_waiting_challenges:
             raise Refusal(BUSY, "too many challenges waiting")
-        work.add_challenge(value, purpose, now + rules.challenge_seconds)
+        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester)
     return {"challenge": b64url(value), "rp_id": rules.rp_id,
             "timeout_ms": rules.challenge_seconds * MILLISECONDS,
             "user_verification": "required"}
@@ -99,9 +105,9 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
     account's failure budget is spent) refuses with LIMITED."""
     now = now or datetime.now(UTC)
     with store.ceremony() as work:
-        def refuse(cause: str, account_id: str | None = None) -> Refusal:
+        def refuse(cause: str, account_id: str | None = None, charged: bool = True) -> Refusal:
             work.journal(now, "passkey_refused", account_id, cause)
-            return Refusal(REFUSED, cause, account_id)
+            return Refusal(REFUSED, cause, account_id if charged else None)
 
         try:
             parts = _parts(credential)
@@ -122,7 +128,10 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         if key is None:
             raise refuse("unknown credential")
         if user_handle != key.user_handle:
-            raise refuse("userHandle does not match the credential", key.account_id)
+            # Not charged to the account: a credential id alone must not let anyone spend
+            # the owner's budget. Only a matching userHandle with a failed check counts.
+            raise refuse("userHandle does not match the credential", key.account_id,
+                         charged=False)
         if not account_allowed(key.account_id):
             work.journal(now, "passkey_refused", key.account_id, "account budget spent")
             raise Refusal(LIMITED, "account budget spent")

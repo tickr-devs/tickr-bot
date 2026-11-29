@@ -83,15 +83,19 @@ otherwise the new value must exceed the stored high-water mark (which only ever 
 account is active and an owner or admin.
 
 Limits: failed sign-ins per client address and per account, challenges per address (sliding
-windows, `[limits]`), at most `[passkey] max_waiting_challenges` challenges waiting, at most
-`[server] max_concurrent_requests` requests at once, a body cap and a socket timeout.
+windows, `[limits]`), at most `[passkey] max_waiting_per_address` challenges waiting per address
+and `max_waiting_challenges` in all, at most `[server] max_concurrent_requests` requests being
+worked at once (the body is read first, so a stalled sender holds no slot), a body cap and a
+socket timeout. A refusal is charged to the account only once the credential's userHandle
+matched, so a credential id alone cannot spend the owner's budget. Any unexpected error (a store
+locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
 ## Store and secrets
 
 SQLite (`[store] database_file`, 0600 in a 0700 folder, WAL): accounts, passkeys (public keys,
 user handles, counters), challenge digests and the journal (time, event, account id, cause; no
 address, no credential, nothing typed). Journal lines older than `[store] journal_days` are
-deleted at start.
+deleted at start and once a day while serving.
 
 There are two secrets. The data key: base64 of 32 bytes in `[secrets] data_key_variable`,
 written by `new-data-key --out <file>` like the grant key. The grant signing key: base64 PKCS#8 DER in the variable named by

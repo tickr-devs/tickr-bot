@@ -151,13 +151,14 @@ def test_a_version_1_store_is_migrated(cfg):
     path = cfg.database_path
     path.parent.mkdir(parents=True)
     db = sqlite3.connect(path)
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA.replace(",\n  requester TEXT NOT NULL DEFAULT ''", ""))  # as in v1
     db.execute("PRAGMA user_version = 1")
     db.close()
     store = Store(path, cfg.store.busy_timeout_seconds)
     store.open()
     assert store.read().db.execute("PRAGMA user_version").fetchone()[0] == 2
     assert store.read().totp(OWNER) is None
+    passkey.challenge(store, cfg.passkey, requester="203.0.113.7")  # the new column is there
 
 
 def test_matching_step_rejects_malformed_codes(cfg):

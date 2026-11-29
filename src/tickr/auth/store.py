@@ -45,7 +45,8 @@ CREATE TABLE passkeys (
 CREATE TABLE challenges (
   digest TEXT PRIMARY KEY,
   purpose TEXT NOT NULL,
-  expires_at REAL NOT NULL
+  expires_at REAL NOT NULL,
+  requester TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE journal (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -57,8 +58,8 @@ CREATE TABLE journal (
 """
 
 
-# Added in version 2: passwords, TOTP and half-finished sign-ins (MIGRATIONS[1] adds them to a
-# version 1 store).
+# Added in version 2: passwords, TOTP, half-finished sign-ins and the requester of a challenge
+# (MIGRATIONS[1] adds them to a version 1 store).
 SCHEMA_2 = """
 CREATE TABLE passwords (
   account_id TEXT PRIMARY KEY REFERENCES accounts(id),
@@ -80,7 +81,9 @@ CREATE TABLE pending (
   attempts INTEGER NOT NULL
 );
 """
-MIGRATIONS = {1: SCHEMA_2}  # from version N to N + 1
+# A version 1 challenges table gets the requester column; a new store has it already.
+MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
+                 + SCHEMA_2}  # from version N to N + 1
 
 
 class StoreError(Exception):
@@ -186,13 +189,20 @@ class Ceremony:
 
     # challenges
 
-    def waiting_challenges(self, now: float) -> int:
+    def waiting_challenges(self, now: float, requester: str = "") -> tuple[int, int]:
+        """(all waiting challenges, those of `requester`), after dropping expired ones."""
         self.db.execute("DELETE FROM challenges WHERE expires_at <= ?", (now,))
-        return self.db.execute("SELECT COUNT(*) FROM challenges").fetchone()[0]
+        total = self.db.execute("SELECT COUNT(*) FROM challenges").fetchone()[0]
+        mine = self.db.execute("SELECT COUNT(*) FROM challenges WHERE requester = ?",
+                               (digest(requester.encode()),)).fetchone()[0]
+        return total, mine
 
-    def add_challenge(self, challenge: bytes, purpose: str, expires_at: float) -> None:
-        self.db.execute("INSERT INTO challenges VALUES (?, ?, ?)",
-                        (digest(challenge), purpose, expires_at))
+    def add_challenge(self, challenge: bytes, purpose: str, expires_at: float,
+                      requester: str = "") -> None:
+        """`requester` (the client address key) is kept as a digest only."""
+        self.db.execute("INSERT INTO challenges VALUES (?, ?, ?, ?)",
+                        (digest(challenge), purpose, expires_at,
+                         digest(requester.encode())))
 
     def consume_challenge(self, challenge: bytes, purpose: str, now: float) -> bool:
         """True once for a waiting, unexpired challenge of this purpose; it is gone after."""

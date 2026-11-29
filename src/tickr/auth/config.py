@@ -42,6 +42,7 @@ class PasskeyConfig:
     challenge_bytes: int
     challenge_seconds: int
     max_waiting_challenges: int
+    max_waiting_per_address: int
 
 
 @dataclass(frozen=True)

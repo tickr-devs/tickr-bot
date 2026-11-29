@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import http.client
 import json
+import sqlite3
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -58,8 +59,8 @@ def test_each_failed_check_refuses_with_one_journaled_cause(cfg, setup, change, 
     with pytest.raises(Refusal) as refused:
         _sign(store, cfg, device.assertion(challenge, **change))
     assert (refused.value.code, refused.value.cause) == (passkey.REFUSED, cause)
-    assert store.read().journal_lines()[-1][1:] == ("passkey_refused", refused.value.account_id,
-                                                     cause)
+    line = store.read().journal_lines()[-1]
+    assert (line[1], line[3]) == ("passkey_refused", cause)
 
 
 def test_backup_state_without_eligibility_is_refused(cfg, tmp_path):
@@ -233,3 +234,33 @@ def test_an_unexpected_verifier_error_still_consumes_the_challenge(cfg, setup, m
     monkeypatch.undo()
     with pytest.raises(Refusal, match="challenge unknown, used or expired"):
         _sign(store, cfg, device.assertion(challenge))
+
+
+def test_one_address_holds_only_a_few_waiting_challenges(cfg, setup):
+    store, _ = setup
+    for _ in range(cfg.passkey.max_waiting_per_address):
+        passkey.challenge(store, cfg.passkey, requester="203.0.113.7")
+    with pytest.raises(Refusal) as refused:
+        passkey.challenge(store, cfg.passkey, requester="203.0.113.7")
+    assert refused.value.code == passkey.LIMITED
+    passkey.challenge(store, cfg.passkey, requester="198.51.100.1")  # others are not affected
+
+
+def test_a_wrong_user_handle_is_not_charged_to_the_account(cfg, setup):
+    store, device = setup
+    challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+    with pytest.raises(Refusal) as refused:
+        _sign(store, cfg, device.assertion(challenge, handle=b"guess"))
+    assert refused.value.account_id is None
+    assert store.read().journal_lines()[-1][2] == OWNER  # still journaled under the account
+
+
+def test_an_unexpected_error_answers_503_without_its_text(service, monkeypatch, capsys):
+    port, _, _ = service
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked /secret/path")
+
+    monkeypatch.setattr(passkey, "challenge", locked)
+    assert _post(port, "/passkey/challenge", {})[:2] == (503, {"error": "busy"})
+    assert "secret" not in capsys.readouterr().err

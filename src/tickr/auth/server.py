@@ -22,8 +22,9 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,7 +35,7 @@ from tickr.auth import flows, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
-from tickr.auth.store import Account, Refusal, Store
+from tickr.auth.store import SECONDS_PER_DAY, Account, Refusal, Store
 
 JSON = "application/json"
 STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
@@ -56,6 +57,18 @@ class Service:
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
+    pruned_at: float = 0.0
+    prune_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def maybe_prune(self) -> None:
+        """Delete journal lines older than `[store] journal_days`, at most once a day."""
+        now = time.time()
+        with self.prune_lock:
+            if now - self.pruned_at < SECONDS_PER_DAY:
+                return
+            self.pruned_at = now
+        with self.store.ceremony() as work:
+            work.prune_journal(datetime.now(UTC), self.cfg.store.journal_days)
 
     @classmethod
     def build(cls, cfg: AuthConfig, store: Store, signer: Signer,
@@ -93,10 +106,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._answer(Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"}))
 
         def do_POST(self) -> None:  # noqa: N802
+            # The body is read before a slot is taken, so connections that stall while sending
+            # (each bounded by the socket timeout) never hold the slots that do the work.
+            try:
+                self._payload = self._body()
+            except Answer as answer:
+                self._answer(answer)
+                return
             if not service.slots.acquire(blocking=False):
                 self._answer(Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "busy"}))
                 return
             try:
+                service.maybe_prune()
                 self._answer(self._route())
             finally:
                 service.slots.release()
@@ -106,6 +127,9 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 return self._handle()
             except Answer as answer:
                 return answer
+            except Exception as exc:  # noqa: BLE001 - e.g. a store locked past its timeout
+                print(f"tickr-auth: request failed ({type(exc).__name__})", file=sys.stderr)
+                return Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY})
 
         def _handle(self) -> Answer:
             if self.headers.get("Host") not in cfg.server.hosts:
@@ -123,7 +147,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
             if found is None or not found[0]:
                 raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
-            body = self._body()
+            body = self._payload
             try:
                 address = authlimit.client_key(
                     self.client_address[0], self.headers.get_all(authlimit.FORWARDED_FOR) or [],
@@ -160,7 +184,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             service.address_challenges.release(address, failed=True)  # every one counts
             try:
                 return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey,
-                                                               purpose=purpose))
+                                                               purpose=purpose,
+                                                               requester=address))
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
 
