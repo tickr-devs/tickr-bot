@@ -105,6 +105,10 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
 
+# `DELETE/UPDATE ... RETURNING` (challenges, advance) needs this SQLite library or later.
+MIN_SQLITE = (3, 35, 0)
+
+
 class StoreError(Exception):
     """The store file is not one this code reads (wrong schema version, unreadable)."""
 
@@ -139,6 +143,9 @@ class Store:
 
     def open(self) -> None:
         """Create the folder and file (0700/0600) with the schema, or check an existing one."""
+        if sqlite3.sqlite_version_info < MIN_SQLITE:
+            raise StoreError(f"SQLite {sqlite3.sqlite_version} is older than "
+                             f"{'.'.join(map(str, MIN_SQLITE))}")
         self.path.parent.mkdir(mode=FOLDER_MODE, parents=True, exist_ok=True)
         if not self.path.exists():
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)

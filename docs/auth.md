@@ -146,8 +146,13 @@ API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_
 marks it delivered only on 204. A failure is retried with the same event id and version, the
 wait doubling from `retry_seconds` up to `max_retry_seconds`; the bot applies an event
 idempotently. While an account has an undelivered event, no grant is signed for it: sign-in
-answers 503 `revocation_pending`. At start the sender posts each account's newest event again,
-so a trading API restored from an older backup gets its floor back. Passkey or password sign-in
+answers 503 `revocation_pending`. At start the sender posts each account's newest event again
+until each is acknowledged, so a trading API restored from an older backup gets its floor back.
+The sender fails closed: a redirect is refused (the token goes to the configured url only), any
+answer but 204 keeps the event, and an answer that cannot succeed until an operator fixes the
+cause (a wrong token, an account the trading API does not list, a refused body) keeps the
+account without grants. stderr says so once per event and outcome, and again when the event is
+finally delivered; no error ends the sender's thread. The service needs SQLite 3.35 or later. Passkey or password sign-in
 cannot be on without `[revoke] enabled`, and the url must be http to a loopback address.
 
 ## Store and secrets
