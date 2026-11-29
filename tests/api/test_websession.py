@@ -166,3 +166,41 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
                    {"web_origin": "http://tickr.bot"}):
         with pytest.raises(ConfigError):
             _web(replace(on, api=replace(on.api, **change)), RULES)
+
+
+def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    for _ in range(settings.auth_failures + 2):  # polling with no cookie
+        assert web(server, "GET", "/status")[0].status == 401
+    assert opened(server, provider)[0]  # the budget is untouched: a sign-in still works
+    for _ in range(settings.auth_failures + 1):  # a cookie that matches nothing does count
+        resp, _ = web(server, "GET", "/status", "__Host-tickr_session=forged")
+    assert resp.status == 429
+
+
+def test_a_lapsed_browser_session_is_removed_at_the_next_sign_in(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    _, old, _ = opened(server, provider)
+    later = int(server.clock.now.timestamp()) + settings.web.idle_seconds + 1
+    server.clock.now += timedelta(seconds=settings.web.idle_seconds + 1)
+    resp, payload = web(server, "POST", websession.SESSION_ROUTE,
+                        body={"grant": web_grant(provider, iat=later, exp=later + 30)})
+    assert resp.status == 200, payload
+    assert old not in stored(settings) and doc(payload)["device"] in stored(settings)
+
+
+def test_cors_headers_never_outlive_their_answer(settings, serve):  # noqa: F811
+    server = serve(settings)
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    from .test_remote import REMOTE
+    conn.request("OPTIONS", "/status", headers={
+        "Host": REMOTE, "Origin": SITE, "Access-Control-Request-Method": "GET"})
+    first = conn.getresponse()
+    first.read()
+    assert first.status == 204
+    conn.request("OPTIONS", "/status", headers={"Host": REMOTE})  # same connection, not the site
+    second = conn.getresponse()
+    second.read()
+    assert second.getheader("Access-Control-Allow-Origin") is None
+    conn.close()

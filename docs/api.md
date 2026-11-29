@@ -194,7 +194,9 @@ POST /web/session and POST /web/session/end (204, cookie cleared); anything else
 forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
 `Access-Control-Allow-Credentials: true`; an OPTIONS preflight to an open route answers 204 without
 reading a credential. A web session's secret is refused as a bearer token, an app may not take a
-`web-` name, and revocation ends a browser session like an app's.
+`web-` name, and revocation ends a browser session like an app's. A request with no cookie is refused
+without spending the address's failure budget (only a cookie that matches nothing counts), and a
+browser session past its idle or absolute end is removed at the next sign-in.
 
 Which tokens expire: only those of a device signed in with tickr.bot. A device paired with `pair`
 and the Simulator's token (`pair-simulator`) do not expire; they stay until revoked.

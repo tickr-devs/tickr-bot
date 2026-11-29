@@ -1358,7 +1358,10 @@ class Handler(BaseHTTPRequestHandler):
                 except revocation.FloorFileError as exc:
                     paired = exc
                 finally:
-                    self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None)
+                    # Only a cookie that matches nothing is a failed credential: a signed-out tab
+                    # (no cookie) never spends the address budget the apps' tokens share.
+                    self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None
+                                 and secret is not None)
         if refused is not None:
             self._refuse(TOKEN_ROUTE_KIND, refused)
             return False
@@ -1731,6 +1734,7 @@ class Handler(BaseHTTPRequestHandler):
         """A CORS preflight from the site's origin to a route open to it: 204 with the allowed
         methods and headers; no credential is read and nothing changes. Anything else is guarded
         and refused as before (405)."""
+        self._web_extra = {}
         web = self.server.settings.web if self.server.remote else None
         method = self.headers.get("Access-Control-Request-Method") or ""
         if (web is not None and self.headers.get("Origin") == web.origin
@@ -2061,10 +2065,14 @@ class Handler(BaseHTTPRequestHandler):
         # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
         self.server.challenges.void(name)
         kept, ended = revocation.swept(paired, floors)
+        # Browser sessions past their idle or absolute end are removed with this write.
+        lapsed = tuple(d.name for d in kept
+                       if websession.is_web(d) and sessions.access_expired(d, now))
+        kept = tuple(d for d in kept if d.name not in lapsed)
         _write_private(settings.devices_path,
                        devices.render(devices.with_device(kept, device)))
         left = drop_push_tokens(settings, name)
-        for other in ended:  # sign-ins a raised floor ended, swept with this write
+        for other in ended + lapsed:  # sign-ins a raised floor or a lapse ended, swept here
             if other != name:
                 self.server.challenges.void(other)
                 left += drop_push_tokens(settings, other)
@@ -2597,6 +2605,7 @@ class Handler(BaseHTTPRequestHandler):
         return body
 
     def _not_allowed(self) -> None:
+        self._web_extra = {}
         if self._guard():
             self._error("method_not_allowed", "only GET and POST are supported",
                         {"Allow": "GET, POST"})
