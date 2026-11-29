@@ -21,8 +21,10 @@ site's sign-in for the apps, so a new sign-in no longer needs tickr.bot to be up
 ## Routes
 
 Behind the HTTPS proxy at `[server] path_prefix` (`/auth/v1`), POST with
-`Content-Type: application/json`, Host one of `[server] hosts`. Both are 404 while
-`[passkey] enabled` is false.
+`Content-Type: application/json`, Host one of `[server] hosts`. The four passkey routes
+(challenge, sign-in, register/start, register/finish) are 404 while `[passkey] enabled` is
+false. With it on, `serve` needs the data key variable (`[secrets] data_key_variable`) even when
+password and TOTP are off.
 
 | Route | Body | Answer |
 | --- | --- | --- |

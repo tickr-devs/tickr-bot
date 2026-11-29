@@ -347,6 +347,31 @@ def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
     assert store.read().passkey(b"credential-two") is None
 
 
+def test_registering_a_stored_credential_again_adds_nothing(factors, cfg):
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    before = store.read().passkeys_of(OWNER)
+    with pytest.raises(Refusal, match="credential exists"):
+        flows.register_finish(f, started["registration"],
+                              device.registration(started["options"]["challenge"]))
+    assert store.read().passkeys_of(OWNER) == before
+
+
+def test_a_refused_registration_cannot_be_tried_again(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    challenge = started["options"]["challenge"]
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="registration refused"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(challenge, origin="https://evil.example"))
+    with pytest.raises(Refusal, match="no pending registration"):
+        flows.register_finish(f, started["registration"], other.registration(challenge))
+    assert store.read().passkey(b"credential-two") is None
+
+
 def _other_key_box():
     return secretbox.parse("2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode(), "KEY")
 
