@@ -886,7 +886,7 @@ def test_a_missing_or_unreadable_state_closes_the_gate(paper):
     assert _code(paper) == "credential_state_unreadable"
 
 
-@pytest.mark.parametrize("running", [None, "", "x", "-3", "2"])
+@pytest.mark.parametrize("running", [None, "", "x", "-3", "2", "\u00b2", "\u0663"])
 def test_a_process_without_the_committed_generation_waits(paper, monkeypatch, running):
     _write(paper)
     variable = paper.environment.generation_variable

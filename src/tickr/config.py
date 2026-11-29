@@ -1306,8 +1306,11 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
 
 
 def trading_gate(config: Config) -> GateResult:
-    """The single decision whether this process may send trading requests. A closed gate
-    refuses new entries (and cancels working ones); exits and stops are never gated."""
+    """The single decision whether this process may send trading requests. The broker adapter
+    checks it before every send (place, cancel, stop replace), so a closed gate refuses exits,
+    stop placement and moves and cancels too, not only new entries. A gate that can close during
+    a session (credential_state_file set) therefore needs those protective sends let through
+    first; until then the file stays unset."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
@@ -1370,7 +1373,7 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
     if running is None:
         return GateResult(False, f"broker key generation variable {env.generation_variable} is "
                                  "not set")
-    if not running.isdigit() or int(running) != generation:
+    if not (running.isascii() and running.isdigit()) or int(running) != generation:
         return GateResult(False, f"restart pending: broker key generation {generation} is "
                                  "committed, this process runs another")
     return CredentialState(owner, generation, digest)
