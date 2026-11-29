@@ -339,7 +339,14 @@ same. When it fails it refuses
 with `database-not-migrated` (exit 1): the new files are in place, systemd is not reloaded and
 nothing is enabled or restarted; read the `migrate-database` line, then deploy again. A rollback
 to an older image after this finds a newer schema and refuses it (forward-only migrations): put
-the `pre-v<N>` copy back only if nothing was written since. Last it reloads systemd and enables the timers,
+the `pre-v<N>` copy back only if nothing was written since. Then, still under the lock, a
+running watchdog container is recreated from the new release (`docker compose up -d watchdog`:
+compose recreates a container whose image or environment changed). Otherwise it would keep the
+previous release's image and environment, and with them its alerts and the Live Activity
+publisher, until its next timer run. A stopped watchdog is left to its timer, which creates it
+from the new `limits.env`. When compose cannot say whether it runs (`watchdog-state-unknown`) or
+the recreate fails (`watchdog-not-recreated`), it refuses (exit 1) as above: the files are in
+place and the database is migrated, but systemd is not reloaded; deploy again. Last it reloads systemd and enables the timers,
 `tickr-bot-restart.path`, `tickr-bot-start.path` and the API (`TICKR_SERVICE_USER`, default
 `tickr`, is the units' `User=`). It never starts or stops the bot. Not yet run on a real
 server.
