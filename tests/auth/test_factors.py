@@ -313,3 +313,35 @@ def test_wrong_passwords_never_block_the_owners_passkey(factors, cfg, rsa_key):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+def test_a_new_passkey_is_registered_behind_a_proof_and_then_signs_in(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    options = started["options"]
+    assert options["authenticatorSelection"]["userVerification"] == "required"
+    assert [c["id"] for c in options["excludeCredentials"]] == [passkey.b64url(b"credential-one")]
+    second = Authenticator(credential_id=b"credential-two",
+                           handle=base64.urlsafe_b64decode(options["user"]["id"] + "=="))
+    flows.register_finish(f, started["registration"], second.registration(options["challenge"]))
+    challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+    assert passkey.sign_in(store, cfg.passkey, second.assertion(challenge)).account.id == OWNER
+    with pytest.raises(Refusal, match="no pending registration"):  # one attempt each
+        flows.register_finish(f, started["registration"], second.registration(
+            options["challenge"]))
+
+
+@pytest.mark.parametrize("change", [{"origin": "https://evil.example"},
+                                    {"flags": 0x01 | 0x08},  # no user verification
+                                    {"extra": {"topOrigin": "https://evil.example"}}])
+def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="registration refused"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(started["options"]["challenge"], **change))
+    assert store.read().passkey(b"credential-two") is None

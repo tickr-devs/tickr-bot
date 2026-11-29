@@ -33,6 +33,8 @@ Behind the HTTPS proxy at `[server] path_prefix` (`/auth/v1`), POST with
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
+| `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
+| `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is one of
@@ -52,7 +54,7 @@ whether the address has an account) and opens a pending sign-in bound to the acc
 `[totp] skew_steps` of now, only for a step later than the last accepted one, so a code never
 works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
 
-Setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
+Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
 emailed code, a recovery code or a password never authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
@@ -60,6 +62,16 @@ answer, the password is accepted and the failure journaled; redirects are refuse
 answer is read up to `[password] breach_max_bytes`). Argon2id hashes are computed at most
 `[password] max_concurrent_hashes` at a time. TOTP secrets are sealed with AES-256-GCM under the
 data key (`[secrets] data_key_variable`), with the account id as associated data.
+
+A new passkey is created for the account's existing user handle, with its passkeys excluded,
+as a discoverable credential with user verification, ES256 or RS256, attestation "none". The
+registration response must carry the exact origin, the RP id hash, user verification, no
+crossOrigin or topOrigin, and a credential id not stored yet; each registration allows one
+attempt.
+
+Budgets for passwords: the typed address (case and outer spaces ignored, the same for an address
+with or without an account) is checked against the per-account failure budget before any hashing;
+an account holds at most `[pending] max_per_account` pending sign-ins or enrolments.
 
 Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_refused` (401,
 every failed check of that kind alike), `password_length`, `password_invalid`,

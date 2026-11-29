@@ -12,7 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 from tickr.auth.store import Passkey
 
-UP, UV, BE, BS = 0x01, 0x04, 0x08, 0x10
+UP, UV, BE, BS, AT = 0x01, 0x04, 0x08, 0x10, 0x40
 ORIGIN = "https://tickr.bot"
 OWNER = "1"
 HANDLE = b"owner-user-handle"
@@ -51,3 +51,18 @@ class Authenticator:
                 "response": {"clientDataJSON": b64(client_json), "authenticatorData": b64(auth),
                              "signature": b64(signature),
                              "userHandle": b64(self.handle if handle is None else handle)}}
+
+    def registration(self, challenge: str, *, origin: str = ORIGIN, flags: int = UP | UV | BE | BS,
+                     extra: dict | None = None) -> dict:
+        """A "none"-attestation registration response for this authenticator's key."""
+        client = {"type": "webauthn.create", "challenge": challenge, "origin": origin,
+                  **(extra or {})}
+        client_json = json.dumps(client).encode()
+        auth = (hashlib.sha256(b"tickr.bot").digest() + bytes([flags | AT]) + bytes(4)
+                + bytes(16) + len(self.credential_id).to_bytes(2, "big") + self.credential_id
+                + self.cose())
+        attestation = cbor2.dumps({"fmt": "none", "attStmt": {}, "authData": auth})
+        return {"id": b64(self.credential_id), "rawId": b64(self.credential_id),
+                "type": "public-key",
+                "response": {"clientDataJSON": b64(client_json),
+                             "attestationObject": b64(attestation)}}

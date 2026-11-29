@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         with store.ceremony() as work:
             work.prune_journal(now, cfg.store.journal_days)
         factors = None
-        if cfg.password.enabled or cfg.totp.enabled:
+        if cfg.password.enabled or cfg.totp.enabled or cfg.passkey.enabled:
             factors = flows.Factors(cfg, store,
                                     password.Passwords(cfg.password,
                                                        cfg.server.request_timeout_seconds),
