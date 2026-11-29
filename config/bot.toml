@@ -1219,6 +1219,12 @@ disk_warn_free_mb = 10240
 supervisor_poll_seconds = 0.5
 # Seconds launchd waits after SIGTERM before SIGKILL of the bot job (time to cancel entries and close); read by runtime.launchd.
 bot_exit_timeout_seconds = 120
+# MB of memory the API container may use on the server (compose `mem_limit` of `api`, through limits.env), so an API
+# that outgrows it is killed and restarted alone, never the bot or the host. Sized on the 1905 MB bot server: 1413 MB
+# available beside the idle API (59 MB) with the bot flat; the API's need is two parsed bars files (yesterday's and
+# today's; the largest is 292 MB, measured at 1.22 MB of memory per MB of file once parsed) plus its idle size, about
+# 0.8 GB; the rest stays for the bot and the watchdog. Read by runtime.systemd (render-systemd).
+api_memory_limit_mb = 1024
 # Seconds after a forwarded SIGTERM before the supervisor alerts "bot did not stop" (must be below bot_exit_timeout_seconds); read by runtime.supervisor.
 stop_alert_after_seconds = 90
 # Preflight job start, Mac local time HH:MM, before bot_start_local, weekdays below; read by runtime.launchd when rendering plists.

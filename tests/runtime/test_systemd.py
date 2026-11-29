@@ -37,6 +37,7 @@ ZONE = "America/New_York"
 PINNED = {"preflight_start_local": '"03:30"', "bot_start_local": '"04:00"',
           "watchdog_start_local": '"03:30"', "nightly_fetch_start_local": '"19:00"',
           "launch_weekdays": "[1, 2, 3, 4, 5]", "bot_exit_timeout_seconds": "120",
+          "api_memory_limit_mb": "1024",
           "port": "8766", "remote_port": "8767"}
 
 
@@ -676,6 +677,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     systemd.render_all(cfg, repo / "ops" / "systemd", out, _values(cfg))
     rendered = (out / "limits.env").read_text("utf-8")
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
+                        f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -684,6 +686,8 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     # compose reads the rendered value and holds no number of its own.
     assert re.findall(r"(?m)^\s*stop_grace_period: (.*)$", compose) == [
         "${TICKR_BOT_EXIT_TIMEOUT:?run render-systemd and load its limits.env}s"]
+    limit = "${TICKR_API_MEMORY_LIMIT_MB:?run render-systemd and load its limits.env}m"
+    assert re.findall(r"(?m)^\s*mem(?:swap)?_limit: (.*)$", compose) == [limit, limit]
     for job in ("api", "preflight", "bot", "watchdog", "nightly-fetch"):
         assert "EnvironmentFile=/srv/tickr/etc/limits.env\n" in (
             out / f"tickr-{job}.service").read_text("utf-8")
@@ -1045,6 +1049,7 @@ def test_compose_runs_only_the_image_it_is_given():
 
 COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_ENV_FILE_HOST": "/run/tickr/env", "TICKR_BOT_EXIT_TIMEOUT": "1",
+                  "TICKR_API_MEMORY_LIMIT_MB": "1024",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
                   "TICKR_DATA_HOST": "/srv/tickr/data"}
 

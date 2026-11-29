@@ -571,9 +571,12 @@ class ApiServer(ThreadingHTTPServer):
             # Captured bars by symbol, read on as the bot appends; shared by every reader below.
             self.captured_bars = CapturedBarsDays()
             self.code_key = settled.code_key()
+            # One past day built at a time, whichever day, by answers and bars index alike.
+            build_lock = threading.RLock()
             # A past day's bars by symbol (GET /days/<date>, /bars) indexed on disk once.
             self.history = History(settings.history, settings.after, self.captured_bars,
-                                   settled.DayBarsIndex(settings.settled_dir, self.code_key))
+                                   settled.DayBarsIndex(settings.settled_dir, self.code_key,
+                                                        build_lock))
             # Decision records: today's read on as the bot appends, the last past day's kept.
             self.decisions = DecisionCache(DecisionLog(settings.decisions))
             self.observer_results = ObserverResults(
@@ -588,7 +591,8 @@ class ApiServer(ThreadingHTTPServer):
                                         WARM_ERRORS)
             # Past days' answers built once and kept (api/settled.py).
             self.settled = settled.SettledAnswers(
-                settings.settled_dir, settings.settled_memory_days, settings.settled_disk_days)
+                settings.settled_dir, settings.settled_memory_days, settings.settled_disk_days,
+                build_lock)
             # No source until one is attached (python -m tickr.api, or the demo's world).
             self.chart = Chart(settings.chart)
         self.start_runner = run_command  # runs [api] start_bot_command; replaced in tests
@@ -626,11 +630,14 @@ class ApiServer(ThreadingHTTPServer):
         """Builds what a pick of past day `day` reads: its trades (GET /days/<date>, which
         indexes its captured bars by symbol on disk) and every answer of `settled.ROUTES`, kept
         on disk too (api/settled.py). Once kept, a later warming (after a restart) only stamps
-        the day's files. A route's failure is left to its own request, which answers the cause."""
-        for route in settled.ROUTES:
-            with contextlib.suppress(*WARM_ERRORS):
-                self.settled_body(route, day, today)
-        self.history.day(day, today)
+        the day's files. A route's failure is left to its own request, which answers the cause.
+        The whole warm holds the past-day build lock, so requests for any past day wait for it
+        instead of parsing beside it."""
+        with self.settled.build_lock:
+            for route in settled.ROUTES:
+                with contextlib.suppress(*WARM_ERRORS):
+                    self.settled_body(route, day, today)
+            self.history.day(day, today)
 
     @property
     def allowed_host_headers(self) -> frozenset[str]:
@@ -787,7 +794,7 @@ class ApiServer(ThreadingHTTPServer):
         found = self.settled.get(day, key, path)
         if found is not None:
             return found
-        with self.settled.day_lock(day):
+        with self.settled.build_lock:
             found = self.settled.get(day, key, path)  # built while this request waited
             if found is not None:
                 return found

@@ -517,6 +517,7 @@ class RuntimeConfig:
     disk_warn_free_mb: int
     supervisor_poll_seconds: Decimal
     bot_exit_timeout_seconds: int
+    api_memory_limit_mb: int
     stop_alert_after_seconds: int
     preflight_start_local: str
     bot_start_local: str

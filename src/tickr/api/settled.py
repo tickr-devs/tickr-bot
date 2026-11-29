@@ -24,9 +24,12 @@ answers are built once and kept:
   file per route named by the key) for the `[api] settled_disk_days` newest days, so a restart
   or a release does not make the first pick slow again. Files are written whole (a temporary
   file, then a rename); older day folders are deleted when a newer day is written.
-- One day is built at a time (a lock per day): the apps read the six routes of a pick at once,
-  and the first request builds all six from one read of the day's records while the others wait
-  for it, instead of six requests parsing the same files at once.
+- One past day is built at a time, whichever day (one lock, `build_lock`, shared with
+  `DayBarsIndex`): the apps read the six routes of a pick at once, and the first request builds
+  all six from one read of the day's records while the others wait for it, instead of six
+  requests parsing the same files at once; a request for another past day, or the warm
+  (api/warm.py), waits too, so the API never holds two past days' parsed files at once (on the
+  1.9 GB bot server, past days built side by side ran the API out of memory).
 
 `DayBarsIndex` does the same for the bars GET /days/<date> and /bars read: a past day's captured
 bars by symbol, indexed once per bars file. The API builds the latest past day ahead
@@ -110,19 +113,17 @@ def route_name(route: str) -> str:
 class SettledAnswers:
     """Encoded answers of past days by (day, route) under one key per day. Thread safe."""
 
-    def __init__(self, folder: Path, memory_days: int, disk_days: int) -> None:
+    def __init__(self, folder: Path, memory_days: int, disk_days: int,
+                 build_lock: threading.RLock | None = None) -> None:
         self.folder = folder  # <data_dir>/<settled_cache_dir>/<environment>
         self.memory_days = memory_days
         self.disk_days = disk_days
         self._lock = threading.Lock()
         # day -> (key, {route: body}), most recently used last.
         self._memory: OrderedDict[date, tuple[str, dict[str, bytes]]] = OrderedDict()
-        self._day_locks: dict[date, threading.Lock] = {}
-
-    def day_lock(self, day: date) -> threading.Lock:
-        """The lock that lets one request at a time build `day`'s answers."""
-        with self._lock:
-            return self._day_locks.setdefault(day, threading.Lock())
+        # One past day built at a time, of any day; re-entrant, so a build that indexes the
+        # day's bars (`DayBarsIndex`, given the same lock) does not wait for itself.
+        self.build_lock = build_lock or threading.RLock()
 
     def get(self, day: date, key: str, route: str) -> bytes | None:
         """The kept body of `route` on `day` under `key`, from memory or disk; None otherwise."""
@@ -195,11 +196,10 @@ class DayBarsIndex:
     the key covers the code and the bars file's name, size and modification time. Kept and
     deleted with the day's folder (`SettledAnswers`). Thread safe."""
 
-    def __init__(self, folder: Path, code: str) -> None:
+    def __init__(self, folder: Path, code: str, build_lock: threading.RLock | None = None) -> None:
         self.folder = folder  # the same folder as SettledAnswers'
         self.code = code
-        self._lock = threading.Lock()
-        self._day_locks: dict[date, threading.Lock] = {}
+        self.build_lock = build_lock or threading.RLock()  # SettledAnswers.build_lock
 
     def symbols(self, day: date, bars_file: Path, build: BuildBars) -> tuple[str, ...]:
         """The symbols with bars on `day`, sorted. Raises what `build` and the disk raise."""
@@ -222,9 +222,7 @@ class DayBarsIndex:
             f"{BARS_FOLDER}{KEY_SEPARATOR}{day_key((self.code, stamp))}")
         if (index / SYMBOLS_FILE).is_file():
             return index
-        with self._lock:
-            lock = self._day_locks.setdefault(day, threading.Lock())
-        with lock:
+        with self.build_lock:
             if (index / SYMBOLS_FILE).is_file():  # built while this request waited
                 return index
             by_symbol = build()
