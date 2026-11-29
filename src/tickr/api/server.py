@@ -1654,22 +1654,23 @@ class Handler(BaseHTTPRequestHandler):
         body = self._read_json_body(allow_list=True)
         if body is None:
             return
-        items = body if isinstance(body, list) else [body]
-        if not items or not all(
-                isinstance(item, dict) and set(item) == {"kind", "channel", "on"}
-                and isinstance(item["kind"], str) and isinstance(item["channel"], str)
-                and isinstance(item["on"], bool) for item in items):
+        if isinstance(body, list):
+            if not body:
+                self._error("bad_request", "body must be a non-empty array of changes")
+                return
+        elif (set(body) != {"kind", "channel", "on"} or not isinstance(body["kind"], str)
+                or not isinstance(body["channel"], str) or not isinstance(body["on"], bool)):
             self._error("bad_request", 'body must be {"kind": "<alert kind>", '
                         '"channel": "telegram" | "push", "on": true | false} or a non-empty '
                         'array of them')
             return
         settings = self.server.settings.alerts
         try:
-            routing = settings.routing.set_many(
-                [(item["kind"], item["channel"], item["on"]) for item in items])
+            routing = (settings.routing.set_many(body) if isinstance(body, list) else
+                       settings.routing.set(body["kind"], body["channel"], body["on"]))
         except RoutingRefused as exc:
             bad = exc.cause in (RefusalCause.UNKNOWN_KIND, RefusalCause.UNKNOWN_CHANNEL,
-                                RefusalCause.REPEATED_CELL)
+                                RefusalCause.REPEATED_CELL, RefusalCause.BAD_CHANGE)
             self._error("bad_request" if bad else "conflict", safe_cause(exc))
             return
         self._json(200, alerts_document(settings, routing))
