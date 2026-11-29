@@ -9,6 +9,7 @@ from tickr.broker.enrollment import (
     AttemptState,
     BrokerAccount,
     Candidate,
+    EnrollmentConfigError,
     EnrollmentRefused,
     TokenState,
     Validator,
@@ -22,6 +23,7 @@ OWNER, ENV = "1", "sandbox"
 MARGIN = BrokerAccount("ACC-0000-4821", "Margin", tradable=True)
 CASH = BrokerAccount("ACC-0000-1190", "Cash", tradable=False)
 SECOND = BrokerAccount("ACC-0000-5562", "Margin 2", tradable=True)
+DIGEST_KEY = b"server-held-test-key"
 KEY = Candidate("APPKEY-1234-7Q2F", "SECRET-very-long-value")
 
 
@@ -34,7 +36,7 @@ class Book:
         self.generation: int | None = None
         self.book = AttemptBook(self._make, lambda owner, env: self.generation,
                                 pending_seconds=PENDING, choose_seconds=CHOOSE,
-                                handle_bytes=32, shown_digits=4)
+                                handle_bytes=32, shown_digits=4, digest_key=DIGEST_KEY)
 
     def _make(self, candidate: Candidate) -> Validator:
         self.made.append(candidate)
@@ -75,7 +77,8 @@ def test_pending_then_approved_then_select_hands_out_one_activation():
     handle = view.choices[0].handle
     act = b.book.select(OWNER, ENV, view.attempt_id, handle, None, T0 + timedelta(seconds=20))
     assert act.account_id == MARGIN.account_id and act.candidate is KEY
-    assert act.account_digest == account_digest(OWNER, ENV, MARGIN.account_id)
+    assert act.account_digest == account_digest(DIGEST_KEY, OWNER, ENV, MARGIN.account_id)
+    assert act.account_digest != account_digest(b"other-key", OWNER, ENV, MARGIN.account_id)
     assert act.expected_generation is None
     assert "ACC-0000" not in repr(act) and "SECRET" not in repr(act)
     # The handle is consumed: a second use (a duplicate callback) is refused.
@@ -167,3 +170,62 @@ def test_selection_refused_when_the_active_generation_changed():
 def test_the_validator_has_no_order_operation():
     names = {n for n in dir(Validator) if not n.startswith("_")}
     assert names == {"begin", "poll", "accounts"}
+
+
+class Broken(FakeValidator):
+    def __init__(self, where: str) -> None:
+        super().__init__([TokenState.PENDING, TokenState.APPROVED], [MARGIN])
+        self.where = where
+
+    def begin(self) -> TokenState:
+        if self.where == "begin":
+            raise RuntimeError("SDK said: token abc123 for ACC-0000-4821")
+        return super().begin()
+
+    def poll(self) -> TokenState:
+        if self.where == "poll":
+            raise RuntimeError("SDK said: token abc123")
+        return super().poll()
+
+    def accounts(self):
+        if self.where == "accounts":
+            raise RuntimeError("SDK said: ACC-0000-4821")
+        return super().accounts()
+
+
+@pytest.mark.parametrize("where", ["begin", "poll", "accounts"])
+def test_a_validator_failure_ends_the_attempt_refused_and_drops_the_key(where):
+    b = Book(Broken(where))
+    view = b.book.create(OWNER, ENV, KEY, T0)
+    if view.state is AttemptState.PENDING:
+        view = b.book.advance(view.attempt_id, T0 + timedelta(seconds=5))
+    assert view.state is AttemptState.REFUSED
+    assert view.cause == "the broker check failed"
+    assert b.book._attempts[view.attempt_id].candidate is None
+
+
+def test_an_account_id_too_short_to_mask_is_refused_not_shown():
+    b = Book(approved(BrokerAccount("4821", "Margin", tradable=True)))
+    view = b.book.create(OWNER, ENV, KEY, T0)
+    assert view.state is AttemptState.REFUSED and "4821" not in repr(view)
+
+
+@pytest.mark.parametrize("bad", [
+    {"pending_seconds": 0}, {"choose_seconds": -1}, {"handle_bytes": 0},
+    {"shown_digits": 0}, {"shown_digits": True}, {"pending_seconds": 1.5},
+    {"digest_key": b""},
+])
+def test_bad_durations_sizes_and_key_are_refused(bad):
+    args = {"pending_seconds": PENDING, "choose_seconds": CHOOSE, "handle_bytes": 32,
+            "shown_digits": 4, "digest_key": DIGEST_KEY, **bad}
+    with pytest.raises(EnrollmentConfigError):
+        AttemptBook(lambda c: approved(MARGIN), lambda o, e: None, **args)
+
+
+def test_ended_attempts_are_forgotten_when_a_new_one_starts():
+    b = Book(FakeValidator([TokenState.REFUSED]), approved(MARGIN), approved(MARGIN))
+    first = b.book.create(OWNER, ENV, KEY, T0)
+    b.book.create(OWNER, ENV, KEY, T0)
+    b.book.create(OWNER, ENV, KEY, T0)
+    assert first.attempt_id not in b.book._attempts
+    assert len(b.book._attempts) == 2  # the superseded second one and the latest
