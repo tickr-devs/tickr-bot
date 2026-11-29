@@ -47,7 +47,14 @@ An app's grant has `aud` `[grant] audience` and is traded at the bot's `POST /se
 the site's has `[grant] web_audience`, which only the bot's web session route accepts. The client is
 declared by the caller and proves nothing about which program asked: the apps and the site share
 one WebAuthn origin, so a page on it can name an app client. The audience split limits what a
-grant opens; nothing downstream may treat `client_id` as proof of the app. `proof` is a
+grant opens; nothing downstream may treat `client_id` as proof of the app.
+
+Browsers: the apps send no `Origin`. A request carrying one is refused (403 `forbidden_origin`)
+unless `[grant] web_enabled` is on and it equals `[server] site_origin`; then it may start only a
+sign-in for a `[grant] web_clients` client (a request without an Origin only for an app client),
+and its answers carry `Access-Control-Allow-Origin` with that origin. An OPTIONS preflight from
+that origin answers 204 (POST, `Content-Type`, `[server] cors_max_age_seconds`); no credentials
+are allowed, since the ceremonies use no cookie (the page calls with `credentials: "omit"`). `proof` is a
 passkey assertion over a challenge asked for with purpose `proof`: a proof never signs in, and a
 sign-in challenge never proves.
 

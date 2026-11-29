@@ -25,6 +25,8 @@ class ServerConfig:
     max_body_bytes: int
     max_concurrent_requests: int
     request_timeout_seconds: int
+    site_origin: str
+    cors_max_age_seconds: int
 
 
 @dataclass(frozen=True)
@@ -222,6 +224,8 @@ def _check(cfg: AuthConfig) -> None:
     if not MIN_CHALLENGE_BYTES <= cfg.passkey.challenge_bytes <= MAX_CHALLENGE_BYTES:
         raise ConfigError(f"[passkey] challenge_bytes: {MIN_CHALLENGE_BYTES} to "
                           f"{MAX_CHALLENGE_BYTES}")
+    if not cfg.server.site_origin.startswith("https://") or cfg.server.site_origin.count("/") != 2:
+        raise ConfigError("[server] site_origin: an https origin, no path")
     if set(cfg.grant.clients) & set(cfg.grant.web_clients):
         raise ConfigError("[grant] web_clients: must not name an app client")
     if cfg.grant.web_audience == cfg.grant.audience:

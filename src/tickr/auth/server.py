@@ -115,13 +115,58 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return  # no request lines (they hold addresses); events go to the journal
 
+        _cors: dict[str, str] = {}  # noqa: RUF012 - replaced per request, never mutated
+        _from_site = False  # the request carries the site's Origin (checked in _origin)
+
         def do_GET(self) -> None:  # noqa: N802
+            self._cors = {}
             self._answer(Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"}))
+
+        def do_OPTIONS(self) -> None:  # noqa: N802
+            """A CORS preflight from the site (while web sign-in is on) to a route here: 204,
+            nothing read or changed. The ceremonies use no cookie, so no credentials are
+            allowed. Anything else 404."""
+            self._cors = {}
+            if (cfg.grant.web_enabled and self.headers.get("Origin") == cfg.server.site_origin
+                    and self.headers.get("Access-Control-Request-Method") == "POST"
+                    and self.headers.get("Host") in cfg.server.hosts
+                    and self.path.startswith(prefix + "/")):
+                self._cors = {"Access-Control-Allow-Origin": cfg.server.site_origin,
+                              "Access-Control-Allow-Methods": "POST",
+                              "Access-Control-Allow-Headers": "Content-Type",
+                              "Access-Control-Max-Age": str(cfg.server.cors_max_age_seconds),
+                              "Vary": "Origin"}
+                self.send_response(HTTPStatus.NO_CONTENT)
+                for name, value in self._cors.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self._answer(Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"}))
+
+        def _origin(self) -> None:
+            """A request with an Origin is the site's or refused: the apps send none."""
+            self._cors, self._from_site = {}, False
+            origin = self.headers.get("Origin")
+            if origin is None:
+                return
+            if not (cfg.grant.web_enabled and origin == cfg.server.site_origin):
+                raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
+            self._cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
+            self._from_site = True
+
+        def _client_ok(self, client: object) -> bool:
+            """A sign-in from the site may name only a site client, one without an Origin only an
+            app client. This does not prove which program asked (see docs/auth.md); it keeps an
+            honest page and an honest app from starting each other's ceremony."""
+            allowed = cfg.grant.web_clients if self._from_site else cfg.grant.clients
+            return isinstance(client, str) and client in allowed
 
         def do_POST(self) -> None:  # noqa: N802
             # The body is read before a slot is taken, so connections that stall while sending
             # (each bounded by the socket timeout) never hold the slots that do the work.
             try:
+                self._origin()
                 self._payload = self._body()
             except Answer as answer:
                 self._answer(answer)
@@ -195,7 +240,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             purpose = passkey.PURPOSES.get(body.get("purpose", "sign-in"))
             client = body.get("client", "")
             # A sign-in names its app or site here, at the start; a proof names none.
-            wanted = client in cfg.grant.signing_clients() if purpose == passkey.PURPOSE \
+            wanted = self._client_ok(client) if purpose == passkey.PURPOSE \
                 else "client" not in body
             if set(body) - {"purpose", "client"} or purpose is None or not wanted:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
@@ -273,8 +318,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return self._guarded(address, run)
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
-            if set(body) != keys or ("client" in keys
-                                     and body["client"] not in cfg.grant.signing_clients()):
+            if set(body) != keys or ("client" in keys and not self._client_ok(body["client"])):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
 
         def _grant(self, signed: passkey.SignedIn) -> Answer:
@@ -345,6 +389,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Type", JSON)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
+            for name, value in self._cors.items():
+                self.send_header(name, value)
             if answer.retry_after is not None:
                 self.send_header("Retry-After", str(answer.retry_after))
             self.end_headers()
