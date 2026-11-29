@@ -21,6 +21,7 @@ from tickr.broker.base import (
     Refused,
     ReplaceAck,
 )
+from tickr.broker.enrollment import BrokerAccount, TokenState
 from tickr.types import (
     ComboRole,
     OrderDetail,
@@ -264,3 +265,27 @@ class FakeBroker:
         else:
             cost = current.average_cost
         self.holdings[symbol] = Position(symbol, quantity, cost)
+
+
+@dataclass
+class FakeValidator:
+    """A scripted read-only key check for enrollment tests: `states` are the token answers of
+    begin() and then each poll(), the last one repeating; `found` is the account list."""
+
+    states: list[TokenState]
+    found: list[BrokerAccount] = field(default_factory=list)
+    calls: int = 0
+
+    def begin(self) -> TokenState:
+        return self._next()
+
+    def poll(self) -> TokenState:
+        return self._next()
+
+    def accounts(self) -> Sequence[BrokerAccount]:
+        return list(self.found)
+
+    def _next(self) -> TokenState:
+        state = self.states[min(self.calls, len(self.states) - 1)]
+        self.calls += 1
+        return state
