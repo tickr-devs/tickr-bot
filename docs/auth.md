@@ -69,7 +69,15 @@ A new passkey is created for the account's existing user handle, with its passke
 as a discoverable credential with user verification, ES256 or RS256, attestation "none". The
 registration response must carry the exact origin, the RP id hash, user verification, no
 crossOrigin or topOrigin, and a credential id not stored yet; each registration allows one
-attempt.
+attempt. The registration remembers the passkey that proved it: if that passkey is removed
+before the finish, or the account is disabled or loses its signing role, the finish is refused,
+so removing a stolen passkey also ends any registration its holder opened. The registration
+challenge is kept in clear with the pending entry (single use, `[pending] seconds`), unlike
+tokens, which are stored only as digests.
+
+Registrations share `[pending] max_per_account` with pending password sign-ins and TOTP
+enrolments. Whoever knows the password can hold that count and so delay a registration; a
+passkey sign-in still works, and the hold ends with `[pending] seconds`.
 
 Budgets for passwords: the typed address (case and outer spaces ignored, the same for an address
 with or without an account) is checked against the per-account failure budget before any hashing;

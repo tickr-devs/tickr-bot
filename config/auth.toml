@@ -91,13 +91,13 @@ secret_bytes = 20
 issuer_label = "tickr.bot"
 
 [pending]
-# Seconds a half-finished sign-in (password done, second step waiting) or a TOTP enrolment stays usable; read by password and totp.
+# Seconds a half-finished sign-in (password done, second step waiting), a TOTP enrolment or a passkey registration stays usable; read by flows.
 seconds = 300
-# Wrong second-step codes before a pending sign-in is void; read by totp.
+# Wrong second-step codes before a pending sign-in or enrolment is void (a registration allows one attempt); read by flows.
 max_attempts = 3
-# Pending sign-ins and enrolments waiting at once across all callers; one more is refused (503); read by password and totp.
+# Pending sign-ins, enrolments and registrations waiting at once across all callers; one more is refused (503); read by flows.
 max_waiting = 64
-# Pending sign-ins and enrolments one account may hold at once; one more is refused (429) until one ends or expires; read by flows.
+# Pending sign-ins, enrolments and registrations one account may hold at once (one shared count); one more is refused (429) until one ends or expires; read by flows.
 max_per_account = 3
 
 [grant]

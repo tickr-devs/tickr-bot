@@ -372,6 +372,36 @@ def test_a_refused_registration_cannot_be_tried_again(factors, cfg):
     assert store.read().passkey(b"credential-two") is None
 
 
+def test_removing_the_proving_passkey_ends_its_registration(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    with store.ceremony() as work:
+        assert work.remove_passkey(b"credential-one")  # the owner's last passkey, too
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="proving passkey removed"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(started["options"]["challenge"]))
+    assert store.read().passkey(b"credential-two") is None
+    with pytest.raises(Refusal, match="no pending registration"):  # the entry ended
+        flows.register_finish(f, started["registration"],
+                              other.registration(started["options"]["challenge"]))
+
+
+def test_a_disabled_account_cannot_finish_a_registration(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    store.read().db.execute("UPDATE accounts SET active = 0")
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="account may not sign in"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(started["options"]["challenge"]))
+    assert store.read().passkey(b"credential-two") is None
+
+
 def _other_key_box():
     return secretbox.parse("2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode(), "KEY")
 
