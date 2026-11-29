@@ -579,6 +579,7 @@ class LiveActivityConfig:
     state_file: str
     test_seconds: int
     start_alert_title: str
+    start_alert_body: str
 
 
 @dataclass(frozen=True)
@@ -1154,8 +1155,9 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
                           "(off) or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
-    if not live.start_alert_title.strip():
-        raise ConfigError("[live_activity] start_alert_title must not be empty")
+    if not live.start_alert_title.strip() or not live.start_alert_body.strip():
+        raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
+                          "empty")
     if not live.enabled:
         return
     if not alerts.apns_key_id_variable.strip():

@@ -190,7 +190,7 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
-        aps["alert"] = {"title": live.start_alert_title}
+        aps["alert"] = {"title": live.start_alert_title, "body": live.start_alert_body}
     if event is Event.END and linger_seconds > 0:
         aps["dismissal-date"] = now + linger_seconds
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")

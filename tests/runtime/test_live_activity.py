@@ -136,7 +136,8 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["timestamp"] == int(world.now.at.timestamp())
     assert aps["attributes-type"] == world.cfg.live_activity.attributes_type
     assert aps["attributes"] == {}
-    assert aps["alert"] == {"title": world.cfg.live_activity.start_alert_title}
+    live = world.cfg.live_activity
+    assert aps["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -167, "stops_confirmed_at": None,
@@ -548,7 +549,8 @@ def test_the_test_activity_starts_waits_and_ends_without_the_state_file(world):
     assert _token(start) == START_TOKEN and _aps(start)["event"] == "start"
     assert _aps(start)["content-state"]["state"] == "open"
     assert _aps(start)["content-state"]["positions"] == []
-    assert _aps(start)["alert"] == {"title": world.cfg.live_activity.start_alert_title}
+    live = world.cfg.live_activity
+    assert _aps(start)["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
     assert "alert" not in _aps(end)
     assert _token(end) == UPDATE_TOKEN and _aps(end)["event"] == "end"
     assert _aps(end)["content-state"]["state"] == "flat"
