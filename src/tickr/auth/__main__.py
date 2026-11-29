@@ -11,8 +11,9 @@
 - `remove-passkey --credential <base64url id>`: withdraw one passkey at once.
 - `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
   grant key variable) to a new 0600 file, never to the terminal.
-- `new-data-key --out <file>`: the same for the data key that seals TOTP secrets (base64 of 32
-  random bytes, the value of `[secrets] data_key_variable`).
+- `new-data-key --version <n> --out <file>`: the same for one data key that seals TOTP
+  secrets (`<n>:<base64 of 32 bytes>`, an entry of `[secrets] data_key_variable`).
+- `reseal`: seal every stored TOTP secret again with the newest data key (after adding one).
 - `public-key`: print the public half of the current grant key (PEM, not a secret), for the
   bot's `[api] remote_signin_key_file`.
 """
@@ -52,7 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     new_key = commands.add_parser("new-grant-key")
     new_key.add_argument("--out", type=Path, required=True)
     new_data = commands.add_parser("new-data-key")
+    new_data.add_argument("--version", type=int, required=True)
     new_data.add_argument("--out", type=Path, required=True)
+    commands.add_parser("reseal")
     commands.add_parser("public-key")
     args = parser.parse_args(argv)
 
@@ -66,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "new-data-key":
         fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
         with os.fdopen(fd, "wb") as out:
-            out.write(secretbox.new_key() + b"\n")
+            out.write(secretbox.new_key(args.version) + b"\n")
         print(f"wrote a new data key to {args.out} (0600); put it in "
               f"{cfg.secrets.data_key_variable}")
         return 0
@@ -112,6 +115,22 @@ def main(argv: list[str] | None = None) -> int:
                 work.add_passkey(key, now)
                 work.journal(now, "passkey_imported", key.account_id, "ok")
         print(f"imported {len(keys)} passkey(s)")
+        return 0
+    if args.command == "reseal":
+        box = secretbox.from_environment(cfg.secrets.data_key_variable)
+        with store.ceremony() as work:
+            rows = work.db.execute("SELECT account_id, secret FROM totp").fetchall()
+            changed = 0
+            for account_id, sealed in rows:
+                if box.sealed_with_newest(sealed):
+                    continue
+                fresh = box.seal(box.open(sealed, account_id, flows.TOTP_PURPOSE), account_id,
+                                 flows.TOTP_PURPOSE)
+                work.db.execute("UPDATE totp SET secret = ? WHERE account_id = ?",
+                                (fresh, account_id))
+                changed += 1
+            work.journal(now, "totp_resealed", None, f"{changed} secret(s)")
+        print(f"resealed {changed} TOTP secret(s)")
         return 0
     if args.command == "list-passkeys":
         with store.ceremony() as work:

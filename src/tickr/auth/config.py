@@ -61,6 +61,7 @@ class PasswordConfig:
     max_concurrent_hashes: int
     breach_check_url: str
     breach_timeout_seconds: int
+    breach_max_bytes: int
 
 
 @dataclass(frozen=True)

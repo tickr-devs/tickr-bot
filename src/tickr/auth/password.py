@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 
@@ -86,10 +87,13 @@ class Passwords:
                                          headers={"Add-Padding": "true",
                                                   "User-Agent": "tickr-auth"})
         try:
-            with urllib.request.urlopen(request, timeout=self.rules.breach_timeout_seconds) as r:
-                body = r.read().decode("ascii", "replace")
+            with _NO_REDIRECTS.open(request, timeout=self.rules.breach_timeout_seconds) as r:
+                body = r.read(self.rules.breach_max_bytes + 1)
         except (OSError, ValueError) as exc:
             raise BreachUnknown(type(exc).__name__) from None
+        if len(body) > self.rules.breach_max_bytes:
+            raise BreachUnknown("ResponseTooLarge")
+        body = body.decode("ascii", "replace")
         for line in body.splitlines():
             found, _, count = line.strip().partition(":")
             if found == suffix and count.strip() not in ("", "0"):
@@ -98,6 +102,16 @@ class Passwords:
 
     def _slot(self) -> _Slot:
         return _Slot(self.slots, self.wait_seconds)
+
+
+class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: the check talks to the configured https URL only."""
+
+    def redirect_request(self, *args: object, **kwargs: object) -> None:
+        raise urllib.error.URLError("redirect refused")
+
+
+_NO_REDIRECTS = urllib.request.build_opener(_RefuseRedirects)
 
 
 class _Slot:

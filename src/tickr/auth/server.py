@@ -43,6 +43,9 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
           passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
           passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE}
+# Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
+# with the owner's address) can never block another (the owner's passkey).
+FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
 
@@ -53,7 +56,7 @@ class Service:
     store: Store
     signer: Signer
     address_failures: authlimit.AuthLimiter
-    account_failures: authlimit.AuthLimiter
+    account_failures: dict[str, authlimit.AuthLimiter]  # one budget per factor (FACTORS)
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
@@ -79,7 +82,8 @@ class Service:
             return authlimit.AuthLimiter(count, lim.window_seconds, lim.max_tracked)
 
         return cls(cfg, store, signer, limiter(lim.failures_per_address),
-                   limiter(lim.failures_per_account), limiter(lim.challenges_per_address),
+                   {factor: limiter(lim.failures_per_account) for factor in FACTORS},
+                   limiter(lim.challenges_per_address),
                    threading.BoundedSemaphore(cfg.server.max_concurrent_requests), factors)
 
 
@@ -193,24 +197,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"credential", "client"})
             return self._guarded(address, lambda: self._grant(passkey.sign_in(
                 service.store, cfg.passkey, body["credential"],
-                account_allowed=self._account_budget).account, body["client"]))
+                account_allowed=self._budget("passkey")).account, body["client"]),
+                "passkey")
 
         def _password_sign_in(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"email", "password"})
 
             def run() -> Answer:
                 token = service.factors.password_sign_in(body["email"], body["password"],
-                                                         address_allowed=self._account_budget)
+                                                         address_allowed=self._budget("password"))
                 return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
                                               "expires_in": cfg.pending.seconds})
-            return self._guarded(address, run)
+            return self._guarded(address, run, "password")
 
         def _totp_sign_in(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"pending", "code", "client"})
             return self._guarded(address, lambda: self._grant(
                 service.factors.totp_sign_in(body["pending"], body["code"],
-                                             account_allowed=self._account_budget),
-                body["client"]))
+                                             account_allowed=self._budget("totp")),
+                body["client"]), "totp")
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})
@@ -243,7 +248,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
                                           "email": account.email})
 
-        def _guarded(self, address: str, run: Callable[[], Answer]) -> Answer:
+        def _guarded(self, address: str, run: Callable[[], Answer],
+                     factor: str = "passkey") -> Answer:
             """Run one credential check under the address's failure budget; a refusal that
             counts as a failed check is charged to the address and, when known, the account."""
             held = service.address_failures.acquire(address)
@@ -258,7 +264,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             except Refusal as refusal:
                 failed = refusal.code in FAILED_CHECKS
                 if failed and refusal.account_id is not None:
-                    self._account_failed(refusal.account_id)
+                    self._account_failed(factor, refusal.account_id)
                 raise Answer(STATUS.get(refusal.code, HTTPStatus.BAD_REQUEST),
                              {"error": refusal.code}) from None
             except HashBusy:
@@ -267,16 +273,20 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             finally:
                 service.address_failures.release(address, failed)
 
-        def _account_budget(self, account_id: str) -> bool:
-            held = service.account_failures.acquire(account_id)
-            if held is not None:
-                return False
-            service.account_failures.release(account_id, failed=False)
-            return True
+        def _budget(self, factor: str) -> Callable[[str], bool]:
+            limiter = service.account_failures[factor]
 
-        def _account_failed(self, account_id: str) -> None:
-            if service.account_failures.acquire(account_id) is None:
-                service.account_failures.release(account_id, failed=True)
+            def allowed(key: str) -> bool:
+                if limiter.acquire(key) is not None:
+                    return False
+                limiter.release(key, failed=False)
+                return True
+            return allowed
+
+        def _account_failed(self, factor: str, key: str) -> None:
+            limiter = service.account_failures[factor]
+            if limiter.acquire(key) is None:
+                limiter.release(key, failed=True)
 
         def _answer(self, answer: Answer) -> None:
             data = json.dumps(answer.body, separators=(",", ":")).encode("utf-8")

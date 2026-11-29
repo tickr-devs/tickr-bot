@@ -56,7 +56,8 @@ Setting a password and enrolling TOTP each need a fresh passkey proof in the sam
 emailed code, a recovery code or a password never authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
-answer, the password is accepted and the failure journaled). Argon2id hashes are computed at most
+answer, the password is accepted and the failure journaled; redirects are refused and the
+answer is read up to `[password] breach_max_bytes`). Argon2id hashes are computed at most
 `[password] max_concurrent_hashes` at a time. TOTP secrets are sealed with AES-256-GCM under the
 data key (`[secrets] data_key_variable`), with the account id as associated data.
 
@@ -86,7 +87,9 @@ Limits: failed sign-ins per client address and per account, challenges per addre
 windows, `[limits]`), at most `[passkey] max_waiting_per_address` challenges waiting per address
 and `max_waiting_challenges` in all, at most `[server] max_concurrent_requests` requests being
 worked at once (the body is read first, so a stalled sender holds no slot), a body cap and a
-socket timeout. A refusal is charged to the account only once the credential's userHandle
+socket timeout. Each factor (passkey, password, TOTP) has its own per-account failure budget,
+so wrong passwords sent with the owner's address never block the owner's passkey. A refusal is
+charged to the account only once the credential's userHandle
 matched, so a credential id alone cannot spend the owner's budget. Any unexpected error (a store
 locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
@@ -97,8 +100,10 @@ user handles, counters), challenge digests and the journal (time, event, account
 address, no credential, nothing typed). Journal lines older than `[store] journal_days` are
 deleted at start and once a day while serving.
 
-There are two secrets. The data key: base64 of 32 bytes in `[secrets] data_key_variable`,
-written by `new-data-key --out <file>` like the grant key. The grant signing key: base64 PKCS#8 DER in the variable named by
+There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
+and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
+writes one like the grant key. New values are sealed with the newest; to rotate, append a
+version, run `reseal`, then drop the old entry. The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] remote_signin_key_file`.
@@ -108,7 +113,8 @@ new one to a 0600 file (never the terminal); `public-key` prints its public half
 `python -m tickr.auth [--config config/auth.toml] <command>`: `serve`, `add-account --id
 --email --role`, `import-passkeys --file` (a JSON list of the site's passwordless login
 passkeys; the whole file is checked before anything is written), `list-passkeys --id`,
-`remove-passkey --credential`, `new-grant-key --out`, `new-data-key --out`, `public-key`.
+`remove-passkey --credential`, `new-grant-key --out`, `new-data-key --version --out`, `reseal`,
+`public-key`.
 
 ## Not yet here
 

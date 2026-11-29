@@ -98,9 +98,13 @@ class Factors:
                 work.journal(now, "totp_refused", account_id,
                              "no TOTP enrolled" if stored is None else "wrong or reused code")
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
-            work.used_totp_step(account_id, step)
             work.end_pending(raw)
             account = work.account(account_id)
+            if account is None or not account.active \
+                    or account.role not in passkey.SIGNING_ROLES:
+                work.journal(now, "totp_refused", account_id, "account may not sign in")
+                raise Refusal(CODE_REFUSED, "account may not sign in", account_id)
+            work.used_totp_step(account_id, step)
             work.journal(now, "totp_signed_in", account_id, "ok")
         return account
 

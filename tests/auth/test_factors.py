@@ -23,7 +23,7 @@ def factors(cfg, setup, monkeypatch):
     rules = replace(cfg.password, time_cost=1, memory_kib=8)  # fast hashes in tests
     passwords = Passwords(rules, 1)
     monkeypatch.setattr(passwords, "breached", lambda value: value == "breached password!!")
-    box = secretbox.SecretBox(secretbox.AESGCM(b"k" * secretbox.KEY_BYTES))
+    box = secretbox.parse("1:" + base64.b64encode(b"k" * secretbox.KEY_BYTES).decode(), "KEY")
     return flows.Factors(cfg, store, passwords, box), store, device
 
 
@@ -227,3 +227,89 @@ def test_one_account_holds_only_a_few_pending_sign_ins(factors, cfg):
     with pytest.raises(Refusal) as refused:
         f.password_sign_in("owner@example.invalid", GOOD)
     assert refused.value.code == passkey.LIMITED
+
+
+def test_a_rotated_data_key_still_opens_old_values_and_seals_with_the_newest():
+    old = secretbox.parse("1:" + base64.b64encode(b"a" * 32).decode(), "KEY")
+    sealed = old.seal(b"secret", OWNER, "totp")
+    both = secretbox.parse("1:" + base64.b64encode(b"a" * 32).decode() + ",2:"
+                           + base64.b64encode(b"b" * 32).decode(), "KEY")
+    assert both.open(sealed, OWNER, "totp") == b"secret"
+    assert not both.sealed_with_newest(sealed)
+    assert both.sealed_with_newest(both.seal(b"secret", OWNER, "totp"))
+    forged = bytes([2]) + sealed[1:]  # claiming another version does not open
+    with pytest.raises(secretbox.Unsealed):
+        both.open(forged, OWNER, "totp")
+    for bad in ("x", "0:" + base64.b64encode(b"a" * 32).decode(), "1:" + "YQ=="):
+        with pytest.raises(secretbox.DataKeyError):
+            secretbox.parse(bad, "KEY")
+
+
+def test_the_breach_check_refuses_redirects_and_long_answers(cfg, monkeypatch):
+    import io
+
+    from tickr.auth import password as module
+
+    passwords = Passwords(replace(cfg.password, time_cost=1, memory_kib=8), 1)
+
+    class Long(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(module._NO_REDIRECTS, "open",
+                        lambda *a, **k: Long(b"0" * (cfg.password.breach_max_bytes + 1)))
+    with pytest.raises(BreachUnknown, match="ResponseTooLarge"):
+        passwords.breached("whatever password")
+    handler = module._RefuseRedirects()
+    with pytest.raises(module.urllib.error.URLError):
+        handler.redirect_request(None, None, 302, "Found", {}, "http://evil.example/")
+
+
+def test_a_disabled_account_cannot_finish_a_totp_sign_in(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    secret = _enrolled(factors, cfg, device, now)
+    later = now + timedelta(seconds=cfg.totp.step_seconds)
+    pending = f.password_sign_in("owner@example.invalid", GOOD, now=later)
+    store.read().db.execute("UPDATE accounts SET active = 0")
+    with pytest.raises(Refusal, match="account may not sign in"):
+        f.totp_sign_in(pending, _code(secret, cfg, later), now=later)
+
+
+def test_wrong_passwords_never_block_the_owners_passkey(factors, cfg, rsa_key):
+    import http.client
+    import json
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tickr.auth import grant, server
+
+    f, store, device = factors
+    svc = server.Service.build(cfg, store, grant.signer(rsa_key, cfg.grant), f)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def post(path, body, forwarded):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        conn.request("POST", f"/auth/v1{path}", json.dumps(body).encode(),
+                     {"Host": "api.tickr.bot", "Content-Type": "application/json",
+                      "X-Forwarded-For": forwarded})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+
+    try:
+        for n in range(cfg.limits.failures_per_account + 1):  # from many addresses
+            post("/password/sign-in", {"email": "owner@example.invalid", "password": "x"},
+                 f"198.51.100.{n}")
+        assert post("/password/sign-in", {"email": "owner@example.invalid", "password": "x"},
+                    "198.51.100.250") == (429, {"error": "rate_limited"})
+        _, body = post("/passkey/challenge", {}, "203.0.113.9")
+        status, _ = post("/passkey/sign-in", {"credential": device.assertion(body["challenge"]),
+                                              "client": "tickr-ios"}, "203.0.113.9")
+        assert status == 200
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

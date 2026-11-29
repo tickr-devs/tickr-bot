@@ -49,7 +49,9 @@ max_waiting_challenges = 4096
 max_waiting_per_address = 3
 
 [secrets]
-# Environment variable holding the data key (base64 of 32 random bytes) that encrypts TOTP secrets in the store with AES-256-GCM; never read elsewhere or printed; read by secretbox at start.
+# Environment variable holding the data keys that encrypt TOTP secrets in the store with AES-256-GCM: comma-separated
+# "<version>:<base64 of 32 random bytes>", newest last; new values are sealed with the newest, older ones still open, so a key
+# rotates by appending a version and re-sealing (`reseal`); never read elsewhere or printed; read by secretbox at start.
 data_key_variable = "TICKR_AUTH_DATA_KEY"
 
 [password]
@@ -71,6 +73,8 @@ max_concurrent_hashes = 2
 breach_check_url = "https://api.pwnedpasswords.com/range/"
 # Seconds the breach check may take; past that the password is accepted and the failure journaled (a password alone never yields a grant); read by password.
 breach_timeout_seconds = 5
+# Largest breach-range answer read, bytes (a padded range answer is about 30 KB); a longer one counts as no answer; read by password.
+breach_max_bytes = 262144
 
 [totp]
 # Whether TOTP enrolment and the TOTP second step answer; false = 404; read by the server.
