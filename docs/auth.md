@@ -73,6 +73,20 @@ Budgets for passwords: the typed address (case and outer spaces ignored, the sam
 with or without an account) is checked against the per-account failure budget before any hashing;
 an account holds at most `[pending] max_per_account` pending sign-ins or enrolments.
 
+These budgets are separate on purpose; do not merge them. Whoever knows the owner's address can
+keep the password path refused (`[limits] failures_per_account` wrong passwords per window), and
+whoever knows the password can hold all of the account's pending sign-ins; in both cases the
+owner's passkey still signs in, because its budget is its own. The limiter tracks at most
+`[limits] max_tracked` keys and refuses a new key while its table is full of keys that failed
+inside the window (fail closed). For the password budget a key is any typed address, so filling
+the table closes the password path for one window; each client address may fail only
+`[limits] failures_per_address` times, so that needs about `max_tracked / failures_per_address`
+client addresses (over 800 with the shipped numbers), and passkeys are not affected.
+
+A stored or enrolling TOTP secret that does not open under the listed data keys (its key was
+dropped) is a refusal: `code_refused` for a sign-in or an enrolment (the enrolment ends), and
+`reseal` stops naming the account and writes nothing.
+
 Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_refused` (401,
 every failed check of that kind alike), `password_length`, `password_invalid`,
 `password_breached` (400, when setting one), `rate_limited`

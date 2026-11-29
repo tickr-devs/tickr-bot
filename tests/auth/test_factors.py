@@ -345,3 +345,35 @@ def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
         flows.register_finish(f, started["registration"],
                               other.registration(started["options"]["challenge"], **change))
     assert store.read().passkey(b"credential-two") is None
+
+
+def _other_key_box():
+    return secretbox.parse("2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode(), "KEY")
+
+
+def test_an_enrolment_sealed_with_a_dropped_key_is_refused(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    f.set_password(_proof(store, cfg, device), GOOD, now=now)
+    started = f.totp_enroll_start(_proof(store, cfg, device), now=now)
+    later = flows.Factors(cfg, store, f.passwords, _other_key_box())
+    with pytest.raises(Refusal) as refused:
+        later.totp_enroll_confirm(started["enrollment"], "000000", now=now)
+    assert refused.value.code == flows.CODE_REFUSED
+    assert store.read().totp(OWNER) is None
+    with pytest.raises(Refusal):  # the enrolment is gone, not left to retry
+        f.totp_enroll_confirm(started["enrollment"], "000000", now=now)
+
+
+def test_reseal_stops_without_writing_when_a_secret_does_not_open(factors, cfg, monkeypatch):
+    from tickr.auth import __main__ as cli
+    f, store, device = factors
+    _enrolled(factors, cfg, device, datetime.now(UTC))
+    before = store.read().totp(OWNER)
+    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+    monkeypatch.setenv(cfg.secrets.data_key_variable,
+                       "2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode())
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reseal"])
+    assert "does not open" in str(stopped.value)
+    assert store.read().totp(OWNER) == before

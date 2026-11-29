@@ -160,7 +160,13 @@ class Factors:
             if found is None:
                 raise Refusal(CODE_REFUSED, "no pending enrolment")
             account_id, sealed, attempts = found
-            secret = self.box.open(sealed, account_id, TOTP_PURPOSE)
+            try:
+                secret = self.box.open(sealed, account_id, TOTP_PURPOSE)
+            except Unsealed:
+                # Sealed with a data key since dropped: the enrolment cannot finish.
+                work.end_pending(raw)
+                work.journal(now, "totp_enroll_refused", account_id, "secret does not open")
+                raise Refusal(CODE_REFUSED, "secret does not open", account_id) from None
             step = totp.matching_step(secret, given, now.timestamp(), -1, self.cfg.totp)
             if step is None:
                 work.pending_attempt(raw)
