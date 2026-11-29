@@ -260,3 +260,18 @@ def test_a_past_day_read_of_another_file_leaves_todays_alone(tmp_path):
     reader.by_symbol(captured, open_tail=True)
     reader.by_symbol(other, open_tail=False)
     assert reader._open is not None and reader._open.captured == captured
+
+
+def test_releasing_the_past_day_keeps_todays_file(tmp_path):
+    w = CaptureWriter(tmp_path, "fake")
+    w.bars(bars("AAA", 2), "fake", NOW)
+    w.close()
+    captured = tmp_path / DAY / "bars.jsonl"
+    other = tmp_path / "other.jsonl"
+    other.write_text(captured.read_text("utf-8"), "utf-8")
+    reader = CapturedBarsDays()
+    reader.by_symbol(captured, open_tail=True)
+    reader.by_symbol(other, open_tail=False)
+    reader.release_past()
+    assert reader._closed is None and reader._open is not None
+    assert reader.by_symbol(other, open_tail=False) == _by_symbol(other)  # read again on ask

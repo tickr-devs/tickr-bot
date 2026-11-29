@@ -606,6 +606,14 @@ class History:
         return {symbol: [api.BarV1(b.start, b.open, b.high, b.low, b.close, b.volume)
                          for b in bars] for symbol, bars in self._bars_on(day, today).items()}
 
+    def _index_build(self, day: date, today: date) -> dict[str, list[api.BarV1]]:
+        """The bars a past day's index is built from; the shared reader's parse of that day is
+        dropped after, since the index on disk answers from then on."""
+        try:
+            return self._bars_v1_on(day, today)
+        finally:
+            self.captured_bars.release_past()
+
     def _indexed(self, day: date, today: date) -> Path | None:
         """The bars file of past `day` when its bars are read through the index; None for
         today (still written), without an index, or without a bars file."""
@@ -619,7 +627,7 @@ class History:
         if path is None or self.bars_index is None:
             return tuple(sorted(self._bars_on(day, today)))
         try:
-            return self.bars_index.symbols(day, path, lambda: self._bars_v1_on(day, today))
+            return self.bars_index.symbols(day, path, lambda: self._index_build(day, today))
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 
@@ -629,7 +637,7 @@ class History:
             return [api.BarV1(bar.start, bar.open, bar.high, bar.low, bar.close, bar.volume)
                     for bar in self._bars_on(day, today).get(symbol, ())]
         try:
-            return self.bars_index.bars(day, path, lambda: self._bars_v1_on(day, today), symbol)
+            return self.bars_index.bars(day, path, lambda: self._index_build(day, today), symbol)
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 
