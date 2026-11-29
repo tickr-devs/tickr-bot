@@ -129,3 +129,17 @@ window_seconds = 900
 max_tracked = 4096
 # IPv6 addresses count per prefix of this length, bits (one host may use any address of its /64); read by the server.
 ipv6_prefix_length = 64
+
+[revoke]
+# Whether serve delivers revoke events to the trading API; false while the bot's [api] revoke_port is 0; read by revoker.
+enabled = false
+# The trading API's revoke route on its own loopback port (the bot's [api] revoke_port), never through a proxy; read by revoker.
+url = "http://127.0.0.1:8771/internal/revoke"
+# Environment variable holding the bearer token for that route (its SHA-256 is the bot's [api] revoke_token_hash_file); never printed; read by revoker at start.
+token_variable = "TICKR_AUTH_REVOKE_TOKEN"
+# Seconds one delivery may take before it counts as failed and is tried again; read by revoker.
+timeout_seconds = 5
+# Seconds before the first retry of an undelivered event; doubles after each failure; read by revoker.
+retry_seconds = 2
+# Longest wait between retries, seconds (the doubling stops here), so a returning trading API is reached within a minute; read by revoker.
+max_retry_seconds = 60

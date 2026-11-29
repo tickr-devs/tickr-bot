@@ -71,12 +71,17 @@ class Factors:
             stored = work.password_hash(account.id) if account else None
         ok = self.passwords.verify(stored, given)  # outside the write lock: hashing is slow
         with self.store.ceremony() as work:
+            if ok and account is not None and current(work, account.id,
+                                                      account.security_version) is None:
+                # The password or the account changed while it was being checked.
+                ok = False
             if not ok or account is None or not account.active \
                     or account.role not in passkey.SIGNING_ROLES:
                 work.journal(now, "password_refused", account.id if account else None,
                              "wrong address or password" if not ok else "account may not sign in")
                 raise Refusal(PASSWORD_REFUSED, "password refused", email_key(address))
-            token = self._pending(work, account.id, SIGN_IN, None, now)
+            token = self._pending(work, account.id, SIGN_IN, None, now,
+                                  account.security_version)
             work.journal(now, "password_accepted", account.id, "second step pending")
         return token
 
@@ -89,7 +94,7 @@ class Factors:
             if found is None:
                 work.journal(now, "totp_refused", None, "no such pending sign-in")
                 raise Refusal(CODE_REFUSED, "no pending sign-in")
-            account_id, _, attempts = found
+            account_id, _, attempts, version = found
             if not account_allowed(account_id):
                 raise Refusal(passkey.LIMITED, "account budget spent")
             stored = work.totp(account_id)
@@ -110,10 +115,9 @@ class Factors:
                              "no TOTP enrolled" if stored is None else "wrong or reused code")
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
             work.end_pending(raw)
-            account = work.account(account_id)
-            if account is None or not account.active \
-                    or account.role not in passkey.SIGNING_ROLES:
-                work.journal(now, "totp_refused", account_id, "account may not sign in")
+            account = current(work, account_id, version)
+            if account is None:
+                work.journal(now, "totp_refused", account_id, "account changed or may not sign in")
                 raise Refusal(CODE_REFUSED, "account may not sign in", account_id)
             work.used_totp_step(account_id, step)
             work.journal(now, "totp_signed_in", account_id, "ok")
@@ -135,7 +139,9 @@ class Factors:
             if hashed is None:
                 work.journal(now, "password_refused_breached", signed.account.id, "breached")
                 raise Refusal("password_breached", "breached", signed.account.id)
+            _proved(work, signed.account, now)
             work.set_password(signed.account.id, hashed, now)
+            work.advance(signed.account.id, "password_set", now)
             work.journal(now, "password_set", signed.account.id, note)
 
     def totp_enroll_start(self, proof: Any, now: datetime | None = None) -> dict[str, Any]:
@@ -145,7 +151,9 @@ class Factors:
         secret = secrets.token_bytes(self.cfg.totp.secret_bytes)
         sealed = self.box.seal(secret, signed.account.id, TOTP_PURPOSE)
         with self.store.ceremony() as work:
-            token = self._pending(work, signed.account.id, ENROLL, sealed, now)
+            _proved(work, signed.account, now)
+            token = self._pending(work, signed.account.id, ENROLL, sealed, now,
+                                  signed.account.security_version)
             work.journal(now, "totp_enroll_started", signed.account.id, "ok")
         return {"enrollment": token, "secret": totp.base32(secret),
                 "uri": totp.uri(secret, signed.account.email, self.cfg.totp),
@@ -159,7 +167,11 @@ class Factors:
             found = work.pending(raw, ENROLL, now.timestamp()) if raw else None
             if found is None:
                 raise Refusal(CODE_REFUSED, "no pending enrolment")
-            account_id, sealed, attempts = found
+            account_id, sealed, attempts, version = found
+            if current(work, account_id, version) is None:
+                work.end_pending(raw)
+                work.journal(now, "totp_enroll_refused", account_id, "account changed")
+                raise Refusal(CODE_REFUSED, "account changed", account_id)
             try:
                 secret = self.box.open(sealed, account_id, TOTP_PURPOSE)
             except Unsealed:
@@ -176,10 +188,11 @@ class Factors:
                 raise Refusal(CODE_REFUSED, "code refused", account_id)
             work.set_totp(account_id, sealed, step, now)
             work.end_pending(raw)
+            work.advance(account_id, "totp_reset", now)
             work.journal(now, "totp_enrolled", account_id, "ok")
 
     def _pending(self, work: Any, account_id: str, kind: str, data: bytes | None,
-                 now: datetime) -> str:
+                 now: datetime, version: int) -> str:
         total, mine = work.waiting_pending(now.timestamp(), account_id)
         if mine >= self.cfg.pending.max_per_account:
             raise Refusal(passkey.LIMITED, "this account holds its pending sign-ins")
@@ -187,8 +200,27 @@ class Factors:
             raise Refusal(passkey.BUSY, "too many pending sign-ins")
         token = secrets.token_bytes(PENDING_TOKEN_BYTES)
         work.add_pending(token, account_id, kind, data,
-                         now.timestamp() + self.cfg.pending.seconds)
+                         now.timestamp() + self.cfg.pending.seconds, version)
         return passkey.b64url(token)
+
+
+def current(work: Any, account_id: str, version: int) -> Account | None:
+    """The account when it is still active, may sign in and is at the security version a
+    ceremony started at; None otherwise (something changed since, so nothing started before it
+    may finish)."""
+    account = work.account(account_id)
+    if account is None or not account.active or account.role not in passkey.SIGNING_ROLES \
+            or account.security_version != version:
+        return None
+    return account
+
+
+def _proved(work: Any, account: Account, now: datetime) -> None:
+    """Refuse a change whose passkey proof was made at another security version (a change
+    landed between the proof and this commit)."""
+    if current(work, account.id, account.security_version) is None:
+        work.journal(now, "proof_refused", account.id, "account changed since the proof")
+        raise Refusal(passkey.REFUSED, "account changed since the proof", account.id)
 
 
 def email_key(email: str) -> str:
@@ -223,8 +255,10 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
         handle = keys[0].user_handle
         challenge = secrets.token_bytes(cfg.passkey.challenge_bytes)
         # The proving credential is kept with the challenge: removing it ends the registration.
+        _proved(work, signed.account, now)
         token = factors._pending(work, signed.account.id, REGISTER,
-                                 _registration_data(challenge, signed.credential_id), now)
+                                 _registration_data(challenge, signed.credential_id), now,
+                                 signed.account.security_version)
         work.journal(now, "passkey_register_started", signed.account.id, "ok")
     options = webauthn.generate_registration_options(
         rp_id=cfg.passkey.rp_id, rp_name=RP_NAME, user_name=signed.account.email,
@@ -247,15 +281,14 @@ def register_finish(factors: Factors, token: object, credential: Any,
         found = work.pending(raw, REGISTER, now.timestamp()) if raw else None
         if found is None:
             raise Refusal(passkey.REFUSED, "no pending registration")
-        account_id, data, _ = found
+        account_id, data, _, version = found
         work.end_pending(raw)  # one attempt per registration
         challenge, prover = _registration_parts(data)
         proving = work.passkey(prover)
         if proving is None or proving.account_id != account_id:
             work.journal(now, "passkey_register_refused", account_id, "proving passkey removed")
             raise Refusal(passkey.REFUSED, "proving passkey removed", account_id)
-        account = work.account(account_id)
-        if account is None or not account.active or account.role not in passkey.SIGNING_ROLES:
+        if current(work, account_id, version) is None:
             work.journal(now, "passkey_register_refused", account_id, "account may not sign in")
             raise Refusal(passkey.REFUSED, "account may not sign in", account_id)
         try:

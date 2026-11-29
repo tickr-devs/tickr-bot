@@ -100,7 +100,8 @@ dropped) is a refusal: `code_refused` for a sign-in or an enrolment (the enrolme
 Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_refused` (401,
 every failed check of that kind alike), `password_length`, `password_invalid`,
 `password_breached` (400, when setting one), `rate_limited`
-(429, Retry-After), `busy` (503: all request slots or challenge places taken), `bad_request`
+(429, Retry-After), `busy` (503: all request slots or challenge places taken),
+`revocation_pending` (503: a security change has not reached the trading API yet), `bad_request`
 (400), `too_large` (413), `misdirected` (421), `not_found` (404). The failed check is written to
 the journal, never sent.
 
@@ -129,6 +130,26 @@ charged to the account only once the credential's userHandle
 matched, so a credential id alone cannot spend the owner's budget. Any unexpected error (a store
 locked past its timeout) answers 503 `busy`; only its type name reaches stderr.
 
+## Security version and revoke
+
+Each account has a security version. Setting a password, confirming a TOTP enrolment, removing a
+passkey, `sign-out-everywhere` and `disable-account` raise it by one and, in the same
+transaction, end the account's open ceremonies (pending sign-ins, enrolments, registrations) and
+queue one outbox event (event id, account, version, cause). A ceremony records the version it
+started at and is refused if the version moved before it finishes; a passkey proof is checked
+again against the version when its change is written, so a proof never carries past another
+change. Every grant carries the version in claim `sv`, and the bot refuses a session below the
+account's floor (docs/api.md, "Revocation floors").
+
+The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
+API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
+marks it delivered only on 204. A failure is retried with the same event id and version, the
+wait doubling from `retry_seconds` up to `max_retry_seconds`; the bot applies an event
+idempotently. While an account has an undelivered event, no grant is signed for it: sign-in
+answers 503 `revocation_pending`. At start the sender posts each account's newest event again,
+so a trading API restored from an older backup gets its floor back. Passkey or password sign-in
+cannot be on without `[revoke] enabled`, and the url must be http to a loopback address.
+
 ## Store and secrets
 
 SQLite (`[store] database_file`, 0600 in a 0700 folder, WAL): accounts, passkeys (public keys,
@@ -149,12 +170,12 @@ new one to a 0600 file (never the terminal); `public-key` prints its public half
 `python -m tickr.auth [--config config/auth.toml] <command>`: `serve`, `add-account --id
 --email --role`, `import-passkeys --file` (a JSON list of the site's passwordless login
 passkeys; the whole file is checked before anything is written), `list-passkeys --id`,
-`remove-passkey --credential`, `new-grant-key --out`, `new-data-key --version --out`, `reseal`,
+`remove-passkey --credential`, `sign-out-everywhere --id`, `disable-account --id`,
+`new-grant-key --out`, `new-data-key --version --out`, `reseal`,
 `public-key`.
 
 ## Not yet here
 
-Emailed code and recovery codes; ending the bot's sessions when a passkey is
-removed or an account disabled (a loopback revoke route on the bot API); the service's image,
+Emailed code and recovery codes; the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).

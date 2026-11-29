@@ -12,7 +12,7 @@ from authenticator import OWNER
 
 from tickr.auth import flows, passkey, secretbox, totp
 from tickr.auth.password import BreachUnknown, Passwords
-from tickr.auth.store import SCHEMA, Refusal, Store
+from tickr.auth.store import SCHEMA, SCHEMA_VERSION, Refusal, Store
 
 GOOD = "correct horse battery staple"
 
@@ -41,6 +41,12 @@ def _enrolled(factors_, cfg, device, now):
     f.totp_enroll_confirm(started["enrollment"], totp.code(secret, step, cfg.totp.digits),
                           now=now)
     return secret
+
+
+def _acknowledged(store):
+    with store.ceremony() as work:
+        for event in work.undelivered():
+            work.delivered(event[0], datetime.now(UTC))
 
 
 def _code(secret, cfg, at):
@@ -156,7 +162,7 @@ def test_a_version_1_store_is_migrated(cfg):
     db.close()
     store = Store(path, cfg.store.busy_timeout_seconds)
     store.open()
-    assert store.read().db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store.read().db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
     assert store.read().totp(OWNER) is None
     passkey.challenge(store, cfg.passkey, requester="203.0.113.7")  # the new column is there
 
@@ -182,6 +188,7 @@ def test_password_and_totp_through_the_service(factors, cfg, rsa_key):
     f, store, device = factors
     now = datetime.now(UTC) - timedelta(seconds=cfg.totp.step_seconds)
     secret = _enrolled(factors, cfg, device, now)
+    _acknowledged(store)  # the trading API took the revokes of the changes above
     svc = server.Service.build(cfg, store, grant.signer(rsa_key, cfg.grant), f)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -288,6 +295,7 @@ def test_wrong_passwords_never_block_the_owners_passkey(factors, cfg, rsa_key):
     from tickr.auth import grant, server
 
     f, store, device = factors
+    _acknowledged(store)  # the trading API took the revokes of the changes above
     svc = server.Service.build(cfg, store, grant.signer(rsa_key, cfg.grant), f)
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()

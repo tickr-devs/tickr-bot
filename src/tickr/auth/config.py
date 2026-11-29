@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any, get_type_hints
+from urllib.parse import urlsplit
 
 
 class ConfigError(ValueError):
@@ -94,6 +95,16 @@ class GrantConfig:
 
 
 @dataclass(frozen=True)
+class RevokeConfig:
+    enabled: bool
+    url: str
+    token_variable: str
+    timeout_seconds: int
+    retry_seconds: int
+    max_retry_seconds: int
+
+
+@dataclass(frozen=True)
 class LimitsConfig:
     failures_per_address: int
     failures_per_account: int
@@ -114,6 +125,7 @@ class AuthConfig:
     pending: PendingConfig
     grant: GrantConfig
     limits: LimitsConfig
+    revoke: RevokeConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
     @property
@@ -142,7 +154,8 @@ def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
 def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
-                "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig}
+                "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
+                "revoke": RevokeConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -203,5 +216,17 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[password] min_length: above max_length")
     if not cfg.password.breach_check_url.startswith("https://"):
         raise ConfigError("[password] breach_check_url: must be https")
+    revoke_host = urlsplit(cfg.revoke.url)
+    try:
+        revoke_loopback = ipaddress.ip_address(revoke_host.hostname or "").is_loopback
+    except ValueError:
+        revoke_loopback = False
+    if revoke_host.scheme != "http" or not revoke_loopback or revoke_host.port is None:
+        raise ConfigError("[revoke] url: http to a loopback address with its port")
+    if (cfg.passkey.enabled or cfg.password.enabled) and not cfg.revoke.enabled:
+        # A grant is never signed while a revoke waits; without the sender none is delivered.
+        raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")
+    if cfg.revoke.retry_seconds > cfg.revoke.max_retry_seconds:
+        raise ConfigError("[revoke] retry_seconds: above max_retry_seconds")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")
