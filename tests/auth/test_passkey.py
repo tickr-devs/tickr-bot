@@ -264,3 +264,15 @@ def test_an_unexpected_error_answers_503_without_its_text(service, monkeypatch, 
     monkeypatch.setattr(passkey, "challenge", locked)
     assert _post(port, "/passkey/challenge", {})[:2] == (503, {"error": "busy"})
     assert "secret" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("size", [15, 256])
+def test_challenge_bytes_outside_16_to_255_is_refused(tmp_path, size):
+    import tomllib
+
+    from tickr.auth import config as auth_config
+
+    raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["passkey"]["challenge_bytes"] = size
+    with pytest.raises(auth_config.ConfigError, match="challenge_bytes"):
+        auth_config.parse(raw, tmp_path)
