@@ -222,7 +222,9 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
         keys = work.passkeys_of(signed.account.id)
         handle = keys[0].user_handle
         challenge = secrets.token_bytes(cfg.passkey.challenge_bytes)
-        token = factors._pending(work, signed.account.id, REGISTER, challenge, now)
+        # The proving credential is kept with the challenge: removing it ends the registration.
+        token = factors._pending(work, signed.account.id, REGISTER,
+                                 _registration_data(challenge, signed.credential_id), now)
         work.journal(now, "passkey_register_started", signed.account.id, "ok")
     options = webauthn.generate_registration_options(
         rp_id=cfg.passkey.rp_id, rp_name=RP_NAME, user_name=signed.account.email,
@@ -245,8 +247,17 @@ def register_finish(factors: Factors, token: object, credential: Any,
         found = work.pending(raw, REGISTER, now.timestamp()) if raw else None
         if found is None:
             raise Refusal(passkey.REFUSED, "no pending registration")
-        account_id, challenge, _ = found
+        account_id, data, _ = found
         work.end_pending(raw)  # one attempt per registration
+        challenge, prover = _registration_parts(data)
+        proving = work.passkey(prover)
+        if proving is None or proving.account_id != account_id:
+            work.journal(now, "passkey_register_refused", account_id, "proving passkey removed")
+            raise Refusal(passkey.REFUSED, "proving passkey removed", account_id)
+        account = work.account(account_id)
+        if account is None or not account.active or account.role not in passkey.SIGNING_ROLES:
+            work.journal(now, "passkey_register_refused", account_id, "account may not sign in")
+            raise Refusal(passkey.REFUSED, "account may not sign in", account_id)
         try:
             client = json.loads(passkey.unb64url(credential["response"]["clientDataJSON"]))
             if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
@@ -263,9 +274,22 @@ def register_finish(factors: Factors, token: object, credential: Any,
         if work.passkey(verified.credential_id) is not None:
             work.journal(now, "passkey_register_refused", account_id, "credential exists")
             raise Refusal(passkey.REFUSED, "credential exists", account_id)
-        handle = work.passkeys_of(account_id)[0].user_handle
+        handle = proving.user_handle
         eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
         work.add_passkey(Passkey(verified.credential_id, account_id, handle,
                                  verified.credential_public_key, verified.sign_count, eligible),
                          now)
         work.journal(now, "passkey_registered", account_id, "ok")
+
+
+def _registration_data(challenge: bytes, prover: bytes) -> bytes:
+    """The pending registration's data: challenge length (one byte), challenge, then the id
+    of the passkey that proved the account."""
+    return bytes([len(challenge)]) + challenge + prover
+
+
+def _registration_parts(data: bytes | None) -> tuple[bytes, bytes]:
+    if not data:
+        return b"", b""
+    size = data[0]
+    return data[1:1 + size], data[1 + size:]
