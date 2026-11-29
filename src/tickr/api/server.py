@@ -207,6 +207,8 @@ class ApiSettings:
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
     auth_ipv6_prefix_length: int  # an IPv6 client counts as its network of this length
+    # [api] app_min_build_<platform>: the oldest app build per platform the remote port serves.
+    app_min_builds: dict[contract.PushPlatform, int]
     status_path: Path
     run_facts_path: Path  # the bot's run-facts-v1 file, shown with a status of its run
     inbox: Path
@@ -313,6 +315,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
                           "remote_pairing_code_ttl_seconds, so one window covers a code's life")
     if not 0 < api.remote_auth_ipv6_prefix_length <= IPV6_BITS:
         raise ConfigError(f"[api] remote_auth_ipv6_prefix_length must be 1-{IPV6_BITS}")
+    if min(api.app_min_build_ios, api.app_min_build_macos) < 0:
+        raise ConfigError("[api] app_min_build_ios and app_min_build_macos must be 0 (none) or "
+                          "a build number")
     if api.idempotency_key_ttl_seconds <= api.command_max_age_seconds:
         raise ConfigError("[api] idempotency_key_ttl_seconds must be above "
                           "command_max_age_seconds, so a repeat can never queue a command twice")
@@ -377,6 +382,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         session_lifetimes=_session_lifetimes(cfg),
         auth_max_addresses=api.remote_auth_max_addresses,
         auth_ipv6_prefix_length=api.remote_auth_ipv6_prefix_length,
+        app_min_builds={contract.PushPlatform.IOS: api.app_min_build_ios,
+                        contract.PushPlatform.MACOS: api.app_min_build_macos},
         status_path=data / api.status_file,
         run_facts_path=data / cfg.runtime.run_facts_file,
         inbox=data / api.commands_dir / contract.INBOX,
@@ -939,15 +946,27 @@ class ApiServer(ThreadingHTTPServer):
 # also carry the Host the caller sent (`Handler.log_request`).
 REFUSAL_CODES = frozenset({401, 403})
 
+PUSH_TOKEN = "/push-token"  # POST registers this device's APNs token, DELETE removes it
+# GET: the oldest app build per platform this bot serves (app-support-v1). Answered on the
+# remote port without a token, so an app can check before it signs in.
+APP_SUPPORT = "/app-support"
+# Every request of the apps names the app: "<platform> <marketing version> (<build>)", for
+# example "ios 1.2 (45)". Self-reported: it decides only whether the app is too old, never access.
+APP_HEADER = "Tickr-App"
+APP_HEADER_VALUE = re.compile(r"^(?P<platform>[a-z]+) [0-9]+(\.[0-9]+)* \((?P<build>[0-9]+)\)$")
+# What a too-old app may still do: read the minimum, sign out, and keep or drop its push token.
+APP_FLOOR_EXEMPT = frozenset({("GET", APP_SUPPORT), ("DELETE", SESSION_ROUTE),
+                              ("POST", PUSH_TOKEN), ("DELETE", PUSH_TOKEN)})
 _ERROR_CODES = {
     "forbidden_host": 403, "forbidden_origin": 403, "not_found": 404,
     "method_not_allowed": 405, "length_required": 411, "payload_too_large": 413,
     "unsupported_media_type": 415, "bad_request": 400, "too_many_pending": 429,
     "internal": 500, "unavailable": 503, "unauthorized": 401, "conflict": 409,
     "rate_limited": 429, "auth_rate_limited": 429, "biometric_required": 403,
+    "app_update_required": 409,
 }
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
-              "/settings",
+              "/settings", APP_SUPPORT,
               "/explain", "/observers", "/decisions", "/skipped", "/account", "/flow",
               "/watching", "/performance", "/chart", "/jobs", "/system", "/journal", "/config",
               "/readiness",
@@ -976,7 +995,6 @@ SETTINGS_APPLY = "/settings/apply"  # POST only: applies a draft (api/settingsap
 SETTINGS_ROLLBACK = "/settings/rollback"  # POST only: applies an earlier version's values
 SETTINGS_HISTORY = "/settings/history"  # GET: every journaled settings version
 ALERT_ROUTING = "/alerts/routing"  # PUT only: one cell of the owner's alert routing
-PUSH_TOKEN = "/push-token"  # POST registers this device's APNs token, DELETE removes it
 DAY_PREFIX = "/days/"
 # Headers a proxy adds to a request it forwards (Go's ReverseProxy, which `tailscale serve` is,
 # adds X-Forwarded-For; Tailscale adds its identity headers). The remote port's loopback Host is
@@ -1093,7 +1111,9 @@ class Handler(BaseHTTPRequestHandler):
                 return False
             if self.command == "POST" and self._path() in BODY_CREDENTIAL_ROUTES:
                 return True  # the code, grant or refresh token in the body is the credential
-            return self._authorized(host)
+            if self.command == "GET" and self._path() == APP_SUPPORT:
+                return True  # the same minimum for everyone, needed before sign-in
+            return self._authorized(host) and self._app_supported()
         if host in self.server.allowed_host_headers:
             if origin is not None and origin not in self.server.allowed_origins:
                 self._error("forbidden_origin", f"Origin {origin!r} is not allowed")
@@ -1102,6 +1122,35 @@ class Handler(BaseHTTPRequestHandler):
             return True
         self._error("forbidden_host", f"Host {host!r} is not allowed")
         return False
+
+    def _app_supported(self) -> bool:
+        """After authentication on the remote port, before anything is read or recorded: a
+        request from an app build below its platform's [api] app_min_build_<platform> gets 409
+        `app_update_required`, and so does one without the Tickr-App header while any minimum is
+        above 0 (every build that knows a minimum sends it). A malformed header or an unknown
+        platform is a 400. `APP_FLOOR_EXEMPT` routes always pass."""
+        floors = self.server.settings.app_min_builds
+        if not any(floors.values()) or (self.command, self._path()) in APP_FLOOR_EXEMPT:
+            return True
+        value = self.headers.get(APP_HEADER)
+        if value is None:
+            self._error("app_update_required", f"this app sends no {APP_HEADER} header: it is "
+                        "older than the oldest build this bot serves; update it")
+            return False
+        match = APP_HEADER_VALUE.match(value)
+        if match is None:
+            self._error("bad_request", f"{APP_HEADER} must read '<platform> <version> (<build>)'")
+            return False
+        platform = match["platform"]
+        if platform not in floors:
+            self._error("bad_request", f"{APP_HEADER} names an unknown platform {platform!r}")
+            return False
+        build, floor = int(match["build"]), floors[contract.PushPlatform(platform)]
+        if build < floor:
+            self._error("app_update_required", f"{platform} build {build} is older than build "
+                        f"{floor}, the oldest this bot serves; update the app")
+            return False
+        return True
 
     def _admit(self, kind: str) -> authlimit.Refused | None:
         """Reserve one `kind` check for this request's client address (None), or the refusal to
@@ -1273,6 +1322,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, self.server.page, HTML_TYPE, dict(PAGE_HEADERS))
             elif path == "/status":
                 self._json(200, self.server.status_response())
+            elif path == APP_SUPPORT:
+                floors = self.server.settings.app_min_builds
+                self._json(200, contract.AppSupportV1(
+                    min_build_ios=floors[contract.PushPlatform.IOS],
+                    min_build_macos=floors[contract.PushPlatform.MACOS]))
             elif path == RECEIPT_ROUTE:
                 key = self.headers.get(IDEMPOTENCY_HEADER)
                 if key is None or not IDEMPOTENCY_KEY.match(key):

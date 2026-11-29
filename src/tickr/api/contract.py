@@ -2147,6 +2147,16 @@ class PushTokenV1:
     registered_at: datetime | None
     api_version: int = _const(API_VERSION)
 
+
+@dataclass(frozen=True)
+class AppSupportV1:
+    """GET /app-support: the oldest app build (CFBundleVersion) per platform this bot serves;
+    0 = no minimum. A lower build's requests get 409 `app_update_required`."""
+
+    min_build_ios: int
+    min_build_macos: int
+    api_version: int = _const(API_VERSION)
+
 # ---------------------------------------------------------------- lab replay
 
 
@@ -3376,6 +3386,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "readiness-v1": ReadinessV1,
     "alerts-v1": AlertsV1,
     "push-token-v1": PushTokenV1,
+    "app-support-v1": AppSupportV1,
     "day-events-v1": DayEventsV1,
     "advisor-runs-v1": AdvisorRunsV1,
     "lab-replay-v1": LabReplayV1,
