@@ -77,6 +77,16 @@
                         "type": "integer"
                       }
                     },
+                    "count": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "text_codes": {
                       "type": "array",
                       "items": {

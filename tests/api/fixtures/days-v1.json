@@ -64,6 +64,7 @@
               8410,
               8411
             ],
+            "count": 2,
             "text_codes": [
               {
                 "code": "fence",
@@ -86,6 +87,7 @@
             "journal_seqs": [
               8502
             ],
+            "count": 1,
             "text_codes": [
               {
                 "code": "safety_exit",
