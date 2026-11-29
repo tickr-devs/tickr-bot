@@ -655,6 +655,38 @@ def test_a_record_received_after_the_cutoff_is_not_used(live, tmp_path):
     assert _same(late, absent) and not _same(base_rows, late)
 
 
+def test_a_file_held_whole_is_reused_only_by_cutoffs_that_hold_its_last_receipt(live,
+                                                                                  tmp_path):
+    """One capture closed at three cutoffs by one context: a reference file whose last record
+    arrives after the minute's cutoff is held whole (and reused) at a later cutoff, and the
+    earlier cutoff after that still leaves that record out."""
+    today, bars, state, _, snap = live
+    ctx = full.live_context(inputs.market_day(today))
+    mark = ctx.mark(LIVE_MINUTE)
+    after = mark + CUTOFF_LAG + datetime.timedelta(seconds=1)
+    base_rows = _rows(ctx, bars, LIVE_MINUTE, state, snap, tmp_path / "base")
+    sym = next(s for s in SYMBOLS[2:] if s in set(base_rows.sym))
+    import duckdb
+
+    ticks = duckdb.sql(f"SELECT sym, m FROM read_parquet('{snap.tick_file}')").df()
+    name, add, (source, match) = next(c for c in _probe_cases(today, sym, ticks)
+                                      if c[0] == "shares")
+    mine = _copy(snap, tmp_path / name)
+    add(mine)
+    held = inputs.capture(mine, today, tmp_path / "held",
+                          lambda src, r: after if src == source and match(r) else None)
+    rows = inputs.received_bars(bars)
+    late_cut = after + CUTOFF_LAG
+    first = ctx.minute_rows(rows, LIVE_MINUTE, state, None, held, late_cut)
+    again = ctx.minute_rows(rows, LIVE_MINUTE, state, None, held, late_cut)
+    early = ctx.minute_rows(rows, LIVE_MINUTE, state, None, held, mark + CUTOFF_LAG)
+    absent = ctx.minute_rows(rows, LIVE_MINUTE, state, None,
+                             inputs.capture(mine, today, tmp_path / "none",
+                                            omit=lambda src, r: src == source and match(r)),
+                             mark + CUTOFF_LAG)
+    assert _same(first, again) and _same(early, absent) and not _same(first, early)
+
+
 def test_receipts_are_required_and_the_cutoff_is_not_before_the_mark(live, tmp_path):
     today, bars, state, _, snap = live
     ctx = full.live_context(inputs.market_day(today))
