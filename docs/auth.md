@@ -28,10 +28,10 @@ password and TOTP are off.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `/auth/v1/passkey/challenge` | `{}` or `{"purpose": "sign-in" \| "proof"}` | `200 {challenge, rp_id, timeout_ms, user_verification}` |
-| `/auth/v1/passkey/sign-in` | `{credential, client}` | `200 {grant, expires_in, email}` |
-| `/auth/v1/password/sign-in` | `{email, password}` | `200 {pending, second_step: "totp", expires_in}` |
-| `/auth/v1/totp/sign-in` | `{pending, code, client}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{"purpose": "proof"}` | `200 {challenge, rp_id, timeout_ms, user_verification}` |
+| `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
+| `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}` |
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
@@ -39,8 +39,12 @@ password and TOTP are off.
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
-`clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is one of
-`[grant] clients`. The app trades `grant` at the bot's `POST /session` as before. `proof` is a
+`clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
+once, where the sign-in starts (the sign-in challenge, or the password step), and is kept with
+the challenge or the pending sign-in; the finishing request cannot change it. It is one of
+`[grant] clients` (the apps) or, while `[grant] web_enabled`, `[grant] web_clients` (the site).
+An app's grant has `aud` `[grant] audience` and is traded at the bot's `POST /session` as before;
+the site's has `[grant] web_audience`, which only the bot's web session route accepts. `proof` is a
 passkey assertion over a challenge asked for with purpose `proof`: a proof never signs in, and a
 sign-in challenge never proves.
 

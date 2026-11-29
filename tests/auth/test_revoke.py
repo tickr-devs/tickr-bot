@@ -18,6 +18,7 @@ from test_factors import GOOD, _acknowledged, _code, _enrolled, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
 
 from tickr.auth import config, grant, passkey, revoker, server
+from tickr.auth.passkey import SignedIn
 from tickr.auth.store import Account, Refusal
 
 
@@ -45,10 +46,10 @@ def test_no_grant_is_signed_while_a_revoke_waits(factors, cfg, rsa_key):  # noqa
     handler = server.handler(svc)
     account = store.read().account(OWNER)
     with pytest.raises(Refusal) as refused:
-        handler._grant(None, account, "tickr-ios")  # noqa: SLF001 - the one signing path
+        handler._grant(None, SignedIn(account, b"", "tickr-ios"))  # noqa: SLF001 - the one signing path
     assert refused.value.code == server.REVOCATION_PENDING
     _acknowledged(store)
-    answer = handler._grant(None, account, "tickr-ios")  # noqa: SLF001
+    answer = handler._grant(None, SignedIn(account, b"", "tickr-ios"))  # noqa: SLF001
     assert _claims(answer.body["grant"])[grant.VERSION_CLAIM] == 1
 
 
@@ -60,7 +61,7 @@ def test_a_grant_for_an_older_version_is_refused(factors, cfg, rsa_key):  # noqa
         work.advance(OWNER, "sign_out_everywhere", datetime.now(UTC))
     _acknowledged(store)
     with pytest.raises(Refusal) as refused:
-        server.handler(svc)._grant(None, stale, "tickr-ios")  # noqa: SLF001
+        server.handler(svc)._grant(None, SignedIn(stale, b"", "tickr-ios"))  # noqa: SLF001
     assert refused.value.code == passkey.REFUSED
 
 

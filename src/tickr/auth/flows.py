@@ -36,6 +36,7 @@ from webauthn.helpers.structs import (
 
 from tickr.auth import passkey, totp
 from tickr.auth.config import AuthConfig
+from tickr.auth.passkey import SignedIn
 from tickr.auth.password import BreachUnknown, Passwords
 from tickr.auth.secretbox import SecretBox, Unsealed
 from tickr.auth.store import Account, Passkey, Refusal, Store
@@ -57,10 +58,12 @@ class Factors:
 
     def password_sign_in(self, email: object, password: object,
                          now: datetime | None = None,
-                         address_allowed: Callable[[str], bool] = lambda _: True) -> str:
+                         address_allowed: Callable[[str], bool] = lambda _: True,
+                         client: str = "") -> str:
         """`address_allowed` is asked with `email_key(email)` before any hashing: False (that
         address's failure budget is spent) refuses with LIMITED, for known and unknown
-        addresses alike."""
+        addresses alike. `client` (the app or site the sign-in is for) is kept with the
+        pending sign-in and is the only client its grant can be for."""
         now = now or datetime.now(UTC)
         address = email.strip() if isinstance(email, str) else ""
         given = password if isinstance(password, str) else ""
@@ -80,13 +83,14 @@ class Factors:
                 work.journal(now, "password_refused", account.id if account else None,
                              "wrong address or password" if not ok else "account may not sign in")
                 raise Refusal(PASSWORD_REFUSED, "password refused", email_key(address))
-            token = self._pending(work, account.id, SIGN_IN, None, now,
+            token = self._pending(work, account.id, SIGN_IN, client.encode("ascii"), now,
                                   account.security_version)
             work.journal(now, "password_accepted", account.id, "second step pending")
         return token
 
     def totp_sign_in(self, token: object, given: object, now: datetime | None = None,
-                     account_allowed: Callable[[str], bool] = lambda _: True) -> Account:
+                     account_allowed: Callable[[str], bool] = lambda _: True) -> SignedIn:
+        """The account and the client the pending sign-in was started for."""
         now = now or datetime.now(UTC)
         raw = _token(token)
         with self.store.ceremony() as work:
@@ -94,7 +98,7 @@ class Factors:
             if found is None:
                 work.journal(now, "totp_refused", None, "no such pending sign-in")
                 raise Refusal(CODE_REFUSED, "no pending sign-in")
-            account_id, _, attempts, version = found
+            account_id, bound, attempts, version = found
             if not account_allowed(account_id):
                 raise Refusal(passkey.LIMITED, "account budget spent")
             stored = work.totp(account_id)
@@ -121,7 +125,7 @@ class Factors:
                 raise Refusal(CODE_REFUSED, "account may not sign in", account_id)
             work.used_totp_step(account_id, step)
             work.journal(now, "totp_signed_in", account_id, "ok")
-        return account
+        return SignedIn(account, b"", (bound or b"").decode("ascii"))
 
     def set_password(self, proof: Any, new: object, now: datetime | None = None) -> None:
         now = now or datetime.now(UTC)

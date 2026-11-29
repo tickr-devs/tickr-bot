@@ -54,6 +54,7 @@ MILLISECONDS = 1000
 class SignedIn:
     account: Account
     credential_id: bytes
+    client: str = ""  # the app or site the sign-in challenge was asked for; '' for a proof
 
 
 def b64url(data: bytes) -> str:
@@ -79,7 +80,7 @@ def algorithm(public_key: bytes) -> int:
 
 
 def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
-              purpose: str = PURPOSE, requester: str = "") -> dict[str, Any]:
+              purpose: str = PURPOSE, requester: str = "", client: str = "") -> dict[str, Any]:
     """A new challenge for `requester` (the client address key): at most
     `max_waiting_per_address` waiting per requester (LIMITED) and `max_waiting_challenges`
     in all (BUSY)."""
@@ -91,7 +92,7 @@ def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
             raise Refusal(LIMITED, "this address holds its waiting challenges")
         if total >= rules.max_waiting_challenges:
             raise Refusal(BUSY, "too many challenges waiting")
-        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester)
+        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester, client)
     return {"challenge": b64url(value), "rp_id": rules.rp_id,
             "timeout_ms": rules.challenge_seconds * MILLISECONDS,
             "user_verification": "required"}
@@ -120,7 +121,8 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         except (ValueError, UnicodeDecodeError, AttributeError, binascii.Error):
             raise refuse("clientDataJSON is not readable") from None
         # Consumed first, whatever follows: a challenge is good for one attempt.
-        if not work.consume_challenge(offered, purpose, now.timestamp()):
+        bound = work.consume_challenge(offered, purpose, now.timestamp())
+        if bound is None:
             raise refuse("challenge unknown, used or expired")
         if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
             raise refuse("cross-origin or embedded ceremony")
@@ -157,7 +159,7 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         work.used_passkey(raw_id, verified.new_sign_count, now)
         work.journal(now, "passkey_signed_in" if purpose == PURPOSE else "passkey_proved",
                      account.id, "ok")
-    return SignedIn(account, raw_id)
+    return SignedIn(account, raw_id, bound)
 
 
 def _parts(credential: Any) -> tuple[bytes, bytes, bytes, bytes]:

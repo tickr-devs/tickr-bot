@@ -89,9 +89,21 @@ class GrantConfig:
     audience: str
     scope: str
     clients: tuple[str, ...]
+    web_enabled: bool
+    web_clients: tuple[str, ...]
+    web_audience: str
     lifetime_seconds: int
     key_variable: str
     min_key_bits: int
+
+    def signing_clients(self) -> tuple[str, ...]:
+        """Clients a sign-in may be started for: the apps, plus the site while web is on."""
+        return self.clients + (self.web_clients if self.web_enabled else ())
+
+    def audience_of(self, client: str) -> str:
+        """The grant audience of `client`: the site's grants are redeemed only at the bot's
+        web session route, the apps' only at POST /session."""
+        return self.web_audience if client in self.web_clients else self.audience
 
 
 @dataclass(frozen=True)
@@ -210,6 +222,10 @@ def _check(cfg: AuthConfig) -> None:
     if not MIN_CHALLENGE_BYTES <= cfg.passkey.challenge_bytes <= MAX_CHALLENGE_BYTES:
         raise ConfigError(f"[passkey] challenge_bytes: {MIN_CHALLENGE_BYTES} to "
                           f"{MAX_CHALLENGE_BYTES}")
+    if set(cfg.grant.clients) & set(cfg.grant.web_clients):
+        raise ConfigError("[grant] web_clients: must not name an app client")
+    if cfg.grant.web_audience == cfg.grant.audience:
+        raise ConfigError("[grant] web_audience: must differ from audience")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:
