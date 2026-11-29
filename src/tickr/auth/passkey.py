@@ -135,7 +135,12 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
                 credential=credential, expected_challenge=offered, expected_rp_id=rules.rp_id,
                 expected_origin=rules.origin, credential_public_key=key.public_key,
                 credential_current_sign_count=key.sign_count, require_user_verification=True)
-        except (WebAuthnException, ValueError) as exc:
+        except Refusal:
+            raise
+        except Exception as exc:  # noqa: BLE001 - any failure past consumption is a refusal
+            # Anything the verifier raises (its own errors, or a TypeError/KeyError from a
+            # malformed field it parses) must end as a refusal: an error that escaped the
+            # ceremony would roll back the consumed challenge and make it redeemable again.
             raise refuse(f"assertion refused ({type(exc).__name__})", account.id) from None
         work.used_passkey(raw_id, verified.new_sign_count, now)
         work.journal(now, "passkey_signed_in", account.id, "ok")

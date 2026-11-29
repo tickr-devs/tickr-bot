@@ -286,3 +286,18 @@ def test_the_grant_rules_match_what_the_bot_accepts():
     assert rules.scope == api["remote_signin_scope"]
     assert set(rules.clients) == set(api["remote_signin_clients"])
     assert rules.lifetime_seconds <= api["remote_signin_max_lifetime_seconds"]
+
+
+def test_an_unexpected_verifier_error_still_consumes_the_challenge(cfg, setup, monkeypatch):
+    store, device = setup
+    challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+
+    def boom(**_):
+        raise TypeError("unexpected")
+
+    monkeypatch.setattr(passkey, "verify_authentication_response", boom)
+    with pytest.raises(Refusal, match=r"assertion refused \(TypeError\)"):
+        _sign(store, cfg, device.assertion(challenge))
+    monkeypatch.undo()
+    with pytest.raises(Refusal, match="challenge unknown, used or expired"):
+        _sign(store, cfg, device.assertion(challenge))
