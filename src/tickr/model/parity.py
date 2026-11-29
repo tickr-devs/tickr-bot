@@ -205,6 +205,7 @@ feature-only table code (full.LiveContext).
 from __future__ import annotations
 
 import argparse
+import atexit
 import collections
 import contextlib
 import csv
@@ -1754,6 +1755,40 @@ def held_name(name: str, day: str) -> tuple[str, Any]:
             lambda record: revisions.date_key(known[kind], record) <= day)
 
 
+class _Stamped:
+    """The stamped copies of the input files the training keeps whole at every minute (the
+    Benzinga files that do not hold the day, the reference files other than the day's news
+    month), made once per process. Their records carry the start of the day (New York) as
+    their receipt: in hand before any minute of the day, so every minute's cutoff holds them,
+    and one copy serves every minute (the live context then reuses its own reduced copy,
+    `full.HeldFiles`). Keyed by the source file, its size and change time, the held name and
+    the stamp; the copies live in a private temporary folder removed at exit."""
+
+    def __init__(self) -> None:
+        self._folder: Path | None = None
+        self._copies: dict[tuple[str, int, int, str, str], tuple[Path, Any]] = {}
+
+    def stamped(self, source: Path, name: str, stamp: str, write: Any,
+                ident: Any = None) -> tuple[Path, Any]:
+        real = source.resolve()
+        st = real.stat()
+        key = (str(real), st.st_size, st.st_mtime_ns, name, stamp)
+        if key not in self._copies or not self._copies[key][0].is_file():
+            if self._folder is None or not self._folder.is_dir():  # (a caller may clear tmp)
+                self._folder = Path(tempfile.mkdtemp(prefix="parity-whole-"))
+                atexit.register(shutil.rmtree, self._folder, True)
+            handle, target_name = tempfile.mkstemp(prefix="whole-", suffix=f"-{name}",
+                                                   dir=self._folder)
+            os.close(handle)
+            target = Path(target_name)
+            write(target)
+            self._copies[key] = (target, ident(str(target)) if ident is not None else None)
+        return self._copies[key]
+
+
+_WHOLE = _Stamped()
+
+
 def snapshot(day: str, minute: int, tick_file: Path, reference: Path, benzinga: Path,
              fl_facts: Path, received: datetime.datetime, work: Path) -> full.FullInputs:
     """The inputs as the bot holds them at the mark of `minute`: cut by the training's own
@@ -1781,21 +1816,42 @@ def snapshot(day: str, minute: int, tick_file: Path, reference: Path, benzinga: 
         con.close()
     Path(tk).unlink()
 
-    def stamped(line: str) -> str:
-        return json.dumps({**json.loads(line), full.RECEIPT_FIELD: stamp}) + "\n"
+    start = datetime.datetime.combine(datetime.date.fromisoformat(day), datetime.time(),
+                                      NEW_YORK).astimezone(datetime.UTC).isoformat()
+
+    def stamped(line: str, at: str = stamp) -> str:
+        return json.dumps({**json.loads(line), full.RECEIPT_FIELD: at}) + "\n"
 
     (root / "bz").mkdir()
     for path in sorted(Path(bz).iterdir()):
         name, keep = held_name(path.name, day)
+        if path.is_symlink():  # the training keeps it whole: the same for every minute
+            def write_bz(target: Path, path: Path = path, keep: Any = keep) -> None:
+                with gzip.open(path, "rt", encoding="utf-8") as f, \
+                        gzip.open(target, "wt", encoding="utf-8") as g:
+                    g.write("".join(stamped(x, start) for x in f
+                                    if x.strip() and keep(json.loads(x))))
+            (root / "bz" / name).symlink_to(_WHOLE.stamped(path, name, start, write_bz)[0])
+            continue
         with gzip.open(path, "rt", encoding="utf-8") as f, \
                 gzip.open(root / "bz" / name, "wt", encoding="utf-8") as g:
             g.write("".join(stamped(x) for x in f if x.strip() and keep(json.loads(x))))
     (root / "ref").mkdir()
     manifest = json.loads((Path(ref) / "manifest.json").read_text("utf-8"))
     for name in manifest["files"]:
-        if not (Path(ref) / name).is_file():
+        source = Path(ref) / name
+        if not source.is_file():
             continue  # the training's own ref_view refuses a needed file that is missing
-        lines = (Path(ref) / name).read_text("utf-8").splitlines()
+        if source.is_symlink():  # dated by day: the training keeps it whole
+            def write_ref(target: Path, source: Path = source) -> None:
+                lines = source.read_text("utf-8").splitlines()
+                target.write_text("".join(stamped(x, start) for x in lines if x.strip()),
+                                  "utf-8")
+            copy, manifest["files"][name] = _WHOLE.stamped(source, name, start, write_ref,
+                                                           feat.ident)
+            (root / "ref" / name).symlink_to(copy)
+            continue
+        lines = source.read_text("utf-8").splitlines()
         (root / "ref" / name).write_text("".join(stamped(x) for x in lines if x.strip()),
                                          "utf-8")
         manifest["files"][name] = feat.ident(str(root / "ref" / name))

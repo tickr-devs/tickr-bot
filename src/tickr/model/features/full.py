@@ -146,9 +146,11 @@ import hashlib
 import inspect
 import io
 import json
+import os
 import shutil
 import tempfile
 import threading
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -549,6 +551,7 @@ class LiveContext:
         self.end_minute = end_minute
         self.market_day = market_day
         self.session_policy = session_policy
+        self.held = HeldFiles()
 
     @property
     def names(self) -> list[str]:
@@ -621,7 +624,7 @@ class LiveContext:
         with base._LOCK:
             work = tempfile.mkdtemp(prefix="tickr-l1feat-")
             try:
-                held = _as_received(code, inputs, limit, Path(work) / "received")
+                held = _as_received(code, inputs, limit, Path(work) / "received", self.held)
                 with _training_refusals(), contextlib.redirect_stdout(io.StringIO()):
                     cut = code.feat.cut_inputs(day, minute, str(held.tick_file),
                                                str(held.benzinga), work, str(held.reference))
@@ -678,17 +681,88 @@ def _received_bars(rows: Any, limit: int) -> Any:
     return rows.loc[rows[RECEIPT_COLUMN] <= limit].drop(columns=[RECEIPT_COLUMN])
 
 
-def _held_json(lines: Any, limit: int, source: str) -> list[str]:
-    """JSON records received by the cutoff, without their receipt, one text line each."""
-    out = []
+class HeldFiles:
+    """The Benzinga and reference files a cutoff held whole, kept across the closes of one
+    context. A file whose every record was received by a cutoff reduces to the same file at
+    every later cutoff, so its reduced copy is made once and linked into each later close
+    instead of reading, rewriting and compressing the whole file again. An entry is keyed by
+    the given file (its resolved path) and that file's size and change time; it is dropped
+    when the file changes or leaves the inputs. The copies live in a private temporary folder
+    removed with the context."""
+
+    def __init__(self) -> None:
+        self._folder: Path | None = None
+        self._entries: dict[str, tuple[tuple[int, int], int, Path, Any, Any]] = {}
+
+    @staticmethod
+    def _key(path: Path) -> tuple[str, tuple[int, int]]:
+        real = path.resolve()
+        st = real.stat()
+        return str(real), (st.st_size, st.st_mtime_ns)
+
+    def keep_only(self, paths: list[Path]) -> None:
+        """Drop the entries of files that changed or are no longer given."""
+        now = dict(self._key(p) for p in paths)
+        for name, (stat, _, copy, _, _) in list(self._entries.items()):
+            if now.get(name) != stat:
+                copy.unlink(missing_ok=True)
+                del self._entries[name]
+
+    def get(self, path: Path, limit: int, source: Any = None) -> tuple[Path, Any] | None:
+        """The reduced copy of `path` and its recorded identity when the cutoff `limit` holds
+        every record of it and the given identity `source` is the one it was stored with,
+        else None."""
+        name, stat = self._key(path)
+        entry = self._entries.get(name)
+        if (entry is None or entry[0] != stat or entry[1] > limit or entry[4] != source
+                or not entry[2].is_file()):
+            return None
+        return entry[2], entry[3]
+
+    def put(self, path: Path, last: int, text: str, compressed: bool, ident: Any = None,
+            source: Any = None) -> tuple[Path, Any]:
+        """Store the reduced text of `path`, whose latest receipt is `last`; `ident` (a
+        function of the stored file) gives the identity recorded with it, `source` is the
+        given identity `path` was checked against."""
+        if self._folder is None or not self._folder.is_dir():  # (a caller may clear tmp)
+            self._folder = Path(tempfile.mkdtemp(prefix="tickr-held-"))
+            weakref.finalize(self, shutil.rmtree, self._folder, True)
+            self._entries.clear()
+        name, stat = self._key(path)
+        handle, copy_name = tempfile.mkstemp(prefix="held-", suffix=f"-{path.name}",
+                                             dir=self._folder)
+        os.close(handle)
+        copy = Path(copy_name)
+        if compressed:
+            with gzip.open(copy, "wt", encoding="utf-8") as f:
+                f.write(text)
+        else:
+            copy.write_text(text, "utf-8")
+        recorded = ident(str(copy)) if ident is not None else None
+        old = self._entries.get(name)
+        if old is not None:
+            old[2].unlink(missing_ok=True)
+        self._entries[name] = (stat, last, copy, recorded, source)
+        return copy, recorded
+
+
+def _held_lines(lines: Any, limit: int, source: str) -> tuple[list[str], bool, int]:
+    """JSON records received by the cutoff, without their receipt, one text line each; with
+    whether every record was received by the cutoff and the latest receipt seen (0 with no
+    record)."""
+    out, whole, last = [], True, 0
     for record in lines:
-        if _receipt(record, source) <= limit:
+        receipt = _receipt(record, source)
+        last = max(last, receipt)
+        if receipt <= limit:
             out.append(json.dumps({k: v for k, v in record.items() if k != RECEIPT_FIELD}) + "\n")
-    return out
+        else:
+            whole = False
+    return out, whole, last
 
 
 def _as_received(code: SimpleNamespace, given: FullInputs, limit: int,
-                 root: Path) -> FullInputs:
+                 root: Path, held: HeldFiles | None = None) -> FullInputs:
     """The captured inputs reduced to what was received by the cutoff `limit` (UTC ns), in the
     training's formats (receipts removed). A record received later is left out even when its
     event time is earlier."""
@@ -711,27 +785,50 @@ def _as_received(code: SimpleNamespace, given: FullInputs, limit: int,
         con.close()
     bz = root / "bz"
     bz.mkdir()
-    for path in sorted(Path(given.benzinga).glob("*.jsonl.gz")):
-        with _training_refusals():
-            kept = _held_json(code.bz.rows(str(path)), limit, f"benzinga {path.name}")
-        with gzip.open(bz / path.name, "wt", encoding="utf-8") as f:
-            f.write("".join(kept))
-    ref = root / "ref"
-    ref.mkdir()
+    held = held if held is not None else HeldFiles()
+    bz_files = sorted(Path(given.benzinga).glob("*.jsonl.gz"))
     manifest_path = Path(given.reference) / "manifest.json"
     if not manifest_path.is_file():
         raise ModelRefused("feature_code_refused", "REFUSED: reference_manifest_missing")
     manifest = json.loads(manifest_path.read_text("utf-8"))
+    ref_files = [Path(given.reference) / n for n in sorted(manifest["files"])
+                 if (Path(given.reference) / n).is_file()]
+    held.keep_only(bz_files + ref_files)
+    for path in bz_files:
+        hit = held.get(path, limit)
+        if hit is not None:
+            (bz / path.name).symlink_to(hit[0])
+            continue
+        with _training_refusals():
+            kept, whole, last = _held_lines(code.bz.rows(str(path)), limit,
+                                            f"benzinga {path.name}")
+        if whole:
+            (bz / path.name).symlink_to(held.put(path, last, "".join(kept), True)[0])
+            continue
+        with gzip.open(bz / path.name, "wt", encoding="utf-8") as f:
+            f.write("".join(kept))
+    ref = root / "ref"
+    ref.mkdir()
     for name, ident in sorted(manifest["files"].items()):
         path = Path(given.reference) / name
         if not path.is_file():
             continue  # the training's own ref_view refuses a needed file that is missing
+        hit = held.get(path, limit, ident)
+        if hit is not None:  # its identity was checked when it was stored, the file unchanged
+            (ref / name).symlink_to(hit[0])
+            manifest["files"][name] = hit[1]
+            continue
         if code.feat.ident(str(path)) != ident:
             raise ModelRefused("feature_code_refused", f"REFUSED: reference_file_changed: {name}")
         with path.open(encoding="utf-8") as f:
             lines = (json.loads(x) for x in f if x.strip())
-            (ref / name).write_text("".join(_held_json(lines, limit, f"reference {name}")),
-                                    "utf-8")
+            kept, whole, last = _held_lines(lines, limit, f"reference {name}")
+        if whole:
+            copy, manifest["files"][name] = held.put(path, last, "".join(kept), False,
+                                                     code.feat.ident, ident)
+            (ref / name).symlink_to(copy)
+            continue
+        (ref / name).write_text("".join(kept), "utf-8")
         manifest["files"][name] = code.feat.ident(str(ref / name))
     (ref / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), "utf-8")
     facts = root / "fl.csv"
