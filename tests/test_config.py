@@ -316,6 +316,14 @@ def test_backup_retry_delay_must_be_positive(tmp_path, value):
 
 
 @pytest.mark.parametrize("value", ["0", "-5"])
+def test_api_memory_limit_must_be_positive(tmp_path, value):
+    text = re.sub(r"(?m)^api_memory_limit_mb = \S+", f"api_memory_limit_mb = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="api_memory_limit_mb must be above 0"):
+        config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize("value", ["0", "-5"])
 def test_stop_held_proof_interval_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^stop_held_proof_seconds = \S+", f"stop_held_proof_seconds = {value}",
                   BOT.read_text("utf-8"))

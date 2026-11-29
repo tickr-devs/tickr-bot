@@ -857,6 +857,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if run.backup_retry_seconds <= 0:
         # 0 would try (and journal backup-failed) on every loop pass while the disk fails.
         raise ConfigError("[run] backup_retry_seconds must be above 0")
+    if built["runtime"].api_memory_limit_mb <= 0:
+        # compose reads 0m as no limit at all, and a negative one refuses every compose command
+        # (the bot's start too).
+        raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
     md: MarketDataConfig = built["market_data"]
     if (md.profile_refresh_seconds <= 0 or md.profile_refresh_gainer_move_percent <= 0
             or md.profile_max_requests_per_round < 1 or md.profile_reserve_requests < 0):
