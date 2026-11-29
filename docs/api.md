@@ -1322,11 +1322,16 @@ build each platform may use; `0` is no minimum.
   never queued.
 - A too-old build may still `GET /app-support`, `DELETE /session` (sign out) and `POST` or
   `DELETE /push-token`, so it keeps its push alerts and can sign out.
+- `POST /pair`, `POST /session` and `POST /session/refresh` carry their credential in the body
+  and answer before the build check, so a too-old build can still sign in and renew its tokens
+  (and the bot records that device). Every other request it then makes is refused, so this grants
+  nothing.
 - The local port (the bot's own host: the status page, the demo recorder, a development app on
   `127.0.0.1`) is not checked.
 - The header is self-reported: it never grants access, it only stops an outdated app.
 - Raise a minimum only after the build that meets it can be installed (TestFlight or the App
-  Store), and only after the apps that send the header have shipped. To undo a mistake, lower it
+  Store), and only after every client of the remote port sends the header: the released apps,
+  Simulator and UI-test runs, and any other remote reader. Without it they get `409` too. To undo a mistake, lower it
   and restart the API.
 
 ### Live Activity (pushed, not served)
