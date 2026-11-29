@@ -377,9 +377,9 @@ def documents() -> dict[str, object]:
                     CleanCause(CleanCauseKind.RECONCILE_MISMATCH,
                                "foreign-order:manual-1: open order not in our records; "
                                "reconcile: foreign-order:manual-1: open order not in our records",
-                               (8410, 8411)),
+                               (8410, 8411), 2),
                     CleanCause(CleanCauseKind.SAFETY_EXIT, "exit stream-lost for trade t-0007",
-                               (8502,))),
+                               (8502,), 1)),
                 82, T0 - timedelta(days=4, hours=6), T0 - timedelta(days=4) + timedelta(hours=1),
                 8890)),
             DaySummary(DAY - timedelta(days=5), 0, 0, 0, Decimal("0"), True, CleanDay(

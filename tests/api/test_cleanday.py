@@ -49,10 +49,11 @@ class Journal:
         return self.row(account.RECONCILE_CHECKED, {"matches_records": matches,
                                                     "mismatch": mismatch})
 
-    def day_end(self, day: date = DAY, day_clean: bool | None = True) -> int:
+    def day_end(self, day: date = DAY, day_clean: bool | None = True,
+                open_trades: object = 0) -> int:
         self.now = datetime.combine(day, datetime.min.time(), NEW_YORK) + timedelta(hours=16)
         return self.row(dayend.DAY_END, {"day": day.isoformat(), "broker_flat": day_clean,
-                                         "agree": day_clean, "open_trades": 0,
+                                         "agree": day_clean, "open_trades": open_trades,
                                          "day_clean": day_clean}, key=day.isoformat())
 
     def session(self, day: date = DAY, skip: tuple[time, time] | None = None) -> None:
@@ -162,6 +163,31 @@ def test_an_unknown_outcome_counts_only_while_unresolved_at_the_end_of_the_day(t
     assert journal.verdict(date(2026, 11, 18)).verdict is api.CleanVerdict.CLEAN
 
 
+def test_each_cause_counts_what_its_kind_is_about(tmp_path):
+    journal = Journal(tmp_path)
+    journal.session()
+    journal.at(OPEN + timedelta(hours=1))
+    journal.reconcile(False, "a")
+    journal.reconcile(False, "b")
+    for order in ("ap-1-e1", "ap-2-e1"):
+        journal.row("fence-set", {"cause": "crashed during send"},
+                    f"{Fence.UNKNOWN_ORDER}:{order}")
+    journal.day_end(day_clean=False, open_trades=3)
+    counts = {c.kind: c.count for c in journal.verdict().causes}
+    assert counts == {Kind.RECONCILE_MISMATCH: 2, Kind.UNKNOWN_ORDER_OUTCOME: 2,
+                      Kind.DAY_END_NOT_CLEAN: 3}
+
+
+@pytest.mark.parametrize("open_trades", [None, "2", True])
+def test_a_day_end_row_without_a_whole_number_of_open_trades_counts_null(tmp_path,
+                                                                         open_trades):
+    journal = Journal(tmp_path)
+    journal.reconcile()
+    journal.day_end(day_clean=False, open_trades=open_trades)
+    (cause,) = journal.verdict().causes
+    assert cause.kind is Kind.DAY_END_NOT_CLEAN and cause.count is None
+
+
 def test_unprotected_position_and_safety_exits_are_faults(tmp_path):
     journal = _clean_day(tmp_path)
     journal.at(OPEN + timedelta(hours=1))
@@ -186,7 +212,7 @@ def test_a_fault_makes_a_day_not_clean_even_before_reconcile_rows_were_recorded(
     found = journal.verdict()
     assert found.verdict is api.CleanVerdict.NOT_CLEAN
     assert found.causes == (api.CleanCause(Kind.SAFETY_EXIT, "exit stop-rejected for trade t1",
-                                           (seq,)),)
+                                           (seq,), 1),)
 
 
 def test_another_environment_and_another_day_are_not_read(tmp_path):

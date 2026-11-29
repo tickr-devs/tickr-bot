@@ -1058,6 +1058,10 @@ class CleanCause:
     kind: CleanCauseKind
     text: str  # plain words, from the rows
     journal_seqs: tuple[int, ...]  # the journal rows (seq) that prove it, oldest first
+    # How many of what the kind is about: orders still unresolved (unknown_order_outcome),
+    # trades left open at the day-end check (day_end_not_clean; null when its row does not
+    # say), else the faults found (mismatching reconcile passes and fences, and so on).
+    count: int | None = _added_later(None)
 
     text_codes: tuple[ReasonV1, ...] = _reasons_of("text")
 

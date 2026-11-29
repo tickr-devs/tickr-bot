@@ -744,7 +744,7 @@ configured environment, bucketed by the New York date of their journal time. Dis
 "clean": {
   "verdict": "not_clean",
   "cause": null,
-  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502]}],
+  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502], "count": 1}],
   "reconcile_rows": 82,
   "first_reconcile_at": "2026-11-12T14:20:01.000Z",
   "last_reconcile_at": "2026-11-12T21:05:00.000Z",
@@ -779,6 +779,11 @@ configured environment, bucketed by the New York date of their journal time. Dis
     session flatten or an operator flatten is not a fault;
   - `day_end_not_clean`: the date's `day-end` row has `day_clean` false (not flat, records not
     agreeing, or a trade still open).
+- `count` (added after version 1 shipped) says how many of what the kind is about: for
+  `unknown_order_outcome` the orders still unresolved at the date's end, for
+  `day_end_not_clean` the trades the day-end row reports open (`null` when that row does not
+  give a whole number), for every other kind its fault rows (for `reconcile_mismatch`, the
+  mismatching passes and mismatch fences).
 - Otherwise `unknown` with one `cause`, checked in this order: the date is today or later
   (`the day is not over`, even with faults already recorded), no `reconcile-checked` row that
   date (`not recorded: ...`), no `day-end` row (the bot was not running after the flatten

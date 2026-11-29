@@ -202,6 +202,16 @@ def _gap(day: date, times: list[datetime], calendar: SessionCalendar | None,
     return None
 
 
+def _count(kind: api.CleanCauseKind, rows: list[tuple[int, str]], found: _Day) -> int | None:
+    """`CleanCause.count`: the open trades the day-end row reports (None when it does not say
+    with a whole number), else one per fault row (for unknown_order_outcome one row per order
+    still unresolved at the day's end)."""
+    if kind is api.CleanCauseKind.DAY_END_NOT_CLEAN:
+        trades = None if found.day_end is None else found.day_end[1].get("open_trades")
+        return trades if isinstance(trades, int) and not isinstance(trades, bool) else None
+    return len({seq for seq, _ in rows})
+
+
 def _verdict(day: date, today: date, found: _Day,
              stretches: dict[str, list[tuple[int, datetime, datetime | None]]],
              calendar: SessionCalendar | None, max_gap: Decimal) -> api.CleanDay:
@@ -219,7 +229,7 @@ def _verdict(day: date, today: date, found: _Day,
     times = [at for _, at in found.reconcile]
     causes = tuple(
         api.CleanCause(kind, "; ".join(dict.fromkeys(text for _, text in rows)),
-                       tuple(sorted(seq for seq, _ in rows)))
+                       tuple(sorted(seq for seq, _ in rows)), _count(kind, rows, found))
         for kind, rows in sorted(found.faults.items()))
     day_end = None if found.day_end is None else found.day_end[0]
     cause = (NOT_OVER if day >= today
