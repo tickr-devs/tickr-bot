@@ -231,6 +231,7 @@ def test_end_lingers_for_the_configured_seconds(cfg, store, environ):  # noqa: F
 
 
 def test_a_periodic_refresh_only_when_configured_and_due(cfg, store, environ):  # noqa: F811
+    cfg = replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0))
     world = World(cfg, store, environ)
     world.look(positions=(POSITION,))
     moved = account(world.now.at, positions=(contract.AccountPosition(
@@ -250,6 +251,39 @@ def test_a_periodic_refresh_only_when_configured_and_due(cfg, store, environ):  
     assert event is Event.UPDATE
     assert _aps(calls[0])["content-state"]["positions"][0]["last"] == "12.50"
     assert _aps(calls[0])["content-state"]["positions"][0]["unrealized_cents"] == 160
+
+
+def test_every_start_and_update_carries_the_stale_date_and_end_none(world):
+    live = world.cfg.live_activity
+    _, calls = world.look(positions=(PENDING,))
+    start = int(world.now.at.timestamp())
+    assert _aps(calls[0])["stale-date"] == start + live.stale_after_seconds
+    _, calls = world.look(positions=(POSITION,))
+    assert _aps(calls[0])["stale-date"] == int(world.now.at.timestamp()) + live.stale_after_seconds
+    _, calls = world.look()
+    assert "stale-date" not in _aps(calls[0])  # the end
+
+
+def test_a_calm_day_is_kept_alive_with_the_same_content_at_priority_5(world):
+    live = world.cfg.live_activity
+    world.look(positions=(POSITION,))
+    shown = json.loads((world.data / live.state_file).read_text())["content"]
+    assert world.look(live.keepalive_seconds - 1, positions=(POSITION,)) == (None, [])
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.UPDATE
+    aps = _aps(calls[0])
+    assert calls[0][2]["apns-priority"] == "5"
+    assert aps["content-state"] == shown  # nothing new: only the stale date moves on
+    assert aps["stale-date"] == int(world.now.at.timestamp()) + live.stale_after_seconds
+    assert world.look(positions=(POSITION,)) == (None, [])  # the next one a keep-alive later
+
+
+def test_no_keep_alive_means_no_stale_date(cfg, store, environ):  # noqa: F811
+    off = replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0))
+    world = World(off, store, environ)
+    _, calls = world.look(positions=(PENDING,))
+    assert "stale-date" not in _aps(calls[0])
+    assert world.look(3600, positions=(PENDING,)) == (None, [])
 
 
 def test_a_stale_or_missing_status_pushes_nothing(world):
