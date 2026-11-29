@@ -133,7 +133,7 @@ def test_a_batch_changes_every_cell_at_once(api, settings):  # noqa: F811
     ({"kind": "no-such-kind", "channel": "push", "on": False}, 400, "unknown-kind: change 1:"),
     ({"kind": "disk-low", "channel": "fax", "on": False}, 400, "unknown-channel: change 1:"),
     ({"kind": "disk-low", "channel": "telegram", "on": True}, 400, "repeated-cell: change 1:"),
-    ({"kind": "disk-low", "channel": "telegram"}, 400, "body must be"),
+    ({"kind": "disk-low", "channel": "telegram"}, 400, "bad-change: change 1:"),
 ])
 def test_a_batch_with_one_bad_change_writes_nothing(api, settings, bad, status,  # noqa: F811
                                                     cause):
@@ -147,11 +147,23 @@ def test_a_batch_with_one_bad_change_writes_nothing(api, settings, bad, status, 
     assert settings.alerts.routing.path.read_text("utf-8") == before
 
 
-@pytest.mark.parametrize("body", [[], [1], [[]], "disk-low"])
-def test_an_empty_or_odd_batch_is_a_bad_request(api, settings, body):  # noqa: F811
+@pytest.mark.parametrize(("body", "status", "cause"), [
+    # The first bad change wins, in order: a locked one before one out of shape.
+    ([{"kind": "bot-down", "channel": "push", "on": False}, {"kind": "disk-low"}], 409,
+     "locked-kind: change 0:"),
+    ([{"kind": "no-such-kind", "channel": "push", "on": False}], 400,
+     "unknown-kind: change 0:"),
+    ([1], 400, "bad-change: change 0:"),
+    ([[]], 400, "bad-change: change 0:"),
+    ([], 400, "body must be a non-empty array"),
+    ("disk-low", 400, "body must be a JSON object"),
+])
+def test_a_batch_is_refused_at_its_first_bad_change(api, settings, body, status,  # noqa: F811
+                                                    cause):
     server, _ = api
     resp, payload = request(server, "PUT", ROUTING, body)
-    assert resp.status == 400
+    assert resp.status == status
+    assert doc(payload)["cause"].startswith(cause)
     assert not settings.alerts.routing.path.exists()
 
 

@@ -89,6 +89,7 @@ class RefusalCause(StrEnum):
     UNKNOWN_KIND = "unknown-kind"
     UNKNOWN_CHANNEL = "unknown-channel"
     REPEATED_CELL = "repeated-cell"
+    BAD_CHANGE = "bad-change"
     LOCKED_KIND = "locked-kind"
     FILE_UNREADABLE = "routing-file-unreadable"
 
@@ -205,36 +206,25 @@ class RoutingStore:
         return read_routing(self.path)
 
     def set(self, kind_name: str, channel_name: str, on: bool) -> Routing:
-        """Turn one cell on or off: `set_many` with that one change."""
-        return self.set_many([(kind_name, channel_name, on)])
+        """Turn one cell on or off: `set_many` with that one change, named without a
+        position."""
+        return self.set_many([{"kind": kind_name, "channel": channel_name, "on": on}],
+                             indexed=False)
 
-    def set_many(self, changes: Sequence[tuple[str, str, bool]]) -> Routing:
-        """Turn each (kind, channel) cell on or off, all or nothing, and return the new
-        routing. Every change is checked before anything is written: `RoutingRefused` with one
-        cause for an unknown kind or channel, the same cell twice, a locked kind turned off, or
-        a file that cannot be read (it is never overwritten: the owner's other choices would be
-        lost). A refusal of a change after the first names its position."""
+    def set_many(self, changes: Sequence[object], indexed: bool = True) -> Routing:
+        """Turn each {"kind", "channel", "on"} cell on or off, all or nothing, and return the
+        new routing. Every change is checked in order before anything is written, and the
+        first bad one is refused (`RoutingRefused` with one cause, naming its position from 0
+        when `indexed`): a change out of shape, an unknown kind or channel, the same cell
+        twice, or a locked kind turned off. A file that cannot be read is refused too (it is
+        never overwritten: the owner's other choices would be lost)."""
         cells: dict[tuple[AlertKind, RouteChannel], bool] = {}
-        for index, (kind_name, channel_name, on) in enumerate(changes):
-            where = f"change {index}: " if len(changes) > 1 else ""
-            try:
-                kind = AlertKind(kind_name)
-            except ValueError:
-                raise RoutingRefused(RefusalCause.UNKNOWN_KIND,
-                                     f"{where}{kind_name!r} is not an alert kind") from None
-            try:
-                channel = RouteChannel(channel_name)
-            except ValueError:
-                raise RoutingRefused(RefusalCause.UNKNOWN_CHANNEL,
-                                     f"{where}{channel_name!r} is not a channel") from None
+        for index, change in enumerate(changes):
+            kind, channel, on = _change(change, f"change {index}: " if indexed else "")
             if (kind, channel) in cells:
                 raise RoutingRefused(RefusalCause.REPEATED_CELL,
-                                     f"{where}{kind.value} on {channel.value} is already in "
-                                     "this change")
-            if kind in LOCKED and not on:
-                raise RoutingRefused(RefusalCause.LOCKED_KIND,
-                                     f"{where}{kind.value} needs the owner at once and cannot "
-                                     "be turned off")
+                                     f"change {index}: {kind.value} on {channel.value} is "
+                                     "already in this change")
             cells[(kind, channel)] = on
         with self._lock:
             current = self.read()
@@ -248,3 +238,28 @@ class RoutingStore:
             if off != current.off:
                 write_atomic(self.path, _text(off))
             return Routing(off)
+
+
+def _change(change: object, where: str) -> tuple[AlertKind, RouteChannel, bool]:
+    """One change's cell and switch; `RoutingRefused` for the first thing wrong with it."""
+    if (not isinstance(change, dict) or set(change) != {"kind", "channel", "on"}
+            or not isinstance(change["kind"], str) or not isinstance(change["channel"], str)
+            or not isinstance(change["on"], bool)):
+        raise RoutingRefused(RefusalCause.BAD_CHANGE,
+                             f'{where}must be {{"kind": "<alert kind>", "channel": '
+                             '"telegram" | "push", "on": true | false}')
+    try:
+        kind = AlertKind(change["kind"])
+    except ValueError:
+        raise RoutingRefused(RefusalCause.UNKNOWN_KIND,
+                             f"{where}{change['kind']!r} is not an alert kind") from None
+    try:
+        channel = RouteChannel(change["channel"])
+    except ValueError:
+        raise RoutingRefused(RefusalCause.UNKNOWN_CHANNEL,
+                             f"{where}{change['channel']!r} is not a channel") from None
+    if kind in LOCKED and not change["on"]:
+        raise RoutingRefused(RefusalCause.LOCKED_KIND,
+                             f"{where}{kind.value} needs the owner at once and cannot be "
+                             "turned off")
+    return kind, channel, change["on"]
