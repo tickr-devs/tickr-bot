@@ -85,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         with store.ceremony() as work:
             work.prune_journal(now, cfg.store.journal_days)
         factors = None
-        if cfg.password.enabled or cfg.totp.enabled:
+        if cfg.password.enabled or cfg.totp.enabled or cfg.passkey.enabled:
             factors = flows.Factors(cfg, store,
                                     password.Passwords(cfg.password,
                                                        cfg.server.request_timeout_seconds),
@@ -124,8 +124,13 @@ def main(argv: list[str] | None = None) -> int:
             for account_id, sealed in rows:
                 if box.sealed_with_newest(sealed):
                     continue
-                fresh = box.seal(box.open(sealed, account_id, flows.TOTP_PURPOSE), account_id,
-                                 flows.TOTP_PURPOSE)
+                try:
+                    value = box.open(sealed, account_id, flows.TOTP_PURPOSE)
+                except secretbox.Unsealed:
+                    # Nothing is written: the transaction rolls back on this exit.
+                    raise SystemExit(f"the TOTP secret of account {account_id} does not open "
+                                     "under the listed data keys; nothing resealed") from None
+                fresh = box.seal(value, account_id, flows.TOTP_PURPOSE)
                 work.db.execute("UPDATE totp SET secret = ? WHERE account_id = ?",
                                 (fresh, account_id))
                 changed += 1

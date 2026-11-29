@@ -21,8 +21,10 @@ site's sign-in for the apps, so a new sign-in no longer needs tickr.bot to be up
 ## Routes
 
 Behind the HTTPS proxy at `[server] path_prefix` (`/auth/v1`), POST with
-`Content-Type: application/json`, Host one of `[server] hosts`. Both are 404 while
-`[passkey] enabled` is false.
+`Content-Type: application/json`, Host one of `[server] hosts`. The four passkey routes
+(challenge, sign-in, register/start, register/finish) are 404 while `[passkey] enabled` is
+false. With it on, `serve` needs the data key variable (`[secrets] data_key_variable`) even when
+password and TOTP are off.
 
 | Route | Body | Answer |
 | --- | --- | --- |
@@ -33,6 +35,8 @@ Behind the HTTPS proxy at `[server] path_prefix` (`/auth/v1`), POST with
 | `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
 | `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
+| `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
+| `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is one of
@@ -52,7 +56,7 @@ whether the address has an account) and opens a pending sign-in bound to the acc
 `[totp] skew_steps` of now, only for a step later than the last accepted one, so a code never
 works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
 
-Setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
+Adding a passkey, setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
 emailed code, a recovery code or a password never authorises a factor change. A new password
 must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
 Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
@@ -60,6 +64,30 @@ answer, the password is accepted and the failure journaled; redirects are refuse
 answer is read up to `[password] breach_max_bytes`). Argon2id hashes are computed at most
 `[password] max_concurrent_hashes` at a time. TOTP secrets are sealed with AES-256-GCM under the
 data key (`[secrets] data_key_variable`), with the account id as associated data.
+
+A new passkey is created for the account's existing user handle, with its passkeys excluded,
+as a discoverable credential with user verification, ES256 or RS256, attestation "none". The
+registration response must carry the exact origin, the RP id hash, user verification, no
+crossOrigin or topOrigin, and a credential id not stored yet; each registration allows one
+attempt.
+
+Budgets for passwords: the typed address (case and outer spaces ignored, the same for an address
+with or without an account) is checked against the per-account failure budget before any hashing;
+an account holds at most `[pending] max_per_account` pending sign-ins or enrolments.
+
+These budgets are separate on purpose; do not merge them. Whoever knows the owner's address can
+keep the password path refused (`[limits] failures_per_account` wrong passwords per window), and
+whoever knows the password can hold all of the account's pending sign-ins; in both cases the
+owner's passkey still signs in, because its budget is its own. The limiter tracks at most
+`[limits] max_tracked` keys and refuses a new key while its table is full of keys that failed
+inside the window (fail closed). For the password budget a key is any typed address, so filling
+the table closes the password path for one window; each client address may fail only
+`[limits] failures_per_address` times, so that needs about `max_tracked / failures_per_address`
+client addresses (over 800 with the shipped numbers), and passkeys are not affected.
+
+A stored or enrolling TOTP secret that does not open under the listed data keys (its key was
+dropped) is a refusal: `code_refused` for a sign-in or an enrolment (the enrolment ends), and
+`reseal` stops naming the account and writes nothing.
 
 Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_refused` (401,
 every failed check of that kind alike), `password_length`, `password_invalid`,

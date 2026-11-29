@@ -32,7 +32,7 @@ busy_timeout_seconds = 5
 journal_days = 90
 
 [passkey]
-# Whether POST <prefix>/passkey/* answers; false = 404 for both routes (the switch stays off until the native checks pass); read by the server.
+# Whether POST <prefix>/passkey/* answers (challenge, sign-in, register/start, register/finish); false = 404 for all four (off until the native checks pass); when true, serve also needs the data key variable ([secrets]) even with password and TOTP off; read by the server.
 enabled = false
 # WebAuthn relying party id: the domain the owner's passkeys are registered for (apps: webcredentials:tickr.bot); read by passkey.
 rp_id = "tickr.bot"

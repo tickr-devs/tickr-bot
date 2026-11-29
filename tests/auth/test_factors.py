@@ -313,3 +313,92 @@ def test_wrong_passwords_never_block_the_owners_passkey(factors, cfg, rsa_key):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+def test_a_new_passkey_is_registered_behind_a_proof_and_then_signs_in(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    options = started["options"]
+    assert options["authenticatorSelection"]["userVerification"] == "required"
+    assert [c["id"] for c in options["excludeCredentials"]] == [passkey.b64url(b"credential-one")]
+    second = Authenticator(credential_id=b"credential-two",
+                           handle=base64.urlsafe_b64decode(options["user"]["id"] + "=="))
+    flows.register_finish(f, started["registration"], second.registration(options["challenge"]))
+    challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+    assert passkey.sign_in(store, cfg.passkey, second.assertion(challenge)).account.id == OWNER
+    with pytest.raises(Refusal, match="no pending registration"):  # one attempt each
+        flows.register_finish(f, started["registration"], second.registration(
+            options["challenge"]))
+
+
+@pytest.mark.parametrize("change", [{"origin": "https://evil.example"},
+                                    {"flags": 0x01 | 0x08},  # no user verification
+                                    {"extra": {"topOrigin": "https://evil.example"}}])
+def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="registration refused"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(started["options"]["challenge"], **change))
+    assert store.read().passkey(b"credential-two") is None
+
+
+def test_registering_a_stored_credential_again_adds_nothing(factors, cfg):
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    before = store.read().passkeys_of(OWNER)
+    with pytest.raises(Refusal, match="credential exists"):
+        flows.register_finish(f, started["registration"],
+                              device.registration(started["options"]["challenge"]))
+    assert store.read().passkeys_of(OWNER) == before
+
+
+def test_a_refused_registration_cannot_be_tried_again(factors, cfg):
+    from authenticator import Authenticator
+
+    f, store, device = factors
+    started = flows.register_start(f, _proof(store, cfg, device))
+    challenge = started["options"]["challenge"]
+    other = Authenticator(credential_id=b"credential-two")
+    with pytest.raises(Refusal, match="registration refused"):
+        flows.register_finish(f, started["registration"],
+                              other.registration(challenge, origin="https://evil.example"))
+    with pytest.raises(Refusal, match="no pending registration"):
+        flows.register_finish(f, started["registration"], other.registration(challenge))
+    assert store.read().passkey(b"credential-two") is None
+
+
+def _other_key_box():
+    return secretbox.parse("2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode(), "KEY")
+
+
+def test_an_enrolment_sealed_with_a_dropped_key_is_refused(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    f.set_password(_proof(store, cfg, device), GOOD, now=now)
+    started = f.totp_enroll_start(_proof(store, cfg, device), now=now)
+    later = flows.Factors(cfg, store, f.passwords, _other_key_box())
+    with pytest.raises(Refusal) as refused:
+        later.totp_enroll_confirm(started["enrollment"], "000000", now=now)
+    assert refused.value.code == flows.CODE_REFUSED
+    assert store.read().totp(OWNER) is None
+    with pytest.raises(Refusal):  # the enrolment is gone, not left to retry
+        f.totp_enroll_confirm(started["enrollment"], "000000", now=now)
+
+
+def test_reseal_stops_without_writing_when_a_secret_does_not_open(factors, cfg, monkeypatch):
+    from tickr.auth import __main__ as cli
+    f, store, device = factors
+    _enrolled(factors, cfg, device, datetime.now(UTC))
+    before = store.read().totp(OWNER)
+    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+    monkeypatch.setenv(cfg.secrets.data_key_variable,
+                       "2:" + base64.b64encode(b"z" * secretbox.KEY_BYTES).decode())
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["reseal"])
+    assert "does not open" in str(stopped.value)
+    assert store.read().totp(OWNER) == before

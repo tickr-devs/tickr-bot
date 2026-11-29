@@ -147,6 +147,11 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/password/set": (cfg.password.enabled, self._set_password),
                 "/totp/enroll": (cfg.totp.enabled, self._totp_enroll),
                 "/totp/enroll/confirm": (cfg.totp.enabled, self._totp_confirm),
+                "/passkey/register/start": (cfg.passkey.enabled and service.factors is not None,
+                                            self._register_start),
+                "/passkey/register/finish": (cfg.passkey.enabled
+                                             and service.factors is not None,
+                                             self._register_finish),
             }
             found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
             if found is None or not found[0]:
@@ -235,6 +240,20 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 service.factors.totp_enroll_confirm(body["enrollment"], body["code"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _register_start(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, flows.register_start(service.factors, body["proof"])))
+
+        def _register_finish(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"registration", "credential"})
+
+            def run() -> Answer:
+                flows.register_finish(service.factors, body["registration"],
+                                      body["credential"])
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
