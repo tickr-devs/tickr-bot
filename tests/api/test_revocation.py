@@ -1,0 +1,269 @@
+"""Signed-in devices bound to their account, revocation floors and the revoke listener
+(api/revocation.py, api/revoke.py)."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import itertools
+import json
+import stat
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from tickr.api import devices, revocation, signin
+from tickr.api.revoke import RevokeServer, apply, make_revoke_server
+
+from .test_remote import _serve, remote
+from .test_server import Clock, doc, request
+from .test_session import NAME, push_body, push_tokens, refresh
+from .test_session import alerts as alerts  # noqa: F401 - fixtures used below
+from .test_session import serve as serve  # noqa: F401
+from .test_session import settings as base_settings  # noqa: F401
+from .test_signin import ISSUED, RULES
+
+ACCOUNT = "1"
+SERVICE_TOKEN = "revoke-service-token-for-tests"
+_ids = itertools.count()
+
+
+@pytest.fixture(scope="module")
+def provider():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.fixture
+def settings(base_settings, provider):  # noqa: F811
+    pem = provider.public_key().public_bytes(serialization.Encoding.PEM,
+                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+    return replace(base_settings, signin_key=signin.load_key(pem.decode("ascii")))
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def grant(provider, sv=None, **claims):
+    issued = int(ISSUED.timestamp())
+    payload = {"iss": RULES.issuer, "aud": RULES.audience, "token_use": "access", "scope": "bot",
+               "iat": issued, "exp": issued + 30, "client_id": "tickr-ios", "sub": ACCOUNT,
+               "jti": f"grant-{next(_ids)}"}
+    if sv is not None:
+        payload[signin.VERSION_CLAIM] = sv
+    payload.update(claims)
+    head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    body = _b64(json.dumps(payload).encode())
+    signature = provider.sign(f"{head}.{body}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{body}.{_b64(signature)}"
+
+
+def sign_in(server, token, name=NAME):
+    return remote(server, "POST", "/session", body={"grant": token, "name": name})
+
+
+def floors(settings):
+    return revocation.load(settings.revocation_path)
+
+
+def stored(settings):
+    return {d.name: d for d in devices.parse(settings.devices_path.read_text("ascii"))}
+
+
+def test_a_sign_in_is_bound_to_its_account_and_writes_the_floor_first(settings, serve, provider):
+    server = serve(settings)
+    resp, payload = sign_in(server, grant(provider, sv=3))
+    assert resp.status == 200, payload
+    session = stored(settings)[NAME].session
+    assert (session.account, session.client, session.security_version) == (ACCOUNT, "tickr-ios", 3)
+    assert floors(settings).accounts == {ACCOUNT: 3}
+    assert stat.S_IMODE(settings.revocation_path.stat().st_mode) == 0o600
+
+
+def test_a_grant_from_before_a_security_change_is_refused(settings, serve, provider):
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=2))[0].status == 200
+    apply(server, ACCOUNT, 5)
+    resp, payload = sign_in(server, grant(provider, sv=4), name="Mac")
+    assert resp.status == 401 and "security change" in doc(payload)["cause"]
+    assert sign_in(server, grant(provider, sv=5), name="Mac")[0].status == 200
+
+
+def test_a_revoke_ends_access_refresh_and_push_tokens_at_once(settings, serve, provider, alerts):  # noqa: F811
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    assert apply(server, ACCOUNT, 2) == (NAME,)
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401
+    assert refresh(server, answer["refresh_token"])[0].status == 401
+    assert NAME not in stored(settings) and push_tokens(settings) == {}
+    assert any("security change" in text for _, text in alerts.shown)
+
+
+def test_repeated_and_older_events_never_end_a_later_sign_in(settings, serve, provider):
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    assert apply(server, ACCOUNT, 2) == (NAME,)
+    later = doc(sign_in(server, grant(provider, sv=2))[1])
+    assert apply(server, ACCOUNT, 2) == ()  # the same event again
+    assert apply(server, ACCOUNT, 1) == ()  # an older one, late
+    assert floors(settings).accounts == {ACCOUNT: 2}
+    assert remote(server, "GET", "/status", token=later["access_token"])[0].status != 401
+
+
+def test_a_crash_after_the_floor_write_is_refused_at_once_and_finished_later(
+        settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    # Only the floor was written, then the process died: the device list still holds the device.
+    settings.revocation_path.write_text(revocation.render(
+        revocation.raised(floors(settings), ACCOUNT, 2, unbound=True)), "ascii")
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401 and doc(payload)["cause"] == revocation.REVOKED
+    assert NAME in stored(settings)
+    assert apply(server, ACCOUNT, 2) == (NAME,)  # the retry finishes the cleanup
+    assert NAME not in stored(settings) and push_tokens(settings) == {}
+
+
+def test_a_refresh_sweeps_a_sign_in_a_floor_ended(settings, serve, provider, alerts):  # noqa: F811
+    clock = Clock(ISSUED + timedelta(seconds=1))
+    server = serve(settings, clock=clock)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    settings.revocation_path.write_text(revocation.render(
+        revocation.raised(floors(settings), ACCOUNT, 2)), "ascii")
+    resp, payload = refresh(server, answer["refresh_token"])
+    assert resp.status == 401 and NAME not in stored(settings)
+    assert any("ended its sign-in" in text for _, text in alerts.shown)
+
+
+def test_an_unbound_sign_in_lasts_until_the_first_revoke(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider))[1])
+    # As written before sessions were bound: no account, client or version.
+    device = stored(settings)[NAME]
+    unbound = replace(device, session=replace(device.session, account=None, client=None,
+                                              security_version=None))
+    settings.devices_path.write_text(devices.render((unbound,)), "ascii")
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status != 401
+    assert apply(server, ACCOUNT, 1) == (NAME,)
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 401
+
+
+def test_a_bound_sign_in_without_its_floor_is_refused(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    settings.revocation_path.unlink()
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401 and doc(payload)["cause"] == revocation.NO_FLOOR
+
+
+def test_an_unreadable_floor_file_refuses_every_sign_in(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    settings.revocation_path.write_text('{"accounts": {"1": -1}, "unbound_revoked": false}')
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 503
+    assert sign_in(server, grant(provider, sv=1), name="Mac")[0].status == 503
+
+
+def test_a_paired_device_is_never_ended_by_a_revoke(settings, serve, provider):
+    server = serve(settings)
+    paired = devices.Device("Old phone", devices.digest("paired-token"), ISSUED, None)
+    settings.devices_path.write_text(devices.render((paired,)), "ascii")
+    assert apply(server, ACCOUNT, 3) == ()
+    assert remote(server, "GET", "/status", token="paired-token")[0].status != 401
+
+
+@pytest.mark.parametrize(("sv", "required", "cause"), [
+    (None, True, "no security version"),
+    ("2", False, "malformed"),
+    (-1, False, "malformed"),
+    (True, False, "malformed"),
+])
+def test_the_version_claim_is_checked(settings, serve, provider, sv, required, cause):
+    rules = replace(RULES, require_version=required)
+    server = serve(replace(settings, signin_rules=rules))
+    resp, payload = sign_in(server, grant(provider, sv=sv))
+    assert resp.status == 401 and cause in doc(payload)["cause"]
+
+
+def test_a_partial_binding_in_the_device_file_is_refused(settings, serve, provider):
+    serve(settings)
+    sign_in(serve(settings), grant(provider, sv=1))
+    raw = json.loads(settings.devices_path.read_text("ascii"))
+    del raw["devices"][0]["session"]["client"]
+    with pytest.raises(devices.DeviceFileError):
+        devices.parse(json.dumps(raw))
+
+
+# The listener.
+
+@pytest.fixture
+def revoker(settings, serve):
+    server = serve(settings)
+    settings.revoke_token_hash_path.write_text(
+        hashlib.sha256(SERVICE_TOKEN.encode()).hexdigest() + "\n", "ascii")
+    listener = _serve(RevokeServer(server))
+    yield server, listener
+    listener.shutdown()
+    listener.server_close()
+
+
+def post(listener, body, token=SERVICE_TOKEN, host=None):
+    headers = {} if token is None else {"Authorization": f"Bearer {token}"}
+    return request(listener, "POST", "/internal/revoke", body, headers=headers, host=host)
+
+
+BODY = {"event_id": "evt-1", "account": ACCOUNT, "security_version": 2, "cause": "password_set"}
+
+
+def test_the_listener_applies_a_revoke_and_answers_204(settings, revoker, provider):
+    server, listener = revoker
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    resp, _ = post(listener, BODY)
+    assert resp.status == 204
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 401
+    assert post(listener, BODY)[0].status == 204  # a retry of the same event
+
+
+@pytest.mark.parametrize(("change", "status"), [
+    ({"token": "wrong"}, 401),
+    ({"token": None}, 401),
+    ({"host": "api.tickr.bot"}, 403),
+    ({"body": {**BODY, "security_version": 0}}, 400),
+    ({"body": {**BODY, "extra": 1}}, 400),
+    ({"body": {**BODY, "event_id": "a b"}}, 400),
+    ({"body": {**BODY, "account": "2"}}, 409),
+])
+def test_the_listener_refuses_anything_else(settings, revoker, provider, change, status):
+    server, listener = revoker
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    resp, payload = post(listener, change.get("body", BODY), token=change.get("token",
+                                                                              SERVICE_TOKEN),
+                         host=change.get("host"))
+    assert resp.status == status
+    assert SERVICE_TOKEN.encode() not in payload
+    assert floors(settings).accounts == {ACCOUNT: 1}
+
+
+def test_the_listener_answers_no_other_route(revoker):
+    _, listener = revoker
+    assert request(listener, "GET", "/status")[0].status == 404
+    assert request(listener, "POST", "/session", {})[0].status == 404
+
+
+def test_without_a_token_file_every_revoke_is_refused(settings, revoker):
+    _, listener = revoker
+    settings.revoke_token_hash_path.unlink()
+    assert post(listener, BODY)[0].status == 401
+
+
+def test_the_listener_is_off_at_port_0(settings, serve):
+    server = serve(settings)
+    assert make_revoke_server(server) is None

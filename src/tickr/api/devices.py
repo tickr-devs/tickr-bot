@@ -42,6 +42,9 @@ NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
 HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # a SHA-256 hex digest
 FAMILY = re.compile(r"^[0-9a-f]{32}$")  # a refresh-token family id: 16 random bytes, hex
 STEP_UP_KEY = "step_up_key"  # optional session field (api/stepup.py)
+# Optional session fields of a sign-in bound to its account (api/revocation.py); a session
+# written before they existed has none of them and is "unbound".
+BINDING = frozenset({"account", "client", "security_version"})
 SESSION_FIELDS = {"family", "refresh_sha256", "access_expires_at", "refresh_expires_at",
                   "expires_at"}
 
@@ -71,6 +74,12 @@ class Session:
     # base64 of the step-up public key this sign-in registered (api/stepup.py); a public key,
     # not a secret. None: the device sent none and cannot turn live trading on.
     step_up_key: str | None = None
+    # The grant's account (`sub`) and app (`client_id`), and the account's security version the
+    # grant carried (0 when it carried none). All None for an unbound sign-in made before
+    # sessions were bound; api/revocation.py decides what each may still do.
+    account: str | None = None
+    client: str | None = None
+    security_version: int | None = None
 
 
 @dataclass(frozen=True)
@@ -158,14 +167,23 @@ def _row(d: Device) -> dict[str, object]:
         }
         if s.step_up_key is not None:
             session[STEP_UP_KEY] = s.step_up_key
+        if s.account is not None:
+            session["account"] = s.account
+            session["client"] = s.client
+            session["security_version"] = s.security_version
         row["session"] = session
     return row
 
 
 def _session(raw: object) -> Session:
-    if not isinstance(raw, dict) or set(raw) not in (SESSION_FIELDS,
-                                                     SESSION_FIELDS | {STEP_UP_KEY}):
+    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY} not in (SESSION_FIELDS,
+                                                                    SESSION_FIELDS | BINDING):
         raise ValueError("session fields")
+    account, client, version = raw.get("account"), raw.get("client"), raw.get("security_version")
+    if "account" in raw and (not isinstance(account, str) or not account
+                             or not isinstance(client, str) or not client
+                             or type(version) is not int or version < 0):
+        raise ValueError("session binding")
     key = raw.get(STEP_UP_KEY)
     if key is not None and not isinstance(key, str):
         raise ValueError("step_up_key")
@@ -178,7 +196,7 @@ def _session(raw: object) -> Session:
         raise ValueError("refresh_sha256")
     return Session(family, refresh, contract.parse_time(raw["access_expires_at"]),
                    contract.parse_time(raw["refresh_expires_at"]),
-                   contract.parse_time(raw["expires_at"]), key)
+                   contract.parse_time(raw["expires_at"]), key, account, client, version)
 
 
 def parse(text: str) -> tuple[Device, ...]:

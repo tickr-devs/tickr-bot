@@ -577,6 +577,20 @@ remote_signin_clock_skew_seconds = 5
 # File holding the SHA-256 (hex) of each redeemed grant's id (`jti`) until that grant expires, relative to data_dir,
 # written 0600, so a grant buys one token only, across restarts too; read and written by the api server.
 remote_signin_used_file = "remote-signin-used.json"
+# Whether a grant without the account's security version (claim `sv`, signed by tickr-auth) is refused; false while
+# the current issuer sends none, true from the cutover to tickr-auth on; read by the api server (POST /session).
+remote_signin_require_version = false
+# File holding each account's revocation floor (the lowest security version a signed-in device may hold) and whether
+# sign-ins made before devices were bound to an account have ended, relative to data_dir, written 0600 before the
+# devices it ends are removed (api/revocation.py); read and written by the api server (sign-in, refresh, every
+# bearer check, POST /internal/revoke).
+remote_revocation_file = "remote-revocation.json"
+# Third loopback port, for tickr-auth only: answers POST /internal/revoke and nothing else, never behind a proxy;
+# 0 = off (the listener is not opened); read by the api server at start.
+revoke_port = 0
+# File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
+# token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
+revoke_token_hash_file = "revoke-token-sha256.txt"
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
