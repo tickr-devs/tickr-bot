@@ -1326,7 +1326,16 @@ default (`[live_activity] enabled = false`); config load refuses `enabled = true
   most that often for prices alone; `end` when flat. A start with no `activity_start`
   token of the app is not sent: the activity stays not live, the journal names the cause once
   (again only when it changes, or after a start was sent), and the next look tries again. A missing or stale status file pushes
-  nothing. The last push is kept in `[live_activity] state_file`, written before the push.
+  nothing, until the bot is silent: no fresh status for more than `[runtime]
+  watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down) while an
+  activity is live. Then one `update` at priority `10` sets `state` `alarm`, `reason_code`
+  `bot_silent` and `alarm_symbol` null, and keeps the positions and the day as last pushed (they
+  stay under broker stops); it is sent once per silence and never ends the activity. The first
+  fresh status after it is one `update` at priority `10`: with the bot calm, `state` `open` and
+  `reason_code` `bot_answering`; an alarm or a pause of the bot's own, or flat (an `end`), wins.
+  The normal content follows at the next change, or once the bot has answered for
+  `watchdog_status_stale_seconds` again. The last push is kept in `[live_activity] state_file`,
+  written before the push.
 - content-state (agreed with the app, mockup v138; `ContentState` is the one place it lives):
   `state` (`open`, `paused` = an entry block with `attention`, `alarm` = a position's stop not
   verified while the bot alerts `unprotected-position`, `flat`); `day_pnl_cents` (the day's
@@ -1336,8 +1345,12 @@ default (`[live_activity] enabled = false`); config load refuses `enabled = true
   them or is stale), `stop` null without a stop, `target` always null until the bot has a
   profit target (backlog T13); `stops_confirmed_at` (unix seconds of the last broker read with
   every stop verified; null before the first); `reason_code` (paused: `entry_block.cause`;
-  alarm: the unprotected fence's reason code); `alarm_symbol` (alarm: the first position whose
-  stop is not verified).
+  alarm: the unprotected fence's reason code, or `bot_silent`; open: `bot_answering` on the first
+  update after a silence; `contract/codes.json` `live_activity_reasons` lists the activity's own
+  codes); `alarm_symbol` (alarm: the first position whose stop is not verified); `status_at`
+  (unix seconds the bot wrote the last status read fresh: "Bot silent since", "Last update").
+  An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
+  alarm with "Other reason".
 
 ### GET /journal (read-only)
 

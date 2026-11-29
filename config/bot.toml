@@ -1234,7 +1234,8 @@ watchdog_before_close_seconds = 60
 watchdog_bot_check_seconds = 60
 # The bot counts as running only while its status file (written every loop pass, about every [orders] detail_poll_seconds)
 # is at most this many seconds old AND its lock records a live pid; must be above detail_poll_seconds and
-# reconcile_interval_seconds; read by runtime.watchdog.
+# reconcile_interval_seconds; read by runtime.watchdog, and by runtime.live_activity, which alarms "bot silent" on a live
+# activity after this long without a fresh status file.
 watchdog_status_stale_seconds = 60
 # Watchdog journal (JSON lines: checks and alerts), relative to data_dir; never the bot's database; read by runtime.watchdog.
 watchdog_journal_file = "watchdog.jsonl"

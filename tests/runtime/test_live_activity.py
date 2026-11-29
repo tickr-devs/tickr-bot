@@ -140,7 +140,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -167, "stops_confirmed_at": None,
-        "reason_code": None, "alarm_symbol": None,
+        "reason_code": None, "alarm_symbol": None, "status_at": int(world.now.at.timestamp()),
         "positions": [{"symbol": "ABCD", "last": "12.40", "stop": "11.90", "target": None,
                        "unrealized_cents": 60}]}
     # Nothing changed: no push, however often it looks.
@@ -260,6 +260,102 @@ def test_a_stale_or_missing_status_pushes_nothing(world):
     assert world.publisher.step() is None  # flat, but too old to end on
 
 
+def _silence(world, seconds: float) -> None:
+    """The bot writes nothing for `seconds`: the clock moves on, the files stay."""
+    world.now.at += timedelta(seconds=seconds)
+
+
+def test_a_silent_bot_alarms_once_after_the_watchdogs_measure_and_keeps_the_positions(world):
+    world.look(positions=(POSITION,))
+    last = int(world.now.at.timestamp())
+    shown = json.loads((world.data / world.cfg.live_activity.state_file).read_text())["content"]
+    silent_after = world.cfg.runtime.watchdog_status_stale_seconds
+    _silence(world, silent_after)
+    assert world.publisher.step() is None  # not yet longer than the watchdog's measure
+    before = len(world.wire.calls)
+    _silence(world, 1)
+    assert world.publisher.step() is Event.UPDATE
+    (call,) = world.wire.calls[before:]
+    assert call[2]["apns-priority"] == "10"
+    assert _token(call) == UPDATE_TOKEN
+    state = _aps(call)["content-state"]
+    assert (state["state"], state["reason_code"], state["alarm_symbol"], state["status_at"]) == (
+        "alarm", live_activity.BOT_SILENT, None, last)
+    assert state["positions"] == shown["positions"]
+    assert state["day_pnl_cents"] == shown["day_pnl_cents"]
+    # Once per silence, also across a restart, and never an end while silent.
+    _silence(world, silent_after * 10)
+    assert world.publisher.step() is None
+    world.publisher = world.new_publisher()
+    assert world.publisher.step() is None
+    assert len(world.wire.calls) == before + 1
+
+
+def test_a_missing_status_file_counts_from_the_last_fresh_one(world):
+    world.look(positions=(POSITION,))
+    last = int(world.now.at.timestamp())
+    (world.data / world.cfg.api.status_file).unlink()
+    assert world.publisher.step() is None  # gone, but not silent for long yet
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    assert _aps(world.wire.calls[-1])["content-state"]["status_at"] == last
+
+
+def test_the_first_answer_after_a_silence_says_so_then_the_normal_content(world):
+    world.look(positions=(POSITION,))
+    silent_after = world.cfg.runtime.watchdog_status_stale_seconds
+    _silence(world, silent_after + 1)
+    world.publisher.step()
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.UPDATE
+    assert calls[0][2]["apns-priority"] == "10"  # it replaces an alarm
+    state = _aps(calls[0])["content-state"]
+    assert (state["state"], state["reason_code"]) == ("open", live_activity.BOT_ANSWERING)
+    assert state["status_at"] == int(world.now.at.timestamp())
+    assert world.look(positions=(POSITION,)) == (None, [])
+    # Answering for the watchdog's measure again: back to the normal content.
+    event, calls = world.look(float(silent_after), positions=(POSITION,))
+    assert event is Event.UPDATE
+    assert _aps(calls[0])["content-state"]["reason_code"] is None
+    assert world.look(positions=(POSITION,)) == (None, [])
+
+
+def test_a_change_after_a_silence_ends_the_answering_line_at_once(world):
+    world.look(positions=(POSITION,))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    world.publisher.step()
+    world.look(positions=(POSITION,))
+    event, calls = world.look(positions=(POSITION, OTHER))
+    assert event is Event.UPDATE
+    assert _aps(calls[0])["content-state"]["reason_code"] is None
+
+
+def test_an_alarm_of_the_bot_wins_over_the_answering_line(world):
+    world.look(positions=(POSITION,))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    world.publisher.step()
+    timeout = Fence("unprotected-timeout:t1", world.now.at, "no verified stop for 30 s; exiting",
+                    "unprotected_exiting")
+    event, calls = world.look(positions=(PENDING,), fences=(timeout,))
+    state = _aps(calls[0])["content-state"]
+    assert (state["state"], state["reason_code"]) == ("alarm", "unprotected_exiting")
+
+
+def test_flat_after_a_silence_ends(world):
+    world.look(positions=(POSITION,))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    world.publisher.step()
+    event, _ = world.look(positions=())
+    assert event is Event.END
+
+
+def test_no_activity_live_means_no_silent_alarm(world):
+    world.look(positions=())
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds * 10)
+    assert world.publisher.step() is None
+    assert world.wire.calls == []
+
+
 def test_a_restarted_publisher_neither_starts_again_nor_repeats(world):
     world.look(positions=(POSITION,))
     world.publisher = world.new_publisher()
@@ -326,7 +422,8 @@ def test_a_start_token_of_another_app_only_is_no_start_token(cfg, store, environ
 def test_the_content_state_has_exactly_the_agreed_fields():
     content = live_activity.ContentState(ActivityState.OPEN, 0, (), None, None, None)
     assert set(content.jsonable()) == {"state", "day_pnl_cents", "positions",
-                                       "stops_confirmed_at", "reason_code", "alarm_symbol"}
+                                       "stops_confirmed_at", "reason_code", "alarm_symbol",
+                                       "status_at"}
     position = live_activity.ActivityPosition("A", Decimal("1E+1"), None, None, None)
     assert contract.to_jsonable(position)["last"] == "10"  # a decimal string, never a float
 

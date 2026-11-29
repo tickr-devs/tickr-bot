@@ -3,8 +3,8 @@
 The apps put every code the API can send into words (TickrKit's generated Swift and String
 Catalog). Their repository checks its translations against this file, the same way it decodes
 the fixtures, so the file must list exactly what this bot sends: every fence kind, discovery cause,
-not-reached cause, entry-block cause and refusal code, and for each gate, fence, refusal and prose
-reason the sets of values its shapes can carry. Regenerate with
+not-reached cause, entry-block cause, refusal code and Live Activity reason, and for each gate,
+fence, refusal and prose reason the sets of values its shapes can carry. Regenerate with
 `TICKR_WRITE_FIXTURES=1 pytest tests/api/test_contract_codes.py` and review the diff.
 """
 
@@ -21,6 +21,7 @@ from tickr.api.contract import OWN_TRADE_OPEN, UNKNOWN_CAUSE, BotState, NotReach
 from tickr.data.discovery import Cause
 from tickr.engine.core import Fence
 from tickr.risk.causes import AdmissionCause
+from tickr.runtime.live_activity import BOT_ANSWERING, BOT_SILENT
 
 ROOT = Path(__file__).resolve().parents[2]
 CODES = ROOT / "contract" / "codes.json"
@@ -114,6 +115,9 @@ def document() -> dict:
         "fence_reasons": as_json(fence),
         "refusal_reasons": as_json(refusal),
         "prose_reasons": as_json(prose),
+        # The Live Activity's own reasons (its alarm and paused reasons are fence and entry-block
+        # codes, listed above).
+        "live_activity_reasons": sorted({BOT_SILENT, BOT_ANSWERING}),
     }
 
 
