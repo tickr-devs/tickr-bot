@@ -604,6 +604,18 @@ remote_auth_ipv6_prefix_length = 64
 # TestFlight or the App Store and every remote client (Simulator, UI tests) sends the header; lower it (and restart
 # the API) to undo a mistake; read by the api server and served at GET /app-support.
 app_min_build_ios = 0
+# Seconds a live-on step-up challenge (POST /commands/challenge, api/stepup.py) stays redeemable: long enough for the
+# app to show its sheet, take one Face ID or Touch ID look and send the signed command, short enough that a stolen
+# challenge is worth nothing soon after; one use, voided by a restart, a sign-in or a sign-out of its device; read by
+# the api server.
+step_up_challenge_seconds = 60
+# Random bytes in a step-up challenge (sent as base64url), at least 16 (128 bits) like every other secret the API
+# makes; read by the api server.
+step_up_challenge_bytes = 32
+# Open step-up challenges the api server keeps at most, across all devices: each device holds one at a time (a new one
+# replaces it), so this bounds memory if many devices ask at once; the oldest is dropped first. Above the handful of
+# devices one owner signs in (Mac, iPhone, iPad); read by the api server.
+step_up_max_open_challenges = 16
 # Oldest macOS app build (CFBundleVersion, a whole number), the same rule as app_min_build_ios for the Mac app; read
 # by the api server and served at GET /app-support.
 app_min_build_macos = 0

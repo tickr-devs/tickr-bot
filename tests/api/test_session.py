@@ -17,7 +17,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import tickr.version as running_code
 from tickr import config
-from tickr.api import contract, devices
+from tickr.api import contract, devices, stepup
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.config import ConfigError
 from tickr.runtime.alerts import Alerter
@@ -529,3 +529,55 @@ def test_a_device_file_with_a_bad_step_up_key_is_refused_never_guessed(settings,
     raw["devices"][0]["session"]["step_up_key"] = "BAAA"
     with pytest.raises(devices.DeviceFileError):
         devices.parse(json.dumps(raw))
+
+
+def _signed_in_with_key(server, name=NAME, case="valid"):
+    resp, payload = remote(server, "POST", "/session", body={
+        "grant": GRANTS["tokens"][case], "name": name, "step_up_key": _step_up_key()})
+    assert resp.status == 200, payload
+    return doc(payload)
+
+
+def challenge(server, token, body=None):
+    return remote(server, "POST", "/commands/challenge", token=token,
+                  body={"kind": "live-on"} if body is None else body)
+
+
+def test_a_device_with_a_step_up_key_gets_a_one_use_challenge(settings, serve):
+    server = serve(settings)
+    answer = _signed_in_with_key(server)
+    resp, payload = challenge(server, answer["access_token"])
+    assert resp.status == 200, payload
+    issued = doc(payload)
+    assert len(base64.urlsafe_b64decode(issued["challenge"])) == settings.step_up.challenge_bytes
+    assert contract.parse_time(issued["expires_at"]) == (
+        ISSUED + timedelta(seconds=1 + settings.step_up.challenge_seconds))
+    server.challenges.redeem(issued["challenge"], NAME, ISSUED + timedelta(seconds=2))
+
+
+def test_a_device_without_a_step_up_key_gets_no_challenge(settings, serve):
+    server = serve(settings)
+    answer = doc(sign_in(server)[1])
+    resp, payload = challenge(server, answer["access_token"])
+    assert resp.status == 403 and doc(payload)["error"] == "biometric_required"
+    assert [c["code"] for c in doc(payload)["cause_codes"]] == ["step_up_key_missing"]
+
+
+@pytest.mark.parametrize("body", [{}, {"kind": "flatten"}, {"kind": "live-on", "x": 1}])
+def test_a_malformed_challenge_body_is_a_bad_request(settings, serve, body):
+    server = serve(settings)
+    answer = _signed_in_with_key(server)
+    assert challenge(server, answer["access_token"], body)[0].status == 400
+
+
+def test_a_new_sign_in_or_a_sign_out_voids_the_devices_open_challenge(settings, serve):
+    server = serve(settings)
+    first = _signed_in_with_key(server)
+    old = doc(challenge(server, first["access_token"])[1])["challenge"]
+    second = _signed_in_with_key(server, case="valid_mac_list_audience")
+    with pytest.raises(stepup.StepUpRefused):
+        server.challenges.redeem(old, NAME, ISSUED + timedelta(seconds=2))
+    pending = doc(challenge(server, second["access_token"])[1])["challenge"]
+    assert remote(server, "DELETE", "/session", token=second["access_token"])[0].status == 204
+    with pytest.raises(stepup.StepUpRefused):
+        server.challenges.redeem(pending, NAME, ISSUED + timedelta(seconds=2))

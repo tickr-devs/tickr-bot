@@ -273,6 +273,9 @@ class ApiConfig:
     remote_auth_max_addresses: int
     remote_auth_ipv6_prefix_length: int
     app_min_build_ios: int
+    step_up_challenge_seconds: int
+    step_up_challenge_bytes: int
+    step_up_max_open_challenges: int
     app_min_build_macos: int
     demo_port: int
     status_file: str
