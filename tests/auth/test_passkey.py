@@ -4,88 +4,20 @@ through the real HTTP service and the bot's own grant check (tickr.api.signin)."
 from __future__ import annotations
 
 import base64
-import hashlib
 import http.client
 import json
 import threading
 from dataclasses import replace
 from datetime import UTC, datetime
 from http.server import ThreadingHTTPServer
-from pathlib import Path
 
-import cbor2
 import pytest
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec, rsa
+from authenticator import BE, BS, CREDENTIAL, HANDLE, OWNER, UP, UV, Authenticator, b64
+from conftest import CONFIG, ROOT
 
 from tickr.api import signin
 from tickr.auth import config, grant, passkey, server
-from tickr.auth.store import Account, Passkey, Refusal, Store
-
-ROOT = Path(__file__).resolve().parents[2]
-CONFIG = ROOT / "config" / "auth.toml"
-UP, UV, BE, BS = 0x01, 0x04, 0x08, 0x10
-ORIGIN = "https://tickr.bot"
-OWNER = "1"
-HANDLE = b"owner-user-handle"
-CREDENTIAL = b"credential-one"
-
-
-def b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
-
-
-class Authenticator:
-    def __init__(self, credential_id: bytes = CREDENTIAL, handle: bytes = HANDLE) -> None:
-        self.key = ec.generate_private_key(ec.SECP256R1())
-        self.credential_id, self.handle = credential_id, handle
-        self.count = 0
-
-    def cose(self) -> bytes:
-        n = self.key.public_key().public_numbers()
-        return cbor2.dumps({1: 2, 3: -7, -1: 1, -2: n.x.to_bytes(32, "big"),
-                            -3: n.y.to_bytes(32, "big")})
-
-    def passkey(self, account: str = OWNER, eligible: bool = True) -> Passkey:
-        return Passkey(self.credential_id, account, self.handle, self.cose(), 0, eligible)
-
-    def assertion(self, challenge: str, *, origin: str = ORIGIN, rp_id: str = "tickr.bot",
-                  flags: int = UP | UV | BE | BS, count: int | None = None,
-                  handle: bytes | None = None, extra: dict | None = None) -> dict:
-        client = {"type": "webauthn.get", "challenge": challenge, "origin": origin, **(extra or {})}
-        client_json = json.dumps(client).encode()
-        counter = self.count if count is None else count
-        auth = hashlib.sha256(rp_id.encode()).digest() + bytes([flags]) + counter.to_bytes(4, "big")
-        signature = self.key.sign(auth + hashlib.sha256(client_json).digest(),
-                                  ec.ECDSA(hashes.SHA256()))
-        return {"id": b64(self.credential_id), "rawId": b64(self.credential_id),
-                "type": "public-key",
-                "response": {"clientDataJSON": b64(client_json), "authenticatorData": b64(auth),
-                             "signature": b64(signature),
-                             "userHandle": b64(self.handle if handle is None else handle)}}
-
-
-@pytest.fixture(scope="module")
-def rsa_key() -> rsa.RSAPrivateKey:
-    return rsa.generate_private_key(public_exponent=65537, key_size=3072)
-
-
-@pytest.fixture
-def cfg(tmp_path: Path):
-    loaded = config.load(CONFIG, root=tmp_path)
-    return replace(loaded, passkey=replace(loaded.passkey, enabled=True))
-
-
-@pytest.fixture
-def setup(cfg):
-    store = Store(cfg.database_path, cfg.store.busy_timeout_seconds)
-    store.open()
-    device = Authenticator()
-    now = datetime.now(UTC)
-    with store.ceremony() as work:
-        work.add_account(Account(OWNER, "owner@example.invalid", "owner", True), now)
-        work.add_passkey(device.passkey(), now)
-    return store, device
+from tickr.auth.store import Account, Refusal, Store
 
 
 def _sign(store, cfg, credential):

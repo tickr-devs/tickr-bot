@@ -26,14 +26,43 @@ Behind the HTTPS proxy at `[server] path_prefix` (`/auth/v1`), POST with
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `/auth/v1/passkey/challenge` | `{}` | `200 {challenge, rp_id, timeout_ms, user_verification}` |
+| `/auth/v1/passkey/challenge` | `{}` or `{"purpose": "sign-in" \| "proof"}` | `200 {challenge, rp_id, timeout_ms, user_verification}` |
 | `/auth/v1/passkey/sign-in` | `{credential, client}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/password/sign-in` | `{email, password}` | `200 {pending, second_step: "totp", expires_in}` |
+| `/auth/v1/totp/sign-in` | `{pending, code, client}` | `200 {grant, expires_in, email}` |
+| `/auth/v1/password/set` | `{proof, password}` | `200 {status: "ok"}` |
+| `/auth/v1/totp/enroll` | `{proof}` | `200 {enrollment, secret, uri, expires_in}` |
+| `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is one of
-`[grant] clients`. The app trades `grant` at the bot's `POST /session` as before.
+`[grant] clients`. The app trades `grant` at the bot's `POST /session` as before. `proof` is a
+passkey assertion over a challenge asked for with purpose `proof`: a proof never signs in, and a
+sign-in challenge never proves.
 
-Refusals are `{"error": code}`: `passkey_refused` (401, every failed check alike), `rate_limited`
+The password routes answer only with both `[password] enabled` and `[totp] enabled`; the
+enrolment routes with their own switch.
+
+## Password and TOTP
+
+A password alone never yields a grant. `password/sign-in` checks the address and password (one
+Argon2id verification also for an unknown address, so neither the answer nor its time shows
+whether the address has an account) and opens a pending sign-in bound to the account for
+`[pending] seconds`. `totp/sign-in` finishes it with a code: codes of the steps within
+`[totp] skew_steps` of now, only for a step later than the last accepted one, so a code never
+works twice; `[pending] max_attempts` wrong codes void the pending sign-in.
+
+Setting a password and enrolling TOTP each need a fresh passkey proof in the same request; an
+emailed code, a recovery code or a password never authorises a factor change. A new password
+must be `[password] min_length` to `max_length` characters and not in the breach corpus (Have I
+Been Pwned range API, only the first five hex of its SHA-1 are sent; if the service does not
+answer, the password is accepted and the failure journaled). Argon2id hashes are computed at most
+`[password] max_concurrent_hashes` at a time. TOTP secrets are sealed with AES-256-GCM under the
+data key (`[secrets] data_key_variable`), with the account id as associated data.
+
+Refusals are `{"error": code}`: `passkey_refused`, `password_refused`, `code_refused` (401,
+every failed check of that kind alike), `password_length`, `password_invalid`,
+`password_breached` (400, when setting one), `rate_limited`
 (429, Retry-After), `busy` (503: all request slots or challenge places taken), `bad_request`
 (400), `too_large` (413), `misdirected` (421), `not_found` (404). The failed check is written to
 the journal, never sent.
@@ -64,7 +93,8 @@ user handles, counters), challenge digests and the journal (time, event, account
 address, no credential, nothing typed). Journal lines older than `[store] journal_days` are
 deleted at start.
 
-The grant signing key is the one secret: base64 PKCS#8 DER in the variable named by
+There are two secrets. The data key: base64 of 32 bytes in `[secrets] data_key_variable`,
+written by `new-data-key --out <file>` like the grant key. The grant signing key: base64 PKCS#8 DER in the variable named by
 `[grant] key_variable`, read once at start, never logged. `new-grant-key --out <file>` writes a
 new one to a 0600 file (never the terminal); `public-key` prints its public half for the bot's
 `[api] remote_signin_key_file`.
@@ -74,11 +104,11 @@ new one to a 0600 file (never the terminal); `public-key` prints its public half
 `python -m tickr.auth [--config config/auth.toml] <command>`: `serve`, `add-account --id
 --email --role`, `import-passkeys --file` (a JSON list of the site's passwordless login
 passkeys; the whole file is checked before anything is written), `list-passkeys --id`,
-`remove-passkey --credential`, `new-grant-key --out`, `public-key`.
+`remove-passkey --credential`, `new-grant-key --out`, `new-data-key --out`, `public-key`.
 
 ## Not yet here
 
-Password, emailed code, TOTP and recovery codes; ending the bot's sessions when a passkey is
+Emailed code and recovery codes; ending the bot's sessions when a passkey is
 removed or an account disabled (a loopback revoke route on the bot API); the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).

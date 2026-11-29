@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 1  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 2  # PRAGMA user_version of a store this code reads and writes
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
 SECONDS_PER_DAY = 86400
@@ -55,6 +55,32 @@ CREATE TABLE journal (
   cause TEXT NOT NULL
 );
 """
+
+
+# Added in version 2: passwords, TOTP and half-finished sign-ins (MIGRATIONS[1] adds them to a
+# version 1 store).
+SCHEMA_2 = """
+CREATE TABLE passwords (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  hash TEXT NOT NULL,
+  changed_at TEXT NOT NULL
+);
+CREATE TABLE totp (
+  account_id TEXT PRIMARY KEY REFERENCES accounts(id),
+  secret BLOB NOT NULL,
+  last_step INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE pending (
+  digest TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  kind TEXT NOT NULL,
+  data BLOB,
+  expires_at REAL NOT NULL,
+  attempts INTEGER NOT NULL
+);
+"""
+MIGRATIONS = {1: SCHEMA_2}  # from version N to N + 1
 
 
 class StoreError(Exception):
@@ -95,11 +121,18 @@ class Store:
             fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, FILE_MODE)
             os.close(fd)
             with self._connect() as db:
-                db.executescript(SCHEMA)
+                db.executescript(SCHEMA + SCHEMA_2)
                 db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             return
-        with self._connect() as db:
+        db = self._connect()
+        try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
+            while version in MIGRATIONS:
+                db.executescript(f"BEGIN IMMEDIATE; {MIGRATIONS[version]} "
+                                 f"PRAGMA user_version = {version + 1}; COMMIT;")
+                version += 1
+        finally:
+            db.close()
         if version != SCHEMA_VERSION:
             raise StoreError(f"store schema {version}, this code reads {SCHEMA_VERSION}")
 
@@ -204,6 +237,64 @@ class Ceremony:
     def remove_passkey(self, credential_id: bytes) -> bool:
         return self.db.execute("DELETE FROM passkeys WHERE credential_id = ?",
                                (credential_id,)).rowcount == 1
+
+    # passwords and TOTP
+
+    def password_hash(self, account_id: str) -> str | None:
+        row = self.db.execute("SELECT hash FROM passwords WHERE account_id = ?",
+                              (account_id,)).fetchone()
+        return row[0] if row else None
+
+    def set_password(self, account_id: str, hashed: str, now: datetime) -> None:
+        self.db.execute("INSERT INTO passwords VALUES (?, ?, ?) ON CONFLICT(account_id) DO "
+                        "UPDATE SET hash = excluded.hash, changed_at = excluded.changed_at",
+                        (account_id, hashed, now.isoformat()))
+
+    def account_by_email(self, email: str) -> Account | None:
+        row = self.db.execute("SELECT id, email, role, active FROM accounts "
+                              "WHERE lower(email) = lower(?)", (email,)).fetchone()
+        return Account(row[0], row[1], row[2], bool(row[3])) if row else None
+
+    def totp(self, account_id: str) -> tuple[bytes, int] | None:
+        row = self.db.execute("SELECT secret, last_step FROM totp WHERE account_id = ?",
+                              (account_id,)).fetchone()
+        return (row[0], row[1]) if row else None
+
+    def set_totp(self, account_id: str, sealed: bytes, step: int, now: datetime) -> None:
+        self.db.execute("INSERT INTO totp VALUES (?, ?, ?, ?) ON CONFLICT(account_id) DO "
+                        "UPDATE SET secret = excluded.secret, last_step = excluded.last_step, "
+                        "created_at = excluded.created_at",
+                        (account_id, sealed, step, now.isoformat()))
+
+    def used_totp_step(self, account_id: str, step: int) -> None:
+        self.db.execute("UPDATE totp SET last_step = MAX(last_step, ?) WHERE account_id = ?",
+                        (step, account_id))
+
+    # half-finished sign-ins and enrolments
+
+    def waiting_pending(self, now: float) -> int:
+        self.db.execute("DELETE FROM pending WHERE expires_at <= ?", (now,))
+        return self.db.execute("SELECT COUNT(*) FROM pending").fetchone()[0]
+
+    def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
+                    expires_at: float) -> None:
+        self.db.execute("INSERT INTO pending VALUES (?, ?, ?, ?, ?, 0)",
+                        (digest(token), account_id, kind, data, expires_at))
+
+    def pending(self, token: bytes, kind: str, now: float) -> tuple[str, bytes | None, int] | None:
+        """(account id, data, attempts so far) of a live pending entry of this kind."""
+        row = self.db.execute("SELECT account_id, data, attempts, kind, expires_at FROM pending "
+                              "WHERE digest = ?", (digest(token),)).fetchone()
+        if row is None or row[3] != kind or row[4] <= now:
+            return None
+        return row[0], row[1], row[2]
+
+    def pending_attempt(self, token: bytes) -> None:
+        self.db.execute("UPDATE pending SET attempts = attempts + 1 WHERE digest = ?",
+                        (digest(token),))
+
+    def end_pending(self, token: bytes) -> None:
+        self.db.execute("DELETE FROM pending WHERE digest = ?", (digest(token),))
 
     # journal
 

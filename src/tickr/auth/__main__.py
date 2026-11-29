@@ -11,6 +11,8 @@
 - `remove-passkey --credential <base64url id>`: withdraw one passkey at once.
 - `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
   grant key variable) to a new 0600 file, never to the terminal.
+- `new-data-key --out <file>`: the same for the data key that seals TOTP secrets (base64 of 32
+  random bytes, the value of `[secrets] data_key_variable`).
 - `public-key`: print the public half of the current grant key (PEM, not a secret), for the
   bot's `[api] remote_signin_key_file`.
 """
@@ -25,7 +27,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tickr.auth import config, grant, passkey, server
+from tickr.auth import config, flows, grant, passkey, password, secretbox, server
 from tickr.auth.store import Account, Store
 
 DEFAULT_CONFIG = Path("config/auth.toml")
@@ -49,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     remove.add_argument("--credential", required=True)
     new_key = commands.add_parser("new-grant-key")
     new_key.add_argument("--out", type=Path, required=True)
+    new_data = commands.add_parser("new-data-key")
+    new_data.add_argument("--out", type=Path, required=True)
     commands.add_parser("public-key")
     args = parser.parse_args(argv)
 
@@ -58,6 +62,13 @@ def main(argv: list[str] | None = None) -> int:
         with os.fdopen(fd, "wb") as out:
             out.write(base64.b64encode(grant.new_key_der(cfg.grant.min_key_bits)) + b"\n")
         print(f"wrote a new grant key to {args.out} (0600); put it in {cfg.grant.key_variable}")
+        return 0
+    if args.command == "new-data-key":
+        fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
+        with os.fdopen(fd, "wb") as out:
+            out.write(secretbox.new_key() + b"\n")
+        print(f"wrote a new data key to {args.out} (0600); put it in "
+              f"{cfg.secrets.data_key_variable}")
         return 0
     if args.command == "public-key":
         sys.stdout.write(grant.public_pem(grant.from_environment(cfg.grant)).decode("ascii"))
@@ -70,7 +81,13 @@ def main(argv: list[str] | None = None) -> int:
         signer = grant.from_environment(cfg.grant)
         with store.ceremony() as work:
             work.prune_journal(now, cfg.store.journal_days)
-        server.serve(server.Service.build(cfg, store, signer))
+        factors = None
+        if cfg.password.enabled or cfg.totp.enabled:
+            factors = flows.Factors(cfg, store,
+                                    password.Passwords(cfg.password,
+                                                       cfg.server.request_timeout_seconds),
+                                    secretbox.from_environment(cfg.secrets.data_key_variable))
+        server.serve(server.Service.build(cfg, store, signer, factors))
         return 0
     if args.command == "add-account":
         with store.ceremony() as work:

@@ -45,6 +45,52 @@ challenge_seconds = 120
 # Challenges waiting at once across all callers; one more is refused (503) so a flood cannot grow the table; read by passkey.
 max_waiting_challenges = 64
 
+[secrets]
+# Environment variable holding the data key (base64 of 32 random bytes) that encrypts TOTP secrets in the store with AES-256-GCM; never read elsewhere or printed; read by secretbox at start.
+data_key_variable = "TICKR_AUTH_DATA_KEY"
+
+[password]
+# Whether POST <prefix>/password/* answers; false = 404 (off until the apps and site use it); read by the server.
+enabled = false
+# Argon2id passes over memory (OWASP Password Storage Cheat Sheet, 19 MiB / 2 passes / 1 lane); read by password.
+time_cost = 2
+# Argon2id memory per hash, KiB (19 MiB, OWASP); read by password.
+memory_kib = 19456
+# Argon2id lanes (1, OWASP); read by password.
+parallelism = 1
+# Shortest password accepted when one is set, characters (NIST SP 800-63B-4 minimum for a password used alone, as on the site); read by password.
+min_length = 15
+# Longest password accepted, characters (bounds hashing work per request); read by password.
+max_length = 256
+# Password hashes computed at once across all requests; one more waits for a slot up to request_timeout_seconds, then 503; read by password.
+max_concurrent_hashes = 2
+# Breached-password range API (k-anonymity: only the first 5 hex of the SHA-1 is sent); read by password when a password is set.
+breach_check_url = "https://api.pwnedpasswords.com/range/"
+# Seconds the breach check may take; past that the password is accepted and the failure journaled (a password alone never yields a grant); read by password.
+breach_timeout_seconds = 5
+
+[totp]
+# Whether TOTP enrolment and the TOTP second step answer; false = 404; read by the server.
+enabled = false
+# Digits of one code (RFC 6238 / authenticator apps default); read by totp.
+digits = 6
+# Seconds per time step (RFC 6238 default); read by totp.
+step_seconds = 30
+# Steps accepted either side of now for clock drift (RFC 6238 section 5.2 recommends at most one); read by totp.
+skew_steps = 1
+# Random bytes of a new TOTP secret (160 bits, RFC 4226 section 4 recommendation); read by totp.
+secret_bytes = 20
+# Issuer label shown in the authenticator app; read by totp (otpauth URI).
+issuer_label = "tickr.bot"
+
+[pending]
+# Seconds a half-finished sign-in (password done, second step waiting) or a TOTP enrolment stays usable; read by password and totp.
+seconds = 300
+# Wrong second-step codes before a pending sign-in is void; read by totp.
+max_attempts = 3
+# Pending sign-ins and enrolments waiting at once across all callers; one more is refused (503); read by password and totp.
+max_waiting = 64
+
 [grant]
 # `iss` of the grants this service signs; the bot's [api] remote_signin_issuer must equal it; read by grant.
 issuer = "https://api.tickr.bot/auth"

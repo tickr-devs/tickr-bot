@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -29,14 +30,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import passkey
+from tickr.auth import flows, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
-from tickr.auth.store import Refusal, Store
+from tickr.auth.password import HashBusy
+from tickr.auth.store import Account, Refusal, Store
 
 JSON = "application/json"
-STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED, passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
+STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
+          flows.PASSWORD_REFUSED: HTTPStatus.UNAUTHORIZED,
+          flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
+          passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
           passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE}
+# Refusals that count as a failed credential check against the address and account budgets.
+FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
 
 
 @dataclass
@@ -48,9 +55,11 @@ class Service:
     account_failures: authlimit.AuthLimiter
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
+    factors: flows.Factors | None = None
 
     @classmethod
-    def build(cls, cfg: AuthConfig, store: Store, signer: Signer) -> Service:
+    def build(cls, cfg: AuthConfig, store: Store, signer: Signer,
+              factors: flows.Factors | None = None) -> Service:
         lim = cfg.limits
 
         def limiter(count: int) -> authlimit.AuthLimiter:
@@ -58,7 +67,7 @@ class Service:
 
         return cls(cfg, store, signer, limiter(lim.failures_per_address),
                    limiter(lim.failures_per_account), limiter(lim.challenges_per_address),
-                   threading.BoundedSemaphore(cfg.server.max_concurrent_requests))
+                   threading.BoundedSemaphore(cfg.server.max_concurrent_requests), factors)
 
 
 class Answer(Exception):
@@ -101,10 +110,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _handle(self) -> Answer:
             if self.headers.get("Host") not in cfg.server.hosts:
                 raise Answer(HTTPStatus.MISDIRECTED_REQUEST, {"error": "misdirected"})
-            routes = {f"{prefix}/passkey/challenge": self._challenge,
-                      f"{prefix}/passkey/sign-in": self._sign_in}
-            route = routes.get(self.path)
-            if route is None or not cfg.passkey.enabled:
+            passwords_on = cfg.password.enabled and cfg.totp.enabled
+            routes = {
+                "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
+                "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
+                "/password/sign-in": (passwords_on, self._password_sign_in),
+                "/totp/sign-in": (passwords_on, self._totp_sign_in),
+                "/password/set": (cfg.password.enabled, self._set_password),
+                "/totp/enroll": (cfg.totp.enabled, self._totp_enroll),
+                "/totp/enroll/confirm": (cfg.totp.enabled, self._totp_confirm),
+            }
+            found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
+            if found is None or not found[0]:
                 raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
             body = self._body()
             try:
@@ -113,7 +130,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                     cfg.server.trusted_proxy, cfg.limits.ipv6_prefix_length)
             except (authlimit.BadForwardedFor, ValueError):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"}) from None
-            return route(body, address)
+            return found[1](body, address)
 
         def _body(self) -> dict[str, Any]:
             if self.headers.get_content_type() != JSON:
@@ -133,7 +150,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return value
 
         def _challenge(self, body: dict[str, Any], address: str) -> Answer:
-            if body:
+            purpose = passkey.PURPOSES.get(body.get("purpose", "sign-in"))
+            if set(body) - {"purpose"} or purpose is None:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
             held = service.address_challenges.acquire(address)
             if held is not None:
@@ -141,33 +159,85 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                              held.retry_after)
             service.address_challenges.release(address, failed=True)  # every one counts
             try:
-                return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey))
+                return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey,
+                                                               purpose=purpose))
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
 
-        def _sign_in(self, body: dict[str, Any], address: str) -> Answer:
-            if set(body) != {"credential", "client"} \
-                    or body["client"] not in cfg.grant.clients:
+        def _passkey_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"credential", "client"})
+            return self._guarded(address, lambda: self._grant(passkey.sign_in(
+                service.store, cfg.passkey, body["credential"],
+                account_allowed=self._account_budget).account, body["client"]))
+
+        def _password_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"email", "password"})
+
+            def run() -> Answer:
+                token = service.factors.password_sign_in(body["email"], body["password"])
+                return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
+                                              "expires_in": cfg.pending.seconds})
+            return self._guarded(address, run)
+
+        def _totp_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"pending", "code", "client"})
+            return self._guarded(address, lambda: self._grant(
+                service.factors.totp_sign_in(body["pending"], body["code"]), body["client"]))
+
+        def _set_password(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof", "password"})
+
+            def run() -> Answer:
+                service.factors.set_password(body["proof"], body["password"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _totp_enroll(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, service.factors.totp_enroll_start(body["proof"])))
+
+        def _totp_confirm(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"enrollment", "code"})
+
+            def run() -> Answer:
+                service.factors.totp_enroll_confirm(body["enrollment"], body["code"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
+
+        def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
+            if set(body) != keys or ("client" in keys
+                                     and body["client"] not in cfg.grant.clients):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+
+        def _grant(self, account: Account, client: str) -> Answer:
+            grant, lifetime = service.signer.grant(account.id, client, datetime.now(UTC))
+            return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
+                                          "email": account.email})
+
+        def _guarded(self, address: str, run: Callable[[], Answer]) -> Answer:
+            """Run one credential check under the address's failure budget; a refusal that
+            counts as a failed check is charged to the address and, when known, the account."""
             held = service.address_failures.acquire(address)
             if held is not None:
                 raise Answer(HTTPStatus.TOO_MANY_REQUESTS, {"error": passkey.LIMITED},
                              held.retry_after)
             failed = True
             try:
-                signed = passkey.sign_in(service.store, cfg.passkey, body["credential"],
-                                         account_allowed=self._account_budget)
-                grant, lifetime = service.signer.grant(signed.account.id, body["client"],
-                                                      datetime.now(UTC))
+                answer = run()
                 failed = False
+                return answer
             except Refusal as refusal:
-                if refusal.account_id is not None and refusal.code == passkey.REFUSED:
+                failed = refusal.code in FAILED_CHECKS
+                if failed and refusal.account_id is not None:
                     self._account_failed(refusal.account_id)
-                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
+                raise Answer(STATUS.get(refusal.code, HTTPStatus.BAD_REQUEST),
+                             {"error": refusal.code}) from None
+            except HashBusy:
+                failed = False
+                raise Answer(HTTPStatus.SERVICE_UNAVAILABLE, {"error": passkey.BUSY}) from None
             finally:
                 service.address_failures.release(address, failed)
-            return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
-                                          "email": signed.account.email})
 
         def _account_budget(self, account_id: str) -> bool:
             held = service.account_failures.acquire(account_id)

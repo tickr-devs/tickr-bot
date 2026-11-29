@@ -1,1 +1,2 @@
 webauthn==3.0.1
+argon2-cffi==25.1.0

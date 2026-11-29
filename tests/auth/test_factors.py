@@ -1,0 +1,207 @@
+"""Password sign-in with a TOTP second step, and factor changes behind a fresh passkey proof."""
+
+from __future__ import annotations
+
+import base64
+import sqlite3
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from authenticator import OWNER
+
+from tickr.auth import flows, passkey, secretbox, totp
+from tickr.auth.password import BreachUnknown, Passwords
+from tickr.auth.store import SCHEMA, Refusal, Store
+
+GOOD = "correct horse battery staple"
+
+
+@pytest.fixture
+def factors(cfg, setup, monkeypatch):
+    store, device = setup
+    rules = replace(cfg.password, time_cost=1, memory_kib=8)  # fast hashes in tests
+    passwords = Passwords(rules, 1)
+    monkeypatch.setattr(passwords, "breached", lambda value: value == "breached password!!")
+    box = secretbox.SecretBox(secretbox.AESGCM(b"k" * secretbox.KEY_BYTES))
+    return flows.Factors(cfg, store, passwords, box), store, device
+
+
+def _proof(store, cfg, device):
+    challenge = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF)["challenge"]
+    return device.assertion(challenge)
+
+
+def _enrolled(factors_, cfg, device, now):
+    f, store, _ = factors_
+    f.set_password(_proof(store, cfg, device), GOOD, now=now)
+    started = f.totp_enroll_start(_proof(store, cfg, device), now=now)
+    secret = base64.b32decode(started["secret"] + "=" * (-len(started["secret"]) % 8))
+    step = int(now.timestamp() // cfg.totp.step_seconds)
+    f.totp_enroll_confirm(started["enrollment"], totp.code(secret, step, cfg.totp.digits),
+                          now=now)
+    return secret
+
+
+def _code(secret, cfg, at):
+    return totp.code(secret, int(at.timestamp() // cfg.totp.step_seconds), cfg.totp.digits)
+
+
+def test_password_then_totp_signs_in_once_per_code(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    secret = _enrolled(factors, cfg, device, now)
+    later = now + timedelta(seconds=cfg.totp.step_seconds)
+    pending = f.password_sign_in("Owner@Example.invalid", GOOD, now=later)
+    assert f.totp_sign_in(pending, _code(secret, cfg, later), now=later).id == OWNER
+    again = f.password_sign_in("owner@example.invalid", GOOD, now=later)
+    with pytest.raises(Refusal, match="code refused"):  # the same step never works twice
+        f.totp_sign_in(again, _code(secret, cfg, later), now=later)
+
+
+def test_unknown_address_and_wrong_password_answer_alike(factors, cfg):
+    f, store, device = factors
+    _enrolled(factors, cfg, device, datetime.now(UTC))
+    for email, password in (("nobody@example.invalid", GOOD), ("owner@example.invalid", "x")):
+        with pytest.raises(Refusal) as refused:
+            f.password_sign_in(email, password)
+        assert (refused.value.code, refused.value.cause) == (flows.PASSWORD_REFUSED,
+                                                             "password refused")
+
+
+def test_a_password_alone_never_signs_in(factors, cfg):
+    """Without TOTP enrolled the second step can never succeed."""
+    f, store, device = factors
+    f.set_password(_proof(store, cfg, device), GOOD)
+    pending = f.password_sign_in("owner@example.invalid", GOOD)
+    with pytest.raises(Refusal, match="code refused"):
+        f.totp_sign_in(pending, "123456")
+    assert store.read().journal_lines()[-1][3] == "no TOTP enrolled"
+
+
+def test_wrong_codes_void_the_pending_sign_in(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    secret = _enrolled(factors, cfg, device, now)
+    later = now + timedelta(seconds=cfg.totp.step_seconds)
+    pending = f.password_sign_in("owner@example.invalid", GOOD, now=later)
+    for _ in range(cfg.pending.max_attempts):
+        with pytest.raises(Refusal, match="code refused"):
+            f.totp_sign_in(pending, "000000" if _code(secret, cfg, later) != "000000"
+                           else "111111", now=later)
+    with pytest.raises(Refusal, match="no pending sign-in"):
+        f.totp_sign_in(pending, _code(secret, cfg, later), now=later)
+
+
+def test_a_pending_sign_in_expires(factors, cfg):
+    f, store, device = factors
+    now = datetime.now(UTC)
+    secret = _enrolled(factors, cfg, device, now)
+    pending = f.password_sign_in("owner@example.invalid", GOOD, now=now)
+    late = now + timedelta(seconds=cfg.pending.seconds + 1)
+    with pytest.raises(Refusal, match="no pending sign-in"):
+        f.totp_sign_in(pending, _code(secret, cfg, late), now=late)
+
+
+def test_factor_changes_need_a_proof_challenge_not_a_sign_in_one(factors, cfg):
+    f, store, device = factors
+    sign_in_challenge = passkey.challenge(store, cfg.passkey)["challenge"]
+    with pytest.raises(Refusal, match="challenge unknown"):
+        f.set_password(device.assertion(sign_in_challenge), GOOD)
+    with pytest.raises(Refusal, match="challenge unknown"):
+        f.totp_enroll_start(device.assertion(sign_in_challenge))
+    proof = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF)["challenge"]
+    with pytest.raises(Refusal, match="challenge unknown"):  # a proof never signs in
+        passkey.sign_in(store, cfg.passkey, device.assertion(proof))
+
+
+def test_new_passwords_are_checked(factors, cfg):
+    f, store, device = factors
+    with pytest.raises(Refusal) as short:
+        f.set_password(_proof(store, cfg, device), "short")
+    assert short.value.code == "password_length"
+    with pytest.raises(Refusal) as breached:
+        f.set_password(_proof(store, cfg, device), "breached password!!")
+    assert breached.value.code == "password_breached"
+    assert store.read().password_hash(OWNER) is None
+
+
+def test_an_unreachable_breach_service_accepts_and_journals(factors, cfg, monkeypatch):
+    f, store, device = factors
+
+    def down(value):
+        raise BreachUnknown("TimeoutError")
+
+    monkeypatch.setattr(f.passwords, "breached", down)
+    f.set_password(_proof(store, cfg, device), GOOD)
+    assert store.read().journal_lines()[-1][1:] == ("password_set", OWNER,
+                                                     "breach check unavailable (TimeoutError)")
+
+
+def test_the_totp_secret_is_sealed_to_its_account(factors, cfg):
+    f, store, device = factors
+    _enrolled(factors, cfg, device, datetime.now(UTC))
+    sealed, _ = store.read().totp(OWNER)
+    assert f.box.open(sealed, OWNER, flows.TOTP_PURPOSE)
+    with pytest.raises(secretbox.Unsealed):
+        f.box.open(sealed, "2", flows.TOTP_PURPOSE)
+
+
+def test_a_version_1_store_is_migrated(cfg):
+    path = cfg.database_path
+    path.parent.mkdir(parents=True)
+    db = sqlite3.connect(path)
+    db.executescript(SCHEMA)
+    db.execute("PRAGMA user_version = 1")
+    db.close()
+    store = Store(path, cfg.store.busy_timeout_seconds)
+    store.open()
+    assert store.read().db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store.read().totp(OWNER) is None
+
+
+def test_matching_step_rejects_malformed_codes(cfg):
+    for given in ("12345", "1234567", "12345a", "١٢٣٤٥٦", None):
+        assert totp.matching_step(b"s" * 20, given, 0.0, -1, cfg.totp) is None
+
+
+def test_rfc_6238_vector(cfg):
+    """RFC 6238 appendix B, SHA-1, T = 59 s: 94287082 (8 digits)."""
+    assert totp.code(b"12345678901234567890", 59 // 30, 8) == "94287082"
+
+
+def test_password_and_totp_through_the_service(factors, cfg, rsa_key):
+    import http.client
+    import json
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tickr.auth import grant, server
+
+    f, store, device = factors
+    now = datetime.now(UTC) - timedelta(seconds=cfg.totp.step_seconds)
+    secret = _enrolled(factors, cfg, device, now)
+    svc = server.Service.build(cfg, store, grant.signer(rsa_key, cfg.grant), f)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def post(path, body):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        conn.request("POST", f"/auth/v1{path}", json.dumps(body).encode(),
+                     {"Host": "api.tickr.bot", "Content-Type": "application/json"})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+
+    try:
+        assert post("/password/sign-in", {"email": "owner@example.invalid",
+                                          "password": "wrong"}) == (
+            401, {"error": "password_refused"})
+        status, body = post("/password/sign-in", {"email": "owner@example.invalid",
+                                                  "password": GOOD})
+        assert status == 200 and body["second_step"] == "totp"
+        status, body = post("/totp/sign-in", {"pending": body["pending"], "client": "tickr-mac",
+                                              "code": _code(secret, cfg, datetime.now(UTC))})
+        assert status == 200 and body["grant"].count(".") == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
