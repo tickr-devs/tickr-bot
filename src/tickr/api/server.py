@@ -1781,7 +1781,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 point = stepup.parse_key(body["step_up_key"])
             except stepup.BadStepUpKey as exc:
-                self._error("bad_request", str(exc))
+                self._error("bad_request", safe_cause(exc))
                 return
             step_up_key = base64.b64encode(point).decode("ascii")
         try:

@@ -20,6 +20,7 @@ from tickr.research.errors import RecordFileError
 REFUSALS = frozenset({
     "tickr.runtime.alert_routing.RoutingRefused",
     "tickr.runtime.push_tokens.BadRegistration",
+    "tickr.api.stepup.BadStepUpKey",
     "tickr.runtime.push_tokens.StoreError",
     "tickr.runtime.push_tokens.OldSchema",
     "tickr.api.devices.ReservedName",
