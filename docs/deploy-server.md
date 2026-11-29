@@ -341,7 +341,9 @@ nothing is enabled or restarted; read the `migrate-database` line, then deploy a
 to an older image after this finds a newer schema and refuses it (forward-only migrations): put
 the `pre-v<N>` copy back only if nothing was written since. Then, still under the lock, a
 running watchdog container is recreated from the new release (`docker compose up -d watchdog`:
-compose recreates a container whose image or environment changed). Otherwise it would keep the
+compose recreates it because every release has its own image tag; a changed secret alone, in
+the env file the entrypoint reads, does not, so a secret rotation still needs
+`systemctl restart tickr-secrets` and a container restart). Otherwise it would keep the
 previous release's image and environment, and with them its alerts and the Live Activity
 publisher, until its next timer run. A stopped watchdog is left to its timer, which creates it
 from the new `limits.env`. When compose cannot say whether it runs (`watchdog-state-unknown`) or
