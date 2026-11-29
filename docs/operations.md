@@ -613,9 +613,13 @@ straight to the supervisor. Limits:
 ## Alerts
 
 `python -m tickr.runtime live-activity-test` shows a test Live Activity on every iPhone that
-registered for one (an open day with no position), waits `[live_activity] test_seconds` and ends
-it. It prints one JSON line per step (`sent` and `failures`, devices by hash only) and exits 0
-when both the start and the end reached a device. It refuses while a real activity is live and
+registered for one (an open day with no position), pushes `[live_activity] test_updates`
+priority 5 updates (update n shows n cents as the day's result) and ends it, each step
+`test_seconds` after the last. It prints one JSON line per step (`sent` and `failures`, devices
+by hash only; an update also its number and `sent_at` in unix seconds) and exits 0 when every
+step reached a device. The iPhone log (`liveactivitiesd` "Publishing event: timestamp:", the
+push's own time, at the moment it arrived) gives each update's delivery delay on a locked phone,
+which sizes `keepalive_seconds` and `stale_after_seconds`. It refuses while a real activity is live and
 never touches the publisher's state file. On the server, like the test alert:
 `$C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml live-activity-test`.
 

@@ -607,20 +607,28 @@ def _test_run(world):
     return ok, waited
 
 
-def test_the_test_activity_starts_waits_and_ends_without_the_state_file(world):
+def test_the_test_activity_starts_updates_and_ends_without_the_state_file(world):
     ok, waited = _test_run(world)
-    assert ok and waited == [float(world.cfg.live_activity.test_seconds)]
-    start, end = world.wire.calls
+    live = world.cfg.live_activity
+    assert ok and waited == [float(live.test_seconds)] * (live.test_updates + 1)
+    start, *updates, end = world.wire.calls
+    assert len(updates) == live.test_updates
+    for n, update in enumerate(updates, start=1):
+        assert _token(update) == UPDATE_TOKEN and _aps(update)["event"] == "update"
+        assert _aps(update)["content-state"]["day_pnl_cents"] == n
+        assert update[2]["apns-priority"] == "5" and "alert" not in _aps(update)
+    now = int(world.now().timestamp())
+    update_lines = [{"event": "update", "sent": 1, "failures": [], "update": n, "sent_at": now}
+                    for n in range(1, live.test_updates + 1)]
     assert _token(start) == START_TOKEN and _aps(start)["event"] == "start"
     assert _aps(start)["content-state"]["state"] == "open"
     assert _aps(start)["content-state"]["positions"] == []
-    live = world.cfg.live_activity
     assert _aps(start)["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
     assert "alert" not in _aps(end)
     assert _token(end) == UPDATE_TOKEN and _aps(end)["event"] == "end"
     assert _aps(end)["content-state"]["state"] == "flat"
     assert start[2]["apns-priority"] == end[2]["apns-priority"] == "10"
-    assert world.journal == [{"event": "start", "sent": 1, "failures": []},
+    assert world.journal == [{"event": "start", "sent": 1, "failures": []}, *update_lines,
                              {"event": "end", "sent": 1, "failures": []}]
     assert not (world.data / world.cfg.live_activity.state_file).exists()
 

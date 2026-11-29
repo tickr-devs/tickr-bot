@@ -476,28 +476,37 @@ ACTIVE_REFUSED = ("refused: a real Live Activity is live (the state file says so
 def test_activity(config: Config, client: ApnsClient, clock: Callable[[], datetime],
                   wait: Callable[[float], None], out: Journal) -> bool:
     """The test activity (`python -m tickr.runtime live-activity-test`): start an activity with an
-    open, empty day on every device with a push-to-start token, wait `[live_activity]
-    test_seconds`, then end it on every device that registered the activity's update token by
-    then. Never touches the publisher's state file, and refuses while it says an activity is live.
-    Each step is one line to `out` (device hashes and causes only). True when the start reached a
-    device and the end reached one."""
+    open, empty day on every device with a push-to-start token, then push `[live_activity]
+    test_updates` priority 5 updates (update n shows n cents as the day's result), then end it,
+    each step `test_seconds` after the last, the updates and the end to every device that
+    registered the activity's update token by then. Never touches the publisher's state file, and
+    refuses while it says an activity is live. Each step is one line to `out` (device hashes and
+    causes only, the update number and the send time in unix seconds). True when every step
+    reached a device."""
     live = config.live_activity
     publisher = Publisher(config, client, out, clock)
     if publisher.live:
         out(TEST_RECORD, {"event": Event.START.value, "sent": 0, "failures": [ACTIVE_REFUSED]})
         return False
+    steps = [(Event.START, ActivityState.OPEN, 0, PRIORITY_NOW)]
+    steps += [(Event.UPDATE, ActivityState.OPEN, n, PRIORITY_BUDGETED)
+              for n in range(1, live.test_updates + 1)]
+    steps.append((Event.END, ActivityState.FLAT, 0, PRIORITY_NOW))
     reached = []
-    for event, state in ((Event.START, ActivityState.OPEN), (Event.END, ActivityState.FLAT)):
-        if event is Event.END:
+    for event, state, number, priority in steps:
+        if event is not Event.START:
             wait(float(live.test_seconds))
-        content = ContentState(state, 0, (), None, None, None)
+        content = ContentState(state, number, (), None, None, None)
         devices, failures = publisher.recipients(event)
         body: dict[str, Any] = {"event": event.value, "sent": 0, "failures": list(failures)}
         if event is Event.START and not devices and not failures:
             body["failures"].append(NO_START_TOKEN)
-        data = payload(event, content.jsonable(), _unix(clock()), live)
+        now = _unix(clock())
+        if event is Event.UPDATE:
+            body["update"], body["sent_at"] = number, now
+        data = payload(event, content.jsonable(), now, live)
         for device in devices:
-            error = client.send(device, data, push_type=PUSH_TYPE, priority=PRIORITY_NOW,
+            error = client.send(device, data, push_type=PUSH_TYPE, priority=priority,
                                 topic_suffix=TOPIC_SUFFIX)
             if error is None:
                 body["sent"] += 1

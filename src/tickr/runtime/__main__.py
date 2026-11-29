@@ -135,8 +135,9 @@ LIVE_ACTIVITY_TEST = "live-activity-test"
 
 
 def _live_activity_test(config_path: Path) -> int:
-    """A test Live Activity on every iPhone that registered for one: start, wait
-    `[live_activity] test_seconds`, end. One JSON line per step; 0 when both reached a device."""
+    """A test Live Activity on every iPhone that registered for one: start, `[live_activity]
+    test_updates` priority 5 updates, end, `test_seconds` apart. One JSON line per step; 0 when
+    every step reached a device."""
     cfg = config_module.load(config_path)
     # Imported only here, as the watchdog does: the bot's process never loads the publisher.
     from tickr.runtime import live_activity
@@ -599,8 +600,8 @@ def main(argv: list[str] | None = None) -> int:
     alert.add_argument("kind", choices=[k.value for k in AlertKind])
     alert.add_argument("text")
     sub.add_parser(LIVE_ACTIVITY_TEST,
-                   help="start a test Live Activity on the iPhone, end it after "
-                        "[live_activity] test_seconds")
+                   help="start a test Live Activity on the iPhone, push [live_activity] "
+                        "test_updates priority 5 updates, then end it")
     render = sub.add_parser("render-launchd", help="write plists for the owner to install")
     render.add_argument("--release", type=Path, required=True,
                         help="absolute folder the jobs run from: <releases>/live on the Mac "
