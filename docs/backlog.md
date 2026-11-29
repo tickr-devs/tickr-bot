@@ -399,6 +399,13 @@ is built in v1.
   Settings > Environment, Paper to Live with the readiness checks and the authorization of M1. The
   notification half of these boards shipped (tickr-ios#4, #5). Status: decided (boards approved),
   not built.
+- **M8** App Attest for the live step-up key: at sign-in the app attests with `DCAppAttestService`,
+  with `clientDataHash` = SHA-256(step-up key || server nonce); the server verifies Apple's
+  certificate chain, the app id and the counter, and stores the attested key id. iOS and iPadOS
+  first, then Macs where `isSupported` is true; elsewhere the documented trust stays. Until then the
+  bot trusts the signed-in app's claim that the key lives in the Secure Enclave, and the owner
+  authorization file stays the independent control. Raised in the review of tickr-bot#41.
+  Status: proposed.
 - **M6** Before Production: site alerts (about 1.20 USD a month), CloudTrail
   (cents) and GuardDuty (about 3 USD a month) are switched on, each with the owner's yes on its sum;
   probe H2d (one open-orders page holds 4N + 6 orders) is repeated on Production. Status: decided.
