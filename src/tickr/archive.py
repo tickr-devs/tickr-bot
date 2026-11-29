@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from typing import IO, TextIO
 
@@ -37,6 +38,28 @@ def open_text(path: Path) -> TextIO:
     if found.name.endswith(GZ_SUFFIX):
         return gzip.open(found, "rt", encoding="utf-8")
     return open(found, encoding="utf-8")
+
+
+def complete_lines(handle: IO[str], open_tail: bool) -> Iterator[str]:
+    """The lines of an open text file, one at a time (never the whole file at once: a day's
+    capture file is hundreds of megabytes, and a list of its lines several times that). With
+    `open_tail` (a file being appended to) a last line without its newline is not yielded."""
+    for text in handle:
+        if open_tail and not text.endswith("\n"):
+            return
+        yield text
+
+
+def lines_from(path: Path, offset: int, open_tail: bool) -> Iterator[bytes]:
+    """The lines of the plain file `path` from byte `offset` on, one at a time, as bytes with
+    their newline (a caller adds each one's length to its offset). With `open_tail` a last line
+    without its newline is not yielded: the writer is still writing it."""
+    with open(path, "rb") as handle:
+        handle.seek(offset)
+        for raw in handle:
+            if open_tail and not raw.endswith(b"\n"):
+                return
+            yield raw
 
 
 def _digest(handle: IO[bytes]) -> str:

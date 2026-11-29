@@ -29,13 +29,12 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from tickr.archive import existing, open_text
+from tickr.archive import existing, lines_from, open_text
 from tickr.observers.log import DecisionLog, filter_keys
 from tickr.research.errors import RecordFileError
 from tickr.research.records import DecisionRecord, record_from_mapping
 from tickr.strategy.base import Role
 
-NEWLINE = b"\n"
 BadLine = tuple[int, str, str]  # line number, text and cause of a malformed line
 
 
@@ -129,31 +128,35 @@ class DecisionCache:
             stat = os.fstat(handle.fileno())
             file = (path, stat.st_dev, stat.st_ino)
             head = handle.read(len(self._head)) if self._head else b""
-            if (file != self._file or stat.st_size < self._offset
-                    or head != self._head):  # a recreated file can reuse the inode
-                self._file, self._offset, self._lines, self._head = file, 0, 0, b""
-                self._records, self._bad = [], []
-            handle.seek(self._offset)
-            added = handle.read()
-        end = added.rfind(NEWLINE) + 1  # a last line still being written is not read yet
+        if (file != self._file or stat.st_size < self._offset
+                or head != self._head):  # a recreated file can reuse the inode
+            self._file, self._offset, self._lines, self._head = file, 0, 0, b""
+            self._records, self._bad = [], []
         number = self._lines
+        offset = self._offset
+        first = b""
         records: list[DecisionRecord] = []
         bad: list[BadLine] = []
-        for raw in added[:end].split(NEWLINE)[:-1]:
+        # One complete line at a time (a last line still being written is not read yet), never
+        # the whole file at once: the first read of a busy day is tens of megabytes.
+        for raw in lines_from(Path(path), offset, open_tail=True):
+            if not first and not self._head:
+                first = raw
+            offset += len(raw)
             number += 1
-            text = raw.decode("utf-8", errors="replace")
+            line = raw[:-1]
+            text = line.decode("utf-8", errors="replace")
             if not text.strip():  # str.strip, as DecisionLog.records
                 continue
             try:
-                records.append(record_from_mapping(json.loads(raw.decode("utf-8"))))
+                records.append(record_from_mapping(json.loads(line.decode("utf-8"))))
             except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
                 bad.append((number, text, str(exc)))
         # Only a fully read chunk is kept: anything else raised leaves the cache as it was.
         self._records.extend(records)
         self._bad.extend(bad)
-        if not self._head and end:
-            self._head = added[:added.find(NEWLINE) + 1]  # the first line, to know the file again
-        self._offset += end
+        if not self._head and first:
+            self._head = first  # the first line, to know the file again
+        self._offset = offset
         self._lines = number
         return self._records
-

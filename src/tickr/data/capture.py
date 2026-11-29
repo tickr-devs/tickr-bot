@@ -49,7 +49,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import IO, Any
 
-from tickr.archive import GZ_SUFFIX, open_text
+from tickr.archive import GZ_SUFFIX, complete_lines, open_text
 from tickr.calendar import ny_date_of
 from tickr.config import Config
 from tickr.data.base import (
@@ -311,21 +311,18 @@ def read_captured_bars(captured: Path, *, open_tail: bool = False) -> CapturedBa
     latest: dict[tuple[str, datetime], Bar] = {}
     duplicates = revised = 0
     with open_text(captured) as handle:  # plain or archived (.gz)
-        lines = handle.readlines()
-    if open_tail and lines and not lines[-1].endswith("\n"):
-        lines.pop()
-    for number, text in enumerate(lines, start=1):
-        if not text.strip():
-            continue
-        bar = _captured_bar(captured, number, text)
-        key = (bar.symbol, bar.start)
-        previous = latest.get(key)
-        if previous is not None:
-            if previous == bar:
-                duplicates += 1
-            else:
-                revised += 1
-        latest[key] = bar
+        for number, text in enumerate(complete_lines(handle, open_tail), start=1):
+            if not text.strip():
+                continue
+            bar = _captured_bar(captured, number, text)
+            key = (bar.symbol, bar.start)
+            previous = latest.get(key)
+            if previous is not None:
+                if previous == bar:
+                    duplicates += 1
+                else:
+                    revised += 1
+            latest[key] = bar
     return CapturedBars(latest, duplicates, revised)
 
 
