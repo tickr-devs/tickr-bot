@@ -227,6 +227,32 @@ _settings_version_1 = contract.SettingsVersionV1(
                                          T0.date(), 2)))
 
 
+def _broker() -> dict[str, object]:
+    """GET /broker in the states the apps show: working, a replacement waiting for a restart,
+    a removal waiting until flat, disconnected, and a live key checked but off or on."""
+    key = contract.BrokerKeyV1("8K2Q", "\u2022\u2022\u2022\u20224417", 3,
+                               T0 - timedelta(seconds=4), contract.BrokerKeyState.WORKING, None)
+    paper = contract.BrokerEnvironmentV1("sandbox", False, key, None, None, None)
+    live = contract.BrokerEnvironmentV1(
+        "production", True,
+        replace(key, key_last4="M3V9", account_label="\u2022\u2022\u2022\u20229021", generation=1),
+        None, True, False)
+    replacing = contract.BrokerChangeV1(
+        contract.BrokerChangeKind.REPLACE, contract.BrokerChangeState.RESTART_PENDING, "7Z1A",
+        "\u2022\u2022\u2022\u20224417", T0 - timedelta(minutes=3), None)
+    removing = contract.BrokerChangeV1(
+        contract.BrokerChangeKind.REMOVE_WHEN_FLAT, contract.BrokerChangeState.WAITING_FLAT,
+        None, None, T0 - timedelta(minutes=10), None)
+    return {
+        "broker-v1": contract.BrokerV1((paper, live)),
+        "broker-v1.replace-pending": contract.BrokerV1((replace(paper, change=replacing),)),
+        "broker-v1.remove-when-flat": contract.BrokerV1((replace(paper, change=removing),)),
+        "broker-v1.disconnected": contract.BrokerV1((
+            replace(paper, active=None), replace(live, active=None, live_ready=False))),
+        "broker-v1.live-on": contract.BrokerV1((paper, replace(live, live_on=True))),
+    }
+
+
 def documents() -> dict[str, object]:
     minimal = status(entry_block=None, fences=(), position=None, trades_today=(),
                      recent_commands=(), run_id=None, result_today_gross_usd=Decimal("0"),
@@ -315,6 +341,21 @@ def documents() -> dict[str, object]:
         "command-accepted-v1.flatten-symbol": CommandAcceptedV1(
             command=CommandV1("8b1e4d2c-6a3f-4e9b-8c7d-2f1a0b9c8d7e", CommandKind.FLATTEN,
                               T0, "api", "ABCD"), warning=None),
+        # Live trading on for the live key generation 3 the owner saw in GET /broker.
+        "command-accepted-v1.live-on": CommandAcceptedV1(
+            command=CommandV1("3c9f1a7e-2d4b-4f8a-9e6c-1b5d7a3f9c2e", CommandKind.LIVE_ON,
+                              T0, "api", environment="production", generation=3),
+            warning=None),
+        "session-v1.step-up-key": SessionV1(
+            access_token="example-access-not-a-secret_0123456789-abcdef",
+            access_expires_in=900,
+            refresh_token="0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
+            refresh_expires_in=2592000, step_up_key=True),
+        "command-challenge-v1": contract.CommandChallengeV1(
+            "q2X9vK3mT7pL1sN8wR4yB6dF0hJ5cE2a-_example-not-a-secret", T0 + timedelta(seconds=60)),
+        **_broker(),
+        "error-v1.generation-changed": ErrorV1(
+            "conflict", "the key changed since you looked: generation 3 was shown, 4 is active"),
         # GET /commands/receipt: the key's first answer, or that it queued nothing.
         "command-receipt-v1": contract.CommandReceiptV1(
             queued=True, accepted=CommandAcceptedV1(command=command, warning=None)),
@@ -482,6 +523,17 @@ def documents() -> dict[str, object]:
             Decimal("30"), Decimal("15"), live_quote_max_age_seconds=Decimal("60"),
             quotes_poll_seconds=Decimal("1"), command_max_age_seconds=Decimal("60"),
             decider=contract.strategy_decider("price-action", "1")),
+        # The model decides: its bundle version and when it was trained.
+        "settings-v1.model": SettingsV1(
+            "sandbox", "price-action-v1", (),
+            RiskSettings(Decimal("50"), Decimal("2500"), Decimal("300"), 1, Decimal("5"),
+                         Decimal("10"), max_weekly_loss_usd=Decimal("0"),
+                         stop_out_streak_limit=3),
+            SessionSettings("America/New_York", 15, 5, False), Decimal("15"), POLL,
+            Decimal("30"), Decimal("15"), live_quote_max_age_seconds=Decimal("60"),
+            quotes_poll_seconds=Decimal("1"), command_max_age_seconds=Decimal("60"),
+            decider=contract.DeciderV1(contract.DeciderKind.MODEL, "tickr-model", "7"),
+            decider_trained_at=T0 - timedelta(days=2)),
         # 10:00 New York on a Monday: the bot runs, its last broker read was 4 s ago.
         "jobs-v1": JobsV1(
             T0, BotState.RUNNING, False, T0.replace(hour=13, minute=12, second=4),

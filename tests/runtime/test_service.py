@@ -1591,6 +1591,20 @@ def test_close_and_stop_ends_when_a_trade_it_did_not_begin_with_opens(tmp_path):
     assert bot.service.stopped_by is None and stopmarker.describe(bot.service.config) is None
 
 
+@pytest.mark.parametrize("kind", [api.CommandKind.LIVE_ON, api.CommandKind.LIVE_OFF])
+def test_live_switch_is_not_a_bot_command_and_never_flattens(tmp_path, kind):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    tmp_config(bot, tmp_path)
+    opened(bot)
+    cmd = bot.command(kind)
+    bot.service.process_commands()
+    rec = record(bot, cmd)
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.REFUSED,
+                                        service.NOT_FOR_BOT.format(kind=kind))
+    assert [c["code"] for c in api.to_jsonable(rec)["cause_codes"]] == ["not_for_bot"]
+    assert all(t.exit_requested is None for t in bot.engine.trades())
+
+
 def test_entry_stop_off_while_close_and_stop_runs_is_refused(tmp_path):
     bot = Bot(tmp_path, broker=FakeBroker())
     tmp_config(bot, tmp_path)

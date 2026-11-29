@@ -33,5 +33,6 @@
     "name": "price-action",
     "version": "1"
   },
-  "decider_cause": null
+  "decider_cause": null,
+  "decider_trained_at": null
 }

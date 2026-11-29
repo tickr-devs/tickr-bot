@@ -1,0 +1,21 @@
+{
+  "environments": [
+    {
+      "environment": "sandbox",
+      "real_money": false,
+      "active": null,
+      "change": null,
+      "live_ready": null,
+      "live_on": null
+    },
+    {
+      "environment": "production",
+      "real_money": true,
+      "active": null,
+      "change": null,
+      "live_ready": false,
+      "live_on": false
+    }
+  ],
+  "api_version": 1
+}

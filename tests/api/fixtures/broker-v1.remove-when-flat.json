@@ -1,0 +1,29 @@
+{
+  "environments": [
+    {
+      "environment": "sandbox",
+      "real_money": false,
+      "active": {
+        "key_last4": "8K2Q",
+        "account_label": "••••4417",
+        "generation": 3,
+        "checked_at": "2026-11-16T14:59:56.123Z",
+        "state": "working",
+        "cause": null,
+        "cause_codes": []
+      },
+      "change": {
+        "kind": "remove_when_flat",
+        "state": "waiting_flat",
+        "key_last4": null,
+        "account_label": null,
+        "requested_at": "2026-11-16T14:50:00.123Z",
+        "cause": null,
+        "cause_codes": []
+      },
+      "live_ready": null,
+      "live_on": null
+    }
+  ],
+  "api_version": 1
+}
