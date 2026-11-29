@@ -305,10 +305,10 @@ Unattended days:
   token, one lock on the watchdog journal (tickr-bot#14); a device that stopped refreshing is told
   once (tickr-bot#15). The bot side of (2): after `[runtime] watchdog_status_stale_seconds` without a
   fresh status the watchdog pushes the alarm `bot_silent`, then `bot_answering` (contract
-  `live_activity_reasons`); left: the app's look and words, and the stale-date with a keep-alive
-  push, whose interval is measured in the owner's phone test; before it is switched on, a silent
-  alarm that reached no device is tried again at the next look (like a start), and a state file
-  without `status_at` counts the silence from `sent_at`. In review: the APNs key as one base64 line in the server secret and the
+  `live_activity_reasons`, tickr-bot#36); the app's look and words (tickr-ios#43); a silent alarm
+  with no device to push to is tried again at the next look (like a start), and a state file
+  without `status_at` counts the silence from `sent_at` (in review). Left: the stale-date with a
+  keep-alive push, whose interval is measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
   `live-activity-test` command (tickr-bot#29, in review); then the owner adds the key and ids to
   the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
   Status: in progress.

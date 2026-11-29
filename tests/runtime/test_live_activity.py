@@ -301,6 +301,42 @@ def test_a_missing_status_file_counts_from_the_last_fresh_one(world):
     assert _aps(world.wire.calls[-1])["content-state"]["status_at"] == last
 
 
+def test_a_silent_alarm_with_no_update_token_is_not_marked_and_tried_again(world):
+    world.look(positions=(POSITION,))
+    world.store.remove("phone", PushTokenKind.ACTIVITY_UPDATE)
+    before = len(world.wire.calls)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is None
+    assert not world.publisher._sent.events.get(live_activity.SILENT)
+    assert world.journal[-1] == {"event": "update", "state": "alarm", "sent": 0,
+                                 "failures": [live_activity.NO_UPDATE_TOKEN]}
+    journaled = len(world.journal)
+    assert world.publisher.step() is None
+    assert len(world.journal) == journaled  # once per empty spell, not per look
+    world.store.register("phone", PushToken(PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN,
+                                            "development", "bot.tickr.ios", IOS, AT))
+    assert world.publisher.step() is Event.UPDATE
+    (call,) = world.wire.calls[before:]
+    assert _aps(call)["content-state"]["reason_code"] == live_activity.BOT_SILENT
+    assert world.publisher.step() is None  # sent once it reached a device
+
+
+def test_a_state_file_without_status_at_counts_from_the_last_push(world):
+    world.look(positions=(POSITION,))
+    path = world.data / world.cfg.live_activity.state_file
+    raw = json.loads(path.read_text())
+    del raw["content"]["status_at"]  # written before the key existed
+    path.write_text(json.dumps(raw))
+    (world.data / world.cfg.api.status_file).unlink()  # and no status reads after the start
+    world.publisher = world.new_publisher()
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds)
+    assert world.publisher.step() is None
+    _silence(world, 1)
+    assert world.publisher.step() is Event.UPDATE
+    state = _aps(world.wire.calls[-1])["content-state"]
+    assert (state["reason_code"], state["status_at"]) == (live_activity.BOT_SILENT, None)
+
+
 def test_the_first_answer_after_a_silence_says_so_then_the_normal_content(world):
     world.look(positions=(POSITION,))
     silent_after = world.cfg.runtime.watchdog_status_stale_seconds
