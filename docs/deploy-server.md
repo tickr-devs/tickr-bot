@@ -236,9 +236,13 @@ container it is mounted at the same path. Defaults (flags
 `--compose`, `--etc`, `--env-file`, `--data`, `--user`): `/srv/tickr/etc/compose.yaml`,
 `/srv/tickr/etc` (`bot.toml` is `TICKR_CONFIG_HOST`), `/run/tickr/env`, `/srv/tickr/data` (the
 data disk, written to `limits.env` as `TICKR_DATA_HOST`), `tickr`. `limits.env` (install it at `/srv/tickr/etc/limits.env`) holds
-`TICKR_BOT_EXIT_TIMEOUT` = `[runtime] bot_exit_timeout_seconds` and the nightly fetch's
-folders (`nightly_fetch_out`, `nightly_fetch_seed`); every unit loads it and
-compose.yaml reads it as the bot's `stop_grace_period`, so the number lives only in `bot.toml`
+`TICKR_BOT_EXIT_TIMEOUT` = `[runtime] bot_exit_timeout_seconds`, `TICKR_API_MEMORY_LIMIT_MB` =
+`[runtime] api_memory_limit_mb` and the nightly fetch's folders (`nightly_fetch_out`,
+`nightly_fetch_seed`); every unit loads it and compose.yaml reads them as the bot's
+`stop_grace_period` and the API's `mem_limit` (and `memswap_limit`: no swap beyond it), so the
+numbers live only in `bot.toml`. An API that outgrows its limit is killed inside its own cgroup
+and restarted by Docker; if the host itself runs out, `oom_score_adj: 1000` makes the API the
+kernel's first choice, never the bot or the watchdog
 (for a hand-run compose command: `set -a; . /srv/tickr/etc/limits.env; set +a`). `config/bot.toml` holds the server's values
 (cutover, below), so the server runs the commit's file as it is.
 

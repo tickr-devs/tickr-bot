@@ -86,6 +86,14 @@ services:
     <<: *tickr
     command: ["python", "-m", "tickr.api", "--config", "/app/config/bot.toml"]
     restart: unless-stopped
+    # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
+    # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the
+    # host. No swap beyond it (memswap equal to the cap).
+    mem_limit: ${TICKR_API_MEMORY_LIMIT_MB:?run render-systemd and load its limits.env}m
+    memswap_limit: ${TICKR_API_MEMORY_LIMIT_MB:?run render-systemd and load its limits.env}m
+    # When the host itself runs out, the kernel kills the API first (the highest score), so the
+    # bot and the watchdog keep running while the API restarts.
+    oom_score_adj: 1000
 
   preflight:
     <<: [*with-env, *tickr]

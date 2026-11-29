@@ -172,6 +172,63 @@ def test_parallel_reads_of_one_day_build_each_route_once(api, cfg, monkeypatch):
     assert sorted(built) == sorted(settled.ROUTES)  # one build of the day serves every request
 
 
+def test_two_past_days_are_never_built_side_by_side(api, cfg, monkeypatch):  # noqa: F811
+    """The build lock is one for every past day: a build of another day, or of the bars index,
+    waits until the running one ends, so two days' files are never parsed at once."""
+    _records(cfg)
+    _past(api)
+    api.clock.now = api.clock.now + timedelta(days=1)  # DAY and NEXT are both past now
+    today = NEXT + timedelta(days=1)
+    inside = threading.Event()
+    release = threading.Event()
+    running: list[date] = []
+    overlap: list[tuple[date, date]] = []
+    original = api.day_document
+
+    def slow(path, day, today_, records):
+        if running and running[-1] != day:
+            overlap.append((running[-1], day))
+        running.append(day)
+        if day == DAY:
+            inside.set()
+            release.wait(5)
+        try:
+            return original(path, day, today_, records)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(api, "day_document", slow)
+    first = threading.Thread(target=lambda: api.settled_body("/flow", DAY, today))
+    first.start()
+    assert inside.wait(5)
+    second = threading.Thread(target=lambda: api.settled_body("/flow", NEXT, today))
+    index = threading.Thread(target=lambda: api.history.day(NEXT, today))
+    second.start()
+    index.start()
+    second.join(0.2)
+    assert second.is_alive()  # waits for DAY's build
+    assert api.settled.build_lock is api.history.bars_index.build_lock
+    release.set()
+    for thread in (first, second, index):
+        thread.join(5)
+    assert overlap == []
+
+
+def test_warming_holds_the_build_lock_for_the_whole_day(api, cfg, monkeypatch):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    seen: list[bool] = []
+    original = api.history.day
+
+    def day(d, today):
+        seen.append(api.settled.build_lock._is_owned())
+        return original(d, today)
+
+    monkeypatch.setattr(api.history, "day", day)
+    api._warm_past_day(DAY, NEXT)
+    assert seen == [True]
+
+
 def test_the_phone_listener_shares_the_kept_answers(api, cfg):  # noqa: F811
     api.settings = replace(api.settings, remote_port=0)
     remote = make_remote_server(api)
