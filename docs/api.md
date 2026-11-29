@@ -1363,7 +1363,10 @@ default (`[live_activity] enabled = false`); config load refuses `enabled = true
   watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down) while an
   activity is live. Then one `update` at priority `10` sets `state` `alarm`, `reason_code`
   `bot_silent` and `alarm_symbol` null, and keeps the positions and the day as last pushed (they
-  stay under broker stops); it is sent once per silence and never ends the activity. The first
+  stay under broker stops); it is sent once per silence and never ends the activity. With no
+  `activity_update` token at that moment nothing is marked and the next look tries again. A
+  state file without `status_at` (and no status read since the watchdog started) counts the
+  silence from the last push; the alarm then has `status_at` null. The first
   fresh status after it is one `update` at priority `10`: with the bot calm, `state` `open` and
   `reason_code` `bot_answering`; an alarm or a pause of the bot's own, or flat (an `end`), wins.
   The normal content follows at the next change, or once the bot has answered for

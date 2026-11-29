@@ -26,7 +26,8 @@ activity keeps its last state, and `stops_confirmed_at` shows its age.
 The bot silent: while an activity is live and no fresh status file has been read for more than
 `[runtime] watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down), one
 update at priority 10 turns it into an alarm with reason `bot_silent`; the positions and the day
-stay as last pushed (they are under broker stops), and `status_at` says since when. It never ends
+stay as last pushed (they are under broker stops), and `status_at` says since when. With no
+device to push to, nothing is marked and the next look tries again (like a start). It never ends
 by itself while silent. The first fresh status after it is one update with reason
 `bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal
 content once something changes or the bot has answered for that same span again.
@@ -63,6 +64,7 @@ CENTS_PER_DOLLAR = 100
 STATE_VERSION = 1  # version of the state file's layout
 # The journaled cause of a start not sent: the app has registered no push-to-start token.
 NO_START_TOKEN = "no-start-token: the app has registered no activity_start token"
+NO_UPDATE_TOKEN = "no-update-token: the app has registered no activity_update token"
 RECORD = "live-activity"  # the watchdog journal's record name for each push and failure
 # Reasons of the activity's own (contract/codes.json `live_activity_reasons`): no fresh status
 # for longer than the watchdog's measure of a bot that is down, and the first answer after it.
@@ -229,6 +231,8 @@ class Publisher:
         # one. A start with no device is never sent; the journal names a cause once until it
         # changes or a start is sent.
         self._no_start: str | None = None
+        # The same for the silent alarm: why the last one found no device, once journaled.
+        self._no_silent: str | None = None
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
         self._status_at: int | None = None
         if self._sent is not None and isinstance(self._sent.content.get("status_at"), int):
@@ -290,8 +294,12 @@ class Publisher:
         active = sent is not None and sent.active
         silent_after = self._config.runtime.watchdog_status_stale_seconds
         if status is None:
-            if (not active or sent.events.get(SILENT) or self._status_at is None
-                    or unix - self._status_at <= silent_after):
+            # Silent since the last status the bot wrote; when none was read since the watchdog
+            # started (a state file without `status_at`), since the last push, whose content
+            # came from a status fresh at that time.
+            since = sent.sent_at if active and self._status_at is None else self._status_at
+            if (not active or sent.events.get(SILENT) or since is None
+                    or unix - since <= silent_after):
                 return None
             return self._silent(sent, unix)
         seen = observe(status, self._account(now), now,
@@ -346,8 +354,18 @@ class Publisher:
 
     def _silent(self, sent: Sent, unix: int) -> Event | None:
         """The silent alarm: the last pushed content as an alarm with reason bot_silent and the
-        time of the last fresh status, at priority 10; once per silence."""
+        time of the last fresh status, at priority 10; once per silence. With no device to push
+        to, like a start, nothing is marked and the next look tries again."""
         devices, failures = self._recipients(Event.UPDATE)
+        if not devices:
+            cause = "; ".join(failures) or NO_UPDATE_TOKEN
+            if cause != self._no_silent:
+                self._no_silent = cause
+                self._journal(RECORD, {"event": Event.UPDATE.value,
+                                       "state": ActivityState.ALARM.value, "sent": 0,
+                                       "failures": [cause]})
+            return None
+        self._no_silent = None
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
         self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix)
