@@ -57,6 +57,18 @@ _GATE = _shapes(
     ("authorization_other_environment", r"owner authorization is for another environment"),
     ("authorization_digest_mismatch",
      r"owner authorization does not match the current config digest"),
+    ("authorization_other_key", r"owner authorization is for another broker key"),
+    ("credential_state_missing", r"broker credential state not found"),
+    ("credential_state_unreadable", r"broker credential state is unreadable"),
+    ("credential_state_malformed", r"broker credential state is malformed"),
+    ("credential_state_other_environment",
+     r"broker credential state is for another environment"),
+    ("credentials_changing", r"broker credentials are changing \((?P<change>[A-Za-z0-9_-]+)\)"),
+    ("no_broker_key", r"no broker key is connected"),
+    ("generation_variable_missing",
+     r"broker key generation variable (?P<variable>[A-Za-z0-9_]+) is not set"),
+    ("restart_pending", r"restart pending: broker key generation (?P<generation>[0-9]+) is "
+                        r"committed, this process runs another"),
 )
 
 

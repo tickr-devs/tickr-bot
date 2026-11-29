@@ -36,6 +36,7 @@ from tickr.config import (
     EnvironmentConfig,
     GateResult,
     _authorization_valid,
+    credential_state,
     trading_gate,
 )
 from tickr.runtime.preflight import record_path
@@ -125,7 +126,10 @@ def _shown(value: object) -> str | None:
 
 def _authorization(cfg: Config, env: EnvironmentConfig) -> api.AuthorizationRecordV1:
     """The gate's own check, plus what the file says (never its statement)."""
-    check = _authorization_valid(cfg, env)
+    # Bound to the committed broker key when keys come from the site: the same state the gate
+    # reads; a state that closes the gate is the cause shown.
+    state = credential_state(cfg, env) if env.credential_state_file else None
+    check = state if isinstance(state, GateResult) else _authorization_valid(cfg, env, state)
     path = cfg.root / env.authorization_file if env.authorization_file else None
     present = path is not None and path.is_file()
     record: dict[str, object] = {}

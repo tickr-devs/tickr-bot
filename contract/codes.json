@@ -359,8 +359,41 @@
   "authorization_other_environment": [
    []
   ],
+  "authorization_other_key": [
+   []
+  ],
   "authorization_valid": [
    []
+  ],
+  "credential_state_malformed": [
+   []
+  ],
+  "credential_state_missing": [
+   []
+  ],
+  "credential_state_other_environment": [
+   []
+  ],
+  "credential_state_unreadable": [
+   []
+  ],
+  "credentials_changing": [
+   [
+    "change"
+   ]
+  ],
+  "generation_variable_missing": [
+   [
+    "variable"
+   ]
+  ],
+  "no_broker_key": [
+   []
+  ],
+  "restart_pending": [
+   [
+    "generation"
+   ]
   ],
   "trading_disabled": [
    [

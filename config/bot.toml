@@ -1567,6 +1567,13 @@ cash_activities_max_pages = 5
 # Route-specific limits "<route path>" = [requests, window seconds]; a route not listed uses requests_per_route_per_minute;
 # the order history and the cash activities (display only) are kept well under the Sandbox 30 per 60 s; read by the request budget.
 route_limits = { "/trading/orders/historical-orders/list" = [10, 60], "/trading/activities/cash-activities/list" = [10, 60] }
+# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
+# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
+# file alone and no generation is checked; read by the trading gate.
+credential_state_file = ""
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
+# read by the trading gate when credential_state_file is set.
+generation_variable = "WEBULL_SANDBOX_GENERATION"
 
 [environments.production]
 # May this process send trading requests in this environment; false until the owner enables Production.
@@ -1619,3 +1626,10 @@ history_max_pages = 5
 cash_activities_max_pages = 5
 # Route-specific limits "<route path>" = [requests, window seconds] (docs, unverified; never assume the looser value); read by the request budget.
 route_limits = { "/trading/accounts/list" = [10, 30], "/trading/orders/get" = [2, 2], "/trading/orders/open-orders/list" = [2, 2], "/trading/assets/positions/list" = [2, 2], "/trading/orders/historical-orders/list" = [1, 2], "/trading/activities/cash-activities/list" = [1, 2], "/trading/orders/place" = [600, 60], "/trading/orders/cancel" = [600, 60], "/trading/orders/replace" = [600, 60] }
+# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
+# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
+# file alone and no generation is checked; read by the trading gate.
+credential_state_file = ""
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
+# read by the trading gate when credential_state_file is set.
+generation_variable = "WEBULL_GENERATION"
