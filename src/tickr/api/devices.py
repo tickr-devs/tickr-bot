@@ -7,7 +7,8 @@ never stored, logged or printed: only its hex digest is.
 
 A device signed in with tickr.bot (POST /session) also has a `session`: its `sha256` is then a
 short-lived access token's, and the session holds the family id of its refresh tokens, the
-current refresh token's digest and the three expiries (access, refresh, the whole session). A
+current refresh token's digest and the three expiries (access, refresh, the whole session), and
+the step-up public key the sign-in registered, if any (api/stepup.py). A
 paired device (`pair`) has no session and its token does not expire.
 
 The file a single phone token used to live in (`[api] remote_token_hash_file`) is migrated once
@@ -26,7 +27,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tickr.api import contract
+from tickr.api import contract, stepup
 from tickr.api.contract import ContractError
 
 LEGACY_NAME = "default"  # the device name a migrated single token gets
@@ -40,6 +41,7 @@ RESERVED = frozenset({LOCAL, SIMULATOR})
 NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
 HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # a SHA-256 hex digest
 FAMILY = re.compile(r"^[0-9a-f]{32}$")  # a refresh-token family id: 16 random bytes, hex
+STEP_UP_KEY = "step_up_key"  # optional session field (api/stepup.py)
 SESSION_FIELDS = {"family", "refresh_sha256", "access_expires_at", "refresh_expires_at",
                   "expires_at"}
 
@@ -66,6 +68,9 @@ class Session:
     access_expires_at: datetime
     refresh_expires_at: datetime
     expires_at: datetime  # the sign-in's own end: no refresh carries it past this
+    # base64 of the step-up public key this sign-in registered (api/stepup.py); a public key,
+    # not a secret. None: the device sent none and cannot turn live trading on.
+    step_up_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -144,19 +149,28 @@ def _row(d: Device) -> dict[str, object]:
     }
     if d.session is not None:
         s = d.session
-        row["session"] = {
+        session: dict[str, str] = {
             "family": s.family,
             "refresh_sha256": s.refresh_sha256,
             "access_expires_at": contract.format_time(s.access_expires_at),
             "refresh_expires_at": contract.format_time(s.refresh_expires_at),
             "expires_at": contract.format_time(s.expires_at),
         }
+        if s.step_up_key is not None:
+            session[STEP_UP_KEY] = s.step_up_key
+        row["session"] = session
     return row
 
 
 def _session(raw: object) -> Session:
-    if not isinstance(raw, dict) or set(raw) != SESSION_FIELDS:
+    if not isinstance(raw, dict) or set(raw) not in (SESSION_FIELDS,
+                                                     SESSION_FIELDS | {STEP_UP_KEY}):
         raise ValueError("session fields")
+    key = raw.get(STEP_UP_KEY)
+    if key is not None and not isinstance(key, str):
+        raise ValueError("step_up_key")
+    if key is not None:
+        stepup.parse_key(key)  # BadStepUpKey is a ValueError
     family, refresh = raw["family"], raw["refresh_sha256"]
     if not isinstance(family, str) or not FAMILY.match(family):
         raise ValueError("family")
@@ -164,7 +178,7 @@ def _session(raw: object) -> Session:
         raise ValueError("refresh_sha256")
     return Session(family, refresh, contract.parse_time(raw["access_expires_at"]),
                    contract.parse_time(raw["refresh_expires_at"]),
-                   contract.parse_time(raw["expires_at"]))
+                   contract.parse_time(raw["expires_at"]), key)
 
 
 def parse(text: str) -> tuple[Device, ...]:

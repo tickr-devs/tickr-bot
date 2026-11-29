@@ -79,6 +79,16 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "account_digest": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": [

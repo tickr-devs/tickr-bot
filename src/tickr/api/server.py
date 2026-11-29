@@ -22,6 +22,7 @@ budget (api/chart.py), off unless `[chart] webull_enabled`.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -35,7 +36,7 @@ import secrets
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from http import HTTPStatus
@@ -53,6 +54,7 @@ from tickr.api import (
     sessions,
     settled,
     signin,
+    stepup,
     symbols,
     trade_whatif,
 )
@@ -1754,22 +1756,34 @@ class Handler(BaseHTTPRequestHandler):
         return token, name, drop_push_tokens(settings, name)
 
     def _sign_in(self) -> None:
-        """POST /session with {"grant": "<tickr.bot grant>", "name": "<device name>"} on the
-        remote port: a grant tickr.bot signed for one of `[api] remote_signin_accounts` buys one
-        token pair for the device `name` (added, or its earlier tokens replaced, its push tokens
-        dropped: the app registers again), 200 session-v1, and a `device-session` alert. A
+        """POST /session with {"grant": "<tickr.bot grant>", "name": "<device name>"} and an
+        optional "step_up_key" (api/stepup.py) on the remote port: a grant tickr.bot signed for
+        one of `[api] remote_signin_accounts` buys one token pair for the device `name` (added,
+        or its earlier tokens and step-up key replaced, its push tokens dropped: the app
+        registers again), 200 session-v1, and a `device-session` alert. A
         reserved name (`devices.RESERVED`) is refused, 400. Each grant is redeemed once; a
         refused grant changes nothing and counts against the POST /pair budget. Neither the
         grant nor a token is ever logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
-        if (set(body) != {"grant", "name"} or not isinstance(body["grant"], str)
+        if (set(body) not in ({"grant", "name"}, {"grant", "name", "step_up_key"})
+                or not isinstance(body["grant"], str)
                 or not body["grant"] or not isinstance(body["name"], str)
-                or not devices.valid_name(body["name"])):
+                or not devices.valid_name(body["name"])
+                or not isinstance(body.get("step_up_key", ""), str)):
             self._error("bad_request", 'body must be exactly {"grant": "<grant>", "name": '
-                        '"<device name: letters, digits, space, dot, dash, underscore>"}')
+                        '"<device name: letters, digits, space, dot, dash, underscore>"} and '
+                        'optionally "step_up_key": "<base64 P-256 public key>"')
             return
+        step_up_key = None
+        if "step_up_key" in body:
+            try:
+                point = stepup.parse_key(body["step_up_key"])
+            except stepup.BadStepUpKey as exc:
+                self._error("bad_request", safe_cause(exc))
+                return
+            step_up_key = base64.b64encode(point).decode("ascii")
         try:
             devices.refuse_reserved(body["name"])
         except devices.ReservedName as exc:
@@ -1782,7 +1796,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._last_error = None
                 issued = account = client = left = None
                 try:
-                    result = self._sign_in_locked(body["grant"], body["name"])
+                    result = self._sign_in_locked(body["grant"], body["name"], step_up_key)
                     if result is not None:
                         issued, account, client, left = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
@@ -1792,20 +1806,22 @@ class Handler(BaseHTTPRequestHandler):
         elif issued is not None:
             # Tokens were dropped, then the alert is recorded, then the answer: a client never
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
+            key = ", step-up key registered" if step_up_key is not None else ""
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
-                                       f"(account {account!r}, app {client!r}){left}")
-            self._json(200, self._session_answer(issued))
+                                       f"(account {account!r}, app {client!r}{key}){left}")
+            self._json(200, self._session_answer(issued, step_up_key is not None))
 
-    def _session_answer(self, issued: sessions.Issued) -> SessionV1:
+    def _session_answer(self, issued: sessions.Issued, step_up_key: bool) -> SessionV1:
         now = self.server.clock()
         return SessionV1(
             access_token=issued.access_token,
             access_expires_in=int((issued.access_expires_at - now).total_seconds()),
             refresh_token=issued.refresh_token,
-            refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()))
+            refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()),
+            step_up_key=step_up_key)
 
-    def _sign_in_locked(self, grant: str,
-                        name: str) -> tuple[sessions.Issued, str, str, str] | None:
+    def _sign_in_locked(self, grant: str, name: str, step_up_key: str | None
+                        ) -> tuple[sessions.Issued, str, str, str] | None:
         """`_sign_in` under the pairing locks: the new token pair, the grant's account and app,
         and `drop_push_tokens`' clause for the name; or None once refused."""
         settings = self.server.settings
@@ -1838,6 +1854,8 @@ class Handler(BaseHTTPRequestHandler):
             {d: contract.format_time(t) for d, t in sorted(used.items())}) + "\n")
         device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
                                           settings.token_bytes)
+        if device.session is not None:  # a sign-in always has one; the key belongs to it
+            device = replace(device, session=replace(device.session, step_up_key=step_up_key))
         _write_private(settings.devices_path,
                        devices.render(devices.with_device(paired, device)))
         return issued, checked.account, checked.client, drop_push_tokens(settings, name)
@@ -1862,26 +1880,25 @@ class Handler(BaseHTTPRequestHandler):
             if refused is None:
                 self._last_error = None
                 try:
-                    issued, _ = self._refresh_locked(body["refresh_token"])
+                    issued, step_up_key = self._refresh_locked(body["refresh_token"])
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
         if refused is not None:
             self._refuse(PAIR_ROUTE_KIND, refused)
             return
         if issued is not None:
-            self._json(200, self._session_answer(issued))
+            self._json(200, self._session_answer(issued, step_up_key))
 
-    def _refresh_locked(
-        self, presented: str,
-    ) -> tuple[sessions.Issued | None, sessions.RefreshRefused | None]:
-        """`_refresh` under the pairing locks: the new pair, or the refusal (naming the device it
-        signed out, if any). A token of no device signs nothing out and raises no alert."""
+    def _refresh_locked(self, presented: str) -> tuple[sessions.Issued | None, bool]:
+        """`_refresh` under the pairing locks: the new pair and whether the device keeps a
+        step-up key, or None once refused (a refusal signs out the device it names, if any).
+        A token of no device signs nothing out and raises no alert."""
         settings = self.server.settings
         try:
             paired = load_devices(settings)
         except (OSError, devices.DeviceFileError) as exc:
             self._device_list_unreadable(exc)
-            return None, None
+            return None, False
         try:
             renewed, issued = sessions.refresh(paired, presented, self.server.clock(),
                                                settings.session_lifetimes, settings.token_bytes)
@@ -1898,10 +1915,11 @@ class Handler(BaseHTTPRequestHandler):
                        else "its sign-in expired")
                 self._device_session_alert(f"device {exc.revoked!r} signed out: {why}{left}")
             self._error("unauthorized", exc.cause)
-            return None, exc
+            return None, False
         # One write retires the presented token and records the new one, before the answer.
         _write_private(settings.devices_path, devices.render(renewed))
-        name = next(d.name for d in renewed if d.sha256 == devices.digest(issued.access_token))
+        device = next(d for d in renewed if d.sha256 == devices.digest(issued.access_token))
+        name = device.name
         try:
             # Under the pairing locks (the store lock is only ever taken inside them).
             settings.alerts.push_tokens.renew(name, issued.refresh_expires_at)
@@ -1910,7 +1928,7 @@ class Handler(BaseHTTPRequestHandler):
             # end, are dropped, and the app registers again at its next launch.
             sys.stderr.write(f"api: push tokens of device {name!r} not renewed "
                              f"({type(exc).__name__})\n")
-        return issued, None
+        return issued, device.session is not None and device.session.step_up_key is not None
 
     def _sign_out(self) -> None:
         """DELETE /session with a device's bearer token: that device's token is revoked, 204.
