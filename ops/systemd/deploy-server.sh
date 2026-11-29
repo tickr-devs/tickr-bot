@@ -326,8 +326,9 @@ if ! "$docker" run --rm --pull never --network none --entrypoint python \
 fi
 # A running watchdog keeps the image and environment it was created from until its next timer
 # run, so the alerts and the Live Activity publisher would run the previous release: recreate it
-# now from the new limits.env (`up -d` recreates a container whose image or environment changed;
-# the bot is not running, refused above), still under the compose lock. A stopped one is left
+# now from the new limits.env (`up -d` recreates it because every release has its own image tag;
+# a changed secret alone, in the env file the entrypoint reads, does not; the bot is not running,
+# refused above), still under the compose lock. A stopped one is left
 # alone: its timer creates it from the new release.
 if ! watchdog=$(bot_compose "$etc/limits.env" ps --status running -q watchdog); then
   echo "refused: watchdog-state-unknown: cannot read whether the watchdog container runs (read the docker line above); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2

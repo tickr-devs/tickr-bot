@@ -9,6 +9,9 @@
 # the request to the journal. Step (2) holds the compose lock (`flock`, waiting for it;
 # shared with tickr-bot-restart.service, tickr-bot.service and deploy-server.sh), so no other
 # compose command acts on the bot at the same time: {{COMPOSE_LOCK}}
+# No day check (unlike tickr-bot-restart.service): `--no-recreate` never touches a running bot,
+# so a request left from an earlier day can at most start a stopped one, through its normal
+# startup.
 # Never retried: no Restart=, no loop. A failed step stops the rest and stays visible in
 # `systemctl status tickr-bot-start.service`.
 # The env file is the path {{ENV_FILE}} on the host, written by tickr-secrets.service; only its
