@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import socket
 import threading
 import tomllib
 from dataclasses import replace
@@ -133,15 +134,47 @@ def test_the_sender_marks_only_acknowledged_events(factors, cfg):  # noqa: F811
 
     def send(rules, token, event):
         sent.append(event)
-        return event[1] == OWNER
+        return revoker.DELIVERED if event[1] == OWNER else "HTTP 409"
 
     sender = revoker.Revoker(cfg.revoke, store, "token", send)
     assert sender.deliver_due() is False
     assert [e[1] for e in store.read().undelivered()] == ["2"]
     assert store.read().revoke_pending("2") and not store.read().revoke_pending(OWNER)
     sent.clear()
-    sender.resend_newest()  # at start: each account's newest event, delivered or not
+    # From start, each account's newest event, delivered or not, until each got 204.
+    assert sender.resend_newest() is False
     assert sorted(e[1] for e in sent) == [OWNER, "2"]
+    sent.clear()
+    assert sender.resend_newest() is False
+    assert [e[1] for e in sent] == ["2"]
+
+
+def test_a_failing_event_is_reported_once_per_outcome(factors, cfg, capsys):  # noqa: F811
+    _, store, _ = factors
+    with store.ceremony() as work:
+        work.advance(OWNER, "password_set", datetime.now(UTC))
+    answers = iter(["HTTP 409", "HTTP 409", "URLError", revoker.DELIVERED])
+    sender = revoker.Revoker(cfg.revoke, store, "token", lambda *_: next(answers))
+    for _ in range(4):
+        sender.deliver_due()
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 3
+    assert "HTTP 409" in lines[0] and "URLError" in lines[1] and "after failures" in lines[2]
+    assert "token" not in "".join(lines)
+
+
+def test_no_error_ends_the_sender(factors, cfg, monkeypatch, capsys):  # noqa: F811
+    _, store, _ = factors
+
+    def broken():
+        raise RuntimeError("store gone")
+
+    sender = revoker.Revoker(cfg.revoke, store, "token", lambda *_: revoker.DELIVERED)
+    monkeypatch.setattr(store, "read", broken)
+    assert sender.deliver_once() is False
+    assert "RuntimeError" in capsys.readouterr().err
+    monkeypatch.undo()
+    assert sender.deliver_once() is True
 
 
 class _Bot(BaseHTTPRequestHandler):
@@ -164,15 +197,64 @@ def test_post_delivers_the_event_to_the_trading_api(cfg):
     rules = replace(cfg.revoke, url=f"http://127.0.0.1:{httpd.server_port}/internal/revoke")
     try:
         event = ("e" * 32, OWNER, 4, "password_set")
-        assert revoker.post(rules, "right", event) is True
-        assert revoker.post(rules, "wrong", event) is False
+        assert revoker.post(rules, "right", event) == revoker.DELIVERED
+        assert "cannot help" in revoker.post(rules, "wrong", event)
         assert _Bot.seen[0] == ("Bearer right", {"event_id": "e" * 32, "account": OWNER,
                                                   "security_version": 4,
                                                   "cause": "password_set"})
     finally:
         httpd.shutdown()
         httpd.server_close()
-    assert revoker.post(rules, "right", event) is False  # nobody listening
+    assert revoker.post(rules, "right", event) != revoker.DELIVERED  # nobody listening
+
+
+class _Redirecting(BaseHTTPRequestHandler):
+    followed: list = []
+
+    def do_POST(self):  # noqa: N802
+        self.send_response(302)
+        self.send_header("Location", "/elsewhere")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self):  # noqa: N802
+        _Redirecting.followed.append(self.headers["Authorization"])
+        self.send_response(204)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_redirect_is_never_followed(cfg):
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Redirecting)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    rules = replace(cfg.revoke, url=f"http://127.0.0.1:{httpd.server_port}/internal/revoke")
+    try:
+        assert revoker.post(rules, "right", ("e" * 32, OWNER, 1, "password_set")) == "URLError"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+    assert _Redirecting.followed == []
+
+
+def test_an_answer_that_is_not_http_is_a_failed_delivery(cfg):
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def answer_garbage():
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(65536)
+            conn.sendall(b"not http at all\r\n\r\n")
+
+    threading.Thread(target=answer_garbage, daemon=True).start()
+    port = listener.getsockname()[1]
+    rules = replace(cfg.revoke, url=f"http://127.0.0.1:{port}/internal/revoke")
+    try:
+        assert revoker.post(rules, "right", ("e" * 32, OWNER, 1, "password_set")) == \
+            "BadStatusLine"
+    finally:
+        listener.close()
 
 
 def test_sign_in_cannot_be_on_without_revoke_delivery(tmp_path):
