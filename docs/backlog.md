@@ -306,7 +306,9 @@ Unattended days:
   once (tickr-bot#15). The bot side of (2): after `[runtime] watchdog_status_stale_seconds` without a
   fresh status the watchdog pushes the alarm `bot_silent`, then `bot_answering` (contract
   `live_activity_reasons`); left: the app's look and words, and the stale-date with a keep-alive
-  push, whose interval is measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
+  push, whose interval is measured in the owner's phone test; before it is switched on, a silent
+  alarm that reached no device is tried again at the next look (like a start), and a state file
+  without `status_at` counts the silence from `sent_at`. In review: the APNs key as one base64 line in the server secret and the
   `live-activity-test` command (tickr-bot#29, in review); then the owner adds the key and ids to
   the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
   Status: in progress.
@@ -318,6 +320,10 @@ Unattended days:
   out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
 - **T22** The API's own alerts (old repo #874, #875) reach only the server's feed file; send them to
   Telegram like every other alert. Status: proposed.
+- **T23** A deploy leaves a running watchdog container on the previous release's image and
+  environment until its next timer run (seen on the server after a weekend deploy); the deploy
+  recreates a running watchdog under the compose lock. Startup and recovery: independent review.
+  Status: in review.
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
   `schedule.run_started_at` into the run view and `operator_stopped` as "stopped, press Start";
   the trading-days list filtered by session; the "Next session" card with the last trading day shown

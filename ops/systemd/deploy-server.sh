@@ -57,7 +57,10 @@
 # the database to the new release's schema in a throwaway container of the image (no network, no
 # env file; bot.toml read-only, the data folder read-write), still under the lock, so the API
 # reads the days older releases wrote (database-not-migrated: systemd is then not reloaded and
-# nothing is enabled), and reload systemd; (6) enable the timers, the restart and start request watches and the API. The bot is
+# nothing is enabled); (5d) recreate a running watchdog container from the new release
+# (`docker compose up -d watchdog`, still under the lock; a stopped one is left to its timer;
+# watchdog-state-unknown, watchdog-not-recreated: systemd is then not reloaded and nothing is
+# enabled), and reload systemd; (6) enable the timers, the restart and start request watches and the API. The bot is
 # never started or stopped here.
 #
 # Overrides (names only): TICKR_UNITS_DIR (default /etc/systemd/system), TICKR_SYSTEMCTL
@@ -319,6 +322,19 @@ if ! "$docker" run --rm --pull never --network none --entrypoint python \
     --mount "type=bind,source=$data,target=/app/data" \
     "$image" -m tickr.runtime --config /app/config/bot.toml migrate-database; then
   echo "refused: database-not-migrated: the database could not be brought to the new release's schema (read the migrate-database line above); the new units, ports.env and limits.env are in place but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2
+  exit 1
+fi
+# A running watchdog keeps the image and environment it was created from until its next timer
+# run, so the alerts and the Live Activity publisher would run the previous release: recreate it
+# now from the new limits.env (`up -d` recreates a container whose image or environment changed;
+# the bot is not running, refused above), still under the compose lock. A stopped one is left
+# alone: its timer creates it from the new release.
+if ! watchdog=$(bot_compose "$etc/limits.env" ps --status running -q watchdog); then
+  echo "refused: watchdog-state-unknown: cannot read whether the watchdog container runs (read the docker line above); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2
+  exit 1
+fi
+if [ -n "$watchdog" ] && ! bot_compose "$etc/limits.env" up -d watchdog; then
+  echo "refused: watchdog-not-recreated: the running watchdog could not be recreated from the new release (read the docker line above); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2
   exit 1
 fi
 exec 9<&-  # release the compose lock

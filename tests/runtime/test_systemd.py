@@ -297,6 +297,13 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '    *" -p tickr --profile jobs rm -f bot")\n'
         '      [ -z "${RM_FAILS:-}" ] || exit 1\n'
         '      [ -z "$state" ] || [ "$state" = running ] || rm -f "$ctr" ;;\n'
+        f'    *" -p tickr --profile jobs ps --status running -q watchdog")\n'
+        '      [ -z "${WATCHDOG_PS_FAILS:-}" ] || exit 1\n'
+        f'      grep -qx running {tmp_path}/watchdog-container 2>/dev/null && echo 4567cdef ;;\n'
+        f'    *" -p tickr --profile jobs up -d watchdog")\n'
+        '      [ -z "${WATCHDOG_UP_FAILS:-}" ] || exit 1\n'
+        f'      grep -qx running {tmp_path}/watchdog-container || exit 1\n'
+        f'      grep -m1 "^TICKR_IMAGE=" "$3" > {tmp_path}/watchdog-image ;;\n'
         '    *) exit 1 ;;\n'
         '  esac\n'
         '  exit 0\n'
@@ -617,6 +624,43 @@ def test_deploy_script_refuses_when_the_stopped_bot_container_cannot_be_removed(
     assert not (tmp_path / "systemctl.log").exists()
 
 
+def _deploy_with_watchdog(tmp_path: Path, running: bool, **extra: str):
+    """A deploy of COMMIT while the watchdog container of an older release runs or not."""
+    (tmp_path / "watchdog-container").write_text("running\n" if running else "exited\n", "utf-8")
+    return _deploy(tmp_path, flat=True, **extra)
+
+
+def test_deploy_script_recreates_a_running_watchdog_from_the_new_release(tmp_path):
+    # A running watchdog would keep the previous release (its alerts and the Live Activity
+    # publisher) until its next timer run.
+    done = _deploy_with_watchdog(tmp_path, running=True)
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "watchdog-image").read_text("utf-8") == f"TICKR_IMAGE={IMAGE}\n"
+    etc = tmp_path / "etc"
+    [up] = [c for c in _calls(tmp_path) if c.startswith("compose ") and " up " in c]
+    assert up == (f"compose --env-file {etc}/limits.env -f {etc}/compose.yaml -p tickr "
+                  "--profile jobs up -d watchdog")
+    # Under the compose lock (the fake docker refuses compose without it), before systemd.
+    calls = _calls(tmp_path)
+    assert calls.index(next(c for c in calls if "migrate-database" in c)) < calls.index(up)
+
+
+def test_deploy_script_leaves_a_stopped_watchdog_to_its_timer(tmp_path):
+    done = _deploy_with_watchdog(tmp_path, running=False)
+    assert done.returncode == 0, done.stderr
+    assert not any(" up " in c for c in _calls(tmp_path) if c.startswith("compose "))
+
+
+@pytest.mark.parametrize(("extra", "cause"), [
+    ({"WATCHDOG_PS_FAILS": "1"}, "watchdog-state-unknown"),
+    ({"WATCHDOG_UP_FAILS": "1"}, "watchdog-not-recreated")])
+def test_deploy_script_refuses_when_the_watchdog_cannot_be_read_or_recreated(tmp_path, extra,
+                                                                            cause):
+    done = _deploy_with_watchdog(tmp_path, running=True, **extra)
+    assert done.returncode == 1 and f"refused: {cause}:" in done.stderr
+    assert not (tmp_path / "systemctl.log").exists()  # systemd not reloaded, nothing restarted
+
+
 def test_deploy_script_refuses_when_the_database_cannot_be_migrated(tmp_path):
     # The API of the new release reads only its own schema: a deploy that cannot migrate stops
     # before systemd is told about the new units, and says so.
@@ -888,12 +932,14 @@ def test_deploy_script_runs_every_python_step_in_the_release_image_and_never_pul
     assert calls[0] == f"image inspect {IMAGE}"
     # The fake docker fails every command that is not `run --pull never` of the release image:
     # the uid check, render-systemd and require-flat all ran in it; none may pull.
-    runs = calls[1:-3] + calls[-1:]
+    runs = calls[1:-4] + calls[-2:-1]
     assert len(runs) == 6 and all(c.startswith("run --rm --pull never ") for c in runs)
     # Last: the running-bot check, then (after the install) the removal of a stopped bot
-    # container, then the database migration; compose never pulls.
-    assert calls[-3].startswith("compose ") and calls[-3].endswith(" ps --status running -q bot")
-    assert calls[-2].startswith("compose ") and calls[-2].endswith(" rm -f bot")
+    # container, the database migration, and the running-watchdog check; compose never pulls.
+    assert calls[-4].startswith("compose ") and calls[-4].endswith(" ps --status running -q bot")
+    assert calls[-3].startswith("compose ") and calls[-3].endswith(" rm -f bot")
+    assert calls[-1].startswith("compose ") and calls[-1].endswith(
+        " ps --status running -q watchdog")
     assert sum(f"--entrypoint id {IMAGE} -" in c for c in runs) == 2
     etc, data = tmp_path / "etc", tmp_path / "data"
     [render] = [c for c in runs if " render-systemd " in c]
@@ -911,7 +957,7 @@ def test_deploy_script_runs_every_python_step_in_the_release_image_and_never_pul
     assert "--entrypoint" not in flat  # the image's entrypoint sources the env file
     assert flat.endswith(f" {IMAGE} python -m tickr.runtime --config /app/config/bot.toml "
                          "require-flat")
-    migrate = calls[-1]
+    migrate = calls[-2]
     assert "--network none --entrypoint python " in migrate
     assert f"type=bind,source={etc}/bot.toml,target=/app/config/bot.toml,readonly" in migrate
     assert f"type=bind,source={data},target=/app/data " in migrate
