@@ -1,6 +1,7 @@
 """`python -m tickr.auth <command>` (each takes `--config`, default config/auth.toml):
 
-- `serve`: run the service (needs the grant key variable).
+- `serve`: run the service (needs the grant key variable, and the revoke token variable while
+  `[revoke] enabled`).
 - `add-account --id <account id> --email <address> --role owner|admin`: add an account. The id
   is the one the bot lists in `[api] remote_signin_accounts` (the grant's `sub`).
 - `import-passkeys --file <export.json>`: add the login passkeys of a JSON export (a list of
@@ -8,7 +9,11 @@
   passwordless}, base64url bytes). The whole file is checked first; one bad row imports nothing.
 - `list-passkeys --id <account id>`: each passkey's credential id (base64url), counter and
   last use.
-- `remove-passkey --credential <base64url id>`: withdraw one passkey at once.
+- `remove-passkey --credential <base64url id>`: withdraw one passkey at once; the account's
+  security version rises, so the trading API ends its sign-ins (`[revoke]`).
+- `sign-out-everywhere --id <account id>`: raise the account's security version only, ending
+  every sign-in of it on the trading API.
+- `disable-account --id <account id>`: the account may no longer sign in; its sign-ins end too.
 - `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
   grant key variable) to a new 0600 file, never to the terminal.
 - `new-data-key --version <n> --out <file>`: the same for one data key that seals TOTP
@@ -28,7 +33,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tickr.auth import config, flows, grant, passkey, password, secretbox, server
+from tickr.auth import config, flows, grant, passkey, password, revoker, secretbox, server
 from tickr.auth.store import Account, Store
 
 DEFAULT_CONFIG = Path("config/auth.toml")
@@ -50,6 +55,10 @@ def main(argv: list[str] | None = None) -> int:
     listing.add_argument("--id", required=True)
     remove = commands.add_parser("remove-passkey")
     remove.add_argument("--credential", required=True)
+    everywhere = commands.add_parser("sign-out-everywhere")
+    everywhere.add_argument("--id", required=True)
+    disable = commands.add_parser("disable-account")
+    disable.add_argument("--id", required=True)
     new_key = commands.add_parser("new-grant-key")
     new_key.add_argument("--out", type=Path, required=True)
     new_data = commands.add_parser("new-data-key")
@@ -90,7 +99,12 @@ def main(argv: list[str] | None = None) -> int:
                                     password.Passwords(cfg.password,
                                                        cfg.server.request_timeout_seconds),
                                     secretbox.from_environment(cfg.secrets.data_key_variable))
-        server.serve(server.Service.build(cfg, store, signer, factors))
+        service = server.Service.build(cfg, store, signer, factors)
+        if cfg.revoke.enabled:
+            service.revoker = revoker.Revoker(cfg.revoke, store,
+                                              revoker.token_from_environment(cfg.revoke))
+            service.revoker.start()
+        server.serve(service)
         return 0
     if args.command == "add-account":
         with store.ceremony() as work:
@@ -145,11 +159,27 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "remove-passkey":
         credential = passkey.unb64url(args.credential)
         with store.ceremony() as work:
-            removed = work.remove_passkey(credential)
-            if removed:
-                work.journal(now, "passkey_removed", None, "command")
+            key = work.passkey(credential)
+            removed = key is not None and work.remove_passkey(credential)
+            if key is not None and removed:
+                work.advance(key.account_id, "passkey_removed", now)
+                work.journal(now, "passkey_removed", key.account_id, "command")
         print("removed" if removed else "no such passkey")
         return 0 if removed else 1
+    if args.command in ("sign-out-everywhere", "disable-account"):
+        with store.ceremony() as work:
+            if work.account(args.id) is None:
+                print("no such account", file=sys.stderr)
+                return 1
+            cause = "sign_out_everywhere"
+            if args.command == "disable-account":
+                work.disable_account(args.id)
+                cause = "account_disabled"
+            version = work.advance(args.id, cause, now)
+            work.journal(now, cause, args.id, "command")
+        print(f"account {args.id} is at security version {version}; the trading API ends its "
+              "sign-ins when the revoke reaches it")
+        return 0
     return 2
 
 

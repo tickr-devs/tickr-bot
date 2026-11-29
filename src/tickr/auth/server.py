@@ -35,14 +35,18 @@ from tickr.auth import flows, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
+from tickr.auth.revoker import Revoker
 from tickr.auth.store import SECONDS_PER_DAY, Account, Refusal, Store
 
 JSON = "application/json"
+# A grant is refused while a revoke of its account waits to reach the trading API.
+REVOCATION_PENDING = "revocation_pending"
 STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.PASSWORD_REFUSED: HTTPStatus.UNAUTHORIZED,
           flows.CODE_REFUSED: HTTPStatus.UNAUTHORIZED,
           passkey.LIMITED: HTTPStatus.TOO_MANY_REQUESTS,
-          passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE}
+          passkey.BUSY: HTTPStatus.SERVICE_UNAVAILABLE,
+          REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
 FACTORS = ("passkey", "password", "totp")
@@ -60,8 +64,13 @@ class Service:
     address_challenges: authlimit.AuthLimiter
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
+    revoker: Revoker | None = None  # delivers revoke events; woken after a change made here
     pruned_at: float = 0.0
     prune_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def wake_revoker(self) -> None:
+        if self.revoker is not None:
+            self.revoker.wake()
 
     def maybe_prune(self) -> None:
         """Delete journal lines older than `[store] journal_days`, at most once a day."""
@@ -227,6 +236,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 service.factors.set_password(body["proof"], body["password"])
+                service.wake_revoker()
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
@@ -240,6 +250,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
 
             def run() -> Answer:
                 service.factors.totp_enroll_confirm(body["enrollment"], body["code"])
+                service.wake_revoker()
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
 
@@ -263,7 +274,18 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
 
         def _grant(self, account: Account, client: str) -> Answer:
-            grant, lifetime = service.signer.grant(account.id, client, datetime.now(UTC))
+            now = datetime.now(UTC)
+            with service.store.ceremony() as work:
+                # The version the owner proved at must still be the account's, and no revoke of
+                # it may be waiting for the trading API, when the grant is signed.
+                if flows.current(work, account.id, account.security_version) is None:
+                    work.journal(now, "grant_refused", account.id, "account changed")
+                    raise Refusal(passkey.REFUSED, "account changed")
+                if work.revoke_pending(account.id):
+                    work.journal(now, "grant_refused", account.id, "revocation pending")
+                    raise Refusal(REVOCATION_PENDING, "revocation pending")
+            grant, lifetime = service.signer.grant(account.id, client, now,
+                                                   account.security_version)
             return Answer(HTTPStatus.OK, {"grant": grant, "expires_in": lifetime,
                                           "email": account.email})
 

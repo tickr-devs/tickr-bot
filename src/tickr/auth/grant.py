@@ -26,6 +26,7 @@ from tickr.auth.config import GrantConfig
 ALGORITHM = "RS256"
 TOKEN_USE = "access"  # the claim the bot's signin.check expects
 JTI_BYTES = 16  # 128 random bits per grant id
+VERSION_CLAIM = "sv"  # the account's security version; the bot's signin.VERSION_CLAIM
 NEW_KEY_EXPONENT = 65537  # the usual RSA public exponent (F4)
 
 
@@ -40,14 +41,16 @@ class Signer:
     kid: str
     rules: GrantConfig
 
-    def grant(self, account_id: str, client: str, now: datetime) -> tuple[str, int]:
-        """A signed grant for `account_id` and app `client`, and its lifetime in seconds."""
+    def grant(self, account_id: str, client: str, now: datetime,
+              security_version: int) -> tuple[str, int]:
+        """A signed grant for `account_id` and app `client` at the account's security version
+        (claim `sv`, which the bot binds the sign-in to), and its lifetime in seconds."""
         issued = int(now.timestamp())
         claims = {
             "iss": self.rules.issuer, "aud": self.rules.audience, "sub": account_id,
             "client_id": client, "scope": self.rules.scope, "token_use": TOKEN_USE,
             "iat": issued, "exp": issued + self.rules.lifetime_seconds,
-            "jti": secrets.token_urlsafe(JTI_BYTES),
+            "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
         header = {"alg": ALGORITHM, "typ": "JWT", "kid": self.kid}
         signing_input = f"{_b64(_json(header))}.{_b64(_json(claims))}".encode("ascii")

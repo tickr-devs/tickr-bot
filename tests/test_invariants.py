@@ -239,6 +239,9 @@ NETWORK_IMPORTERS = {
                         "breach_check_url from config/auth.toml with only a 5-hex SHA-1 prefix, "
                         "no redirects, capped read; tickr-auth is its own process and nothing "
                         "outside tickr/auth imports it (checked below)",
+    "auth/revoker.py": "tickr-auth's revoke sender: one HTTP POST per outbox event to [revoke] "
+                       "url from config/auth.toml, which config checks is a loopback address; "
+                       "no proxy, token by variable name only",
     "model/features/pinned/l1labels.py": "byte copy of the training's label builder (md5 "
                                          "0a22137f, never edited): socket only for "
                                          "gethostname() in its build claim files, which the "

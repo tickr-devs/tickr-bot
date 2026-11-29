@@ -13,13 +13,15 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import os
+import secrets
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 2  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 3  # PRAGMA user_version of a store this code reads and writes
+EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
 SECONDS_PER_DAY = 86400
@@ -81,9 +83,26 @@ CREATE TABLE pending (
   attempts INTEGER NOT NULL
 );
 """
+# Added in version 3: each account's security version (it rises with every security change and
+# is in every grant), the version a half-finished ceremony started at, and the outbox of revoke
+# events still to be delivered to the trading API (api/revoke.py there).
+SCHEMA_3 = """
+ALTER TABLE accounts ADD COLUMN security_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pending ADD COLUMN version INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE outbox (
+  event_id TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  version INTEGER NOT NULL,
+  cause TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  delivered_at TEXT
+);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
-                 + SCHEMA_2}  # from version N to N + 1
+                 + SCHEMA_2,
+              2: SCHEMA_3}  # from version N to N + 1
+FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
 
 class StoreError(Exception):
@@ -96,6 +115,7 @@ class Account:
     email: str
     role: str
     active: bool
+    security_version: int = 0  # rises with every security change; in every grant (`sv`)
 
 
 @dataclass(frozen=True)
@@ -125,8 +145,7 @@ class Store:
             os.close(fd)
             with self._connect() as db:
                 db.executescript(SCHEMA + SCHEMA_2)
-                db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-            return
+                db.execute(f"PRAGMA user_version = {FRESH_VERSION}")
         db = self._connect()
         try:
             version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -213,14 +232,56 @@ class Ceremony:
     # accounts and passkeys
 
     def add_account(self, account: Account, now: datetime) -> None:
-        self.db.execute("INSERT INTO accounts VALUES (?, ?, ?, ?, ?)",
+        self.db.execute("INSERT INTO accounts (id, email, role, active, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
                         (account.id, account.email, account.role, int(account.active),
                          now.isoformat()))
 
     def account(self, account_id: str) -> Account | None:
-        row = self.db.execute("SELECT id, email, role, active FROM accounts WHERE id = ?",
-                              (account_id,)).fetchone()
-        return Account(row[0], row[1], row[2], bool(row[3])) if row else None
+        row = self.db.execute("SELECT id, email, role, active, security_version FROM accounts "
+                              "WHERE id = ?", (account_id,)).fetchone()
+        return Account(row[0], row[1], row[2], bool(row[3]), row[4]) if row else None
+
+    def disable_account(self, account_id: str) -> bool:
+        return self.db.execute("UPDATE accounts SET active = 0 WHERE id = ?",
+                               (account_id,)).rowcount == 1
+
+    # security versions and the revoke outbox
+
+    def advance(self, account_id: str, cause: str, now: datetime) -> int:
+        """Raise the account's security version and queue its revoke event, in this
+        transaction; the new version."""
+        version = self.db.execute("UPDATE accounts SET security_version = security_version + 1 "
+                                  "WHERE id = ? RETURNING security_version",
+                                  (account_id,)).fetchone()[0]
+        self.db.execute("INSERT INTO outbox VALUES (?, ?, ?, ?, ?, NULL)",
+                        (secrets.token_hex(EVENT_ID_BYTES), account_id, version, cause,
+                         now.isoformat()))
+        self.end_pending_of(account_id)  # no ceremony started before the change finishes
+        return version
+
+    def revoke_pending(self, account_id: str) -> bool:
+        """Whether a revoke event of the account is not yet acknowledged by the trading API."""
+        return self.db.execute("SELECT 1 FROM outbox WHERE account_id = ? AND delivered_at IS "
+                               "NULL LIMIT 1", (account_id,)).fetchone() is not None
+
+    def undelivered(self) -> list[tuple[str, str, int, str]]:
+        """(event id, account, version, cause) of every unacknowledged event, oldest first."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT event_id, account_id, version, cause FROM outbox WHERE delivered_at IS NULL "
+            "ORDER BY created_at, version")]
+
+    def newest_events(self) -> list[tuple[str, str, int, str]]:
+        """Each account's newest event, delivered or not (sent again at every start, so a
+        trading API restored from an older backup gets its floor back)."""
+        return [tuple(r) for r in self.db.execute(
+            "SELECT event_id, account_id, version, cause FROM outbox o WHERE version = "
+            "(SELECT MAX(version) FROM outbox WHERE account_id = o.account_id) "
+            "ORDER BY account_id")]
+
+    def delivered(self, event_id: str, now: datetime) -> None:
+        self.db.execute("UPDATE outbox SET delivered_at = ? WHERE event_id = ? AND "
+                        "delivered_at IS NULL", (now.isoformat(), event_id))
 
     def add_passkey(self, key: Passkey, now: datetime) -> None:
         self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
@@ -261,9 +322,9 @@ class Ceremony:
                         (account_id, hashed, now.isoformat()))
 
     def account_by_email(self, email: str) -> Account | None:
-        row = self.db.execute("SELECT id, email, role, active FROM accounts "
+        row = self.db.execute("SELECT id, email, role, active, security_version FROM accounts "
                               "WHERE lower(email) = lower(?)", (email,)).fetchone()
-        return Account(row[0], row[1], row[2], bool(row[3])) if row else None
+        return Account(row[0], row[1], row[2], bool(row[3]), row[4]) if row else None
 
     def totp(self, account_id: str) -> tuple[bytes, int] | None:
         row = self.db.execute("SELECT secret, last_step FROM totp WHERE account_id = ?",
@@ -291,17 +352,25 @@ class Ceremony:
         return total, mine
 
     def add_pending(self, token: bytes, account_id: str, kind: str, data: bytes | None,
-                    expires_at: float) -> None:
-        self.db.execute("INSERT INTO pending VALUES (?, ?, ?, ?, ?, 0)",
-                        (digest(token), account_id, kind, data, expires_at))
+                    expires_at: float, version: int) -> None:
+        """`version`: the account's security version the ceremony started at."""
+        self.db.execute("INSERT INTO pending (digest, account_id, kind, data, expires_at, "
+                        "attempts, version) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                        (digest(token), account_id, kind, data, expires_at, version))
 
-    def pending(self, token: bytes, kind: str, now: float) -> tuple[str, bytes | None, int] | None:
-        """(account id, data, attempts so far) of a live pending entry of this kind."""
-        row = self.db.execute("SELECT account_id, data, attempts, kind, expires_at FROM pending "
-                              "WHERE digest = ?", (digest(token),)).fetchone()
+    def pending(self, token: bytes, kind: str, now: float
+                ) -> tuple[str, bytes | None, int, int] | None:
+        """(account id, data, attempts so far, security version at its start) of a live
+        pending entry of this kind."""
+        row = self.db.execute("SELECT account_id, data, attempts, kind, expires_at, version "
+                              "FROM pending WHERE digest = ?", (digest(token),)).fetchone()
         if row is None or row[3] != kind or row[4] <= now:
             return None
-        return row[0], row[1], row[2]
+        return row[0], row[1], row[2], row[5]
+
+    def end_pending_of(self, account_id: str) -> None:
+        """End every half-finished ceremony of the account (after a security change)."""
+        self.db.execute("DELETE FROM pending WHERE account_id = ?", (account_id,))
 
     def pending_attempt(self, token: bytes) -> None:
         self.db.execute("UPDATE pending SET attempts = attempts + 1 WHERE digest = ?",
