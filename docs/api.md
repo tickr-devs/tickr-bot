@@ -1336,8 +1336,8 @@ build each platform may use; `0` is no minimum.
 
 ### Live Activity (pushed, not served)
 
-The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activity.py`. Off by
-default (`[live_activity] enabled = false`); config load refuses `enabled = true` while the
+The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activity.py`. On
+(`[live_activity] enabled = true`); config load refuses `enabled = true` while the
 `[alerts] apns_*_variable` name no variable or `app_bundle_id` is not one of `apns_topics`.
 
 - Where it runs: a daemon thread of the watchdog process, which already runs all day apart

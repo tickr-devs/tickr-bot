@@ -538,9 +538,9 @@ def test_cents_round_half_even():
 # ---------------------------------------------------------------- config and isolation
 
 
-def test_shipped_off_and_events_only():
+def test_shipped_on_and_events_only():
     live = config_module.load(BOT).live_activity
-    assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (False, 0, 0)
+    assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (True, 0, 0)
 
 
 def _copy(tmp_path: Path, text: str) -> Path:
