@@ -1,0 +1,168 @@
+"""The tickr.bot site's browser session on the remote port (api/websession.py)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from tickr.api import revocation, websession
+from tickr.api.revoke import apply
+
+from .test_remote import remote
+from .test_revocation import ACCOUNT, grant, sign_in, stored
+from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
+from .test_revocation import settings as revocation_settings  # noqa: F401
+from .test_server import doc
+from .test_session import alerts as alerts  # noqa: F401
+from .test_session import serve as serve  # noqa: F401
+from .test_session import settings as base_settings  # noqa: F401
+from .test_signin import RULES
+
+SITE = "https://tickr.bot"
+WEB_AUDIENCE = "https://api.tickr.bot/web"
+WEB = {"Origin": SITE, websession.CSRF_HEADER: websession.CSRF_VALUE}
+
+
+@pytest.fixture
+def settings(revocation_settings):  # noqa: F811
+    rules = websession.WebRules(
+        origin=SITE, signin=replace(RULES, audience=WEB_AUDIENCE, clients=frozenset({"tickr-web"})),
+        cookie_name="__Host-tickr_session", idle_seconds=3600, absolute_seconds=7200,
+        activity_write_seconds=60, cors_max_age_seconds=600,
+        read_routes=frozenset({"/status"}))
+    return replace(revocation_settings, web=rules)
+
+
+def web_grant(provider, **claims):  # noqa: F811
+    return grant(provider, sv=0, aud=WEB_AUDIENCE, client_id="tickr-web", **claims)
+
+
+def web(server, method, path, cookie=None, body=None, headers=None):
+    sent = {**WEB, **(headers or {})}
+    if cookie is not None:
+        sent["Cookie"] = cookie
+    return remote(server, method, path, body=body, headers=sent)
+
+
+def opened(server, provider):  # noqa: F811
+    resp, payload = web(server, "POST", websession.SESSION_ROUTE,
+                        body={"grant": web_grant(provider)})
+    assert resp.status == 200, payload
+    cookie = resp.getheader("Set-Cookie")
+    return cookie.split(";")[0], doc(payload)["device"], cookie
+
+
+def test_a_web_grant_opens_a_cookie_session_that_reads_the_open_routes(settings, serve,
+                                                                         provider):  # noqa: F811
+    server = serve(settings)
+    cookie, name, raw = opened(server, provider)
+    for part in ("__Host-tickr_session=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
+        assert part in raw
+    assert "Domain" not in raw
+    resp, _ = web(server, "GET", "/status", cookie)
+    assert resp.status == 200
+    assert resp.getheader("Access-Control-Allow-Origin") == SITE
+    assert resp.getheader("Access-Control-Allow-Credentials") == "true"
+    session = stored(settings)[name].session
+    assert (session.account, session.client) == (ACCOUNT, "tickr-web")
+
+
+def test_the_cookie_opens_nothing_else_and_is_no_bearer_token(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    assert web(server, "GET", "/account", cookie)[0].status == 403  # not in read_routes
+    assert web(server, "POST", "/commands/stop", cookie, body={})[0].status == 403
+    secret = cookie.split("=", 1)[1]
+    assert remote(server, "GET", "/status", token=secret)[0].status == 401
+
+
+def test_every_web_request_needs_the_site_origin_and_the_csrf_header(settings, serve,
+                                                                      provider):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    no_header = {websession.CSRF_HEADER: None}
+    assert web(server, "GET", "/status", cookie, headers=no_header)[0].status == 403
+    other = remote(server, "GET", "/status", headers={"Origin": "https://evil.example",
+                                                       "Cookie": cookie})
+    assert other[0].status == 403
+    assert web(server, "POST", websession.SESSION_ROUTE, headers=no_header,
+               body={"grant": web_grant(provider)})[0].status == 403
+
+
+def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    assert web(server, "POST", websession.SESSION_ROUTE,
+               body={"grant": grant(provider, sv=0)})[0].status == 401
+    assert sign_in(server, web_grant(provider))[0].status == 401
+
+
+def test_sign_out_ends_the_session_and_clears_the_cookie(settings, serve, provider, alerts):  # noqa: F811
+    server = serve(settings)
+    cookie, name, _ = opened(server, provider)
+    resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
+    assert resp.status == 204 and "Max-Age=0" in resp.getheader("Set-Cookie")
+    assert name not in stored(settings)
+    assert web(server, "GET", "/status", cookie)[0].status == 401
+    assert any("signed out on the site" in text for _, text in alerts.shown)
+
+
+def test_a_revoke_ends_the_browser_session(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, name, _ = opened(server, provider)
+    assert name in apply(server, ACCOUNT, 1)
+    assert web(server, "GET", "/status", cookie)[0].status == 401
+    assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 1}
+
+
+def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, name, _ = opened(server, provider)
+    first = stored(settings)[name].session.access_expires_at
+    server.clock.now += timedelta(seconds=120)
+    assert web(server, "GET", "/status", cookie)[0].status == 200  # polling
+    assert stored(settings)[name].session.access_expires_at == first
+    assert web(server, "GET", "/status", cookie,
+               headers={websession.ACTIVITY_HEADER: "1"})[0].status == 200
+    moved = stored(settings)[name].session.access_expires_at
+    assert moved > first and moved <= stored(settings)[name].session.expires_at
+    server.clock.now += timedelta(seconds=settings.web.idle_seconds + 1)
+    assert web(server, "GET", "/status", cookie)[0].status == 401
+
+
+def test_a_preflight_answers_the_site_only_and_reads_no_credential(settings, serve):  # noqa: F811
+    server = serve(settings)
+    asked = {"Origin": SITE, "Access-Control-Request-Method": "GET"}
+    resp, _ = remote(server, "OPTIONS", "/status", headers=asked)
+    assert resp.status == 204
+    assert websession.CSRF_HEADER in resp.getheader("Access-Control-Allow-Headers")
+    assert remote(server, "OPTIONS", "/account", headers=asked)[0].status != 204
+    assert remote(server, "OPTIONS", "/status",
+                  headers={**asked, "Origin": "https://evil.example"})[0].status != 204
+
+
+def test_an_app_may_not_take_a_web_session_name(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=0), name="web-00000000")[0].status == 400
+
+
+def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_path):
+    from tickr import config
+    from tickr.api.server import _web
+    from tickr.config import ConfigError
+
+    from .test_server import ROOT
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    assert _web(cfg, RULES) is None  # off as shipped
+    on = replace(cfg, api=replace(cfg.api, web_session_enabled=True))
+    assert _web(on, RULES).read_routes == frozenset(cfg.api.web_read_routes)
+    with pytest.raises(ConfigError, match="remote_signin_accounts"):
+        _web(on, None)
+    for change in ({"web_read_routes": ("/status", "/commands/stop")},
+                   {"web_signin_clients": ("tickr-ios",)},
+                   {"web_signin_audience": cfg.api.remote_signin_audience},
+                   {"web_cookie_name": "tickr_session"},
+                   {"web_origin": "http://tickr.bot"}):
+        with pytest.raises(ConfigError):
+            _web(replace(on, api=replace(on.api, **change)), RULES)

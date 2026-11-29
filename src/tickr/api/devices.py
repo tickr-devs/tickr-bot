@@ -99,9 +99,13 @@ def valid_name(name: str) -> bool:
     return NAME.match(name) is not None
 
 
+# Names of browser sessions (api/websession.py); only POST /web/session makes one.
+WEB_PREFIX = "web-"
+
+
 def refuse_reserved(name: str) -> None:
-    """ReservedName when `name` is one of the bot's own (`RESERVED`)."""
-    if name in RESERVED:
+    """ReservedName when `name` is one of the bot's own (`RESERVED`) or a browser session's."""
+    if name in RESERVED or name.startswith(WEB_PREFIX):
         raise ReservedName(name)
 
 

@@ -58,6 +58,7 @@ from tickr.api import (
     stepup,
     symbols,
     trade_whatif,
+    websession,
 )
 from tickr.api.advisor import DecisionRefused, advisor_document, record_decision
 from tickr.api.after import AfterSettings, SkippedAfter
@@ -177,6 +178,9 @@ REFRESH_ROUTE = "/session/refresh"
 CHALLENGE_ROUTE = "/commands/challenge"
 # The remote routes that take no bearer token: the code, grant or refresh token is in the body.
 BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
+# Read-only GET routes a browser session may be given (`[api] web_read_routes` names a subset).
+# Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
+WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts")
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
@@ -220,6 +224,7 @@ class ApiSettings:
     revocation_path: Path  # each account's revocation floor (api/revocation.py)
     revoke_port: int  # tickr-auth's loopback port for POST /internal/revoke; 0 = off
     revoke_token_hash_path: Path  # SHA-256 of tickr-auth's revoke bearer token
+    web: websession.WebRules | None  # the site's browser sessions; None while off
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
     auth_ipv6_prefix_length: int  # an IPv6 client counts as its network of this length
@@ -379,6 +384,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if api.revoke_port and api.revoke_port in (api.port, api.remote_port, api.demo_port):
         raise ConfigError("[api] revoke_port must be 0 or a port of its own")
     signin_rules, signin_key = _signin(cfg)
+    web = _web(cfg, signin_rules)
     return ApiSettings(
         host=api.host,
         port=api.port,
@@ -407,6 +413,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         revocation_path=data / api.remote_revocation_file,
         revoke_port=api.revoke_port,
         revoke_token_hash_path=data / api.revoke_token_hash_file,
+        web=web,
         session_lifetimes=_session_lifetimes(cfg),
         auth_max_addresses=api.remote_auth_max_addresses,
         auth_ipv6_prefix_length=api.remote_auth_ipv6_prefix_length,
@@ -1104,6 +1111,8 @@ class Handler(BaseHTTPRequestHandler):
 
     _client = ""  # the remote port's client address key (api/authlimit.py), set by _guard
     _last_error: str | None = None  # the error code last answered, read by _simulator_authorized
+    # CORS headers on every answer to a request from the site's origin (api/websession.py).
+    _web_extra: dict[str, str] = {}  # noqa: RUF012 - replaced, never mutated
 
     def setup(self) -> None:
         # Before the stdlib applies it to the socket: a client that stops sending (no request
@@ -1117,7 +1126,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        for name, value in extra.items():
+        for name, value in {**self._web_extra, **extra}.items():
             self.send_header(name, value)
         self.end_headers()
         self.wfile.write(body)
@@ -1136,8 +1145,10 @@ class Handler(BaseHTTPRequestHandler):
         # When that device is signed out unless it refreshes (None: its access does not expire);
         # set with the name.
         self.device_expires_at: datetime | None = None
+        self._web_extra = {}
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
+        web = self.server.settings.web if self.server.remote else None
         if self.server.remote:
             settings = self.server.settings
             try:
@@ -1162,6 +1173,9 @@ class Handler(BaseHTTPRequestHandler):
                                     or self._simulator_host(host)):
                 self._error("forbidden_host", f"Host {host!r} is not allowed")
                 return False
+            if web is not None and origin == web.origin and host in settings.remote_hosts:
+                self._web_extra = websession.cors_headers(web)
+                return self._web_guard(web)
             if origin is not None and origin != f"https://{host}":
                 self._error("forbidden_origin", f"Origin {origin!r} is not allowed")
                 return False
@@ -1278,6 +1292,9 @@ class Handler(BaseHTTPRequestHandler):
         if device is None:
             self._error("unauthorized", "the bearer token is not the paired one", challenge)
             return False
+        if websession.is_web(device):
+            self._error("unauthorized", "a browser session is not a bearer token", challenge)
+            return False
         if ended is not None:
             self._error("unauthorized", ended, challenge)
             return False
@@ -1290,6 +1307,75 @@ class Handler(BaseHTTPRequestHandler):
         # end; the refresh token's never passes the sign-in's, so it is the one.
         self.device_expires_at = (None if device.session is None
                                   else device.session.refresh_expires_at)
+        return True
+
+    def _web_guard(self, web: websession.WebRules) -> bool:
+        """A request from the site's origin: the CSRF header, an allowed route, no bearer token,
+        and (but for POST /web/session, whose grant is the credential) a live web session's
+        cookie."""
+        path = self._path()
+        if self.headers.get(websession.CSRF_HEADER) != websession.CSRF_VALUE:
+            self._error("forbidden_origin", f"a request from the site must carry "
+                        f"{websession.CSRF_HEADER}: {websession.CSRF_VALUE}")
+            return False
+        if not websession.allowed(self.command, path, web):
+            self._error("forbidden_origin", f"{self.command} {path} is not open to the site")
+            return False
+        if self.headers.get("Authorization") is not None:
+            self._error("bad_request", "a request from the site carries no bearer token")
+            return False
+        if self.command == "POST" and path == websession.SESSION_ROUTE:
+            return True
+        return self._web_authorized(web)
+
+    def _web_authorized(self, web: websession.WebRules) -> bool:
+        """The cookie of a live, bound web session; owner activity moves its idle end. The
+        cookie is never logged or echoed."""
+        settings = self.server.settings
+        secret = websession.cookie_secret(self.headers.get("Cookie"), web)
+        now = self.server.clock()
+        with self.server.pair_lock, _pairing_lock(settings):
+            refused = self._admit(TOKEN_ROUTE_KIND)
+            if refused is None:
+                paired: tuple[devices.Device, ...] | Exception = ()
+                device = None
+                ended: str | None = None
+                try:
+                    paired, device = self._match_device(f"{BEARER}{secret}" if secret else "")
+                    if device is not None and not websession.is_web(device):
+                        device = None  # an app's token is never a cookie
+                    if device is not None and device.session is not None:
+                        ended = revocation.refused(
+                            device.session, revocation.load(settings.revocation_path))
+                    if device is not None and ended is None \
+                            and not sessions.access_expired(device, now) \
+                            and self.headers.get(websession.ACTIVITY_HEADER) == "1":
+                        moved = websession.touched(device, now, web)
+                        if moved is not None and isinstance(paired, tuple):
+                            _write_private(settings.devices_path,
+                                           devices.render(devices.with_device(paired, moved)))
+                            device = moved
+                except revocation.FloorFileError as exc:
+                    paired = exc
+                finally:
+                    self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None)
+        if refused is not None:
+            self._refuse(TOKEN_ROUTE_KIND, refused)
+            return False
+        if not isinstance(paired, tuple):
+            self._device_list_unreadable(paired)
+            return False
+        if device is None:
+            self._error("unauthorized", "no browser session; sign in on the site")
+            return False
+        if ended is not None:
+            self._error("unauthorized", ended)
+            return False
+        if sessions.access_expired(device, now):
+            self._error("unauthorized", "the browser session has ended; sign in on the site")
+            return False
+        self.device_name = device.name
+        self.device_expires_at = device.session.access_expires_at if device.session else None
         return True
 
     def _match_device(self, header: str) -> tuple[tuple[devices.Device, ...] | Exception,
@@ -1491,6 +1577,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == PAIR_ROUTE and self.server.remote:
                 self._redeem()
                 return
+            web = self.server.settings.web if self._web_extra else None
+            if web is not None and path == websession.SESSION_ROUTE:
+                self._web_sign_in(web)
+                return
+            if web is not None and path == websession.END_ROUTE:
+                self._web_sign_out(web)
+                return
             if path == SESSION_ROUTE and self.server.remote:
                 self._sign_in()
                 return
@@ -1633,6 +1726,20 @@ class Handler(BaseHTTPRequestHandler):
             self._error("not_found" if exc.missing else "conflict", safe_cause(exc))
             return
         self._json(200, advisor_document(settings.advisor_dir, settings.advisor_runs))
+
+    def do_OPTIONS(self) -> None:  # noqa: N802 - stdlib naming
+        """A CORS preflight from the site's origin to a route open to it: 204 with the allowed
+        methods and headers; no credential is read and nothing changes. Anything else is guarded
+        and refused as before (405)."""
+        web = self.server.settings.web if self.server.remote else None
+        method = self.headers.get("Access-Control-Request-Method") or ""
+        if (web is not None and self.headers.get("Origin") == web.origin
+                and self.headers.get("Host") in self.server.settings.remote_hosts
+                and websession.allowed(method, self._path(), web)):
+            self._web_extra = websession.preflight_headers(web)
+            self._send(204, b"", "application/json", {})
+            return
+        self._not_allowed()
 
     def do_DELETE(self) -> None:  # noqa: N802 - stdlib naming
         if not self._guard():
@@ -1873,7 +1980,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     result = self._sign_in_locked(body["grant"], body["name"], step_up_key)
                     if result is not None:
-                        issued, account, client, left = result
+                        issued, account, client, left, _ = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
         if refused is not None:
@@ -1895,17 +2002,20 @@ class Handler(BaseHTTPRequestHandler):
             refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()),
             step_up_key=step_up_key)
 
-    def _sign_in_locked(self, grant: str, name: str, step_up_key: str | None
-                        ) -> tuple[sessions.Issued, str, str, str] | None:
-        """`_sign_in` under the pairing locks: the new token pair, the grant's account and app,
-        and `drop_push_tokens`' clause for the name; or None once refused."""
+    def _sign_in_locked(self, grant: str, name: str, step_up_key: str | None,
+                        web: websession.WebRules | None = None
+                        ) -> tuple[Any, str, str, str, str] | None:
+        """`_sign_in` (or, with `web`, `_web_sign_in`) under the pairing locks: the new token
+        pair (for the site: the cookie secret), the grant's account and app,
+        `drop_push_tokens`' clause for the name, and the device name; or None once refused."""
         settings = self.server.settings
-        if settings.signin_rules is None or settings.signin_key is None:
+        rules = settings.signin_rules if web is None else web.signin
+        if rules is None or settings.signin_key is None:
             self._error("unauthorized", "sign-in is off: [api] remote_signin_accounts is empty")
             return None
         now = self.server.clock()
         try:
-            checked = signin.check(grant, settings.signin_key, settings.signin_rules, now)
+            checked = signin.check(grant, settings.signin_key, rules, now)
         except signin.SignInRefused as exc:
             self._error("unauthorized", exc.cause)
             return None
@@ -1937,8 +2047,13 @@ class Handler(BaseHTTPRequestHandler):
         # never exists without its floor (api/revocation.py refuses one that does).
         floors = revocation.raised(floors, checked.account, version)
         _write_private(settings.revocation_path, revocation.render(floors))
-        device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
-                                          settings.token_bytes)
+        issued: Any
+        if web is None:
+            device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
+                                              settings.token_bytes)
+        else:
+            device, issued = websession.new_device(now, web, settings.token_bytes)
+            name = device.name
         if device.session is not None:  # a sign-in always has one; the key belongs to it
             device = replace(device, session=replace(
                 device.session, step_up_key=step_up_key, account=checked.account,
@@ -1953,7 +2068,60 @@ class Handler(BaseHTTPRequestHandler):
             if other != name:
                 self.server.challenges.void(other)
                 left += drop_push_tokens(settings, other)
-        return issued, checked.account, checked.client, left
+        return issued, checked.account, checked.client, left, name
+
+    def _web_sign_in(self, web: websession.WebRules) -> None:
+        """POST /web/session with {"grant": "<grant for a web client>"} from the site's origin:
+        a grant tickr-auth signed with the web audience opens a browser session, 200 with its
+        limits and the session cookie, and a `device-session` alert. Checked and spent exactly
+        like POST /session (once, floors first); an app's grant is refused here and a web grant
+        at POST /session (their audiences differ). The grant and the cookie are never logged."""
+        body = self._read_json_body()
+        if body is None:
+            return
+        if set(body) != {"grant"} or not isinstance(body["grant"], str) or not body["grant"]:
+            self._error("bad_request", 'body must be exactly {"grant": "<grant>"}')
+            return
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            refused = self._admit(PAIR_ROUTE_KIND)
+            if refused is None:
+                self._last_error = None
+                result = None
+                try:
+                    result = self._sign_in_locked(body["grant"], "", None, web)
+                finally:
+                    self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
+        if refused is not None:
+            self._refuse(PAIR_ROUTE_KIND, refused)
+            return
+        if result is None:
+            return
+        secret, account, client, left, name = result
+        self._device_session_alert(f"browser {name!r} signed in on the site (account "
+                                   f"{account!r}, app {client!r}){left}")
+        self._send(200, contract.dumps({"device": name, "idle_seconds": web.idle_seconds,
+                                        "expires_in": web.absolute_seconds}).encode("utf-8"),
+                   f"{JSON_TYPE}; charset=utf-8",
+                   {"Set-Cookie": websession.set_cookie(web, secret)})
+
+    def _web_sign_out(self, web: websession.WebRules) -> None:
+        """POST /web/session/end with the session cookie: the browser session ends, 204, the
+        cookie is cleared."""
+        name = self.device_name
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            try:
+                kept = devices.without(load_devices(settings), name)
+            except (OSError, devices.DeviceFileError) as exc:
+                self._device_list_unreadable(exc)
+                return
+            if kept is not None:
+                _write_private(settings.devices_path, devices.render(kept))
+        self.server.challenges.void(name)
+        left = drop_push_tokens(settings, name)
+        self._device_session_alert(f"browser {name!r} signed out on the site{left}")
+        self._send(204, b"", "application/json", {"Set-Cookie": websession.clear_cookie(web)})
 
     def _refresh(self) -> None:
         """POST /session/refresh with {"refresh_token": "<token>"} on the remote port, no bearer
@@ -2433,7 +2601,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("method_not_allowed", "only GET and POST are supported",
                         {"Allow": "GET, POST"})
 
-    do_HEAD = do_PATCH = do_OPTIONS = _not_allowed  # noqa: N815 - stdlib naming
+    do_HEAD = do_PATCH = _not_allowed  # noqa: N815 - stdlib naming
 
 
 def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
@@ -2478,6 +2646,42 @@ def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
         clock_skew_seconds=api.remote_signin_clock_skew_seconds,
         require_version=api.remote_signin_require_version)
     return rules, key
+
+
+def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:
+    """The site's browser session rules, or None while `[api] web_session_enabled` is false."""
+    api = cfg.api
+    if not api.web_session_enabled:
+        return None
+    if app is None:
+        raise ConfigError("[api] web_session_enabled needs remote_signin_accounts")
+    if set(api.web_signin_clients) & set(api.remote_signin_clients) or not api.web_signin_clients:
+        raise ConfigError("[api] web_signin_clients must name a client and no app client")
+    if api.web_signin_audience == api.remote_signin_audience:
+        raise ConfigError("[api] web_signin_audience must differ from remote_signin_audience")
+    if not api.web_origin.startswith("https://") or api.web_origin.count("/") != 2:
+        raise ConfigError("[api] web_origin must be an https origin, no path")
+    if not api.web_cookie_name.startswith("__Host-"):
+        raise ConfigError("[api] web_cookie_name must start with __Host-")
+    for key in ("web_idle_seconds", "web_absolute_seconds", "web_activity_write_seconds",
+                "web_cors_max_age_seconds"):
+        if getattr(api, key) <= 0:
+            raise ConfigError(f"[api] {key} must be positive")
+    if not api.web_activity_write_seconds < api.web_idle_seconds <= api.web_absolute_seconds:
+        raise ConfigError("[api] web_activity_write_seconds < web_idle_seconds <= "
+                          "web_absolute_seconds")
+    reachable = frozenset(WEB_READABLE)
+    if not set(api.web_read_routes) <= reachable:
+        raise ConfigError(f"[api] web_read_routes may name only {sorted(reachable)}")
+    return websession.WebRules(
+        origin=api.web_origin,
+        signin=replace(app, audience=api.web_signin_audience,
+                       clients=frozenset(api.web_signin_clients)),
+        cookie_name=api.web_cookie_name, idle_seconds=api.web_idle_seconds,
+        absolute_seconds=api.web_absolute_seconds,
+        activity_write_seconds=api.web_activity_write_seconds,
+        cors_max_age_seconds=api.web_cors_max_age_seconds,
+        read_routes=frozenset(api.web_read_routes))
 
 
 def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:

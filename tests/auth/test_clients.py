@@ -74,3 +74,11 @@ def test_web_clients_and_audience_must_stay_apart(tmp_path):
     raw["grant"]["web_audience"] = raw["grant"]["audience"]
     with pytest.raises(config.ConfigError, match="web_audience"):
         config.parse(raw, tmp_path)
+
+
+def test_an_empty_web_audience_or_client_is_refused(tmp_path):
+    for key, value in (("web_audience", ""), ("web_clients", [""]), ("web_clients", [])):
+        raw = tomllib.loads(CONFIG.read_text("utf-8"))
+        raw["grant"][key] = value
+        with pytest.raises(config.ConfigError, match=key):
+            config.parse(raw, tmp_path)

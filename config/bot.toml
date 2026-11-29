@@ -591,6 +591,32 @@ revoke_port = 0
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
+# Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
+# api/websession.py); needs remote_signin_accounts; read by the api server at start.
+web_session_enabled = false
+# The site's exact origin: web requests must carry it as Origin, and CORS answers only it; read by the api server.
+web_origin = "https://tickr.bot"
+# `aud` of the site's grants (tickr-auth [grant] web_audience): only POST /web/session accepts it, never POST /session;
+# must differ from remote_signin_audience; read by the api server.
+web_signin_audience = "https://api.tickr.bot/web"
+# The site's client ids (tickr-auth [grant] web_clients); never one of remote_signin_clients; read by the api server.
+web_signin_clients = ["tickr-web"]
+# Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
+# read by the api server.
+web_cookie_name = "__Host-tickr_session"
+# A browser session ends after this long without owner activity (a request with X-Tickr-Activity), seconds: 12 hours;
+# read by the api server.
+web_idle_seconds = 43200
+# A browser session ends this long after sign-in whatever happens, seconds: 7 days; read by the api server.
+web_absolute_seconds = 604800
+# Owner activity moves the idle end at most once per this many seconds (one device-list write), 5 minutes; read by the
+# api server.
+web_activity_write_seconds = 300
+# How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
+web_cors_max_age_seconds = 600
+# GET paths a browser session may read; nothing else (no command, no Live, no settings change) is reachable with the
+# cookie; read by the api server.
+web_read_routes = ["/status", "/account"]
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).

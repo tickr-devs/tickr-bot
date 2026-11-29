@@ -272,6 +272,16 @@ class ApiConfig:
     remote_revocation_file: str
     revoke_port: int
     revoke_token_hash_file: str
+    web_session_enabled: bool
+    web_origin: str
+    web_signin_audience: str
+    web_signin_clients: tuple[str, ...]
+    web_cookie_name: str
+    web_idle_seconds: int
+    web_absolute_seconds: int
+    web_activity_write_seconds: int
+    web_cors_max_age_seconds: int
+    web_read_routes: tuple[str, ...]
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int

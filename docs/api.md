@@ -179,6 +179,23 @@ sign-in. `401` (token), `403` (not loopback, or a Host other than this listener'
 `409 unknown_account`, `413`, `415`, `503` (a file it needs is unreadable), `404` for any other
 route or method.
 
+Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
+web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
+grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
+refuses an app's), at `POST /web/session {"grant"}`: spent once and floors first like POST
+/session, it adds a device `web-<8 hex>` bound to the account, client and security version, and
+answers `200 {"device", "idle_seconds", "expires_in"}` with a `__Host-` cookie (Secure, HttpOnly,
+SameSite=Strict, Path=/) holding the session secret; the device list keeps only its SHA-256. The
+value is never rotated within a session and the session ends `web_absolute_seconds` after sign-in
+or `web_idle_seconds` after the last request carrying `X-Tickr-Activity: 1` (moved at most once
+per `web_activity_write_seconds`). Every request with `Origin: [api] web_origin` must carry
+`X-Tickr-Web: 1` and no Authorization header, and may reach only GET `[api] web_read_routes`,
+POST /web/session and POST /web/session/end (204, cookie cleared); anything else is `403
+forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
+`Access-Control-Allow-Credentials: true`; an OPTIONS preflight to an open route answers 204 without
+reading a credential. A web session's secret is refused as a bearer token, an app may not take a
+`web-` name, and revocation ends a browser session like an app's.
+
 Which tokens expire: only those of a device signed in with tickr.bot. A device paired with `pair`
 and the Simulator's token (`pair-simulator`) do not expire; they stay until revoked.
 
