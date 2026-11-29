@@ -111,6 +111,50 @@ def test_a_malformed_write_is_a_bad_request(api, settings, body, cause):  # noqa
     assert not settings.alerts.routing.path.exists()
 
 
+def test_a_batch_changes_every_cell_at_once(api, settings):  # noqa: F811
+    server, _ = api
+    request(server, "PUT", ROUTING, {"kind": "fees-unknown", "channel": "push", "on": False})
+    resp, payload = request(server, "PUT", ROUTING, [
+        {"kind": "disk-low", "channel": "telegram", "on": False},
+        {"kind": "daily-ceiling-reached", "channel": "push", "on": False},
+        {"kind": "fees-unknown", "channel": "push", "on": True},
+        {"kind": "bot-down", "channel": "push", "on": True},  # locked: on is allowed
+    ])
+    assert resp.status == 200
+    body = doc(payload)
+    assert _kind(body, "disk-low")["channels"] == {"telegram": False, "push": True}
+    assert _kind(body, "daily-ceiling-reached")["channels"] == {"telegram": True, "push": False}
+    assert _kind(body, "fees-unknown")["channels"] == {"telegram": True, "push": True}
+    assert doc(request(server, "GET", "/alerts")[1]) == body
+
+
+@pytest.mark.parametrize(("bad", "status", "cause"), [
+    ({"kind": "bot-down", "channel": "push", "on": False}, 409, "locked-kind: change 1:"),
+    ({"kind": "no-such-kind", "channel": "push", "on": False}, 400, "unknown-kind: change 1:"),
+    ({"kind": "disk-low", "channel": "fax", "on": False}, 400, "unknown-channel: change 1:"),
+    ({"kind": "disk-low", "channel": "telegram", "on": True}, 400, "repeated-cell: change 1:"),
+    ({"kind": "disk-low", "channel": "telegram"}, 400, "body must be"),
+])
+def test_a_batch_with_one_bad_change_writes_nothing(api, settings, bad, status,  # noqa: F811
+                                                    cause):
+    server, _ = api
+    request(server, "PUT", ROUTING, {"kind": "fees-unknown", "channel": "push", "on": False})
+    before = settings.alerts.routing.path.read_text("utf-8")
+    resp, payload = request(server, "PUT", ROUTING, [
+        {"kind": "disk-low", "channel": "telegram", "on": False}, bad])
+    assert resp.status == status
+    assert doc(payload)["cause"].startswith(cause)
+    assert settings.alerts.routing.path.read_text("utf-8") == before
+
+
+@pytest.mark.parametrize("body", [[], [1], [[]], "disk-low"])
+def test_an_empty_or_odd_batch_is_a_bad_request(api, settings, body):  # noqa: F811
+    server, _ = api
+    resp, payload = request(server, "PUT", ROUTING, body)
+    assert resp.status == 400
+    assert not settings.alerts.routing.path.exists()
+
+
 def test_an_unreadable_routing_file_is_shown_and_never_overwritten(api, settings):  # noqa: F811
     server, _ = api
     path = settings.alerts.routing.path

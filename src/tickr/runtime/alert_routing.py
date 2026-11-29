@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -88,6 +88,7 @@ def group(kind: AlertKind) -> AlertGroup:
 class RefusalCause(StrEnum):
     UNKNOWN_KIND = "unknown-kind"
     UNKNOWN_CHANNEL = "unknown-channel"
+    REPEATED_CELL = "repeated-cell"
     LOCKED_KIND = "locked-kind"
     FILE_UNREADABLE = "routing-file-unreadable"
 
@@ -193,8 +194,8 @@ def skipped_by(path: Path) -> Callable[[AlertKind], frozenset[str]]:
 
 
 class RoutingStore:
-    """Changes one cell at a time, atomically, one writer at a time in this process (the API
-    is the only writer)."""
+    """Changes cells atomically, one writer at a time in this process (the API is the only
+    writer)."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -204,31 +205,46 @@ class RoutingStore:
         return read_routing(self.path)
 
     def set(self, kind_name: str, channel_name: str, on: bool) -> Routing:
-        """Turn one cell on or off and return the new routing; `RoutingRefused` with one cause
-        for an unknown kind or channel, a locked kind turned off, or a file that cannot be
-        read (it is never overwritten: the owner's other choices would be lost)."""
-        try:
-            kind = AlertKind(kind_name)
-        except ValueError:
-            raise RoutingRefused(RefusalCause.UNKNOWN_KIND,
-                                 f"{kind_name!r} is not an alert kind") from None
-        try:
-            channel = RouteChannel(channel_name)
-        except ValueError:
-            raise RoutingRefused(RefusalCause.UNKNOWN_CHANNEL,
-                                 f"{channel_name!r} is not a channel") from None
-        if kind in LOCKED and not on:
-            raise RoutingRefused(RefusalCause.LOCKED_KIND,
-                                 f"{kind.value} needs the owner at once and cannot be "
-                                 "turned off")
+        """Turn one cell on or off: `set_many` with that one change."""
+        return self.set_many([(kind_name, channel_name, on)])
+
+    def set_many(self, changes: Sequence[tuple[str, str, bool]]) -> Routing:
+        """Turn each (kind, channel) cell on or off, all or nothing, and return the new
+        routing. Every change is checked before anything is written: `RoutingRefused` with one
+        cause for an unknown kind or channel, the same cell twice, a locked kind turned off, or
+        a file that cannot be read (it is never overwritten: the owner's other choices would be
+        lost). A refusal of a change after the first names its position."""
+        cells: dict[tuple[AlertKind, RouteChannel], bool] = {}
+        for index, (kind_name, channel_name, on) in enumerate(changes):
+            where = f"change {index}: " if len(changes) > 1 else ""
+            try:
+                kind = AlertKind(kind_name)
+            except ValueError:
+                raise RoutingRefused(RefusalCause.UNKNOWN_KIND,
+                                     f"{where}{kind_name!r} is not an alert kind") from None
+            try:
+                channel = RouteChannel(channel_name)
+            except ValueError:
+                raise RoutingRefused(RefusalCause.UNKNOWN_CHANNEL,
+                                     f"{where}{channel_name!r} is not a channel") from None
+            if (kind, channel) in cells:
+                raise RoutingRefused(RefusalCause.REPEATED_CELL,
+                                     f"{where}{kind.value} on {channel.value} is already in "
+                                     "this change")
+            if kind in LOCKED and not on:
+                raise RoutingRefused(RefusalCause.LOCKED_KIND,
+                                     f"{where}{kind.value} needs the owner at once and cannot "
+                                     "be turned off")
+            cells[(kind, channel)] = on
         with self._lock:
             current = self.read()
             if current.cause is not None:
                 raise RoutingRefused(RefusalCause.FILE_UNREADABLE,
                                      f"{self.path.name} cannot be used ({current.cause}); "
                                      "delete it to start over with every alert on")
-            cell = (kind, channel)
-            off = current.off - {cell} if on else current.off | {cell}
+            turned_on = frozenset(cell for cell, on in cells.items() if on)
+            turned_off = frozenset(cell for cell, on in cells.items() if not on)
+            off = (current.off - turned_on) | turned_off
             if off != current.off:
                 write_atomic(self.path, _text(off))
             return Routing(off)
