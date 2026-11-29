@@ -226,7 +226,7 @@ from typing import Any
 
 from tickr import config
 from tickr.calendar import NEW_YORK, MarketDay
-from tickr.model import features, headroom
+from tickr.model import features, headroom, revisions
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
 
@@ -237,6 +237,7 @@ BAR_GROUPS = features.LIVE_GROUPS
 TICK_GROUPS = ("tk", "tk2")
 VARIANTS = ("plain", "marker", "marker-minute")
 ENGINES = ("full-prefix", "incremental")
+BZ_SUFFIX = ".jsonl.gz"  # the training-form Benzinga file suffix (`<kind>-<first>_<last>.jsonl.gz`)
 MODES = {"plain": ("plain",), "marker": ("marker",), "both": ("plain", "marker"),
          "all": VARIANTS}
 BASE_MINUTES = ("04:30", "09:45", "12:00", "15:30")  # one minute per part of the day
@@ -1737,6 +1738,22 @@ def received_bars(bars: Any, received: datetime.datetime) -> Any:
     return bars.assign(**{full.RECEIPT_COLUMN: ns})
 
 
+def held_name(name: str, day: str) -> tuple[str, Any]:
+    """The name and row filter under which the bot holds a training-form Benzinga file on
+    `day`. The bot's capture never names a file past its cutoff's day (`revisions.write_l1bz`
+    refuses such a range) and writes only the records dated inside the name. So a research file
+    that holds the day but runs past it (`news-2026-11-01_2026-11-19` on 2026-11-17) is held as
+    `<kind>-<first>_<day>` with the records dated up to the day; the live context refuses the
+    research name as sealed. Every other file is held as it is."""
+    kind, _, span = name.removesuffix(BZ_SUFFIX).partition("-")
+    first, _, last = span.partition("_")
+    known = {revisions.NEWS.name: revisions.NEWS, revisions.EARNINGS.name: revisions.EARNINGS}
+    if not name.endswith(BZ_SUFFIX) or kind not in known or not first <= day < last:
+        return name, lambda record: True
+    return (f"{kind}-{first}_{day}{BZ_SUFFIX}",
+            lambda record: revisions.date_key(known[kind], record) <= day)
+
+
 def snapshot(day: str, minute: int, tick_file: Path, reference: Path, benzinga: Path,
              fl_facts: Path, received: datetime.datetime, work: Path) -> full.FullInputs:
     """The inputs as the bot holds them at the mark of `minute`: cut by the training's own
@@ -1769,9 +1786,10 @@ def snapshot(day: str, minute: int, tick_file: Path, reference: Path, benzinga: 
 
     (root / "bz").mkdir()
     for path in sorted(Path(bz).iterdir()):
+        name, keep = held_name(path.name, day)
         with gzip.open(path, "rt", encoding="utf-8") as f, \
-                gzip.open(root / "bz" / path.name, "wt", encoding="utf-8") as g:
-            g.write("".join(stamped(x) for x in f if x.strip()))
+                gzip.open(root / "bz" / name, "wt", encoding="utf-8") as g:
+            g.write("".join(stamped(x) for x in f if x.strip() and keep(json.loads(x))))
     (root / "ref").mkdir()
     manifest = json.loads((Path(ref) / "manifest.json").read_text("utf-8"))
     for name in manifest["files"]:
