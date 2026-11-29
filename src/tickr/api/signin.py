@@ -113,8 +113,9 @@ def load_key(text: str) -> PublicKey:
     return key
 
 
-def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
-    """The grant `token` carries, or SignInRefused with the first check that failed."""
+def signed_claims(token: str, key: PublicKey) -> tuple[dict, dict]:
+    """The header and claims of `token` once its RS256 signature by `key` holds, or
+    SignInRefused. Nothing here judges a claim: the caller does, after this returns."""
     parts = token.split(".")
     if len(parts) != JWS_PARTS or not all(p and B64URL.fullmatch(p) for p in parts):
         raise SignInRefused("the grant is not a signed token")
@@ -124,6 +125,33 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     signed = f"{parts[0]}.{parts[1]}".encode("ascii")
     if not _verified(signed, _bytes(parts[2]), key):
         raise SignInRefused("the grant's signature is not tickr.bot's")
+    return header, payload
+
+
+def lifetime(payload: dict, max_lifetime_seconds: int, clock_skew_seconds: int,
+             now: datetime) -> datetime:
+    """When a grant with these `iat`/`exp` claims expires, or SignInRefused when they are
+    missing, too far apart, in the future or past."""
+    issued, expires = payload.get("iat"), payload.get("exp")
+    if not _whole(issued) or not _whole(expires) or expires <= issued:
+        raise SignInRefused("the grant's times are missing")
+    if expires - issued > max_lifetime_seconds:
+        raise SignInRefused("the grant lives longer than tickr.bot's tokens do")
+    try:
+        issued_at = datetime.fromtimestamp(issued, UTC)
+        expires_at = datetime.fromtimestamp(expires, UTC)
+    except (OverflowError, OSError, ValueError) as exc:
+        raise SignInRefused("the grant's times are out of range") from exc
+    if issued_at > now + timedelta(seconds=clock_skew_seconds):
+        raise SignInRefused("the grant is issued in the future; check the bot's clock")
+    if now >= expires_at:
+        raise SignInRefused("the grant has expired; sign in again")
+    return expires_at
+
+
+def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
+    """The grant `token` carries, or SignInRefused with the first check that failed."""
+    _, payload = signed_claims(token, key)
     # Claims are read only once the signature holds: nothing unsigned decides anything.
     if payload.get("iss") != rules.issuer:
         raise SignInRefused("the grant is from another issuer")
@@ -136,20 +164,7 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     scope = payload.get("scope")
     if not isinstance(scope, str) or rules.scope not in scope.split():
         raise SignInRefused(f"the grant lacks the {rules.scope!r} scope")
-    issued, expires = payload.get("iat"), payload.get("exp")
-    if not _whole(issued) or not _whole(expires) or expires <= issued:
-        raise SignInRefused("the grant's times are missing")
-    if expires - issued > rules.max_lifetime_seconds:
-        raise SignInRefused("the grant lives longer than tickr.bot's tokens do")
-    try:
-        issued_at = datetime.fromtimestamp(issued, UTC)
-        expires_at = datetime.fromtimestamp(expires, UTC)
-    except (OverflowError, OSError, ValueError) as exc:
-        raise SignInRefused("the grant's times are out of range") from exc
-    if issued_at > now + timedelta(seconds=rules.clock_skew_seconds):
-        raise SignInRefused("the grant is issued in the future; check the bot's clock")
-    if now >= expires_at:
-        raise SignInRefused("the grant has expired; sign in again")
+    expires_at = lifetime(payload, rules.max_lifetime_seconds, rules.clock_skew_seconds, now)
     client, account, jti = payload.get("client_id"), payload.get("sub"), payload.get("jti")
     if not isinstance(client, str) or client not in rules.clients:
         raise SignInRefused("the grant is for another app")
