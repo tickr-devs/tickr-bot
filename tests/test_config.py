@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import tomllib
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -811,3 +813,127 @@ def test_trailing_stop_refuses_on_and_non_positive_values(tmp_path: Path, old: s
         new_text = text.replace(old, new, 1)
     with pytest.raises(config.ConfigError, match=r"\[trailing_stop\]"):
         config.load(_copy(tmp_path, new_text))
+
+
+# ------------------------------------------------------- broker key generation (trading gate)
+
+STATE = "broker-state.json"
+DIGEST = "ab" * 32
+
+
+def _with_state(cfg: config.Config) -> config.Config:
+    env = replace(cfg.environment, credential_state_file=STATE)
+    return replace(cfg, environments={**cfg.environments, cfg.environment_name: env})
+
+
+def _write(cfg: config.Config, **overrides: object) -> None:
+    record: dict[str, object] = {"format": 1, "environment": cfg.environment_name, "owner": "1",
+                                 "generation": 3, "account_digest": DIGEST, "pending": None}
+    record.update(overrides)
+    path = cfg.root / cfg.run.data_dir / STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record), "utf-8")
+
+
+@pytest.fixture
+def paper(tmp_path, monkeypatch):
+    cfg = _with_state(config.load(_with_environment(tmp_path, _open_name(config.load(BOT)))))
+    monkeypatch.setenv(cfg.environment.generation_variable, "3")
+    return cfg
+
+
+def _code(cfg: config.Config) -> str:
+    gate = config.trading_gate(cfg)
+    assert gate.open is (gate_reason(gate.cause).code in ("trading_enabled",
+                                                           "authorization_valid"))
+    return gate_reason(gate.cause).code
+
+
+def test_the_shipped_config_checks_no_generation():
+    cfg = config.load(BOT)
+    assert all(e.credential_state_file == "" for e in cfg.environments.values())
+
+
+def test_the_committed_generation_opens_the_gate(paper):
+    _write(paper)
+    assert _code(paper) == "trading_enabled"
+
+
+@pytest.mark.parametrize(("overrides", "code"), [
+    ({"pending": "replace"}, "credentials_changing"),
+    ({"pending": "remove_when_flat"}, "credentials_changing"),
+    ({"generation": 4}, "restart_pending"),
+    ({"generation": 0}, "no_broker_key"),
+    ({"environment": "elsewhere"}, "credential_state_other_environment"),
+    ({"format": 2}, "credential_state_malformed"),
+    ({"generation": "3"}, "credential_state_malformed"),
+    ({"generation": True}, "credential_state_malformed"),
+    ({"account_digest": "short"}, "credential_state_malformed"),
+    ({"owner": ""}, "credential_state_malformed"),
+    ({"pending": "a b"}, "credential_state_malformed"),
+    ({"extra": 1}, "credential_state_malformed"),
+])
+def test_entries_wait_for_the_committed_key(paper, overrides, code):
+    _write(paper, **overrides)
+    assert _code(paper) == code
+
+
+def test_a_missing_or_unreadable_state_closes_the_gate(paper):
+    assert _code(paper) == "credential_state_missing"
+    path = paper.root / paper.run.data_dir / STATE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{", "utf-8")
+    assert _code(paper) == "credential_state_unreadable"
+
+
+@pytest.mark.parametrize("running", [None, "", "x", "-3", "2"])
+def test_a_process_without_the_committed_generation_waits(paper, monkeypatch, running):
+    _write(paper)
+    variable = paper.environment.generation_variable
+    if running is None:
+        monkeypatch.delenv(variable)
+        assert _code(paper) == "generation_variable_missing"
+        assert gate_reason(config.trading_gate(paper).cause).params == {"variable": variable}
+    else:
+        monkeypatch.setenv(variable, running)
+        assert _code(paper) == "restart_pending"
+
+
+@pytest.fixture
+def live(tmp_path, monkeypatch):
+    cfg = _with_state(_enabled_gated(tmp_path))
+    monkeypatch.setenv(cfg.environment.generation_variable, "3")
+    _write(cfg)
+    return cfg
+
+
+def _authorize_key(cfg: config.Config, **overrides: object) -> None:
+    _authorize(cfg)
+    path = cfg.root / cfg.environment.authorization_file
+    bound = {"owner": "1", "account_digest": DIGEST, "generation": 3, **overrides}
+    path.write_text(path.read_text("utf-8") + "".join(
+        f"{k} = {json.dumps(v)}\n" for k, v in bound.items()), "utf-8")
+
+
+def test_a_live_authorization_bound_to_the_committed_key_opens_the_gate(live):
+    _authorize_key(live)
+    assert _code(live) == "authorization_valid"
+
+
+@pytest.mark.parametrize("overrides", [
+    {"generation": 2}, {"account_digest": "cd" * 32}, {"owner": "2"}, {"generation": "3"},
+])
+def test_a_live_authorization_for_another_key_is_refused(live, overrides):
+    _authorize_key(live, **overrides)
+    assert _code(live) == "authorization_other_key"
+
+
+def test_a_live_authorization_without_the_key_binding_is_refused(live):
+    _authorize(live)
+    assert _code(live) == "authorization_keys_wrong"
+
+
+def test_a_pending_change_closes_even_an_authorized_live_gate(live):
+    _authorize_key(live)
+    _write(live, pending="replace")
+    assert _code(live) == "credentials_changing"

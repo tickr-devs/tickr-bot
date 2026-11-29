@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import os
 import re
@@ -607,6 +608,13 @@ class EnvironmentConfig:
     history_max_pages: int
     cash_activities_max_pages: int
     route_limits: dict[str, tuple[int, Decimal]]
+    # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
+    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
+    # no generation is checked.
+    credential_state_file: str
+    # Name of the env variable holding the credential generation this process was started with
+    # (a counter, not a credential); read by the trading gate when credential_state_file is set.
+    generation_variable: str
 
     @property
     def hosts(self) -> frozenset[str]:
@@ -1244,7 +1252,8 @@ class GateResult:
     cause: str
 
 
-def _authorization_valid(config: Config, env: EnvironmentConfig) -> GateResult:
+def _authorization_valid(config: Config, env: EnvironmentConfig,
+                         state: CredentialState | None) -> GateResult:
     if not env.authorization_file:
         return GateResult(False, "owner authorization required but no authorization_file is set")
     path = config.root / env.authorization_file
@@ -1255,6 +1264,8 @@ def _authorization_valid(config: Config, env: EnvironmentConfig) -> GateResult:
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return GateResult(False, "owner authorization file is not valid TOML")
     required = {"environment", "config_digest", "approved_on", "statement"}
+    if state is not None:  # bound to the committed key: a new key or account voids it
+        required |= {"owner", "account_digest", "generation"}
     if set(record) != required:
         return GateResult(False, "owner authorization file must have exactly: " + ", ".join(
             sorted(required)))
@@ -1262,6 +1273,10 @@ def _authorization_valid(config: Config, env: EnvironmentConfig) -> GateResult:
         return GateResult(False, "owner authorization is for another environment")
     if record["config_digest"] != config.digest:
         return GateResult(False, "owner authorization does not match the current config digest")
+    if state is not None and (record["owner"] != state.owner
+                              or record["account_digest"] != state.account_digest
+                              or record["generation"] != state.generation):
+        return GateResult(False, "owner authorization is for another broker key")
     return GateResult(True, "owner authorization valid")
 
 
@@ -1290,10 +1305,70 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
 
 
 def trading_gate(config: Config) -> GateResult:
-    """The single decision whether this process may send trading requests."""
+    """The single decision whether this process may send trading requests. A closed gate
+    refuses new entries (and cancels working ones); exits and stops are never gated."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
+    state: CredentialState | None = None
+    if env.credential_state_file:
+        read = credential_state(config, env)
+        if isinstance(read, GateResult):
+            return read
+        state = read
     if env.requires_owner_authorization:
-        return _authorization_valid(config, env)
+        return _authorization_valid(config, env, state)
     return GateResult(True, "trading enabled by configuration")
+
+
+CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state file
+CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
+                                   "account_digest", "pending"})
+ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
+
+
+@dataclass(frozen=True)
+class CredentialState:
+    """The committed broker key of one environment, as the credentials worker wrote it."""
+
+    owner: str
+    generation: int
+    account_digest: str
+
+
+def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
+    """The committed key, or the closed gate that says why entries cannot use it: the file is
+    missing or malformed, a change is pending, no key is connected, or this process runs another
+    generation than the committed one (a restart is pending). Never guessed."""
+    path = config.root / config.run.data_dir / env.credential_state_file
+    try:
+        record = json.loads(path.read_text("utf-8"))
+    except FileNotFoundError:
+        return GateResult(False, "broker credential state not found")
+    except (OSError, UnicodeDecodeError, ValueError):
+        return GateResult(False, "broker credential state is unreadable")
+    if not isinstance(record, dict) or set(record) != CREDENTIAL_STATE_KEYS \
+            or record["format"] != CREDENTIAL_STATE_FORMAT:
+        return GateResult(False, "broker credential state is malformed")
+    if record["environment"] != config.environment_name:
+        return GateResult(False, "broker credential state is for another environment")
+    pending, generation = record["pending"], record["generation"]
+    if pending is not None:
+        if not isinstance(pending, str) or not PLAIN_FOLDER.match(pending):
+            return GateResult(False, "broker credential state is malformed")
+        return GateResult(False, f"broker credentials are changing ({pending})")
+    owner, digest = record["owner"], record["account_digest"]
+    if type(generation) is not int or generation < 0:
+        return GateResult(False, "broker credential state is malformed")
+    if generation == 0:
+        return GateResult(False, "no broker key is connected")
+    if not isinstance(owner, str) or not owner or not isinstance(digest, str) \
+            or not ACCOUNT_DIGEST.match(digest):
+        return GateResult(False, "broker credential state is malformed")
+    running = os.environ.get(env.generation_variable)
+    if running is None:
+        return GateResult(False, f"{env.generation_variable} is not set")
+    if not running.isdigit() or int(running) != generation:
+        return GateResult(False, f"restart pending: broker key generation {generation} is "
+                                 "committed, this process runs another")
+    return CredentialState(owner, generation, digest)
