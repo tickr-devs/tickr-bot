@@ -22,7 +22,7 @@ from typing import Any
 
 from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
-from tickr.archive import GZ_SUFFIX, existing, open_text
+from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_text
 from tickr.calendar import ny_date_of
 from tickr.data.base import ScreenerKind, ScreenerRow
 from tickr.data.capture import SCREENER_FILE, CaptureError
@@ -96,14 +96,11 @@ class _Passes:
 def read_passes(path: Path, *, open_tail: bool) -> list[list[ScreenerRow]]:
     """The discovery passes of a captured screener.jsonl, oldest first (see `_Passes`). With
     `open_tail` a last line without its newline is not read yet. Raises CaptureError."""
-    with open_text(path) as handle:  # plain or archived (.gz)
-        lines = handle.readlines()
-    if open_tail and lines and not lines[-1].endswith("\n"):
-        lines.pop()
     passes: list[list[ScreenerRow]] = []
     splitter = _Passes(path)
-    for text in lines:
-        splitter.add(text, passes)
+    with open_text(path) as handle:  # plain or archived (.gz)
+        for text in complete_lines(handle, open_tail):
+            splitter.add(text, passes)
     return passes
 
 
@@ -266,22 +263,25 @@ class ScreenerChips:
             if self._offset:
                 return
             with open_text(path) as handle:
-                lines = handle.readlines()
+                for text in complete_lines(handle, open_tail=False):
+                    self._add(text)
             self._offset = path.stat().st_size
-        else:
-            with open(path, "rb") as handle:
-                handle.seek(self._offset)
-                data = handle.read()
-            complete = data if not open_tail else data[:data.rfind(b"\n") + 1]
+            return
+        for raw in lines_from(path, self._offset, open_tail):  # never the whole file at once
             try:
-                lines = complete.decode("utf-8").splitlines(keepends=True)
+                text = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise CaptureError(f"capture file is not UTF-8 ({type(exc).__name__})") from exc
-            self._offset += len(complete)
-        for text in lines:
-            if self._splitter.add(text, self._open) and len(self._open) > 1:
-                finished = self._open.pop(0)
-                self._state.fold(finished, self.settings)
+            self._add(text)
+            self._offset += len(raw)
+
+    def _add(self, text: str) -> None:
+        """Parse one line; fold the pass it finished, if any. Raises CaptureError (the caller
+        then reads the file anew)."""
+        assert self._splitter is not None
+        if self._splitter.add(text, self._open) and len(self._open) > 1:
+            finished = self._open.pop(0)
+            self._state.fold(finished, self.settings)
 
 
 def reconcile(day: date, today: date, status_path: Path,

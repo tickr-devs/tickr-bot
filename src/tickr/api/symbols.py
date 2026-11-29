@@ -28,7 +28,7 @@ from typing import Any
 from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
 from tickr.api.reasons import TENTH_EXPONENT
-from tickr.archive import GZ_SUFFIX, existing, open_text
+from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_text
 from tickr.data.capture import DISCOVERY_FILE, CaptureError
 from tickr.data.discovery import StopCause
 from tickr.observers.errors import ObserverError
@@ -266,26 +266,27 @@ class DiscoveryDay:
             if self._offset:
                 return
             with open_text(path) as handle:
-                lines = handle.readlines()
+                for text in complete_lines(handle, open_tail=False):
+                    self._fold(text)
             self._offset = path.stat().st_size
-        else:
-            with open(path, "rb") as handle:
-                handle.seek(self._offset)
-                data = handle.read()
-            complete = data if not open_tail else data[:data.rfind(b"\n") + 1]
+            return
+        for raw in lines_from(path, self._offset, open_tail):  # never the whole file at once
             try:
-                lines = complete.decode("utf-8").splitlines(keepends=True)
+                text = raw.decode("utf-8")
             except UnicodeDecodeError as exc:
                 raise CaptureError(f"capture file is not UTF-8 ({type(exc).__name__})") from exc
-            self._offset += len(complete)
-        for text in lines:
-            self._lines += 1
-            if not text.strip():
-                continue
-            try:
-                self._day.fold(json.loads(text))
-            except (ValueError, TypeError, KeyError) as exc:
-                raise CaptureError(f"line {self._lines}: {safe_cause(exc)}") from exc
+            self._fold(text)
+            self._offset += len(raw)
+
+    def _fold(self, text: str) -> None:
+        """Fold one line. Raises CaptureError (the caller then reads the file anew)."""
+        self._lines += 1
+        if not text.strip():
+            return
+        try:
+            self._day.fold(json.loads(text))
+        except (ValueError, TypeError, KeyError) as exc:
+            raise CaptureError(f"line {self._lines}: {safe_cause(exc)}") from exc
 
 
 def _decision_state(record: DecisionRecord, places: int) -> _Outcome:
