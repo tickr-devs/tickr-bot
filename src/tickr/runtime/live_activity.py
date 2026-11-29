@@ -243,6 +243,12 @@ class Publisher:
         self._no_start: str | None = None
         # The same for the silent alarm: why the last one found no device, once journaled.
         self._no_silent: str | None = None
+        # The keep-alive's own clock (unix seconds of the last one tried) and the outcome last
+        # journaled for it: a keep-alive never moves `Sent.sent_at`, which the price refresh
+        # reads, and is journaled only when its outcome changes. Not kept across a restart: the
+        # first keep-alive after one may come early, with content already shown.
+        self._kept_at: int | None = None
+        self._kept_outcome: str | None = None
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
         self._status_at: int | None = None
         if self._sent is not None and isinstance(self._sent.content.get("status_at"), int):
@@ -342,7 +348,7 @@ class Publisher:
         elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
-        elif keepalive > 0 and unix - sent.sent_at >= keepalive:
+        elif keepalive > 0 and unix - max(sent.sent_at, self._kept_at or 0) >= keepalive:
             return self._keepalive(sent, unix)
         else:
             return None
@@ -367,13 +373,21 @@ class Publisher:
 
     def _keepalive(self, sent: Sent, unix: int) -> Event:
         """The last pushed content again, unchanged, at priority 5: only its stale date moves on,
-        so a calm day never looks stale while the watchdog runs."""
+        so a calm day never looks stale while the watchdog runs. Nothing new is shown, so the
+        state file stays as it is; the journal gets a line only when the outcome (sent, or the
+        failures met) differs from the last keep-alive's."""
+        self._kept_at = unix
         devices, failures = self._recipients(Event.UPDATE)
-        self._sent = Sent(True, sent.events, sent.content, unix)
-        self._save(self._sent)  # before the push, like every other event
+        if not devices:
+            failures = failures or [NO_UPDATE_TOKEN]
         data = payload(Event.UPDATE, sent.content, unix, self._live)
         state = ActivityState(sent.content["state"])
-        self._send(Event.UPDATE, state, data, PRIORITY_BUDGETED, devices, failures)
+        body = self._send(Event.UPDATE, state, data, PRIORITY_BUDGETED, devices, failures,
+                          record=False)
+        outcome = "; ".join(body["failures"])
+        if outcome != self._kept_outcome:
+            self._kept_outcome = outcome
+            self._journal(RECORD, {**body, "keepalive": True})
         return Event.UPDATE
 
     def _silent(self, sent: Sent, unix: int) -> Event | None:
@@ -416,7 +430,8 @@ class Publisher:
                    priority, devices, failures)
 
     def _send(self, event: Event, state: ActivityState, data: bytes, priority: str,
-              devices: list[PushToken], failures: list[str]) -> None:
+              devices: list[PushToken], failures: list[str],
+              record: bool = True) -> dict[str, Any]:
         body: dict[str, Any] = {"event": event.value, "state": state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
         for device in devices:
@@ -426,7 +441,9 @@ class Publisher:
                 body["sent"] += 1
             else:
                 body["failures"].append(f"device {short_hash(device.token)}: {error}")
-        self._journal(RECORD, body)
+        if record:
+            self._journal(RECORD, body)
+        return body
 
     def run(self, stop: threading.Event) -> None:
         """Look every `[api] poll_seconds` until `stop` is set. A failed look is journaled by

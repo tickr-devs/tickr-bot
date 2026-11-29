@@ -278,6 +278,37 @@ def test_a_calm_day_is_kept_alive_with_the_same_content_at_priority_5(world):
     assert world.look(positions=(POSITION,)) == (None, [])  # the next one a keep-alive later
 
 
+def test_the_keep_alive_never_holds_back_a_due_price_refresh(cfg, store, environ):  # noqa: F811
+    live = replace(cfg.live_activity, keepalive_seconds=60, stale_after_seconds=120,
+                   pnl_refresh_seconds=90)
+    world = World(replace(cfg, live_activity=live), store, environ)
+    world.look(positions=(POSITION,))
+    _, calls = world.look(60, positions=(POSITION,))
+    assert calls[0][2]["apns-priority"] == "5"  # the keep-alive
+    moved = account(world.now.at, positions=(contract.AccountPosition(
+        "ABCD", Decimal("10"), Decimal("12.34"), Decimal("12.50"), None, Decimal("1.60")),))
+    late = world.now.at + timedelta(seconds=30)
+    event, calls = world.look(30, account_doc=replace(moved, read_at=late), positions=(POSITION,))
+    assert event is Event.UPDATE  # 90 s after the last content push, not after the keep-alive
+    assert _aps(calls[0])["content-state"]["positions"][0]["last"] == "12.50"
+
+
+def test_a_keep_alive_is_journaled_only_when_its_outcome_changes(world):
+    keep = world.cfg.live_activity.keepalive_seconds
+    world.look(positions=(POSITION,))
+    journaled = len(world.journal)
+    world.look(keep, positions=(POSITION,))
+    assert world.journal[-1]["keepalive"] is True and world.journal[-1]["sent"] == 1
+    world.look(keep, positions=(POSITION,))
+    assert len(world.journal) == journaled + 1  # sent again, same outcome: no new line
+    world.store.remove("phone", PushTokenKind.ACTIVITY_UPDATE)
+    world.look(keep, positions=(POSITION,))
+    assert world.journal[-1]["sent"] == 0
+    assert world.journal[-1]["failures"] == [live_activity.NO_UPDATE_TOKEN]
+    world.look(keep, positions=(POSITION,))
+    assert len(world.journal) == journaled + 2  # once per empty spell, not per keep-alive
+
+
 def test_no_keep_alive_means_no_stale_date(cfg, store, environ):  # noqa: F811
     off = replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0))
     world = World(off, store, environ)
