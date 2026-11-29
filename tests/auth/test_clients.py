@@ -82,3 +82,101 @@ def test_an_empty_web_audience_or_client_is_refused(tmp_path):
         raw["grant"][key] = value
         with pytest.raises(config.ConfigError, match=key):
             config.parse(raw, tmp_path)
+
+
+# The site's requests through the real service.
+
+@pytest.fixture
+def site_service(cfg, setup, rsa_key):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tickr.auth import server
+    store, device = setup
+    web = _web(cfg)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0),
+                                server.handler(server.Service.build(
+                                    web, store, grant.signer(rsa_key, web.grant))))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield httpd.server_address[1], device, web
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _call(port, method, path, body=None, origin=None, extra=None):
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Host": "api.tickr.bot", **(extra or {})}
+    if origin is not None:
+        headers["Origin"] = origin
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    conn.request(method, f"/auth/v1{path}", data, headers)
+    response = conn.getresponse()
+    payload = response.read()
+    conn.close()
+    return response, json.loads(payload) if payload else None
+
+
+def test_the_site_may_start_only_a_site_sign_in_and_gets_cors(site_service):
+    port, device, web = site_service
+    site = web.server.site_origin
+    answer, _ = _call(port, "OPTIONS", "/passkey/challenge", origin=site,
+                      extra={"Access-Control-Request-Method": "POST"})
+    assert answer.status == 204
+    assert answer.getheader("Access-Control-Allow-Origin") == site
+    assert answer.getheader("Access-Control-Allow-Credentials") is None  # no cookie here
+    answer, body = _call(port, "POST", "/passkey/challenge", {"client": "tickr-web"}, site)
+    assert answer.status == 200 and answer.getheader("Access-Control-Allow-Origin") == site
+    signed, granted = _call(port, "POST", "/passkey/sign-in",
+                            {"credential": device.assertion(body["challenge"])}, site)
+    assert signed.status == 200 and _claims(granted["grant"])["aud"] == web.grant.web_audience
+    # Each side may name only its own clients.
+    assert _call(port, "POST", "/passkey/challenge", {"client": "tickr-ios"}, site)[0].status \
+        == 400
+    assert _call(port, "POST", "/passkey/challenge", {"client": "tickr-web"})[0].status == 400
+    assert _call(port, "POST", "/password/sign-in", {"email": "a@b.c", "password": "x",
+                                                    "client": "tickr-ios"}, site)[0].status == 400
+
+
+def test_any_other_origin_is_refused_without_cors(site_service):
+    port, _, _ = site_service
+    answer, body = _call(port, "POST", "/passkey/challenge", {"client": "tickr-ios"},
+                         "https://evil.example")
+    assert (answer.status, body) == (403, {"error": "forbidden_origin"})
+    assert answer.getheader("Access-Control-Allow-Origin") is None
+    assert _call(port, "OPTIONS", "/passkey/challenge", origin="https://evil.example",
+                 extra={"Access-Control-Request-Method": "POST"})[0].status == 404
+
+
+def test_with_web_off_the_site_origin_is_refused(cfg, setup, rsa_key):
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    from tickr.auth import server
+    store, _ = setup
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(server.Service.build(
+        cfg, store, grant.signer(rsa_key, cfg.grant))))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        port = httpd.server_address[1]
+        assert _call(port, "POST", "/passkey/challenge", {"client": "tickr-ios"},
+                     cfg.server.site_origin)[0].status == 403
+        assert _call(port, "OPTIONS", "/passkey/challenge", origin=cfg.server.site_origin,
+                     extra={"Access-Control-Request-Method": "POST"})[0].status == 404
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_the_site_values_match_the_bots_web_session():
+    """One source per value across the two services: the bot's web session accepts exactly the
+    origin, audience and clients this service uses for the site."""
+    from conftest import ROOT
+    api = tomllib.loads((ROOT / "config" / "bot.toml").read_text("utf-8"))["api"]
+    cfg = config.load(CONFIG)
+    assert cfg.server.site_origin == api["web_origin"]
+    assert cfg.grant.web_audience == api["web_signin_audience"]
+    assert set(cfg.grant.web_clients) == set(api["web_signin_clients"])

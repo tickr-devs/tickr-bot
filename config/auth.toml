@@ -20,6 +20,11 @@ max_body_bytes = 16384
 max_concurrent_requests = 8
 # Seconds a client may take to send its request before the connection is dropped; read by the server.
 request_timeout_seconds = 10
+# The site's exact origin: while [grant] web_enabled, a request carrying it as Origin may start only a site sign-in and
+# gets CORS headers; any other Origin is refused (403), and a request without one may start only an app sign-in; read by the server.
+site_origin = "https://tickr.bot"
+# How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the server.
+cors_max_age_seconds = 600
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
