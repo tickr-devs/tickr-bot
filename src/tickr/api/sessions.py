@@ -87,7 +87,9 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     if now >= session.refresh_expires_at or now >= session.expires_at:
         raise RefreshRefused("the sign-in has expired; sign in again", device.name)
     issued, renewed = _pair(family, now, session.expires_at, lifetimes, token_bytes)
-    fresh = replace(device, sha256=digest(issued.access_token), session=renewed)
+    # The step-up key belongs to the sign-in, not to one token pair: a refresh keeps it.
+    fresh = replace(device, sha256=digest(issued.access_token),
+                    session=replace(renewed, step_up_key=session.step_up_key))
     return tuple(fresh if d.name == device.name else d for d in devices), issued
 
 

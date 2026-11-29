@@ -2257,18 +2257,23 @@ arrive with the enrollment wiring.
   outcome) or `remove_now`; `change.state` is `waiting_flat`, `restart_pending`, `applying` or
   `refused`. The active key keeps trading until a change completes. `live_ready` (a checked key
   with a chosen account) and `live_on` are null unless `real_money` is true.
-- **Step-up key.** At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a
+- **Step-up key** (served now). At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a
   P-256 public key (X9.63 uncompressed, 65 bytes) held in the Secure Enclave and usable only
   after Face ID or Touch ID, with no passcode fallback. `session-v1.step_up_key` says whether the
   server registered it. It is never registered on its own route, so a stolen refresh token
-  cannot add one; a new key needs a new sign-in. A device without biometry registers none and
-  cannot turn live trading on.
+  cannot add one; a new key needs a new sign-in, and a sign-in without one leaves the device
+  with none. A refresh keeps it. A device without biometry registers none and cannot turn live
+  trading on. The server cannot prove from a public key that it lives in the Secure Enclave:
+  that is trusted from the signed-in app (attestation is backlog M8), and the owner
+  authorization file stays the control that does not depend on it.
 - **POST /commands/challenge** with `{"kind": "live-on"}` answers `command-challenge-v1`: a
   one-use `challenge` (base64url of random bytes) and its `expires_at`.
 - **live-on** carries `environment`, `generation` (as GET /broker showed it) and
   `step_up: {challenge, signature}`, the signature over the UTF-8 bytes of
-  `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{device_id}` (ECDSA P-256 SHA-256,
-  DER, base64); `device_id` is the session's device, never a body field. It is accepted only
+  `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{account_digest}\n{device}`
+  (ECDSA P-256 SHA-256, DER, base64). `account_digest` is the keyed digest of the chosen
+  account as GET /broker shows it; `device` is the device name of the session, never a body
+  field. A challenge is spent by its first use, whatever the outcome. It is accepted only
   with a valid production authorization bound to owner, environment, account and generation,
   checked again before the first order; a later key, account or generation change, a restart or
   a revoked device voids it. Refusal causes: `step_up_key_missing`, `step_up_expired`,

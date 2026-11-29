@@ -4,6 +4,7 @@ offline with a test key (tests/fixtures/signin/)."""
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import stat
@@ -11,6 +12,8 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 import tickr.version as running_code
 from tickr import config
@@ -472,3 +475,55 @@ def test_signing_in_with_an_unreadable_push_store_still_signs_in(settings, serve
     assert path.read_text("utf-8") == "{"
     text = alerts.shown[-1][1]
     assert f"'{NAME}' signed in" in text and "push tokens could not be dropped" in text
+
+
+def _step_up_key() -> str:
+    point = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return base64.b64encode(point).decode("ascii")
+
+
+def test_a_sign_in_registers_its_step_up_key_and_a_refresh_keeps_it(settings, serve):
+    clock = Clock(ISSUED + timedelta(seconds=1))
+    server = serve(settings, clock=clock)
+    key = _step_up_key()
+    resp, payload = remote(server, "POST", "/session", body={
+        "grant": GRANTS["tokens"]["valid"], "name": NAME, "step_up_key": key})
+    assert resp.status == 200, payload
+    first = doc(payload)
+    assert first["step_up_key"] is True
+    (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
+    assert device.session is not None and device.session.step_up_key == key
+    resp, payload = refresh(server, first["refresh_token"])
+    assert resp.status == 200 and doc(payload)["step_up_key"] is True
+    (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
+    assert device.session is not None and device.session.step_up_key == key
+
+
+def test_a_sign_in_without_a_step_up_key_has_none_and_a_new_sign_in_replaces_it(settings, serve):
+    server = serve(settings)
+    resp, payload = remote(server, "POST", "/session", body={
+        "grant": GRANTS["tokens"]["valid"], "name": NAME, "step_up_key": _step_up_key()})
+    assert resp.status == 200
+    answer = doc(sign_in(server, "valid_mac_list_audience")[1])
+    assert answer["step_up_key"] is False
+    (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
+    assert device.session is not None and device.session.step_up_key is None
+    assert doc(refresh(server, answer["refresh_token"])[1])["step_up_key"] is False
+
+
+@pytest.mark.parametrize("key", ["not base64!", "BAAA", 7, None])
+def test_a_bad_step_up_key_is_a_bad_request_and_spends_no_grant(settings, serve, key):
+    resp, _ = remote(serve(settings), "POST", "/session", body={
+        "grant": GRANTS["tokens"]["valid"], "name": NAME, "step_up_key": key})
+    assert resp.status == 400
+    assert not settings.devices_path.exists() and not settings.signin_used_path.exists()
+
+
+def test_a_device_file_with_a_bad_step_up_key_is_refused_never_guessed(settings, serve):
+    server = serve(settings)
+    assert sign_in(server)[0].status == 200
+    raw = json.loads(settings.devices_path.read_text("utf-8"))
+    raw["devices"][0]["session"]["step_up_key"] = "BAAA"
+    with pytest.raises(devices.DeviceFileError):
+        devices.parse(json.dumps(raw))
