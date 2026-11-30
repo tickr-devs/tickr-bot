@@ -38,32 +38,80 @@ echo "bucket=${bucket}" > /work/README
 # (a job script that cannot be fetched counts too).
 # The wrapper runs it only while s3://${bucket}/jobs/${job}/until holds a future Unix time
 # (written after the owner's yes on a named sum) and no jobs/${job}/done exists.
+# Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt, written
+# before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
+# until-passed, done-marker, until-unreadable, job-finished, failure-limit.
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
 export AWS_DEFAULT_REGION=${region} BUCKET=${bucket} JOB=${job} STOP_FILE=/work/STOP
 M=s3://${bucket}/jobs/${job}
+imds() {
+  t=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
+  curl -sf -H "X-aws-ec2-metadata-token: $t" "http://169.254.169.254/latest/meta-data/$1"
+}
+iid=$(imds instance-id || hostname)
+# Why this machine's job stops, kept in S3 (a stopped machine leaves nothing else to read).
+# The write is cut off after 15 s: on a spot notice it runs inside the 2-minute warning, before
+# the job's 90 s to save (5 s poll + 15 s + 90 s stays under 120 s).
+record_stop() {
+  echo "$(date -u +%s) $1 $2" | timeout 15 aws s3 cp - "$M/stop-$iid.txt" || true
+  echo "stop: $1 $2"
+}
 stop_group() {
   aws autoscaling set-desired-capacity --auto-scaling-group-name ${group} --desired-capacity 0 || true
   shutdown -h now
 }
 # Reads retry a few times, so one S3 hiccup does not end the job. A done marker that cannot be
-# checked counts as unknown (keep going); a deadline that cannot be read counts as none (stop).
+# checked counts as unknown (keep going).
 s3_read() {
   for _ in 1 2 3 4 5; do aws s3 cp "$1" - 2>/dev/null && return 0; sleep 3; done
   return 1
 }
-is_done() {
+# 0: the object exists; 1: S3 answered that it does not (404); 2: unknown.
+exists() {
   for _ in 1 2 3; do
-    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/done" 2>&1) && return 0
+    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/$1" 2>&1) && return 0
     case "$out" in *"Not Found"*|*404*) return 1 ;; esac
     sleep 3
   done
-  return 1
+  return 2
 }
+is_done() { exists done; }
+# 0: allowed; 1: the deadline was read and has passed, holds no digits, or S3 says it is gone
+# (each is a definite answer and stops at once); 2: unknown (the deadline could not be read: S3, credentials or the
+# metadata service failing); 3: the done marker is set.
 allowed() {
-  u=$(s3_read "$M/until" | tr -dc 0-9)
-  [ -n "$u" ] && [ "$(date +%s)" -lt "$u" ] && ! is_done
+  u=""
+  if ! raw=$(s3_read "$M/until"); then
+    exists until; [ $? -eq 1 ] && { u=gone; return 1; }
+    return 2
+  fi
+  u=$(echo "$raw" | tr -dc 0-9)
+  [ -n "$u" ] || { u=garbled; return 1; }
+  [ "$(date +%s)" -lt "$u" ] || return 1
+  if is_done; then return 3; fi
+  return 0
+}
+# A check whose deadline cannot be read is not a stop by itself: only ${max_unreadable} unknown
+# checks in a row are (a passing failure of S3 or of the credentials must not end a paid run;
+# a deadline that stays unreadable must). Sets `reason` and `detail` when the job has to stop.
+unreadable=0
+reason=""
+detail=""
+must_stop() {
+  allowed
+  case $? in
+    0) unreadable=0; return 1 ;;
+    1) reason=until-passed; detail="deadline $u"; return 0 ;;
+    3) reason=done-marker; detail="jobs/${job}/done is set"; return 0 ;;
+  esac
+  unreadable=$((unreadable + 1))
+  echo "deadline unreadable ($unreadable of ${max_unreadable} checks in a row)"
+  [ "$unreadable" -ge ${max_unreadable} ] || return 1
+  reason=until-unreadable
+  detail="on ${max_unreadable} checks in a row"
+  return 0
 }
 # SIGTERM to the whole job, 90 s to save (the contract), then SIGKILL.
 stop_job() {
@@ -73,10 +121,14 @@ stop_job() {
   kill -KILL -- "-$pid" 2>/dev/null
 }
 spot_notice() {
-  t=$(curl -s -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60')
-  curl -sf -o /dev/null -H "X-aws-ec2-metadata-token: $t" http://169.254.169.254/latest/meta-data/spot/instance-action
+  notice=$(imds spot/instance-action)
 }
-allowed || { echo "not allowed: no future deadline or job done"; stop_group; exit 0; }
+# Before the job starts: an unknown deadline is waited out the same way, one check a minute.
+while :; do
+  if must_stop; then record_stop "$reason" "$detail (before the job started)"; stop_group; exit 0; fi
+  [ "$unreadable" -eq 0 ] && break
+  sleep 60
+done
 # Crash loop guard: every failed run counts in the shared counter, a job script that cannot be
 # fetched as well as one that exits non-zero, so a permanent error cannot relaunch machines
 # forever; after max_failures failed runs the group stops until research looks.
@@ -84,7 +136,9 @@ fail_run() {
   f=$(( $(s3_read "$M/failures" | tr -dc 0-9 || true) + 1 ))
   echo "$f" | aws s3 cp - "$M/failures" || true
   echo "$1 (failure $f of ${max_failures})"
-  if [ "$f" -ge ${max_failures} ]; then stop_group; fi
+  if [ "$f" -ge ${max_failures} ]; then
+    record_stop failure-limit "$1 (failure $f of ${max_failures})"; stop_group
+  fi
   sleep 60; shutdown -h now
 }
 aws s3 cp "s3://${bucket}/${job_script}" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
@@ -97,18 +151,18 @@ while kill -0 "$pid" 2>/dev/null; do
   sleep 5
   n=$((n + 1))
   if spot_notice; then
-    echo "spot interruption notice: stopping the job to save"
+    record_stop spot-notice "$notice"
     stop_job; exit 0
   fi
-  if [ $((n % 12)) -eq 0 ] && ! allowed; then
-    echo "deadline passed or done marker set: stopping"
+  if [ $((n % 12)) -eq 0 ] && must_stop; then
+    record_stop "$reason" "$detail"
     stop_job; stop_group; exit 0
   fi
 done
 wait "$pid"; rc=$?
 if [ "$rc" -eq 0 ]; then
   date -u +%s | aws s3 cp - "$M/done"
-  echo "job finished"; stop_group
+  record_stop job-finished "exit 0"; stop_group
 elif [ -e /work/STOP ]; then
   echo "job stopped for a spot notice"
 else
