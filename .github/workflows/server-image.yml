@@ -19,6 +19,8 @@ on:
       # The unit templates and deploy-server.sh are in the image too (Dockerfile COPY ops/systemd):
       # deploy-server.sh renders the units inside the release image (cutover 2026-11-27, #891).
       - ops/systemd/**
+      # tickr-auth's image (ops/auth/Dockerfile and its allowlist).
+      - ops/auth/**
       - .github/workflows/server-image.yml
   workflow_dispatch:
 concurrency:
@@ -31,6 +33,10 @@ env:
   # Same uid and gid as the server's tickr account (ops/aws/bot variable service_uid).
   TICKR_UID: "1500"
   TICKR_GID: "1500"
+  # Same uid and gid as the server's tickr-auth account (ops/aws/bot variable auth_uid); never
+  # the bot's.
+  TICKR_AUTH_UID: "1501"
+  TICKR_AUTH_GID: "1501"
   AWS_REGION: us-east-1
   REPOSITORY: tickr-bot
 jobs:
@@ -59,4 +65,21 @@ jobs:
           docker build \
             --build-arg TICKR_UID="$TICKR_UID" --build-arg TICKR_GID="$TICKR_GID" \
             --build-arg TICKR_CODE_VERSION="$GITHUB_SHA" -t "$image" .
+          docker push "$image"
+      # tickr-auth's image, in the same repository under the tag auth-<commit> (the push role
+      # may push only there). Built from ops/auth/Dockerfile: no bot code, no broker SDK.
+      - name: Build and push the tickr-auth image tagged auth-<commit>
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          tag="auth-$GITHUB_SHA"
+          image="$REGISTRY/$REPOSITORY:$tag"
+          if aws ecr describe-images --repository-name "$REPOSITORY" --image-ids imageTag="$tag" >/dev/null 2>&1; then
+            echo "$REPOSITORY:$tag already pushed"
+            exit 0
+          fi
+          docker build -f ops/auth/Dockerfile \
+            --build-arg TICKR_AUTH_UID="$TICKR_AUTH_UID" --build-arg TICKR_AUTH_GID="$TICKR_AUTH_GID" \
+            -t "$image" .
+          ops/auth/smoke.sh "$image"
           docker push "$image"
