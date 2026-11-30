@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from tickr.calendar import NEW_YORK
@@ -79,3 +79,25 @@ def test_a_read_proves_the_session_from_the_open_only_by_reaching_it():
     assert reaches_open(late_start, OPEN, 4)  # fewer than asked: nothing older exists
     assert reaches_open([bar("A", -1), *late_start], OPEN, 4)  # reaches before the open
     assert reaches_open([bar("A", 0), bar("A", 1)], OPEN, 2)  # starts at the open
+
+
+def test_equal_values_are_kept_once_and_exactly_as_read():
+    kept = TodayBars()
+    sent = OPEN + 5 * M1 + timedelta(seconds=1)
+    ten, other = Decimal("10"), Decimal("10.0")
+    utc_start = (OPEN + 2 * M1).astimezone(UTC)
+    first = [Bar("AAA", OPEN + M1, Decimal("10"), Decimal("10"), Decimal("10"), Decimal("10"),
+                 Decimal(5)),
+             Bar("AAA", utc_start, ten, other, ten, ten, Decimal(5)),
+             Bar("BBB", OPEN + M1, Decimal("10"), ten, ten, ten, Decimal(7))]
+    kept.put(OPEN, ["AAA", "BBB"], first, sent)
+    kept.put(OPEN, ["CCC"], [Bar("CCC", OPEN + M1, ten, ten, ten, ten, Decimal(1))],
+             sent + timedelta(seconds=1))
+    a = kept.complete(OPEN, "AAA", OPEN + 5 * M1)
+    b = kept.complete(OPEN, "BBB", OPEN + 5 * M1)
+    c = kept.complete(OPEN, "CCC", OPEN + 5 * M1)
+    assert a == tuple(first[:2]) and b == (first[2],)  # the same bars
+    assert a[0].open is a[0].close is a[1].open is b[0].open  # one 10 in the read
+    assert a[1].high is not a[1].open and str(a[1].high) == "10.0"  # kept as written
+    assert a[0].start is b[0].start is c[0].start  # one start for the session's reads
+    assert a[1].start.tzinfo is UTC  # matched with its zone: never another one
