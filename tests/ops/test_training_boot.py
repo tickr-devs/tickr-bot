@@ -32,6 +32,7 @@ case "$*" in
   *"--key jobs/j/until")
     [ -e $S/until-gone ] && {{ echo "Not Found"; exit 254; }}
     echo "connection reset"; exit 255 ;;
+  *"--key jobs/j/done") [ -e $S/done-set ] && exit 0; echo "Not Found"; exit 254 ;;
   "s3api head-object"*) echo "Not Found"; exit 254 ;;
   "s3 cp s3://b/scripts/job.sh "*) [ -e $S/job.sh ] && cp $S/job.sh "$4" || exit 1 ;;
   "s3 cp s3://b/jobs/j/failures -") [ -e $S/failures ] && cat $S/failures || exit 1 ;;
@@ -71,7 +72,7 @@ esac
 
 
 def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nexit 1\n",
-         gone=False):
+         gone=False, until=None, done=False):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -79,12 +80,14 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nex
         (state / "failures").write_text(f"{failures}\n")
     if job is not None:
         (state / "job.sh").write_text(job)
+    if done:  # jobs/j/done exists
+        (state / "done-set").write_text("")
     if gone:  # S3 answers 404 for the deadline
         (state / "until-gone").write_text("")
     if unreadable is not None:  # deadline reads that fail: a count, or "always"
         (state / "unreadable").write_text(f"{unreadable}\n")
     stubs = {
-        "aws": AWS_STUB.format(state=state, until=int(time.time()) + 3600),
+        "aws": AWS_STUB.format(state=state, until=int(time.time()) + 3600 if until is None else until),
         "shutdown": f'#!/bin/sh\necho "$*" >> {state}/shutdown\n',
         "sleep": "#!/bin/sh\n",
         "curl": curl,
@@ -214,3 +217,22 @@ def test_a_deleted_deadline_stops_at_once(tmp_path):
     r, read = _run(tmp_path, job="exit 0\n", unreadable="always", gone=True)
     assert read("cause").split(" ", 1)[1] == "until-passed deadline gone (before the job started)"
     assert "deadline unreadable" not in r.stdout
+
+
+def test_a_passed_deadline_stops_before_the_job_starts(tmp_path):
+    past = int(time.time()) - 60
+    r, read = _run(tmp_path, job="exit 0\n", until=past)
+    assert read("done") is None and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == f"until-passed deadline {past} (before the job started)"
+
+
+def test_a_deadline_without_digits_stops_at_once(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", until="tomorrow")
+    assert read("cause").split(" ", 1)[1] == "until-passed deadline garbled (before the job started)"
+    assert "deadline unreadable" not in r.stdout
+
+
+def test_a_done_marker_stops_before_the_job_starts(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", done=True)
+    assert read("stopped") == "stop" and read("failures") is None
+    assert read("cause").split(" ", 1)[1] == "done-marker jobs/j/done is set (before the job started)"

@@ -52,8 +52,10 @@ imds() {
 }
 iid=$(imds instance-id || hostname)
 # Why this machine's job stops, kept in S3 (a stopped machine leaves nothing else to read).
+# The write is cut off after 15 s: on a spot notice it runs inside the 2-minute warning, before
+# the job's 90 s to save (5 s poll + 15 s + 90 s stays under 120 s).
 record_stop() {
-  echo "$(date -u +%s) $1 $2" | aws s3 cp - "$M/stop-$iid.txt" || true
+  echo "$(date -u +%s) $1 $2" | timeout 15 aws s3 cp - "$M/stop-$iid.txt" || true
   echo "stop: $1 $2"
 }
 stop_group() {
@@ -76,8 +78,8 @@ exists() {
   return 2
 }
 is_done() { exists done; }
-# 0: allowed; 1: the deadline was read and has passed, or S3 says it is gone (a deleted
-# deadline stops at once); 2: unknown (the deadline could not be read: S3, credentials or the
+# 0: allowed; 1: the deadline was read and has passed, holds no digits, or S3 says it is gone
+# (each is a definite answer and stops at once); 2: unknown (the deadline could not be read: S3, credentials or the
 # metadata service failing); 3: the done marker is set.
 allowed() {
   u=""
@@ -86,7 +88,7 @@ allowed() {
     return 2
   fi
   u=$(echo "$raw" | tr -dc 0-9)
-  [ -n "$u" ] || return 2
+  [ -n "$u" ] || { u=garbled; return 1; }
   [ "$(date +%s)" -lt "$u" ] || return 1
   if is_done; then return 3; fi
   return 0

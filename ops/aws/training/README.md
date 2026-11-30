@@ -106,7 +106,14 @@ time into `until`.
 The boot wrapper (`user-data.sh`) runs the job script and:
 - watches the spot interruption notice every 5 s; on it, creates `/work/STOP` and sends SIGTERM
   so the job saves within the 2-minute warning;
-- checks `jobs/<job>/until` every minute and stops the job and the group when it has passed;
+- checks `jobs/<job>/until` every minute and stops the job and the group when it has passed,
+  holds no digits, is deleted, or `jobs/<job>/done` is set; a check that cannot read it (S3,
+  credentials or the metadata service failing) is not a stop by itself: only
+  `job_max_unreadable_checks` (5) such checks in a row are, so a passing failure does not end a
+  paid run;
+- before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
+  <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
+  job-finished, failure-limit);
 - on exit 0 writes `jobs/<job>/done` and sets the group to 0, so a finished job never restarts
   (with several machines, exit 0 must mean the whole job is done, not only this machine's share:
   setting 0 stops every machine of the group);

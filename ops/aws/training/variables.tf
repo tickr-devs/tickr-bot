@@ -110,7 +110,7 @@ variable "job_max_failures" {
 }
 
 variable "job_max_unreadable_checks" {
-  description = "Deadline checks in a row (one a minute, each read retried 5 times 3 s apart) whose jobs/<job>/until cannot be read before the boot wrapper stops the job and its group; one unreadable check (a passing S3, credentials or metadata failure) no longer stops a paid run. At most this many minutes of machine time run past an unreadable deadline; read by the boot wrapper."
+  description = "Deadline checks in a row (one a minute, each read retried 5 times 3 s apart) whose jobs/<job>/until cannot be read before the boot wrapper stops the job and its group; one unreadable check (a passing S3, credentials or metadata failure) no longer stops a paid run. Each check takes up to about 15 s of retries plus the minute between checks, so the wrapper itself stops roughly this many minutes (and some) after the deadline turned unreadable; what bounds the cost regardless of the wrapper is the scheduled desired-capacity 0 at the deadline on the group and the power-off after max_runtime_minutes. Read by the boot wrapper."
   type        = number
   default     = 5
   validation {
