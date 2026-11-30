@@ -40,6 +40,8 @@ password and TOTP are off.
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 | `/auth/v1/email/request` | `{email, client}` | `200 {ceremony, expires_in}` (every address alike, `[email] enabled`) |
 | `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
+| `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
+| `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
@@ -261,8 +263,43 @@ carries a code that no longer works.
 `[email] enabled` is refused at load until a mail sender exists (SES, behind its own IAM
 statement); the keys `[email] verifier_key_variable` and `outbox_key_variable` are read only then.
 
+## Recovery
+
+For the loss of every passkey (`src/tickr/auth/recovery.py`). Opening a request changes nothing;
+the operator approves only after verifying the owner through the independent channel, then
+runs `python -m tickr.auth recover --id <account> --out <file>`. In one transaction it retires
+every factor of the account (passkeys, password, TOTP), voids open ceremonies, emailed codes and
+older approvals, raises the security version (the revoke outbox then ends every session and
+device of the account on the trading API, and no grant is signed until that is acknowledged)
+and binds one approval to the new version for `[recovery] approval_seconds`. The secret is
+written to a new 0600 file, never to the terminal; the store keeps its digest; the journal keeps
+the approval and the account.
+
+`recovery/register/start` takes the secret in the body (never a URL) and spends nothing: it
+returns creation options with the account's own user handle and a fresh challenge, user
+verification required. `recovery/register/finish` verifies the creation and, in the same
+transaction, stores the passkey and spends the approval, so of two concurrent completions one
+succeeds. A newer approval, expiry or any security change ends an older one. Nothing here signs
+a grant: the owner then signs in with the new passkey like any sign-in, and can then enroll
+TOTP and a password again behind it.
+
+Each account has one stable user handle (schema 7): filled from its passkeys where they agree;
+an account whose passkeys disagree keeps none, and both recovery and adding a passkey refuse
+until that is resolved. An account without passkeys gets a random handle of
+`[recovery] handle_bytes` at approval.
+
+A store restored from a backup could hold an approval that was spent after the backup was
+taken; before serving a restored store, run `sign-out-everywhere` for every account, which ends
+every older approval with the version.
+
+`[recovery] enabled` is refused at load until the secret's handoff is built: who receives the
+file, the private channel (and its fallback) that carries it to the verified owner without
+passing through terminal or session transcripts or service logs, and how the approval is
+audited. The total-loss path is rehearsed with a test owner before the current sign-in is
+retired. Recovery codes (password plus a saved code opening a request) come next.
+
 ## Not yet here
 
-The mail sender and its worker, and recovery codes; the service's image,
+The mail sender and its worker, recovery codes and the recovery handoff; the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).

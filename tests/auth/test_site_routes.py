@@ -49,7 +49,8 @@ def serve(factors, rsa_key):  # noqa: F811
     def start(cfg):
         web = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
                       live=replace(cfg.live, enabled=True),
-                      email=replace(cfg.email, enabled=True))
+                      email=replace(cfg.email, enabled=True),
+                      recovery=replace(cfg.recovery, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
         svc.email = emailcode.EmailCodes(web, svc.factors, KEYS)

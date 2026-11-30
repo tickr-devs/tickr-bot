@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 6  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 7  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -130,6 +130,23 @@ CREATE TABLE mail_requests (
 );
 CREATE INDEX mail_requests_key ON mail_requests (scope, key, at);
 """
+# Added in version 7: each account's one stable WebAuthn user handle (filled from its passkeys
+# where they agree, left empty where they conflict, so recovery refuses until it is resolved),
+# and the operator's recovery approvals (tickr.auth.recovery), kept as digests of their secret.
+SCHEMA_7 = """
+ALTER TABLE accounts ADD COLUMN user_handle BLOB;
+UPDATE accounts SET user_handle = (SELECT MIN(user_handle) FROM passkeys p WHERE p.account_id =
+  accounts.id GROUP BY p.account_id HAVING COUNT(DISTINCT p.user_handle) = 1);
+CREATE TABLE recovery_approvals (
+  digest TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  version INTEGER NOT NULL,
+  expires_at REAL NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open', 'used', 'void')),
+  approved_at TEXT NOT NULL,
+  ended_at TEXT
+);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -138,7 +155,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               3: "ALTER TABLE challenges ADD COLUMN client TEXT NOT NULL DEFAULT '';",
               # The bot's binding a Live challenge was asked for (base64url SHA-256); '' else.
               4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';",
-              5: SCHEMA_6}
+              5: SCHEMA_6,
+              6: SCHEMA_7}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -337,9 +355,20 @@ class Ceremony:
                         "delivered_at IS NULL", (now.isoformat(), event_id))
 
     def add_passkey(self, key: Passkey, now: datetime) -> None:
+        """A passkey must carry its account's one user handle; the first one sets it."""
+        self.db.execute("UPDATE accounts SET user_handle = ? WHERE id = ? AND user_handle IS "
+                        "NULL AND NOT EXISTS (SELECT 1 FROM passkeys WHERE account_id = ?)",
+                        (key.user_handle, key.account_id, key.account_id))
+        if self.user_handle(key.account_id) != key.user_handle:
+            raise StoreError("the passkey's user handle is not its account's")
         self.db.execute("INSERT INTO passkeys VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
                         (key.credential_id, key.account_id, key.user_handle, key.public_key,
                          key.sign_count, int(key.backup_eligible), now.isoformat()))
+
+    def user_handle(self, account_id: str) -> bytes | None:
+        row = self.db.execute("SELECT user_handle FROM accounts WHERE id = ?",
+                              (account_id,)).fetchone()
+        return row[0] if row else None
 
     def passkey(self, credential_id: bytes) -> Passkey | None:
         row = self.db.execute("SELECT credential_id, account_id, user_handle, public_key, "
