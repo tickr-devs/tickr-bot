@@ -493,6 +493,19 @@ def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa
     assert world.journal[-1]["failures"] == [live_activity.NO_UPDATE_TOKEN]
 
 
+def test_an_update_refused_for_another_reason_is_never_pushed_again(cfg, store, environ):  # noqa: F811
+    """A failure that keeps the token (an outage, 429, a bad key) is no gone activity: the update
+    stays marked sent, so no later look repeats it."""
+    wire = Wire({UPDATE_TOKEN: (429, b'{"reason":"TooManyRequests"}')})
+    world = World(cfg, store, environ, wire)
+    world.look(positions=(POSITION,))
+    _, calls = world.look(positions=(POSITION, OTHER))
+    assert [_token(c) for c in calls] == [UPDATE_TOKEN]
+    assert UPDATE_TOKEN in {t.token for t in store.read().values()}
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+
+
 def test_an_update_no_device_took_waits_for_the_new_activitys_token(cfg, store, environ):  # noqa: F811
     """A push-to-start made a new activity: the old update token answers 410 and the new one is
     not registered yet. The change (here the pause cleared) is not marked sent, so the first look

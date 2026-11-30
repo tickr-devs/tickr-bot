@@ -18,8 +18,9 @@ A start with no `activity_start` token of the app (or no way to read the tokens)
 the activity stays not live, the journal names the cause once (again only when the cause changes,
 or after a start was sent), and the next look tries again. An update that no device took (no
 `activity_update` token yet, as right after a push-to-start made a new activity before the app
-registered its token, or every token answered 410) is not marked sent either: the next look
-pushes the change once a token is there, compared with what the phone last received.
+registered its token, or every token answered gone: 410 or BadDeviceToken) is not marked sent
+either: the next look pushes the change once a token is there, compared with what the phone last
+received. Any other failure keeps it marked sent, never pushed again.
 
 What it pushed is written to `[live_activity] state_file` before the push, so a restarted
 watchdog neither starts a second activity nor repeats an event. Each push is one attempt per
@@ -436,11 +437,15 @@ class Publisher:
         body = self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
                           devices, failures)
         if event is Event.UPDATE and body["sent"] == 0 and sent is not None:
-            # No device took it (an old activity's token answered 410 and was dropped): what the
-            # phone shows is still the last delivered content, so the change is pushed again,
-            # against it, at the next look.
-            self._sent = sent
-            self._save(sent)
+            # Every token answered gone (410 or BadDeviceToken, so the client dropped it), as an
+            # ended activity's does after a push-to-start: the phone still shows the last
+            # delivered content, so the change waits for the new activity's token (the no-token
+            # path above). Any other failure (an outage, 429, a bad key) keeps it marked sent:
+            # never pushed again.
+            left = {d.token for d in self._recipients(Event.UPDATE)[0]}
+            if not left & {d.token for d in devices}:
+                self._sent = sent
+                self._save(sent)
         return event
 
     def _keepalive(self, sent: Sent, unix: int) -> Event:
