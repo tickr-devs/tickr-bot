@@ -30,7 +30,7 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof"]
+               "/live/proof", "/email/request", "/email/sign-in"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on"]
 
@@ -171,3 +171,34 @@ enabled = false
 proof_audience = "https://api.tickr.bot/live"
 # Seconds a Live proof lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 proof_lifetime_seconds = 60
+
+[email]
+# Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a
+# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load while no mail sender exists; read by the server.
+enabled = false
+# Digits of one emailed code, 6 to 9 (NIST SP 800-63B-4 asks for at least 6); read by emailcode.
+code_digits = 6
+# Seconds an emailed code stays redeemable from its request; at most request_window_seconds; read by emailcode.
+code_seconds = 600
+# Wrong codes before an emailed code is void (its own budget, apart from request and delivery budgets); read by emailcode.
+max_wrong_codes = 5
+# Sliding window of the four request budgets below, seconds (one hour); read by emailcode.
+request_window_seconds = 3600
+# Codes one account may be sent inside request_window_seconds; past it a request answers as usual and sends nothing; read by emailcode.
+requests_per_account = 5
+# Code requests for one typed address (case ignored) inside request_window_seconds, known or not; one more is refused (429); read by emailcode.
+requests_per_recipient = 5
+# Code requests from one client address inside request_window_seconds; one more is refused (429); read by emailcode.
+requests_per_address = 10
+# Code requests from everyone inside request_window_seconds; one more is refused (503), bounding mail sent per hour; read by emailcode.
+requests_global = 200
+# Unsent mails waiting at once; a request that would add one more is refused (503); read by emailcode.
+max_queued_mail = 64
+# Seconds one sender holds a claimed mail before another attempt may take it (an unanswered send is retried with the same code); read by emailcode.
+claim_seconds = 60
+# Attempts to hand one mail to the provider, the first included; after that it is dropped and its code stays unusable by mail; read by emailcode.
+max_sends = 3
+# Environment variable holding the HMAC keys of code verifiers ("<version>:<base64 of 32 bytes>", newest last, like [secrets]); never printed; read by emailcode.
+verifier_key_variable = "TICKR_AUTH_EMAIL_VERIFIER_KEY"
+# Environment variable holding the AES-256-GCM keys that seal queued mail (same format), apart from the data and verifier keys; never printed; read by emailcode.
+outbox_key_variable = "TICKR_AUTH_EMAIL_OUTBOX_KEY"

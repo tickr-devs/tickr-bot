@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import flows, grant, passkey
+from tickr.auth import emailcode, flows, grant, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
@@ -50,7 +50,7 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
           REVOCATION_PENDING: HTTPStatus.SERVICE_UNAVAILABLE}
 # Each factor has its own per-account failure budget, so failures of one (wrong passwords sent
 # with the owner's address) can never block another (the owner's passkey).
-FACTORS = ("passkey", "password", "totp")
+FACTORS = ("passkey", "password", "totp", "email")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
 LIVE_ROLE = "owner"  # only the designated owner account may confirm Live, never an admin
@@ -68,6 +68,7 @@ class Service:
     slots: threading.BoundedSemaphore
     factors: flows.Factors | None = None
     revoker: Revoker | None = None  # delivers revoke events; woken after a change made here
+    email: emailcode.EmailCodes | None = None  # emailed first step; None while [email] is off
     pruned_at: float = 0.0
     prune_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -218,6 +219,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _routes(self) -> dict[str, tuple[bool, Callable[[dict[str, Any], str], Answer]]]:
             """The dispatch table: config.ROUTES, each with its switch and handler."""
             passwords_on = cfg.password.enabled and cfg.totp.enabled
+            email_on = cfg.email.enabled and cfg.totp.enabled and service.email is not None
             return {
                 "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
                 "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
@@ -232,6 +234,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                              and service.factors is not None,
                                              self._register_finish),
                 "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
+                "/email/request": (email_on, self._email_request),
+                "/email/sign-in": (email_on, self._email_sign_in),
             }
 
         def _body(self) -> dict[str, Any]:
@@ -309,6 +313,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return self._guarded(address, lambda: self._grant(
                 service.factors.totp_sign_in(body["pending"], body["code"],
                                              account_allowed=self._budget("totp"))), "totp")
+
+        def _email_request(self, body: dict[str, Any], address: str) -> Answer:
+            """The same answer for every address; a code is mailed only when it can be used."""
+            self._shape(body, {"email", "client"})
+            try:
+                ceremony = service.email.request(body["email"], body["client"], address)
+            except Refusal as refusal:
+                raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
+            return Answer(HTTPStatus.OK, {"ceremony": ceremony,
+                                          "expires_in": cfg.email.code_seconds})
+
+        def _email_sign_in(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"ceremony", "code"})
+
+            def run() -> Answer:
+                token = service.email.sign_in(body["ceremony"], body["code"])
+                return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
+                                              "expires_in": cfg.pending.seconds})
+            return self._guarded(address, run, "email")
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})

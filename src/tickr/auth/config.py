@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
-          "/passkey/register/finish", "/live/proof")
+          "/passkey/register/finish", "/live/proof", "/email/request", "/email/sign-in")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on")
 
@@ -136,6 +136,24 @@ class RevokeConfig:
 
 
 @dataclass(frozen=True)
+class EmailConfig:
+    enabled: bool
+    code_digits: int
+    code_seconds: int
+    max_wrong_codes: int
+    request_window_seconds: int
+    requests_per_account: int
+    requests_per_recipient: int
+    requests_per_address: int
+    requests_global: int
+    max_queued_mail: int
+    claim_seconds: int
+    max_sends: int
+    verifier_key_variable: str
+    outbox_key_variable: str
+
+
+@dataclass(frozen=True)
 class LimitsConfig:
     failures_per_address: int
     failures_per_account: int
@@ -158,6 +176,7 @@ class AuthConfig:
     limits: LimitsConfig
     revoke: RevokeConfig
     live: LiveConfig
+    email: EmailConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
     @property
@@ -172,6 +191,8 @@ class AuthConfig:
 
 MIN_CHALLENGE_BYTES = 16  # WebAuthn L3 section 13.4.3: at least 16 random bytes
 MAX_CHALLENGE_BYTES = 255  # a pending registration stores the challenge length in one byte
+MIN_CODE_DIGITS = 6  # NIST SP 800-63B-4 section 3.1.3: an out-of-band secret of at least 6 digits
+MAX_CODE_DIGITS = 9  # a code fits the decimal length a person types
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -187,7 +208,7 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
-                "revoke": RevokeConfig, "live": LiveConfig}
+                "revoke": RevokeConfig, "live": LiveConfig, "email": EmailConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -276,5 +297,17 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[revoke] enabled: sign-in needs revoke delivery on")
     if cfg.revoke.retry_seconds > cfg.revoke.max_retry_seconds:
         raise ConfigError("[revoke] retry_seconds: above max_retry_seconds")
+    if not MIN_CODE_DIGITS <= cfg.email.code_digits <= MAX_CODE_DIGITS:
+        raise ConfigError(f"[email] code_digits: {MIN_CODE_DIGITS} to {MAX_CODE_DIGITS}")
+    if cfg.email.code_seconds > cfg.email.request_window_seconds:
+        raise ConfigError("[email] code_seconds: at most request_window_seconds")
+    if cfg.email.verifier_key_variable == cfg.email.outbox_key_variable or \
+            cfg.secrets.data_key_variable in (cfg.email.verifier_key_variable,
+                                              cfg.email.outbox_key_variable):
+        raise ConfigError("[email] verifier_key_variable: three distinct key variables")
+    if cfg.email.enabled:
+        # No mail sender is built yet: the code path is complete and tested, the delivery is
+        # not, so the switch cannot be turned on by configuration alone.
+        raise ConfigError("[email] enabled: no mail sender is available yet")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")

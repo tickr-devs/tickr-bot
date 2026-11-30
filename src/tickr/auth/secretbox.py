@@ -66,7 +66,13 @@ def from_environment(variable: str) -> SecretBox:
 
 
 def parse(value: str, variable: str) -> SecretBox:
-    keys: dict[int, AESGCM] = {}
+    raw, newest = parse_keys(value, variable)
+    return SecretBox({version: AESGCM(key) for version, key in raw.items()}, newest)
+
+
+def parse_keys(value: str, variable: str) -> tuple[dict[int, bytes], int]:
+    """The versioned keys of `value` (version -> 32 bytes) and the newest version."""
+    keys: dict[int, bytes] = {}
     newest = None
     for entry in value.strip().split(","):
         number, _, encoded = entry.strip().partition(":")
@@ -78,9 +84,9 @@ def parse(value: str, variable: str) -> SecretBox:
         if not 1 <= version <= MAX_VERSION or version in keys or len(key) != KEY_BYTES:
             raise DataKeyError(f"{variable}: versions 1-{MAX_VERSION}, distinct, "
                                f"{KEY_BYTES}-byte keys")
-        keys[version] = AESGCM(key)
+        keys[version] = key
         newest = version
-    return SecretBox(keys, newest)
+    return keys, newest
 
 
 def new_key(version: int) -> bytes:

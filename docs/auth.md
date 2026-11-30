@@ -38,6 +38,8 @@ password and TOTP are off.
 | `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
 | `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
+| `/auth/v1/email/request` | `{email, client}` | `200 {ceremony, expires_in}` (every address alike, `[email] enabled`) |
+| `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
@@ -232,8 +234,35 @@ running and only new sign-ins fail. Its memory, CPU and process limits are measu
 commented there. The host's side (the account, its env file, its store folder, the firewall
 rules for its uid and the `/auth/v1` route) is tickr-infra's.
 
+## Emailed code
+
+A first step only, in place of the password; a TOTP code finishes the sign-in through
+`totp/sign-in`, so the code alone never yields a grant (`src/tickr/auth/emailcode.py`).
+`email/request` answers every address the same way, with a fresh ceremony token; only an active
+account that may sign in and has TOTP enrolled is mailed a code. Budgets are counted when a code
+is asked for, from a durable log: per client address and per typed address (429), in total (503)
+and per account (past it nothing is mailed and the answer is unchanged). A full outbox
+(`[email] max_queued_mail`) refuses every address alike.
+
+The store keeps an HMAC-SHA-256 verifier of the code (verifier key, length-prefixed fields: code,
+account, ceremony, client, purpose, expiry, security version), never the code. The mail is sealed
+with AES-256-GCM under its own outbox key, a fresh nonce each time, the outbox row and the
+ceremony as associated data, and erased once sent, dropped, expired or superseded. A newer
+request and every security change void the open code. `[email] max_wrong_codes` wrong codes
+void it; a right one is spent in the same transaction that opens the pending TOTP step, so two
+simultaneous redemptions give one.
+
+The outbox sender claims one mail for `[email] claim_seconds`, checks in the same transaction
+that its code is still open, unexpired and at the account's version, and sends outside it. An
+unanswered send is retried with the same sealed mail and code after the claim lapses, at most
+`[email] max_sends` times; a refusal from the provider drops it. A late mail of a superseded code
+carries a code that no longer works.
+
+`[email] enabled` is refused at load until a mail sender exists (SES, behind its own IAM
+statement); the keys `[email] verifier_key_variable` and `outbox_key_variable` are read only then.
+
 ## Not yet here
 
-Emailed code and recovery codes; the service's image,
+The mail sender and its worker, and recovery codes; the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).
