@@ -65,11 +65,11 @@ Every machine start still needs the owner's yes on a named sum.
   `scripts/tickboot.sh`; the job script shares the days between the machines.
 - `tickr-train`: one machine of 64 vCPU and 256 GB (m-type .16xlarge), 500 GB gp3 disk at
   500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search: several fits side by side).
-- `tickr-labels`: up to 4 memory-rich machines of 64 vCPU and 512 GB (r-type .16xlarge), 500 GB
-  gp3 disk at 500 MB/s, runs `scripts/labelboot.sh` (label tables and the tick content check: one
-  process per core, about 6 GB each, so every core works; the job script shares the days between
-  the machines). The job script and its runner are
-  research files in the bucket (`scripts/l1/job/`), pinned by md5 inside the job script.
+- `tickr-labels`: up to 4 machines of 64 vCPU, 512 GB (r-type .16xlarge) or 256 GB (m-type
+  .16xlarge, enough for the label build), 500 GB gp3 disk at 500 MB/s, runs
+  `scripts/labelboot.sh` (label tables and the tick content check; the job script shares the days
+  between the machines). The job script and its runner are research files in the bucket
+  (`scripts/l1/job/`), pinned by md5 inside the job script.
 
 Each group keeps at most `machines` spot machines, picks among several instance types in every
 zone (`capacity-optimized`, the least interrupted pools) and replaces a machine AWS takes back,
