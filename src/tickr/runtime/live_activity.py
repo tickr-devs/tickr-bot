@@ -180,6 +180,7 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     broker = {} if account is None else {p.symbol: p for p in account.positions}
     live = bids or {}
     positions = []
+    open_usd: Decimal | None = Decimal(0)
     for p in held:
         row = broker.get(p.symbol)
         bid = live.get(p.symbol)
@@ -188,6 +189,7 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
         else:
             last = None if row is None else row.last_price
             unrealized = None if row is None else row.unrealized_pl_usd
+        open_usd = None if open_usd is None or unrealized is None else open_usd + unrealized
         positions.append(ActivityPosition(
             p.symbol, last, p.stop.price, None,
             None if unrealized is None else cents(unrealized)))
@@ -200,13 +202,19 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
         state, reason, alarm_symbol = ActivityState.ALARM, fence.code, unverified[0]
     elif status.entry_block is not None and status.entry_block.attention:
         state, reason = ActivityState.PAUSED, status.entry_block.cause
+    # The day as the apps show it: today's closed trades (net, gross while fees are unknown)
+    # plus every open position at the same price as its row; while any open position has no
+    # price yet, the closed trades alone.
     result = status.result_today_net_usd
-    day = cents(status.result_today_gross_usd if result is None else result)
+    closed = status.result_today_gross_usd if result is None else result
+    day = cents(closed + (open_usd or 0))
     read = status.freshness.last_broker_read_at
     confirmed = _unix(read) if held and not unverified and read is not None else None
     content = ContentState(state, day, tuple(positions), None, reason, alarm_symbol,
                            _unix(status.written_at))
-    events = {"state": state.value, "day_pnl_cents": day, "reason_code": reason,
+    # A closed trade is an event; the open positions' share moves with the prices, which only the
+    # price refresh pushes.
+    events = {"state": state.value, "day_pnl_cents": cents(closed), "reason_code": reason,
               "alarm_symbol": alarm_symbol,
               "positions": [[p.symbol, contract.to_jsonable(p.stop.price),
                              p.stop.state is StopState.VERIFIED] for p in held]}

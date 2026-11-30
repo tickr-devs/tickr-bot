@@ -1432,7 +1432,10 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
 - content-state (agreed with the app, mockup v138; `ContentState` is the one place it lives):
   `state` (`open`, `paused` = an entry block with `attention`, `alarm` = a position's stop not
   verified while the bot alerts `unprotected-position`, `flat`); `day_pnl_cents` (the day's
-  result as the apps show it: `result_today_net_usd`, gross while fees are unknown);
+  result as the apps show it: today's closed trades, `result_today_net_usd` or gross while
+  fees are unknown, plus every open position's `unrealized_cents`; the closed trades alone
+  while an open position has none; a closed trade is an event, the open share moves with the
+  price refresh only);
   `positions` `[{symbol, last, stop, target, unrealized_cents}]` with prices as decimal
   strings, `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
   value a position (a bid the apps would show as live: `[api] live_quote_max_age_seconds`),

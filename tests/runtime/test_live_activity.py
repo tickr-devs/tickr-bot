@@ -142,7 +142,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["alert"] == {"title": live.start_alert_title, "body": live.start_alert_body}
     assert "dismissal-date" not in aps
     assert aps["content-state"] == {
-        "state": "open", "day_pnl_cents": -167, "stops_confirmed_at": None,
+        "state": "open", "day_pnl_cents": -107, "stops_confirmed_at": None,
         "reason_code": None, "alarm_symbol": None, "status_at": int(world.now.at.timestamp()),
         "positions": [{"symbol": "ABCD", "last": "12.40", "stop": "11.90", "target": None,
                        "unrealized_cents": 60}]}
@@ -707,3 +707,30 @@ def test_the_refresh_pushes_the_moved_bid(cfg, store, environ):  # noqa: F811
     event, calls = world.look(after=0, positions=(POSITION,))
     assert event is Event.UPDATE and calls[0][2]["apns-priority"] == "5"
     assert _row(calls[0])["unrealized_cents"] == 160
+
+
+def test_the_day_counts_open_positions_at_their_row_price(world):
+    world.now.at += timedelta(seconds=1)
+    _quotes(world, "12.10")
+    _, calls = world.look(after=0, positions=(POSITION,), result_today_net_usd=Decimal("5"))
+    # $5 closed + (12.10 - 12.34) x 10 open.
+    assert _aps(calls[0])["content-state"]["day_pnl_cents"] == 260
+
+
+def test_the_day_is_the_closed_trades_while_an_open_position_has_no_price(world):
+    unread = account(world.now.at, positions=())
+    _, calls = world.look(positions=(POSITION,), account_doc=unread,
+                          result_today_net_usd=Decimal("5"))
+    content = _aps(calls[0])["content-state"]
+    assert content["positions"][0]["unrealized_cents"] is None
+    assert content["day_pnl_cents"] == 500
+
+
+def test_a_price_move_alone_waits_for_the_refresh(world):
+    world.now.at += timedelta(seconds=1)
+    _quotes(world, "12.10")
+    assert world.look(after=0, positions=(POSITION,))[0] is Event.START
+    world.now.at += timedelta(seconds=1)
+    _quotes(world, "12.50")
+    # The day moved with the price, but with the refresh off nothing is pushed for it.
+    assert world.look(after=0, positions=(POSITION,)) == (None, [])
