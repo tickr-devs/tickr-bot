@@ -467,7 +467,9 @@ def _check_quote(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
         return _refuse(C.QUOTE_SYMBOL_MISMATCH, f"quote {q.symbol} for decision {d.symbol}")
     if not all(isinstance(n, Decimal) and n.is_finite() for n in (q.bid, q.ask)):
         return _refuse(C.QUOTE_INVALID, f"non-finite bid {q.bid} / ask {q.ask}")
-    if not (Decimal(0) < q.bid <= q.ask):
+    # A locked book (bid = ask) is how a trading pause or a reopening auction shows in the L1
+    # quote: Webull refused every entry sent into one. It is refused like a crossed one.
+    if not (Decimal(0) < q.bid < q.ask):
         return _refuse(C.QUOTE_INVALID, f"bid {q.bid} / ask {q.ask} not executable")
     if not (_aware(q.provider_time) and _aware(q.receipt_time)):
         return _refuse(C.QUOTE_TIME_INVALID, "quote times must be aware datetimes")
