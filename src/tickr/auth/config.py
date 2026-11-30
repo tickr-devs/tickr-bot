@@ -14,9 +14,9 @@ from urllib.parse import urlsplit
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
-          "/passkey/register/finish")
+          "/passkey/register/finish", "/live/proof")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
-CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register")
+CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on")
 
 
 class ConfigError(ValueError):
@@ -119,6 +119,13 @@ class GrantConfig:
 
 
 @dataclass(frozen=True)
+class LiveConfig:
+    enabled: bool
+    proof_audience: str
+    proof_lifetime_seconds: int
+
+
+@dataclass(frozen=True)
 class RevokeConfig:
     enabled: bool
     url: str
@@ -150,6 +157,7 @@ class AuthConfig:
     grant: GrantConfig
     limits: LimitsConfig
     revoke: RevokeConfig
+    live: LiveConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
     @property
@@ -179,7 +187,7 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
-                "revoke": RevokeConfig}
+                "revoke": RevokeConfig, "live": LiveConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -244,6 +252,12 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[grant] web_clients: must not name an app client")
     if cfg.grant.web_audience == cfg.grant.audience:
         raise ConfigError("[grant] web_audience: must differ from audience")
+    if cfg.live.proof_audience in (cfg.grant.audience, cfg.grant.web_audience):
+        raise ConfigError("[live] proof_audience: must differ from both grant audiences")
+    if cfg.live.enabled and not cfg.grant.web_enabled:
+        raise ConfigError("[live] enabled: a Live proof is for the site, which needs web_enabled")
+    if cfg.live.proof_lifetime_seconds > cfg.grant.lifetime_seconds:
+        raise ConfigError("[live] proof_lifetime_seconds: at most [grant] lifetime_seconds")
     if cfg.passkey.origin != f"https://{cfg.passkey.rp_id}":
         raise ConfigError("[passkey] origin: must be https://<rp_id>")
     if cfg.password.min_length > cfg.password.max_length:

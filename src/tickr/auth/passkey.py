@@ -44,9 +44,10 @@ PURPOSE = "passkey-sign-in"  # a challenge for signing in
 PROOF_PASSWORD = "passkey-proof-password-set"
 PROOF_TOTP = "passkey-proof-totp-enroll"
 PROOF_REGISTER = "passkey-proof-passkey-register"
+LIVE = "passkey-live-on"  # a challenge the site asks for the bot's one Live-on binding
 # The names the challenge route takes (config.CHALLENGE_PURPOSES) and the stored purpose.
 PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
-            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER}
+            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE}
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent
@@ -61,7 +62,8 @@ MILLISECONDS = 1000
 class SignedIn:
     account: Account
     credential_id: bytes
-    client: str = ""  # the app or site the sign-in challenge was asked for; '' for a proof
+    client: str = ""  # the app or site the challenge was asked for; '' for a factor proof
+    binding: str = ""  # the bot's binding a Live challenge was asked for; '' for any other
 
 
 def b64url(data: bytes) -> str:
@@ -87,7 +89,8 @@ def algorithm(public_key: bytes) -> int:
 
 
 def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
-              purpose: str = PURPOSE, requester: str = "", client: str = "") -> dict[str, Any]:
+              purpose: str = PURPOSE, requester: str = "", client: str = "",
+              binding: str = "") -> dict[str, Any]:
     """A new challenge for `requester` (the client address key): at most
     `max_waiting_per_address` waiting per requester (LIMITED) and `max_waiting_challenges`
     in all (BUSY)."""
@@ -99,7 +102,8 @@ def challenge(store: Store, rules: PasskeyConfig, now: float | None = None,
             raise Refusal(LIMITED, "this address holds its waiting challenges")
         if total >= rules.max_waiting_challenges:
             raise Refusal(BUSY, "too many challenges waiting")
-        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester, client)
+        work.add_challenge(value, purpose, now + rules.challenge_seconds, requester, client,
+                           binding)
     return {"challenge": b64url(value), "rp_id": rules.rp_id,
             "timeout_ms": rules.challenge_seconds * MILLISECONDS,
             "user_verification": "required"}
@@ -166,7 +170,7 @@ def sign_in(store: Store, rules: PasskeyConfig, credential: Any,
         work.used_passkey(raw_id, verified.new_sign_count, now)
         work.journal(now, "passkey_signed_in" if purpose == PURPOSE else "passkey_proved",
                      account.id, "ok")
-    return SignedIn(account, raw_id, bound)
+    return SignedIn(account, raw_id, *bound)
 
 
 def _parts(credential: Any) -> tuple[bytes, bytes, bytes, bytes]:
