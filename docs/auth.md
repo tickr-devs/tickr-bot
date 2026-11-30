@@ -308,7 +308,8 @@ retired.
 once (`src/tickr/auth/recoverycodes.py`). The store keeps an HMAC-SHA-256 verifier of each,
 under `[recovery] codes_key_variable` (versioned like the data key, used for nothing else),
 bound to the account. The same transaction voids the previous set and raises the security
-version; a recovery approval voids the set too.
+version, which signs out every device of the account, the asking one included (sign in again
+after saving the codes); a recovery approval voids the set too.
 
 `recovery/request` checks the address and the password as a password sign-in does, then exactly
 one code (spaces and dashes ignored, case ignored), and in one transaction spends it and records

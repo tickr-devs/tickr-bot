@@ -137,3 +137,40 @@ def test_the_codes_key_is_its_own_and_codes_carry_128_bits(cfg):
         changed = {**raw, "recovery": {**raw["recovery"], key: value}}
         with pytest.raises(config.ConfigError, match=match):
             config.parse(changed, cfg.root)
+
+
+def test_wrong_codes_from_many_addresses_spend_the_accounts_budget(codes, cfg, rsa_key):
+    import http.client
+    import json
+    from http.server import ThreadingHTTPServer
+
+    from test_factors import _acknowledged
+
+    from tickr.auth import grant, server
+
+    rc, store, device = codes
+    _new(rc, cfg, store, device)
+    _acknowledged(store)
+    on = replace(cfg, recovery=replace(cfg.recovery, enabled=True))
+    svc = server.Service.build(on, store, grant.signer(rsa_key, on.grant),
+                               replace(rc.factors, cfg=on))
+    svc.codes = replace(rc, cfg=on, factors=svc.factors)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+
+    def post(forwarded):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=5)
+        body = {"email": "owner@example.invalid", "password": GOOD, "code": "a" * 26}
+        conn.request("POST", "/auth/v1/recovery/request", json.dumps(body).encode(),
+                     {"Host": "api.tickr.bot", "Content-Type": "application/json",
+                      "X-Forwarded-For": forwarded})
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+
+    try:
+        for n in range(cfg.limits.failures_per_account):
+            assert post(f"198.51.100.{n}") == (401, {"error": flows.PASSWORD_REFUSED})
+        assert post("198.51.100.250") == (429, {"error": "rate_limited"})
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

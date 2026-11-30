@@ -23,7 +23,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from tickr.auth import flows, passkey
+from tickr.auth import flows, passkey, recoverycodes
 from tickr.auth.config import AuthConfig
 from tickr.auth.flows import Factors
 from tickr.auth.store import Refusal, Store, digest
@@ -58,8 +58,7 @@ def approve(cfg: AuthConfig, store: Store, account_id: str,
         db.execute("DELETE FROM passkeys WHERE account_id = ?", (account_id,))
         db.execute("DELETE FROM passwords WHERE account_id = ?", (account_id,))
         db.execute("DELETE FROM totp WHERE account_id = ?", (account_id,))
-        db.execute("UPDATE recovery_codes SET state = 'void', ended_at = ? WHERE account_id = ? "
-                   "AND state = 'open'", (now.isoformat(), account_id))
+        recoverycodes.void(work, account_id, now)
         version = work.advance(account_id, "recovery_approved", now)
         db.execute("INSERT INTO recovery_approvals VALUES (?, ?, ?, ?, 'open', ?, NULL)",
                    (digest(secret), account_id, version,

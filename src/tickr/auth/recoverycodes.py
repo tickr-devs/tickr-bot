@@ -108,7 +108,9 @@ class RecoveryCodes:
                      version)).rowcount
             if spent != 1:
                 work.journal(now, "recovery_request_refused", account.id, "no such open code")
-                raise Refusal(PASSWORD_REFUSED, "refused", account.id)
+                # Charged to the same key the address budget checks (the typed address), so
+                # wrong codes from rotating client addresses spend it like wrong passwords.
+                raise Refusal(PASSWORD_REFUSED, "refused", email_key(address))
             work.db.execute("INSERT INTO recovery_requests (account_id, opened_at) VALUES (?, ?)",
                             (account.id, now.isoformat()))
             work.journal(now, "recovery_requested", account.id, "code spent")
