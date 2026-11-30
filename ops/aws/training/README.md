@@ -207,10 +207,13 @@ that fit the 8 vCPU spot quota of a new account.
 The research user may start only `allowed_instance_types` (spot) and `ondemand_instance_types`
 (on-demand) from these templates, but IAM cannot limit how many machines or their user data (so
 the 24-hour power-off can be dropped). Those rest on:
-- the account's EC2 vCPU quotas, set to what one machine needs: in Service Quotas, "All Standard
-  (A, C, D, H, I, M, R, T, Z) Spot Instance Requests" = 64 and the on-demand standard quota no
-  higher than the bot plus one small machine (8 vCPU) needs. A new account may start lower than 64: request the spot increase
-  right after the account is created, it can take a day;
+- the account's EC2 vCPU quotas: in Service Quotas, "All Standard (A, C, D, H, I, M, R, T, Z) Spot
+  Instance Requests" = 256, what the label job's four 64-vCPU machines need. At 256 the quota no
+  longer limits the research user to one large machine: through the launch templates (not only
+  through the groups) the research key can start up to 256 vCPU of spot, four 64-vCPU machines at
+  once. The on-demand standard quota stays no higher than the bot plus one small machine (8 vCPU)
+  needs. A new account starts lower than 256: request the spot increase well before the first
+  label build, it can take a day;
 - deleting the research key when the training round ends;
 - the budget mail.
 

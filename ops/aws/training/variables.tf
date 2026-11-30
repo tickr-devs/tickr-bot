@@ -73,7 +73,7 @@ variable "jobs" {
       script    = "scripts/tickboot.sh"
       disk_gb   = 300
       disk_mbps = 500
-      # 4 x 16 vCPU = the 64 vCPU spot quota.
+      # 4 x 16 = 64 vCPU of the 256 vCPU spot quota.
       machines       = 4
       instance_types = ["c7a.4xlarge", "m7a.4xlarge", "c6a.4xlarge", "m6a.4xlarge", "c7i.4xlarge", "c6i.4xlarge", "m6i.4xlarge"]
     }
