@@ -1392,8 +1392,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
 
 - Where it runs: a daemon thread of the watchdog process, which already runs all day apart
   from the bot, already holds the APNs variables, and already reads the status file. Every
-  `[api] poll_seconds` it reads `status-v1` (and `account-v1` for the broker's last price and
-  unrealized P&L) and compares it with what it last pushed. The bot's process never loads it.
+  `[api] poll_seconds` it reads `status-v1`, the quotes file (each position's live bid) and
+  `account-v1` (the broker's last price and unrealized P&L, for a position with no live bid),
+  and compares them with what it last pushed. The bot's process never loads it.
 - Topic `<app_bundle_id>.push-type.liveactivity` (`bot.tickr.ios`), header
   `apns-push-type: liveactivity`, priority `10` for an alarm and the end, `5` otherwise. Start
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
@@ -1433,8 +1434,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   verified while the bot alerts `unprotected-position`, `flat`); `day_pnl_cents` (the day's
   result as the apps show it: `result_today_net_usd`, gross while fees are unknown);
   `positions` `[{symbol, last, stop, target, unrealized_cents}]` with prices as decimal
-  strings, `last` and `unrealized_cents` from the broker's account read (null while it lacks
-  them or is stale), `stop` null without a stop, `target` always null until the bot has a
+  strings, `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
+  value a position (a bid the apps would show as live: `[api] live_quote_max_age_seconds`),
+  else both from the broker's account read (null while it lacks them or is stale), `stop` null without a stop, `target` always null until the bot has a
   profit target (backlog T13); `stops_confirmed_at` (unix seconds of the last broker read with
   every stop verified; null before the first); `reason_code` (paused: `entry_block.cause`;
   alarm: the unprotected fence's reason code, or `bot_silent`; open: `bot_answering` on the first

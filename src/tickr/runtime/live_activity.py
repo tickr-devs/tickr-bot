@@ -2,9 +2,10 @@
 
 Runs in the watchdog process (`python -m tickr.runtime watchdog`), in a daemon thread of its
 own, only while `[live_activity] enabled`. It never touches the bot: every `[api] poll_seconds`
-it reads the status file the bot already writes for the API (status-v1) and the account file
-(account-v1, for the broker's last price and unrealized P&L), derives the activity's
-content-state, and compares what makes an event with what it last pushed:
+it reads the status file the bot already writes for the API (status-v1), the quotes file (for
+each position's live bid, valued as the apps value it: (bid - entry) x quantity) and the account
+file (account-v1, the broker's last price and unrealized P&L, for a position with no live bid),
+derives the activity's content-state, and compares what makes an event with what it last pushed:
 
 - start (to the `activity_start` tokens) when a position is open and no activity is live: the
   day's first fill, or the first after the activity ended;
@@ -53,7 +54,7 @@ from enum import StrEnum
 from typing import Any
 
 from tickr.api import contract
-from tickr.api.contract import AccountV1, PushTokenKind, StatusV1, StopState
+from tickr.api.contract import AccountV1, PushTokenKind, QuotesV1, StatusV1, StopState
 from tickr.config import Config, LiveActivityConfig
 from tickr.engine.core import OPERATOR_FENCES, Fence
 from tickr.runtime.alerts import ApnsClient, NotifyError
@@ -98,10 +99,10 @@ class Event(StrEnum):
 @dataclass(frozen=True)
 class ActivityPosition:
     symbol: str
-    last: Decimal | None  # the broker's last price; null while the account read lacks it
+    last: Decimal | None  # the live bid, else the broker's last price; null while neither is read
     stop: Decimal | None  # the protective stop's price; null while it has none
     target: Decimal | None  # null: the bot has no profit target yet (backlog T13)
-    unrealized_cents: int | None  # the broker's unrealized P&L; null while unread
+    unrealized_cents: int | None  # at the live bid, else the broker's; null while neither is read
 
 
 @dataclass(frozen=True)
@@ -152,17 +153,43 @@ def _alarm_fence(status: StatusV1, now: datetime, alarm_after: Decimal) -> contr
     return None
 
 
+def live_bids(quotes: QuotesV1 | None, now: datetime, max_age: Decimal) -> dict[str, Decimal]:
+    """Each symbol's live bid, by the apps' rule (TickrKit `LivePrice`): none while the stream's
+    last delivery (`stream_received_at`, or from an older bot the quote's own time) is older
+    than `[api] live_quote_max_age_seconds`, and never a quote received before the stream last
+    came up."""
+    if quotes is None:
+        return {}
+    bids = {}
+    for quote in quotes.quotes:
+        connected = quotes.stream_connected_at
+        if connected is not None and quote.received_at < connected:
+            continue
+        delivered = quotes.stream_received_at or quote.quoted_at
+        if contract.seconds_between(delivered, now) <= max_age:
+            bids[quote.symbol] = quote.bid
+    return bids
+
+
 def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
-            alarm_after: Decimal) -> Observation:
-    """The content-state of `status` (and of `account`, None when missing or stale)."""
+            alarm_after: Decimal, bids: dict[str, Decimal] | None = None) -> Observation:
+    """The content-state of `status`. A position's price and unrealized P&L are its live bid
+    from `bids` and (bid - entry) x quantity, as the apps show them; without one, the broker's
+    from `account` (None when missing or stale)."""
     held = sorted(status.positions, key=lambda p: p.symbol)
     broker = {} if account is None else {p.symbol: p for p in account.positions}
+    live = bids or {}
     positions = []
     for p in held:
         row = broker.get(p.symbol)
-        unrealized = None if row is None else row.unrealized_pl_usd
+        bid = live.get(p.symbol)
+        if bid is not None:
+            last, unrealized = bid, (bid - p.entry_price) * p.quantity
+        else:
+            last = None if row is None else row.last_price
+            unrealized = None if row is None else row.unrealized_pl_usd
         positions.append(ActivityPosition(
-            p.symbol, None if row is None else row.last_price, p.stop.price, None,
+            p.symbol, last, p.stop.price, None,
             None if unrealized is None else cents(unrealized)))
     unverified = [p.symbol for p in held if p.stop.state is not StopState.VERIFIED]
     state, reason, alarm_symbol = ActivityState.OPEN, None, None
@@ -235,6 +262,7 @@ class Publisher:
         self._clock = clock
         self._status_path = data / config.api.status_file
         self._account_path = data / config.api.account_file
+        self._quotes_path = data / config.api.quotes_file
         self._state_path = data / self._live.state_file
         self._sent = self._load()
         # Why the last start found no device to push to, once journaled; None once a start had
@@ -293,6 +321,14 @@ class Publisher:
             self._status_at = _unix(status.written_at)
         return status if 0 <= age <= self._config.api.status_stale_seconds else None
 
+    def _bids(self, now: datetime) -> dict[str, Decimal]:
+        """The live bids of the quotes file; none when it is missing or unreadable."""
+        try:
+            quotes = contract.read_quotes(self._quotes_path)
+        except (FileNotFoundError, contract.ContractError, OSError):
+            return {}
+        return live_bids(quotes, now, self._config.api.live_quote_max_age_seconds)
+
     def _account(self, now: datetime) -> AccountV1 | None:
         try:
             account = contract.read_account(self._account_path)
@@ -319,7 +355,7 @@ class Publisher:
                 return None
             return self._silent(sent, unix)
         seen = observe(status, self._account(now), now,
-                       self._config.alerts.fence_alert_after_seconds)
+                       self._config.alerts.fence_alert_after_seconds, self._bids(now))
         confirmed = seen.confirmed_at
         if confirmed is None and active:
             confirmed = sent.content.get("stops_confirmed_at")
