@@ -1396,10 +1396,10 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   `account-v1` (the broker's last price and unrealized P&L, for a position with no live bid),
   and compares them with what it last pushed. The bot's process never loads it.
 - Topic `<app_bundle_id>.push-type.liveactivity` (`bot.tickr.ios`), header
-  `apns-push-type: liveactivity`, priority `10` for an alarm and the end, `5` otherwise. Start
+  `apns-push-type: liveactivity`, priority `10` for the start, a change of state (open, paused, alarm), an alarm and the end, `5` for the rest (prices, rows, stop confirmations, the keep-alive). Start
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
-  token. Each push is one `live-activity` line in the watchdog journal.
+  token. An update no device took (no `activity_update` token yet, as right after a push-to-start before the app registers the new activity's token, or each token answered `410` or `BadDeviceToken` and was dropped) is not marked sent: the next look sends the change once a token is registered. Any other failure (an outage, `429`, a bad key) keeps it marked sent, never pushed again. Each push is one `live-activity` line in the watchdog journal.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
   (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
   (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`

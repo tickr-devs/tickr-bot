@@ -16,7 +16,11 @@ derives the activity's content-state, and compares what makes an event with what
 
 A start with no `activity_start` token of the app (or no way to read the tokens) is not sent:
 the activity stays not live, the journal names the cause once (again only when the cause changes,
-or after a start was sent), and the next look tries again.
+or after a start was sent), and the next look tries again. An update that no device took (no
+`activity_update` token yet, as right after a push-to-start made a new activity before the app
+registered its token, or every token answered gone: 410 or BadDeviceToken) is not marked sent
+either: the next look pushes the change once a token is there, compared with what the phone last
+received. Any other failure keeps it marked sent, never pushed again.
 
 What it pushed is written to `[live_activity] state_file` before the push, so a restarted
 watchdog neither starts a second activity nor repeats an event. Each push is one attempt per
@@ -279,6 +283,9 @@ class Publisher:
         self._no_start: str | None = None
         # The same for the silent alarm: why the last one found no device, once journaled.
         self._no_silent: str | None = None
+        # The same for an update: why the last one found no device (a new activity whose update
+        # token the app has not registered yet), once journaled; nothing is marked sent meanwhile.
+        self._no_update: str | None = None
         # The keep-alive's own clock (unix seconds of the last one tried) and the outcome last
         # journaled for it: a keep-alive never moves `Sent.sent_at`, which the price refresh
         # reads, and is journaled only when its outcome changes. Not kept across a restart: the
@@ -405,14 +412,40 @@ class Publisher:
                 self._journal(RECORD, {"event": event.value, "state": content.state.value,
                                        "sent": 0, "failures": [cause]})
             return None
+        if event is Event.UPDATE and not devices:
+            # A push-to-start made a new activity whose update token the app has not registered
+            # yet (the old one is gone): nothing is marked sent, so the next look pushes the
+            # change once the token is there. The journal names the cause once per wait.
+            cause = "; ".join(failures) or NO_UPDATE_TOKEN
+            if cause != self._no_update:
+                self._no_update = cause
+                self._journal(RECORD, {"event": event.value, "state": content.state.value,
+                                       "sent": 0, "failures": [cause]})
+            return None
         if event is Event.START:
             self._no_start = None
+        self._no_update = None
         self._sent = Sent(event is not Event.END, events, content.jsonable(), unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
-        urgent = event is Event.END or content.state is ActivityState.ALARM or recovered
-        self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
-                   devices, failures)
+        # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
+        # may hold them for minutes, leaving a cleared pause or alarm on screen. Price and row
+        # changes stay at 5.
+        moved = active and sent.content.get("state") != content.state.value
+        urgent = (event is not Event.UPDATE or content.state is ActivityState.ALARM
+                  or recovered or moved)
+        body = self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
+                          devices, failures)
+        if event is Event.UPDATE and body["sent"] == 0 and sent is not None:
+            # Every token answered gone (410 or BadDeviceToken, so the client dropped it), as an
+            # ended activity's does after a push-to-start: the phone still shows the last
+            # delivered content, so the change waits for the new activity's token (the no-token
+            # path above). Any other failure (an outage, 429, a bad key) keeps it marked sent:
+            # never pushed again.
+            left = {d.token for d in self._recipients(Event.UPDATE)[0]}
+            if not left & {d.token for d in devices}:
+                self._sent = sent
+                self._save(sent)
         return event
 
     def _keepalive(self, sent: Sent, unix: int) -> Event:
@@ -469,9 +502,9 @@ class Publisher:
                 list(recipients.failures))
 
     def _push(self, event: Event, content: ContentState, now: int, priority: str,
-              devices: list[PushToken], failures: list[str]) -> None:
-        self._send(event, content.state, payload(event, content.jsonable(), now, self._live),
-                   priority, devices, failures)
+              devices: list[PushToken], failures: list[str]) -> dict[str, Any]:
+        return self._send(event, content.state, payload(event, content.jsonable(), now,
+                                                        self._live), priority, devices, failures)
 
     def _send(self, event: Event, state: ActivityState, data: bytes, priority: str,
               devices: list[PushToken], failures: list[str],

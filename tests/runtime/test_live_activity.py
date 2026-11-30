@@ -132,7 +132,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     host, _, headers, body = calls[0]
     assert headers["apns-topic"] == TOPIC
     assert headers["apns-push-type"] == "liveactivity"
-    assert headers["apns-priority"] == "5"
+    assert headers["apns-priority"] == "10"  # a new card is shown at once
     aps = body["aps"]
     assert aps["event"] == "start"
     assert aps["timestamp"] == int(world.now.at.timestamp())
@@ -164,16 +164,28 @@ def test_the_stop_confirmed_is_an_update_and_its_time_rides_along(world):
     assert world.look(positions=(POSITION,)) == (None, [])
 
 
-def test_a_pause_and_the_resume_are_updates_with_the_entry_block_code(world):
+def test_a_pause_and_the_resume_are_updates_with_the_entry_block_code_at_priority_10(world):
     world.look(positions=(POSITION,))
     block = EntryBlock("entry_stop", "Entries stopped by the operator.")
     event, calls = world.look(positions=(POSITION,), entry_block=block)
     assert event is Event.UPDATE
     state = _aps(calls[0])["content-state"]
     assert (state["state"], state["reason_code"]) == ("paused", "entry_stop")
+    assert calls[0][2]["apns-priority"] == "10"
     event, calls = world.look(positions=(POSITION,))
     assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.UPDATE, "open")
     assert _aps(calls[0])["content-state"]["reason_code"] is None
+    # The resume is shown at once too: a cleared pause never lingers behind priority 5.
+    assert calls[0][2]["apns-priority"] == "10"
+
+
+def test_a_card_started_paused_shows_the_resume_at_priority_10(world):
+    block = EntryBlock("entry_stop", "Entries stopped by the operator.")
+    event, calls = world.look(positions=(PENDING,), entry_block=block)
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.START, "paused")
+    event, calls = world.look(positions=(POSITION,))
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.UPDATE, "open")
+    assert calls[0][2]["apns-priority"] == "10"
 
 
 def test_an_unconfirmed_stop_alarms_once_the_bot_alerts_it_at_priority_10(world):
@@ -476,7 +488,48 @@ def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa
     assert [_token(c) for c in calls] == [UPDATE_TOKEN]  # one attempt
     assert "HTTP 410 Unregistered (token removed)" in world.journal[-1]["failures"][0]
     assert UPDATE_TOKEN not in {t.token for t in store.read().values()}
-    assert world.look(positions=(POSITION,)) == (Event.UPDATE, [])
+    # The gone token is never tried again: with no update token left, nothing is pushed.
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+    assert world.journal[-1]["failures"] == [live_activity.NO_UPDATE_TOKEN]
+
+
+def test_an_update_refused_for_another_reason_is_never_pushed_again(cfg, store, environ):  # noqa: F811
+    """A failure that keeps the token (an outage, 429, a bad key) is no gone activity: the update
+    stays marked sent, so no later look repeats it."""
+    wire = Wire({UPDATE_TOKEN: (429, b'{"reason":"TooManyRequests"}')})
+    world = World(cfg, store, environ, wire)
+    world.look(positions=(POSITION,))
+    _, calls = world.look(positions=(POSITION, OTHER))
+    assert [_token(c) for c in calls] == [UPDATE_TOKEN]
+    assert UPDATE_TOKEN in {t.token for t in store.read().values()}
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+
+
+def test_an_update_no_device_took_waits_for_the_new_activitys_token(cfg, store, environ):  # noqa: F811
+    """A push-to-start made a new activity: the old update token answers 410 and the new one is
+    not registered yet. The change (here the pause cleared) is not marked sent, so the first look
+    after the app registers the new token pushes it, at priority 10, since the phone still shows
+    the start's pause."""
+    wire = Wire({UPDATE_TOKEN: (410, b'{"reason":"Unregistered"}')})
+    world = World(cfg, store, environ, wire)
+    block = EntryBlock("entry_stop", "Entries stopped by the operator.")
+    event, calls = world.look(positions=(PENDING,), entry_block=block)
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.START, "paused")
+    _, calls = world.look(positions=(POSITION,))  # the old activity's token: 410, dropped
+    assert [_token(c) for c in calls] == [UPDATE_TOKEN]
+    assert world.look(positions=(POSITION,)) == (None, [])  # no token yet: nothing marked sent
+    assert world.look(positions=(POSITION,)) == (None, [])
+    journaled = [r for r in world.journal if r.get("failures") == [live_activity.NO_UPDATE_TOKEN]]
+    assert len(journaled) == 1  # once per wait, not per look
+    new_token = "f6" * 32
+    store.register("phone", PushToken(PushTokenKind.ACTIVITY_UPDATE, new_token, "development",
+                                      "bot.tickr.ios", IOS, AT))
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.UPDATE and [_token(c) for c in calls] == [new_token]
+    assert _aps(calls[0])["content-state"]["state"] == "open"
+    assert calls[0][2]["apns-priority"] == "10"
+    assert world.look(positions=(POSITION,)) == (None, [])  # delivered: nothing more to push
 
 
 def test_a_signed_out_devices_activity_tokens_are_never_pushed_and_are_dropped(
