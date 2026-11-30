@@ -109,6 +109,16 @@ variable "job_max_failures" {
   default     = 3
 }
 
+variable "job_max_unreadable_checks" {
+  description = "Deadline checks in a row (one a minute, each read retried 5 times 3 s apart) whose jobs/<job>/until cannot be read before the boot wrapper stops the job and its group; one unreadable check (a passing S3, credentials or metadata failure) no longer stops a paid run. At most this many minutes of machine time run past an unreadable deadline; read by the boot wrapper."
+  type        = number
+  default     = 5
+  validation {
+    condition     = var.job_max_unreadable_checks >= 1
+    error_message = "job_max_unreadable_checks must be 1 or more."
+  }
+}
+
 variable "installers" {
   description = "The installers user-data.sh downloads and runs as root on every training machine, each pinned to one version and refused unless its file has this sha256. aws_cli_version: AWS CLI v2 release (https://awscli.amazonaws.com/awscli-exe-linux-x86_64-<version>.zip); aws_cli_sha256: sha256 of that zip. uv_version: uv release; uv_wheel_url: its manylinux x86_64 wheel on PyPI (only the uv binary inside is used); uv_sha256: sha256 of that wheel (PyPI shows it). To move a version: download the new file, run sha256sum on it, change version, URL and sha256 together."
   type = object({

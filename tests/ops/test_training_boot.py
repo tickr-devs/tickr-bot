@@ -14,12 +14,21 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 USER_DATA = ROOT / "ops/aws/training/user-data.sh"
 MAX_FAILURES = 3  # the value the test fills into the template's max_failures
+MAX_UNREADABLE = 3  # the value the test fills into the template's max_unreadable
 
 AWS_STUB = """#!/bin/bash
 S={state}
 echo "$*" >> $S/calls
 case "$*" in
-  "s3 cp s3://b/jobs/j/until -") echo {until} ;;
+  "s3 cp s3://b/jobs/j/until -")
+    if [ -e $S/unreadable ]; then
+      left=$(cat $S/unreadable)
+      echo until-unreadable >> $S/until-reads
+      [ "$left" = always ] && exit 1
+      if [ "$left" -gt 0 ]; then echo $((left - 1)) > $S/unreadable; exit 1; fi
+    fi
+    echo {until} ;;
+  "s3 cp - s3://b/jobs/j/stop-"*) cat > $S/cause ;;
   "s3api head-object"*) echo "Not Found"; exit 254 ;;
   "s3 cp s3://b/scripts/job.sh "*) [ -e $S/job.sh ] && cp $S/job.sh "$4" || exit 1 ;;
   "s3 cp s3://b/jobs/j/failures -") [ -e $S/failures ] && cat $S/failures || exit 1 ;;
@@ -41,12 +50,24 @@ def _wrapper(work):
         "group": "tickr-j",
         "job_script": "scripts/job.sh",
         "max_failures": str(MAX_FAILURES),
+        "max_unreadable": str(MAX_UNREADABLE),
     }
     body = re.sub(r"\$\{(\w+)\}", lambda m: values[m.group(1)], body)
     return body.replace("/work", str(work))
 
 
-def _run(tmp_path, failures=None, job=None):
+# The metadata service of a machine that got a Spot interruption notice.
+IMDS_SPOT = """#!/bin/sh
+case "$*" in
+  *instance-id*) echo i-0abc ;;
+  *spot/instance-action*) echo '{"action": "terminate"}' ;;
+  *api/token*) echo token ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nexit 1\n"):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -54,11 +75,13 @@ def _run(tmp_path, failures=None, job=None):
         (state / "failures").write_text(f"{failures}\n")
     if job is not None:
         (state / "job.sh").write_text(job)
+    if unreadable is not None:  # deadline reads that fail: a count, or "always"
+        (state / "unreadable").write_text(f"{unreadable}\n")
     stubs = {
         "aws": AWS_STUB.format(state=state, until=int(time.time()) + 3600),
         "shutdown": f'#!/bin/sh\necho "$*" >> {state}/shutdown\n',
         "sleep": "#!/bin/sh\n",
-        "curl": "#!/bin/sh\nexit 1\n",
+        "curl": curl,
     }
     for name, code in stubs.items():
         (bin_ / name).write_text(code)
@@ -89,6 +112,8 @@ def test_fetch_failures_reach_the_limit_and_stop_the_group(tmp_path):
     assert read("failures") == str(MAX_FAILURES)
     assert read("stopped") == "stop"
     assert "failure 3 of 3" in r.stdout
+    assert read("cause").split(" ", 1)[1] == (
+        "failure-limit job script could not be fetched (failure 3 of 3)")
 
 
 def test_job_that_exits_non_zero_still_counts(tmp_path):
@@ -102,6 +127,39 @@ def test_job_that_finishes_is_not_counted(tmp_path):
     r, read = _run(tmp_path, job="exit 0\n")
     assert read("failures") is None
     assert read("done") is not None and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == "job-finished exit 0"
+
+
+READS_PER_CHECK = 5  # s3_read tries a read 5 times before a check counts as unreadable
+# A job that runs until the wrapper stops it (the stubbed sleep returns at once).
+UNTIL_STOPPED = "while [ ! -e /work/STOP ]; do /bin/sleep 0.05; done\nexit 0\n"
+
+
+def test_an_unreadable_deadline_for_fewer_checks_than_the_limit_does_not_stop(tmp_path):
+    fails = (MAX_UNREADABLE - 1) * READS_PER_CHECK
+    r, read = _run(tmp_path, job="exit 0\n", unreadable=fails)
+    assert "deadline unreadable (2 of 3 checks in a row)" in r.stdout
+    assert read("done") is not None  # the job ran and finished
+    assert read("cause").split(" ", 1)[1] == "job-finished exit 0"
+
+
+def test_a_deadline_unreadable_at_start_on_every_check_stops_with_its_cause(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", unreadable="always")
+    assert read("done") is None and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == (
+        "until-unreadable on 3 checks in a row (before the job started)")
+    assert read("until-reads").count("until-unreadable") == MAX_UNREADABLE * READS_PER_CHECK
+
+
+def test_a_deadline_that_turns_unreadable_while_running_stops_after_the_limit(tmp_path):
+    work = tmp_path / "work"
+    state = tmp_path / "state"
+    job = UNTIL_STOPPED.replace("/work", str(work)).replace(
+        "while", f"echo always > {state}/unreadable\nwhile", 1)
+    r, read = _run(tmp_path, job=job)
+    assert read("stopped") == "stop" and read("done") is None
+    assert read("cause").split(" ", 1)[1] == "until-unreadable on 3 checks in a row"
+    assert "deadline unreadable (1 of 3 checks in a row)" in r.stdout
 
 
 def test_installers_are_pinned_and_checked_before_they_run():
@@ -136,3 +194,11 @@ def test_every_boot_script_render_gets_the_pinned_installers():
             for k in keys:
                 assert f"{k} = var.installers.{k}" in re.sub(r"\s+", " ", args)
     assert renders == 2
+
+
+def test_a_spot_notice_is_recorded_under_the_machine_before_the_job_stops(tmp_path):
+    job = UNTIL_STOPPED.replace("/work", str(tmp_path / "work"))
+    r, read = _run(tmp_path, job=job, curl=IMDS_SPOT)
+    assert read("stopped") is None  # the group replaces the machine and the job resumes
+    assert read("cause").split(" ", 1)[1] == 'spot-notice {"action": "terminate"}'
+    assert "s3 cp - s3://b/jobs/j/stop-i-0abc.txt" in read("calls")

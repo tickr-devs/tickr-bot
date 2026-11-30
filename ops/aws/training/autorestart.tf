@@ -56,6 +56,7 @@ resource "aws_launch_template" "job" {
     job_script          = each.value.script
     group               = local.job_groups[each.key]
     max_failures        = var.job_max_failures
+    max_unreadable      = var.job_max_unreadable_checks
     aws_cli_version     = var.installers.aws_cli_version
     aws_cli_sha256      = var.installers.aws_cli_sha256
     uv_version          = var.installers.uv_version
