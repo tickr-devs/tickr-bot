@@ -85,6 +85,7 @@ class Holding:
 
     symbol: str
     held: Decimal
+    read_at: datetime  # when the broker read this holding was built from completed
     stops: dict[str, Decimal] = field(default_factory=dict)
     closes: dict[str, Decimal] = field(default_factory=dict)
     entries: frozenset[str] = frozenset()  # the bot's working entry orders
@@ -140,12 +141,13 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
 def _reducing(db, op: Operation, holding: Holding | None, environment: str,
               account_digest: str) -> Refusal | None:
     """Refuse a winding_down send that is not a bounded reduction of the bot's own holding."""
-    if op.role is Role.ENTRY:  # a cancel of the bot's own working entry
-        if holding is not None and op.client_order_id not in holding.entries:
-            return Refusal.NOT_OWN
-        return None
     if holding is None or holding.symbol != op.symbol:
         return Refusal.UNKNOWN_HOLDING
+    if op.role is Role.ENTRY:  # a cancel of the bot's own working entry, never of a stop
+        protective = op.client_order_id in holding.stops or op.client_order_id in holding.closes
+        if protective or op.client_order_id not in holding.entries:
+            return Refusal.NOT_OWN
+        return None
     working = holding.stops if op.role is Role.STOP else holding.closes
     if op.kind is Kind.CANCEL:
         if op.client_order_id not in working:
@@ -155,6 +157,15 @@ def _reducing(db, op: Operation, holding: Holding | None, environment: str,
         return None
     if op.kind is Kind.AMEND and op.client_order_id not in working:
         return Refusal.NOT_OWN
+    # A resolved sell is counted only through the holding, so the holding must have been read
+    # after the last such resolution: an older read could still show the shares it sold.
+    for (resolved_at,) in db.execute(
+            "SELECT resolved_at FROM admissions WHERE environment = ? AND account_digest = ? "
+            "AND symbol = ? AND state = ? AND role != ? AND kind != ?",
+            (environment, account_digest, op.symbol, AdmissionState.RESOLVED.value,
+             Role.ENTRY.value, Kind.CANCEL.value)).fetchall():
+        if datetime.fromisoformat(resolved_at) >= holding.read_at:
+            return Refusal.UNKNOWN_HOLDING
     # Every sell order counts once, at the largest quantity it may hold: the broker's listed
     # quantity, or that of an admitted place or amend whose outcome is unknown (an amend may
     # still land). The operation being admitted counts the same way for its own order. Cancels

@@ -57,7 +57,8 @@ outcome is settled with `resolve` by its own sender, or by any sender once its e
 
 In `winding_down`:
 
-- cancels of the bot's own working entries are admitted;
+- a cancel of an entry is admitted only for an order the holding lists among the bot's working
+  entries and never among its stops or closes, so a stop cannot be cancelled under another role;
 - a stop or close is cancelled only as the engine's staged exit step (stop before a close, or a
   close being repriced);
 - an amend targets a working bot order;
@@ -66,7 +67,8 @@ In `winding_down`:
   place or amend of it whose outcome is not known yet (in this environment and armed account).
   So a same-quantity reprice of a full stop passes; a second sell over the held quantity, or one
   beside an unresolved amend that would take the total over, does not;
-- without a fresh holding for the symbol no reducing sell is admitted (`exposure_unknown`).
+- without a holding for the symbol, or with one read before the last resolved sell of that
+  symbol on the armed account, no reducing send is admitted (`exposure_unknown`).
 
 If the armed account, generation or owner is gone, nothing is sent at all; broker stops stay as
 they are and the exposure is reported, never managed from another account.
@@ -91,3 +93,21 @@ One SQLite file, created owner-only (0600) before SQLite opens it; rollback jour
 
 Wiring into the broker adapter and the engine, the owner-authorization writer, importing session
 floors from tickr-auth, config keys for intent lifetime and proof retention, and the API routes.
+
+The wiring must settle, with tests:
+
+- **Sends in flight from a fenced sender.** An epoch fences admission, not transport. A new
+  sender starts only after the old process is known dead, or an absent outcome of a fenced epoch
+  is settled only after the transport's longest send time has passed.
+- **Protection while off.** `off` refuses every send, protective ones too. If a bot position can
+  exist while off (a late fill, or the first day the fence is wired), the behaviour is decided
+  and tested, for example reducing sends on reconciled bot holdings admitted in every state with
+  an alert.
+- **Store errors.** An exception from `admit` (a locked store, a naive time) means not sent; one
+  from `resolve` or `off` is retried and reported, and Off is never lost to a busy store.
+- **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
+  it and has a path to act.
+- **Long only.** The fence treats stops and closes as sells; the mapping of orders to roles says
+  so where it is written.
+- **Housekeeping.** Pruning of intents, receipts and admissions, and refusing a store file with
+  wider permissions than 0600.

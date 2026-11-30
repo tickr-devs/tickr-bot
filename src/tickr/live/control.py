@@ -446,8 +446,9 @@ class Store:
 
     def authority_changed(self, authority: Authority) -> Switch:
         """A staged or committed change of the key, account, authorization or config: an active
-        switch that no longer matches it winds down, and open intents for another authority
-        are voided."""
+        switch that no longer matches it winds down and its open intents are voided; while the
+        change is pending, open intents are voided in every state. Any other open intent for an
+        older authority is refused as stale when it is committed."""
         with self._write() as db:
             current = self.read_switch(db, authority.environment)
             armed = (current.owner, current.account_digest, current.generation,

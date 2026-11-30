@@ -22,6 +22,7 @@ OWNER = "1"
 NOW = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 LIFETIME = timedelta(seconds=60)
 KEEP = timedelta(seconds=5)
+READ = NOW + timedelta(seconds=1)  # a broker read after the admissions at NOW
 AUTHORITY = Authority(ENV, OWNER, "a" * 64, 3, 7, 2, pending=False)
 
 
@@ -220,7 +221,7 @@ def test_off_at_final_dispatch_stops_opening_sends_only(armed):
     with pytest.raises(NotAdmitted) as refused:
         dispatch.admit(store, _op("e2", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
     assert refused.value.refusal is Refusal.ENTRIES_STOPPED
-    holding = Holding("ABC", Decimal(10), entries=frozenset({"e1"}))
+    holding = Holding("ABC", Decimal(10), READ, entries=frozenset({"e1"}))
     dispatch.admit(store, _op("c1", Kind.CANCEL, Role.ENTRY, 0, "e1", 1), AUTHORITY, epoch,
                    holding, NOW)
     dispatch.admit(store, _op("s1", Kind.PLACE, Role.STOP, 10), AUTHORITY, epoch, holding, NOW)
@@ -232,7 +233,7 @@ def test_off_at_final_dispatch_stops_opening_sends_only(armed):
 def test_reducing_sells_are_reserved_together(armed):
     store, epoch = armed
     store.off(ENV)
-    held = Holding("ABC", Decimal(100), stops={"s1": Decimal(100)})
+    held = Holding("ABC", Decimal(100), READ, stops={"s1": Decimal(100)})
     # A same-quantity price amend of the one stop is allowed; another sell is not.
     dispatch.admit(store, _op("a1", Kind.AMEND, Role.STOP, 100, "s1", 1), AUTHORITY, epoch,
                    held, NOW)
@@ -247,7 +248,7 @@ def test_reducing_sells_are_reserved_together(armed):
     assert refused.value.refusal is Refusal.NOT_STAGED
     dispatch.admit(store, _op("k1", Kind.CANCEL, Role.STOP, 0, "s1", 2, staged=True),
                    AUTHORITY, epoch, held, NOW)
-    cleared = Holding("ABC", Decimal(100))
+    cleared = Holding("ABC", Decimal(100), READ)
     # Until the broker confirms the amend and the cancel, the old stop still reserves its 100.
     with pytest.raises(NotAdmitted):
         dispatch.admit(store, _op("x1", Kind.PLACE, Role.CLOSE, 60), AUTHORITY, epoch, cleared,
@@ -268,11 +269,11 @@ def test_reducing_sells_are_reserved_together(armed):
 def test_a_late_partial_fill_is_protected_within_its_quantity(armed):
     store, epoch = armed
     store.off(ENV)
-    first = Holding("ABC", Decimal(30), stops={"s1": Decimal(30)})
+    first = Holding("ABC", Decimal(30), READ, stops={"s1": Decimal(30)})
     with pytest.raises(NotAdmitted):
         dispatch.admit(store, _op("a1", Kind.AMEND, Role.STOP, 50, "s1", 1), AUTHORITY, epoch,
                        first, NOW)
-    later = Holding("ABC", Decimal(50), stops={"s1": Decimal(30)})  # 20 more filled late
+    later = Holding("ABC", Decimal(50), READ, stops={"s1": Decimal(30)})  # 20 more filled late
     dispatch.admit(store, _op("a2", Kind.AMEND, Role.STOP, 50, "s1", 1), AUTHORITY, epoch,
                    later, NOW)
 
@@ -282,7 +283,7 @@ def test_another_account_manages_nothing_of_the_old_exposure(armed):
     other = replace(AUTHORITY, account_digest="b" * 64)
     with pytest.raises(NotAdmitted) as refused:
         dispatch.admit(store, _op("k1", Kind.CANCEL, Role.STOP, 0, "s1", 1, staged=True), other,
-                       epoch, Holding("ABC", Decimal(10), stops={"s1": Decimal(10)}), NOW)
+                       epoch, Holding("ABC", Decimal(10), READ, stops={"s1": Decimal(10)}), NOW)
     assert refused.value.refusal is Refusal.AUTHORITY_CHANGED
     assert store.switch(ENV).state is State.WINDING_DOWN  # committed despite the refusal
 
@@ -328,7 +329,7 @@ def test_a_live_sender_settles_only_its_own_admissions(armed):
 def test_an_unresolved_amend_reserves_its_larger_quantity(armed):
     store, epoch = armed
     store.off(ENV)
-    held = Holding("ABC", Decimal(50), stops={"s1": Decimal(30)})
+    held = Holding("ABC", Decimal(50), READ, stops={"s1": Decimal(30)})
     dispatch.admit(store, _op("a1", Kind.AMEND, Role.STOP, 50, "s1", 1), AUTHORITY, epoch,
                    held, NOW)
     # The amend may still land at 50: a close of 20 would make 70 against 50 held.
@@ -343,8 +344,41 @@ def test_admissions_of_another_environment_reserve_nothing_here(live, tmp_path):
     for authority in (AUTHORITY, other):
         _arm(store, private, point, session, authority)
     epochs = {a.environment: store.start_sender(a.environment) for a in (AUTHORITY, other)}
-    held = Holding("ABC", Decimal(50))
+    held = Holding("ABC", Decimal(50), READ)
     for authority in (other, AUTHORITY):
         store.off(authority.environment)
         dispatch.admit(store, _op(f"x-{authority.environment}", Kind.PLACE, Role.CLOSE, 50),
                        authority, epochs[authority.environment], held, NOW)
+
+
+def test_a_stop_is_never_cancelled_as_an_entry(armed):
+    store, epoch = armed
+    store.off(ENV)
+    held = Holding("ABC", Decimal(10), READ, stops={"stop1": Decimal(10)},
+                   entries=frozenset({"e1"}))
+    for holding, refusal in ((None, Refusal.UNKNOWN_HOLDING), (held, Refusal.NOT_OWN)):
+        with pytest.raises(NotAdmitted) as refused:
+            dispatch.admit(store, _op("k1", Kind.CANCEL, Role.ENTRY, 0, "stop1", 1), AUTHORITY,
+                           epoch, holding, NOW)
+        assert refused.value.refusal is refusal
+    disguised = replace(held, entries=frozenset({"e1", "stop1"}))  # listed as both: refused
+    with pytest.raises(NotAdmitted):
+        dispatch.admit(store, _op("k1", Kind.CANCEL, Role.ENTRY, 0, "stop1", 1), AUTHORITY,
+                       epoch, disguised, NOW)
+
+
+def test_a_holding_read_before_a_resolved_sell_sizes_nothing(armed):
+    store, epoch = armed
+    store.off(ENV)
+    before = Holding("ABC", Decimal(10), READ)
+    dispatch.admit(store, _op("c1", Kind.PLACE, Role.CLOSE, 10), AUTHORITY, epoch, before, NOW)
+    dispatch.resolve(store, ENV, "c1", epoch, READ + KEEP)  # filled: 10 sold
+    with pytest.raises(NotAdmitted) as refused:  # the old read still shows 10 held
+        dispatch.admit(store, _op("c2", Kind.PLACE, Role.CLOSE, 10), AUTHORITY, epoch, before,
+                       NOW)
+    assert refused.value.refusal is Refusal.UNKNOWN_HOLDING
+    after = Holding("ABC", Decimal(0), READ + LIFETIME)
+    with pytest.raises(NotAdmitted) as refused:
+        dispatch.admit(store, _op("c2", Kind.PLACE, Role.CLOSE, 10), AUTHORITY, epoch, after,
+                       NOW)
+    assert refused.value.refusal is Refusal.OVER_HOLDING
