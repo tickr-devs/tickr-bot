@@ -107,6 +107,9 @@ class ActivityPosition:
     stop: Decimal | None  # the protective stop's price; null while it has none
     target: Decimal | None  # null: the bot has no profit target yet (backlog T13)
     unrealized_cents: int | None  # at the live bid, else the broker's; null while neither is read
+    # true only while the broker shows this stop working (StopState.VERIFIED); the silent bot's
+    # footnote promises broker stops only when every row's is true
+    stop_verified: bool = False
 
 
 @dataclass(frozen=True)
@@ -196,7 +199,8 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
         open_usd = None if open_usd is None or unrealized is None else open_usd + unrealized
         positions.append(ActivityPosition(
             p.symbol, last, p.stop.price, None,
-            None if unrealized is None else cents(unrealized)))
+            None if unrealized is None else cents(unrealized),
+            p.stop.state is StopState.VERIFIED))
     unverified = [p.symbol for p in held if p.stop.state is not StopState.VERIFIED]
     state, reason, alarm_symbol = ActivityState.OPEN, None, None
     fence = _alarm_fence(status, now, alarm_after) if unverified else None

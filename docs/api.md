@@ -1436,8 +1436,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   fees are unknown, plus every open position's `unrealized_cents`; the closed trades alone
   while an open position has none; a closed trade is an event, the open share moves with the
   price refresh only);
-  `positions` `[{symbol, last, stop, target, unrealized_cents}]` with prices as decimal
-  strings, `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
+  `positions` `[{symbol, last, stop, target, unrealized_cents, stop_verified}]` with prices as decimal
+  strings, `stop_verified` true only while the broker shows that stop working (the app promises
+  broker stops in the silent bot's footnote only when every row's is true), `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
   value a position (a bid the apps would show as live: `[api] live_quote_max_age_seconds`),
   else both from the broker's account read (null while it lacks them or is stale), `stop` null without a stop, `target` always null until the bot has a
   profit target (backlog T13); `stops_confirmed_at` (unix seconds of the last broker read with

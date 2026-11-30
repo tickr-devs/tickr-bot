@@ -145,10 +145,17 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
         "state": "open", "day_pnl_cents": -107, "stops_confirmed_at": None,
         "reason_code": None, "alarm_symbol": None, "status_at": int(world.now.at.timestamp()),
         "positions": [{"symbol": "ABCD", "last": "12.40", "stop": "11.90", "target": None,
-                       "unrealized_cents": 60}]}
+                       "unrealized_cents": 60, "stop_verified": False}]}
     # Nothing changed: no push, however often it looks.
     assert world.look(positions=(PENDING,)) == (None, [])
     assert world.look(positions=(PENDING,)) == (None, [])
+
+
+def test_a_row_says_whether_the_broker_shows_its_stop_working(world):
+    _, calls = world.look(positions=(PENDING,))
+    assert _aps(calls[0])["content-state"]["positions"][0]["stop_verified"] is False
+    _, calls = world.look(positions=(POSITION,))
+    assert _aps(calls[0])["content-state"]["positions"][0]["stop_verified"] is True
 
 
 def test_the_stop_confirmed_is_an_update_and_its_time_rides_along(world):
