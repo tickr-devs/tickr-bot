@@ -14,7 +14,8 @@
 - `sign-out-everywhere --id <account id>`: raise the account's security version only, ending
   every sign-in of it on the trading API.
 - `disable-account --id <account id>`: the account may no longer sign in; its sign-ins end too.
-- `recover --id <account id> --out <file>`: after the owner was verified through the
+- `recover --id <account id> --out <file>`: refused while `[recovery] enabled` is false; after
+  the owner was verified through the
   independent channel (docs/auth.md, "Recovery"), retire every factor of the account, end its
   sign-ins and write the one-use secret of a replacement-passkey approval to a new 0600 file,
   never to the terminal.
@@ -148,13 +149,20 @@ def main(argv: list[str] | None = None) -> int:
         print(f"imported {len(keys)} passkey(s)")
         return 0
     if args.command == "recover":
+        if not cfg.recovery.enabled:
+            # Retiring factors whose replacement no route accepts would only lock the account.
+            print("not approved: [recovery] enabled is false, so no replacement passkey could "
+                  "be registered; nothing changed", file=sys.stderr)
+            return 1
         # The file is created first, so an existing one stops the command before any change.
         fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
         try:
             secret = recovery.approve(cfg, store, args.id, now)
-        except recovery.NotApproved as exc:
+        except BaseException as exc:
             os.close(fd)
             args.out.unlink()
+            if not isinstance(exc, recovery.NotApproved):
+                raise
             print(f"not approved: {exc}", file=sys.stderr)
             return 1
         with os.fdopen(fd, "w", encoding="ascii") as out:

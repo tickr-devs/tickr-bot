@@ -267,7 +267,8 @@ statement); the keys `[email] verifier_key_variable` and `outbox_key_variable` a
 
 For the loss of every passkey (`src/tickr/auth/recovery.py`). Opening a request changes nothing;
 the operator approves only after verifying the owner through the independent channel, then
-runs `python -m tickr.auth recover --id <account> --out <file>`. In one transaction it retires
+runs `python -m tickr.auth recover --id <account> --out <file>` (refused, changing nothing,
+while `[recovery] enabled` is false). In one transaction it retires
 every factor of the account (passkeys, password, TOTP), voids open ceremonies, emailed codes and
 older approvals, raises the security version (the revoke outbox then ends every session and
 device of the account on the trading API, and no grant is signed until that is acknowledged)

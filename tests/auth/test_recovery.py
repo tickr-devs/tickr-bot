@@ -192,7 +192,8 @@ def test_a_version_6_store_gets_each_accounts_handle(cfg):
 def test_the_command_writes_the_secret_to_a_new_private_file(factors, cfg, tmp_path, capsys,
                                                                monkeypatch):
     f, store, _ = factors
-    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+    on = replace(cfg, recovery=replace(cfg.recovery, enabled=True))
+    monkeypatch.setattr(cli.config, "load", lambda path: on)
     out = tmp_path / "secret"
     assert cli.main(["recover", "--id", OWNER, "--out", str(out)]) == 0
     secret = out.read_text("ascii").strip()
@@ -203,6 +204,18 @@ def test_the_command_writes_the_secret_to_a_new_private_file(factors, cfg, tmp_p
     assert not (tmp_path / "other").exists()
     with pytest.raises(FileExistsError):  # never overwrites
         cli.main(["recover", "--id", OWNER, "--out", str(out)])
+
+
+def test_the_command_changes_nothing_while_recovery_is_off(factors, cfg, tmp_path, monkeypatch):
+    _, store, _ = factors
+    before = store.read().passkeys_of(OWNER)
+    shipped = config.load(config.Path(config.__file__).parents[3] / "config" / "auth.toml",
+                          root=cfg.root)
+    monkeypatch.setattr(cli.config, "load", lambda path: shipped)
+    out = tmp_path / "secret"
+    assert cli.main(["recover", "--id", OWNER, "--out", str(out)]) == 1
+    assert not out.exists() and store.read().passkeys_of(OWNER) == before
+    assert store.read().db.execute("SELECT COUNT(*) FROM recovery_approvals").fetchone()[0] == 0
 
 
 def test_the_shipped_config_keeps_recovery_off_and_refuses_turning_it_on(cfg):
