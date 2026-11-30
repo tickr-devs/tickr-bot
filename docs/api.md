@@ -1396,7 +1396,7 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   `account-v1` (the broker's last price and unrealized P&L, for a position with no live bid),
   and compares them with what it last pushed. The bot's process never loads it.
 - Topic `<app_bundle_id>.push-type.liveactivity` (`bot.tickr.ios`), header
-  `apns-push-type: liveactivity`, priority `10` for an alarm and the end, `5` otherwise. Start
+  `apns-push-type: liveactivity`, priority `10` for the start, a change of state (open, paused, alarm), an alarm and the end, `5` for the rest (prices, rows, stop confirmations, the keep-alive). Start
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
   token. Each push is one `live-activity` line in the watchdog journal.

@@ -410,7 +410,12 @@ class Publisher:
         self._sent = Sent(event is not Event.END, events, content.jsonable(), unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
-        urgent = event is Event.END or content.state is ActivityState.ALARM or recovered
+        # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
+        # may hold them for minutes, leaving a cleared pause or alarm on screen. Price and row
+        # changes stay at 5.
+        moved = active and sent.content.get("state") != content.state.value
+        urgent = (event is not Event.UPDATE or content.state is ActivityState.ALARM
+                  or recovered or moved)
         self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
                    devices, failures)
         return event

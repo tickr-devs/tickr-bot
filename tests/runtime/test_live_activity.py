@@ -132,7 +132,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     host, _, headers, body = calls[0]
     assert headers["apns-topic"] == TOPIC
     assert headers["apns-push-type"] == "liveactivity"
-    assert headers["apns-priority"] == "5"
+    assert headers["apns-priority"] == "10"  # a new card is shown at once
     aps = body["aps"]
     assert aps["event"] == "start"
     assert aps["timestamp"] == int(world.now.at.timestamp())
@@ -164,16 +164,28 @@ def test_the_stop_confirmed_is_an_update_and_its_time_rides_along(world):
     assert world.look(positions=(POSITION,)) == (None, [])
 
 
-def test_a_pause_and_the_resume_are_updates_with_the_entry_block_code(world):
+def test_a_pause_and_the_resume_are_updates_with_the_entry_block_code_at_priority_10(world):
     world.look(positions=(POSITION,))
     block = EntryBlock("entry_stop", "Entries stopped by the operator.")
     event, calls = world.look(positions=(POSITION,), entry_block=block)
     assert event is Event.UPDATE
     state = _aps(calls[0])["content-state"]
     assert (state["state"], state["reason_code"]) == ("paused", "entry_stop")
+    assert calls[0][2]["apns-priority"] == "10"
     event, calls = world.look(positions=(POSITION,))
     assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.UPDATE, "open")
     assert _aps(calls[0])["content-state"]["reason_code"] is None
+    # The resume is shown at once too: a cleared pause never lingers behind priority 5.
+    assert calls[0][2]["apns-priority"] == "10"
+
+
+def test_a_card_started_paused_shows_the_resume_at_priority_10(world):
+    block = EntryBlock("entry_stop", "Entries stopped by the operator.")
+    event, calls = world.look(positions=(PENDING,), entry_block=block)
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.START, "paused")
+    event, calls = world.look(positions=(POSITION,))
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.UPDATE, "open")
+    assert calls[0][2]["apns-priority"] == "10"
 
 
 def test_an_unconfirmed_stop_alarms_once_the_bot_alerts_it_at_priority_10(world):
