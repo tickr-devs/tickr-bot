@@ -14,6 +14,13 @@ Keyed by the regular session's open: the first use for another session drops eve
 also drops the reads sent before the minute it was sent in: they can no longer serve the
 minute being evaluated, so memory does not grow all session (a remainder of an older minute
 then reads for itself). Thread safe (one lock); nothing here sends a request.
+
+Each read is kept with equal values as one object: within the read, each symbol, price and
+volume (same type and text, so "12.3" and "12.30" stay apart and every bar keeps exactly what was
+read); across the session's reads, each start (matched with its zone, so a start never comes
+back in another zone). Discovery
+puts up to 390 bars of several hundred symbols every pass: a bar built field by field holds about
+790 bytes, shared about 200 (tests/data/test_todaybars.py keeps the sharing).
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Any
 
 from tickr.types import Bar
 
@@ -30,10 +38,12 @@ class TodayBars:
         self._lock = threading.Lock()
         self._session: datetime | None = None
         self._reads: dict[str, tuple[datetime, tuple[Bar, ...]]] = {}
+        # The session's bar starts, one object each, by instant and zone.
+        self._starts: dict[tuple[datetime, Any], datetime] = {}
 
     def _of(self, session_open: datetime) -> dict[str, tuple[datetime, tuple[Bar, ...]]]:
         if self._session != session_open:
-            self._session, self._reads = session_open, {}
+            self._session, self._reads, self._starts = session_open, {}, {}
         return self._reads
 
     def put(self, session_open: datetime, symbols: Sequence[str], bars: Sequence[Bar],
@@ -47,12 +57,24 @@ class TodayBars:
         minute = sent_at.replace(second=0, microsecond=0)
         with self._lock:
             reads = self._of(session_open)
+            grouped = self._shared(grouped)
             for stale in [s for s, (at, _) in reads.items() if at < minute]:
                 del reads[stale]
             for symbol, own in grouped.items():
                 kept = reads.get(symbol)
                 if kept is None or kept[0] <= sent_at:
                     reads[symbol] = (sent_at, tuple(sorted(own, key=lambda b: b.start)))
+
+    def _shared(self, grouped: dict[str, list[Bar]]) -> dict[str, list[Bar]]:
+        """`grouped` rebuilt with equal values as one object (module docstring)."""
+        values: dict[tuple[type, str], Any] = {}
+        starts = self._starts
+        return {symbol: [Bar(values.setdefault((str, b.symbol), b.symbol),
+                             starts.setdefault((b.start, b.start.tzinfo), b.start),
+                             *(values.setdefault((type(v), str(v)), v)
+                               for v in (b.open, b.high, b.low, b.close, b.volume)))
+                         for b in own]
+                for symbol, own in grouped.items()}
 
     def __len__(self) -> int:
         with self._lock:
