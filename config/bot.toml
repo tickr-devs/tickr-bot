@@ -1452,10 +1452,11 @@ app_bundle_id = "bot.tickr.ios"
 # Name of the iOS app's ActivityAttributes type, sent as aps.attributes-type on start so the system knows which
 # activity to start; must match the app's widget extension; read by runtime.live_activity.
 attributes_type = "TickrActivityAttributes"
-# Seconds between pushes that only refresh prices and unrealized P&L while a position is open; 0 = no periodic
-# refresh, events only (start, fill, stop confirmed, pause, alarm, close, end). Apple budgets how often an activity
-# may be updated, so the owner picks this; read by runtime.live_activity.
-pnl_refresh_seconds = 0
+# Seconds between pushes that only refresh prices and unrealized P&L while a position is open (sent only when they
+# changed, at priority 5, which Apple does not count against the priority 10 budget); 0 = events only (start, fill,
+# stop confirmed, pause, alarm, close, end), which leaves the card's P&L as of the last event. The same as
+# keepalive_seconds, so a refresh takes the keep-alive's place rather than adding pushes; read by runtime.live_activity.
+pnl_refresh_seconds = 60
 # Seconds without any push after which the watchdog pushes the unchanged content again, at priority 5, so the
 # activity's stale date (below) moves on while everything is calm; 0 = no keep-alive and no stale date. The same as
 # [runtime] watchdog_status_stale_seconds. Priority 5 rather than 10: it is not counted against Apple's priority 10

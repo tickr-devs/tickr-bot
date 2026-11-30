@@ -54,8 +54,10 @@ def cfg(tmp_path):
     alerts = replace(base.alerts, apns_key_id_variable=APNS.apns_key_id_variable,
                      apns_team_id_variable=APNS.apns_team_id_variable,
                      apns_key_variable=APNS.apns_key_variable)
+    # Events only unless a test sets the price refresh: the keep-alive and event tests count
+    # every push, and the shipped refresh is tested on its own below.
     return replace(base, root=tmp_path, alerts=alerts,
-                   live_activity=replace(base.live_activity, enabled=True))
+                   live_activity=replace(base.live_activity, enabled=True, pnl_refresh_seconds=0))
 
 
 @pytest.fixture
@@ -538,9 +540,10 @@ def test_cents_round_half_even():
 # ---------------------------------------------------------------- config and isolation
 
 
-def test_shipped_on_and_events_only():
+def test_shipped_on_with_the_refresh_at_the_keepalive():
     live = config_module.load(BOT).live_activity
-    assert (live.enabled, live.pnl_refresh_seconds, live.end_linger_seconds) == (True, 0, 0)
+    assert (live.enabled, live.end_linger_seconds) == (True, 0)
+    assert live.pnl_refresh_seconds == live.keepalive_seconds
 
 
 def _copy(tmp_path: Path, text: str) -> Path:
@@ -647,3 +650,60 @@ def test_the_test_activity_without_a_start_token_sends_nothing_and_fails(world):
     assert not ok and waited == [] and world.wire.calls == []
     assert world.journal == [{"event": "start", "sent": 0,
                               "failures": [live_activity.NO_START_TOKEN]}]
+
+
+# ---------------------------------------------------------------- live bids, as the apps value them
+
+
+def _quotes(world, bid: str, *, delivered_ago: float = 1, connected_after: bool = False):
+    at = world.now.at
+    quote = contract.LiveQuote("ABCD", Decimal(bid), Decimal(bid) + Decimal("0.01"),
+                               at, at)
+    connected = at + timedelta(seconds=1) if connected_after else at - timedelta(minutes=5)
+    contract.write_quotes(world.data / world.cfg.api.quotes_file, contract.QuotesV1(
+        at, (quote,), stream_received_at=at - timedelta(seconds=delivered_ago),
+        stream_connected_at=connected))
+
+
+def _row(call) -> dict:
+    return _aps(call)["content-state"]["positions"][0]
+
+
+def test_a_live_bid_prices_the_position_as_the_apps_do(world):
+    world.now.at += timedelta(seconds=1)
+    _quotes(world, "12.10")
+    event, calls = world.look(after=0, positions=(POSITION,))
+    assert event is Event.START
+    # (12.10 - 12.34) x 10, not the broker's +$0.60 at its last price 12.40.
+    assert _row(calls[0])["last"] == "12.10" and _row(calls[0])["unrealized_cents"] == -240
+
+
+def test_without_a_live_bid_the_broker_row_stands(world):
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.START
+    assert _row(calls[0])["last"] == "12.40" and _row(calls[0])["unrealized_cents"] == 60
+
+
+@pytest.mark.parametrize("why", ["stream_quiet", "before_reconnect"])
+def test_a_bid_the_apps_would_not_show_live_is_not_used(world, why):
+    world.now.at += timedelta(seconds=1)
+    max_age = float(world.cfg.api.live_quote_max_age_seconds)
+    _quotes(world, "12.10", delivered_ago=max_age + 1 if why == "stream_quiet" else 1,
+            connected_after=why == "before_reconnect")
+    event, calls = world.look(after=0, positions=(POSITION,))
+    assert _row(calls[0])["unrealized_cents"] == 60
+
+
+def test_the_refresh_pushes_the_moved_bid(cfg, store, environ):  # noqa: F811
+    shipped = config_module.load(BOT).live_activity.pnl_refresh_seconds
+    world = World(replace(cfg, live_activity=replace(
+        cfg.live_activity, pnl_refresh_seconds=shipped)), store, environ)
+    world.now.at += timedelta(seconds=1)
+    _quotes(world, "12.10")
+    assert world.look(after=0, positions=(POSITION,))[0] is Event.START
+    refresh = world.cfg.live_activity.pnl_refresh_seconds
+    world.now.at += timedelta(seconds=refresh)
+    _quotes(world, "12.50")
+    event, calls = world.look(after=0, positions=(POSITION,))
+    assert event is Event.UPDATE and calls[0][2]["apns-priority"] == "5"
+    assert _row(calls[0])["unrealized_cents"] == 160
