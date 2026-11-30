@@ -145,6 +145,8 @@ REFUSALS = [
     (C.QUOTE_SYMBOL_MISMATCH, lambda: inputs(quote=quote(symbol="WXYZ"))),
     (C.QUOTE_INVALID, lambda: inputs(quote=quote(bid=D("10.11")))),
     (C.QUOTE_INVALID, lambda: inputs(quote=quote(bid=D("0")))),
+    # A locked book: a trading pause or reopening auction shows bid = ask.
+    (C.QUOTE_INVALID, lambda: inputs(quote=quote(bid=D("10.10")))),
     (C.QUOTE_INVALID, lambda: inputs(quote=quote(ask=D("Infinity")))),
     (C.QUOTE_TIME_INVALID, lambda: inputs(quote=quote(
         provider_time=NOW + timedelta(seconds=1.001)))),

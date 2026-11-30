@@ -447,7 +447,7 @@ def test_an_admitted_entry_stays_within_every_money_limit(seed):
         fields.update(limit_price=limit, stop_price=stop,
                       realized_loss_today_usd=money(rng, 300),
                       open_reservations_usd=money(rng, 60))
-        _q(fields, bid=entry_low, ask=entry_low)
+        _q(fields, bid=entry_low - D("0.01"), ask=entry_low)  # one cent: a locked book refuses
         result = run(fields)
         if not result.ok:
             continue
