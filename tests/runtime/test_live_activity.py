@@ -8,6 +8,7 @@ from __future__ import annotations
 import ast
 import json
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -56,6 +57,8 @@ def cfg(tmp_path):
                      apns_key_variable=APNS.apns_key_variable)
     # Events only unless a test sets the price refresh: the keep-alive and event tests count
     # every push, and the shipped refresh is tested on its own below.
+    calendar = base.root / base.session.calendar_file
+    shutil.copytree(calendar.parent, tmp_path / Path(base.session.calendar_file).parent)
     return replace(base, root=tmp_path, alerts=alerts,
                    live_activity=replace(base.live_activity, enabled=True, pnl_refresh_seconds=0))
 
@@ -376,6 +379,45 @@ def test_a_silent_bot_alarms_once_after_the_watchdogs_measure_and_keeps_the_posi
     world.publisher = world.new_publisher()
     assert world.publisher.step() is None
     assert len(world.wire.calls) == before + 1
+
+
+def test_a_silent_alarm_is_pushed_again_after_each_regular_open_or_close(world):
+    # Monday 2026-11-16 (a full trading day in the calendar), 15:50 ET.
+    world.now.at = datetime(2026, 11, 16, 20, 50, tzinfo=UTC)
+    world.look(positions=(POSITION,))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE  # the silent alarm, still in the session
+    alarm = _aps(world.wire.calls[-1])["content-state"]
+    before = len(world.wire.calls)
+    world.now.at = datetime(2026, 11, 16, 20, 59, 59, tzinfo=UTC)
+    assert world.publisher.step() is None  # 15:59:59 ET: still the same session
+    world.now.at = datetime(2026, 11, 16, 21, 0, 1, tzinfo=UTC)
+    assert world.publisher.step() is Event.UPDATE  # 16:00:01 ET: closed since the last push
+    (call,) = world.wire.calls[before:]
+    assert call[2]["apns-priority"] == "10"
+    assert _token(call) == UPDATE_TOKEN
+    assert _aps(call)["content-state"] == alarm  # the same alarm, drawn again
+    # Once per boundary, also across a restart: nothing more until the next open.
+    _silence(world, 3600)
+    assert world.publisher.step() is None
+    world.publisher = world.new_publisher()
+    assert world.publisher.step() is None
+    world.now.at = datetime(2026, 11, 17, 14, 30, 1, tzinfo=UTC)  # 09:30:01 ET next day
+    assert world.publisher.step() is Event.UPDATE
+    assert len(world.wire.calls) == before + 2
+
+
+def test_a_silent_alarm_is_not_pushed_again_over_a_weekend(world):
+    # Friday 2026-11-20, 16:30 ET, then Saturday and Sunday: no session opens or closes.
+    world.now.at = datetime(2026, 11, 20, 21, 30, tzinfo=UTC)
+    world.look(positions=(POSITION,))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    before = len(world.wire.calls)
+    for day in (21, 22):
+        world.now.at = datetime(2026, 11, day, 15, 0, tzinfo=UTC)
+        assert world.publisher.step() is None
+    assert len(world.wire.calls) == before
 
 
 def test_a_missing_status_file_counts_from_the_last_fresh_one(world):
