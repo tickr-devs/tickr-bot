@@ -28,7 +28,7 @@ password and TOTP are off.
 
 | Route | Body | Answer |
 | --- | --- | --- |
-| `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{"purpose": "proof"}` | `200 {challenge, rp_id, timeout_ms, user_verification}` |
+| `/auth/v1/passkey/challenge` | `{client}` (sign-in) or `{purpose}` (a proof for one change) | `200 {challenge, rp_id, timeout_ms, user_verification}` |
 | `/auth/v1/passkey/sign-in` | `{credential}` | `200 {grant, expires_in, email}` |
 | `/auth/v1/password/sign-in` | `{email, password, client}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/totp/sign-in` | `{pending, code}` | `200 {grant, expires_in, email}` |
@@ -54,9 +54,18 @@ unless `[grant] web_enabled` is on and it equals `[server] site_origin`; then it
 sign-in for a `[grant] web_clients` client (a request without an Origin only for an app client),
 and its answers carry `Access-Control-Allow-Origin` with that origin. An OPTIONS preflight from
 that origin answers 204 (POST, `Content-Type`, `[server] cors_max_age_seconds`); no credentials
-are allowed, since the ceremonies use no cookie (the page calls with `credentials: "omit"`). `proof` is a
-passkey assertion over a challenge asked for with purpose `proof`: a proof never signs in, and a
-sign-in challenge never proves.
+are allowed, since the ceremonies use no cookie (the page calls with `credentials: "omit"`).
+The site is default deny: a request with its Origin, preflight included, may call only the routes
+in `[server] site_routes` and ask only for the challenge purposes in `[server] site_purposes`;
+anything else answers 403 `forbidden_origin` (404 to a preflight). These lists do not limit a
+request without an Origin, and an absent Origin proves nothing about who asked: every route still
+needs its own credential.
+
+`proof` is a passkey assertion over a challenge asked for with the purpose of the one change it
+authorizes: `password-set` for `/password/set`, `totp-enroll` for `/totp/enroll`,
+`passkey-register` for `/passkey/register/start`. Each route consumes only its own purpose, so a
+proof made for one change cannot authorize another; a proof never signs in, and a sign-in
+challenge never proves.
 
 The password routes answer only with both `[password] enabled` and `[totp] enabled`; the
 enrolment routes with their own switch.

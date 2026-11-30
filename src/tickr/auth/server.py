@@ -2,14 +2,13 @@
 `[server] path_prefix` of api.tickr.bot. stdlib http.server, JSON in and out.
 
 Routes (POST, `Content-Type: application/json`, body at most `[server] max_body_bytes`):
-- `<prefix>/passkey/challenge` `{}` -> `{challenge, rp_id, timeout_ms, user_verification}`
-- `<prefix>/passkey/sign-in` `{credential, client}` -> `{grant, expires_in, email}`: the
-  60-second grant the app trades at the bot's POST /session.
-Both answer 404 while `[passkey] enabled` is false.
+`config.ROUTES`, listed with their bodies in docs/auth.md. A request with the site's Origin may
+call only `[server] site_routes` and ask only for `[server] site_purposes` (default deny).
 
 Refusals are `{"error": code}` with one public code: `passkey_refused` (401) for every failed
 check, `rate_limited` (429, Retry-After), `busy` (503), `bad_request` (400), `misdirected` (421),
-`too_large` (413), `not_found` (404). The cause is journaled in the store, never sent.
+`too_large` (413), `not_found` (404), `forbidden_origin` (403). The cause is journaled in the
+store, never sent.
 
 Bounds: at most `[server] max_concurrent_requests` at once (one more gets 503 at once), a
 per-request socket timeout, a body cap, and three sliding-window budgets: failed sign-ins per
@@ -130,7 +129,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             if (cfg.grant.web_enabled and self.headers.get("Origin") == cfg.server.site_origin
                     and self.headers.get("Access-Control-Request-Method") == "POST"
                     and self.headers.get("Host") in cfg.server.hosts
-                    and self.path.startswith(prefix + "/")):
+                    and self._site_route()):
                 self._cors = {"Access-Control-Allow-Origin": cfg.server.site_origin,
                               "Access-Control-Allow-Methods": "POST",
                               "Access-Control-Allow-Headers": "Content-Type",
@@ -154,6 +153,11 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
             self._cors = {"Access-Control-Allow-Origin": origin, "Vary": "Origin"}
             self._from_site = True
+
+        def _site_route(self) -> bool:
+            """Whether the path is one of `[server] site_routes` (default deny for the site)."""
+            return (self.path.startswith(prefix)
+                    and self.path[len(prefix):] in cfg.server.site_routes)
 
         def _client_ok(self, client: object) -> bool:
             """A sign-in from the site may name only a site client, one without an Origin only an
@@ -210,6 +214,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
             if found is None or not found[0]:
                 raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+            if self._from_site and not self._site_route():
+                raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
             body = self._payload
             try:
                 address = authlimit.client_key(
@@ -237,7 +243,10 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             return value
 
         def _challenge(self, body: dict[str, Any], address: str) -> Answer:
-            purpose = passkey.PURPOSES.get(body.get("purpose", "sign-in"))
+            named = body.get("purpose", "sign-in")
+            purpose = passkey.PURPOSES.get(named) if isinstance(named, str) else None
+            if self._from_site and named not in cfg.server.site_purposes:
+                raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
             client = body.get("client", "")
             # A sign-in names its app or site here, at the start; a proof names none.
             wanted = self._client_ok(client) if purpose == passkey.PURPOSE \

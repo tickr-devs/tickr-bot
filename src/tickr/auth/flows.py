@@ -7,10 +7,11 @@ with a code: `[pending] max_attempts` wrong codes void it, and an accepted code 
 account's last TOTP step in the same transaction, so a code never works twice. Only then does
 the caller get the account for a grant: a password alone never yields one.
 
-Factor changes need a passkey assertion made for that purpose (challenge purpose "proof"), in
-the same request: `set_password` (length rule and breach check) and TOTP enrolment
-(`totp_enroll_start` seals a new secret into a pending enrolment, `totp_enroll_confirm` stores it
-once a code from it is right). An emailed code, a recovery code or a password never authorises
+Factor changes need a passkey assertion made for that one change (challenge purpose
+"password-set", "totp-enroll" or "passkey-register"), in the same request: `set_password`
+(length rule and breach check), TOTP enrolment (`totp_enroll_start` seals a new secret into a
+pending enrolment, `totp_enroll_confirm` stores it once a code from it is right) and passkey
+registration. An emailed code, a recovery code or a password never authorises
 one. Each change is journaled.
 """
 
@@ -133,7 +134,7 @@ class Factors:
         if problem is not None:
             raise Refusal(problem, problem)
         signed = passkey.sign_in(self.store, self.cfg.passkey, proof, now=now,
-                                 purpose=passkey.PROOF)
+                                 purpose=passkey.PROOF_PASSWORD)
         try:
             breached, note = self.passwords.breached(new), "breach check passed"
         except BreachUnknown as exc:
@@ -151,7 +152,7 @@ class Factors:
     def totp_enroll_start(self, proof: Any, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now(UTC)
         signed = passkey.sign_in(self.store, self.cfg.passkey, proof, now=now,
-                                 purpose=passkey.PROOF)
+                                 purpose=passkey.PROOF_TOTP)
         secret = secrets.token_bytes(self.cfg.totp.secret_bytes)
         sealed = self.box.seal(secret, signed.account.id, TOTP_PURPOSE)
         with self.store.ceremony() as work:
@@ -253,7 +254,8 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
     credential with user verification, ES256 or RS256."""
     now = now or datetime.now(UTC)
     cfg = factors.cfg
-    signed = passkey.sign_in(factors.store, cfg.passkey, proof, now=now, purpose=passkey.PROOF)
+    signed = passkey.sign_in(factors.store, cfg.passkey, proof, now=now,
+                             purpose=passkey.PROOF_REGISTER)
     with factors.store.ceremony() as work:
         keys = work.passkeys_of(signed.account.id)
         handle = keys[0].user_handle

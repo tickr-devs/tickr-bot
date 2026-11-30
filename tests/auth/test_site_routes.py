@@ -1,0 +1,126 @@
+"""Default deny for the site's Origin (`[server] site_routes`, `site_purposes`), and proofs of
+presence that each authorize exactly one kind of change."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import threading
+import tomllib
+from dataclasses import replace
+from http.server import ThreadingHTTPServer
+
+import pytest
+from conftest import CONFIG
+from test_factors import GOOD, _proof
+from test_factors import factors as factors  # noqa: F401 - the fixture
+
+from tickr.auth import config, flows, grant, passkey, server
+from tickr.auth.store import Refusal
+
+SITE = "https://tickr.bot"
+
+
+def test_a_proof_authorizes_only_the_change_it_was_asked_for(factors, cfg):  # noqa: F811
+    f, store, device = factors
+    for wrong in (passkey.PROOF_TOTP, passkey.PROOF_REGISTER):
+        with pytest.raises(Refusal, match="challenge unknown"):
+            f.set_password(_proof(store, cfg, device, wrong), GOOD)
+    for wrong in (passkey.PROOF_PASSWORD, passkey.PROOF_REGISTER):
+        with pytest.raises(Refusal, match="challenge unknown"):
+            f.totp_enroll_start(_proof(store, cfg, device, wrong))
+    for wrong in (passkey.PROOF_PASSWORD, passkey.PROOF_TOTP):
+        with pytest.raises(Refusal, match="challenge unknown"):
+            flows.register_start(f, _proof(store, cfg, device, wrong))
+    f.set_password(_proof(store, cfg, device, passkey.PROOF_PASSWORD), GOOD)
+
+
+def test_the_challenge_purposes_are_the_configured_names():
+    assert tuple(passkey.PURPOSES) == config.CHALLENGE_PURPOSES
+
+
+@pytest.fixture
+def serve(factors, rsa_key):  # noqa: F811
+    f, store, _ = factors
+    started = []
+
+    def start(cfg):
+        web = replace(cfg, grant=replace(cfg.grant, web_enabled=True))
+        svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
+                                   replace(f, cfg=web))
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        started.append(httpd)
+        return httpd.server_address[1]
+
+    yield start
+    for httpd in started:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def _call(port, method, path, body=None, origin=None, extra=None):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    headers = {"Host": "api.tickr.bot", **(extra or {})}
+    if origin is not None:
+        headers["Origin"] = origin
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    conn.request(method, f"/auth/v1{path}", data, headers)
+    response = conn.getresponse()
+    payload = response.read()
+    conn.close()
+    return response.status, json.loads(payload) if payload else None
+
+
+def _preflight(port, path):
+    return _call(port, "OPTIONS", path, origin=SITE,
+                 extra={"Access-Control-Request-Method": "POST"})[0]
+
+
+def test_every_configured_route_is_served(serve, cfg):
+    port = serve(cfg)
+    for route in config.ROUTES:
+        assert _call(port, "POST", route, {})[0] != 404, route
+    assert _call(port, "POST", "/passkey/elsewhere", {})[0] == 404
+
+
+def test_the_site_reaches_only_its_listed_routes_and_purposes(serve, cfg):
+    narrow = replace(cfg, server=replace(cfg.server, site_routes=("/passkey/challenge",
+                                                                  "/passkey/sign-in"),
+                                         site_purposes=("sign-in",)))
+    port = serve(narrow)
+    assert _preflight(port, "/passkey/challenge") == 204
+    assert _preflight(port, "/password/set") == 404
+    assert _call(port, "POST", "/password/set", {"proof": {}, "password": GOOD}, SITE) == \
+        (403, {"error": "forbidden_origin"})
+    assert _call(port, "POST", "/passkey/challenge", {"purpose": "password-set"}, SITE) == \
+        (403, {"error": "forbidden_origin"})
+    assert _call(port, "POST", "/passkey/challenge", {"client": "tickr-web"}, SITE)[0] == 200
+    # A request without an Origin is not limited by the site's list.
+    assert _call(port, "POST", "/passkey/challenge", {"purpose": "password-set"})[0] == 200
+
+
+def test_the_shipped_list_lets_the_site_run_every_ceremony(serve, cfg):
+    roomy = len(config.CHALLENGE_PURPOSES)  # one waiting challenge each from this address
+    port = serve(replace(cfg, passkey=replace(cfg.passkey, max_waiting_per_address=roomy)))
+    for route in config.ROUTES:
+        assert _preflight(port, route) == 204, route
+    for named in config.CHALLENGE_PURPOSES:
+        body = {"client": "tickr-web"} if named == "sign-in" else {"purpose": named}
+        assert _call(port, "POST", "/passkey/challenge", body, SITE)[0] == 200, named
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("site_routes", ["/passkey/challenge", "/passkey/challenge"]),
+    ("site_routes", ["/admin"]),
+    ("site_purposes", ["proof"]),
+    ("site_purposes", []),
+])
+def test_a_site_list_names_only_known_entries_once(tmp_path, key, value):
+    raw = tomllib.loads(CONFIG.read_text("utf-8"))
+    raw["server"][key] = value
+    with pytest.raises(config.ConfigError, match=key):
+        config.parse(raw, tmp_path)
