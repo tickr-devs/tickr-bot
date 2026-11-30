@@ -155,8 +155,8 @@ The model path so far:
 - **R42** A training machine's boot wrapper stops its job and the group only after
   `job_max_unreadable_checks` deadline checks in a row cannot read `jobs/<job>/until` (one
   unreadable read used to end a paid run), and writes why it stopped a machine's job to
-  `jobs/<job>/stop-<instance id>.txt` before the job's SIGTERM. Status: in review; takes effect
-  after the next owner apply of `ops/aws/training`.
+  `jobs/<job>/stop-<instance id>.txt` before the job's SIGTERM. Status: merged; takes effect after
+  the next owner apply of `ops/aws/training`.
 
 The site:
 - **W2** Public "coming soon" landing page on ticker.bot: clear product description, iOS / macOS /

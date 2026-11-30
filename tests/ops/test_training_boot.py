@@ -30,7 +30,7 @@ case "$*" in
     echo {until} ;;
   "s3 cp - s3://b/jobs/j/stop-"*) cat > $S/cause ;;
   *"--key jobs/j/until")
-    [ -e $S/until-gone ] && {{ echo "Not Found"; exit 254; }}
+    [ -e $S/until-gone ] && {{ echo "Not Found"; exit $(cat $S/until-gone); }}
     echo "connection reset"; exit 255 ;;
   *"--key jobs/j/done") [ -e $S/done-set ] && exit 0; echo "Not Found"; exit 254 ;;
   "s3api head-object"*) echo "Not Found"; exit 254 ;;
@@ -82,8 +82,8 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nex
         (state / "job.sh").write_text(job)
     if done:  # jobs/j/done exists
         (state / "done-set").write_text("")
-    if gone:  # S3 answers 404 for the deadline
-        (state / "until-gone").write_text("")
+    if gone:  # S3 answers Not Found for the deadline, with this exit code (True: 254)
+        (state / "until-gone").write_text("254" if gone is True else str(gone))
     if unreadable is not None:  # deadline reads that fail: a count, or "always"
         (state / "unreadable").write_text(f"{unreadable}\n")
     stubs = {
@@ -240,3 +240,9 @@ def test_a_done_marker_stops_before_the_job_starts(tmp_path):
     assert read("stopped") == "stop" and read("failures") is None
     assert read("cause").split(" ", 1)[1] == (
         "done-marker jobs/j/done is set (before the job started)")
+
+
+def test_not_found_text_without_the_service_error_exit_code_is_not_a_404(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", unreadable="always", gone=255)
+    assert read("cause").split(" ", 1)[1] == (
+        "until-unreadable on 3 checks in a row (before the job started)")

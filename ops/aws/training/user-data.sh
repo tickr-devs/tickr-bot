@@ -68,11 +68,13 @@ s3_read() {
   for _ in 1 2 3 4 5; do aws s3 cp "$1" - 2>/dev/null && return 0; sleep 3; done
   return 1
 }
-# 0: the object exists; 1: S3 answered that it does not (404); 2: unknown.
+# 0: the object exists; 1: S3 answered that it does not (404); 2: unknown. A 404 needs both the
+# CLI's service-error exit code (254) and the Not Found text, since "absent" can stop the group.
 exists() {
   for _ in 1 2 3; do
-    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/$1" 2>&1) && return 0
-    case "$out" in *"Not Found"*|*404*) return 1 ;; esac
+    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/$1" 2>&1); rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 254 ]; then case "$out" in *"Not Found"*|*"(404)"*) return 1 ;; esac; fi
     sleep 3
   done
   return 2
