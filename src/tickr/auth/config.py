@@ -10,6 +10,14 @@ from pathlib import Path
 from typing import Any, get_type_hints
 from urllib.parse import urlsplit
 
+# The service's routes under `[server] path_prefix`, all POST (protocol constants; the server's
+# dispatch table must name exactly these).
+ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
+          "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
+          "/passkey/register/finish")
+# The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
+CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register")
+
 
 class ConfigError(ValueError):
     """config/auth.toml is not one this service runs with; the text names the key."""
@@ -27,6 +35,8 @@ class ServerConfig:
     request_timeout_seconds: int
     site_origin: str
     cors_max_age_seconds: int
+    site_routes: tuple[str, ...]  # the only routes a request with the site's Origin may call
+    site_purposes: tuple[str, ...]  # the only challenge purposes it may ask for
 
 
 @dataclass(frozen=True)
@@ -226,6 +236,10 @@ def _check(cfg: AuthConfig) -> None:
                           f"{MAX_CHALLENGE_BYTES}")
     if not cfg.server.site_origin.startswith("https://") or cfg.server.site_origin.count("/") != 2:
         raise ConfigError("[server] site_origin: an https origin, no path")
+    for key, values, known in (("site_routes", cfg.server.site_routes, ROUTES),
+                               ("site_purposes", cfg.server.site_purposes, CHALLENGE_PURPOSES)):
+        if len(set(values)) != len(values) or not set(values) <= set(known):
+            raise ConfigError(f"[server] {key}: each of {', '.join(known)} at most once")
     if set(cfg.grant.clients) & set(cfg.grant.web_clients):
         raise ConfigError("[grant] web_clients: must not name an app client")
     if cfg.grant.web_audience == cfg.grant.audience:

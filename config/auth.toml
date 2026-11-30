@@ -25,6 +25,13 @@ request_timeout_seconds = 10
 site_origin = "https://tickr.bot"
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the server.
 cors_max_age_seconds = 600
+# Default deny for the site: the only routes (under path_prefix, all POST) a request with site_origin may call, preflight
+# included; any other route answers 403 forbidden_origin to it. Requests without an Origin are not limited by this list.
+# Read by the server.
+site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
+               "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish"]
+# The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
+site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.

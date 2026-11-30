@@ -70,7 +70,8 @@ def test_a_change_ends_every_ceremony_started_before_it(factors, cfg):  # noqa: 
     now = datetime.now(UTC)
     secret = _enrolled(factors, cfg, device, now)
     pending = f.password_sign_in("owner@example.invalid", GOOD, now=now)
-    enrolment = f.totp_enroll_start(_proof(store, cfg, device), now=now)["enrollment"]
+    proof = _proof(store, cfg, device, passkey.PROOF_TOTP)
+    enrolment = f.totp_enroll_start(proof, now=now)["enrollment"]
     with store.ceremony() as work:
         work.advance(OWNER, "sign_out_everywhere", now)
     with pytest.raises(Refusal):

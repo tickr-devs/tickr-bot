@@ -204,8 +204,8 @@ def test_wrong_host_unknown_client_and_off_switch(service, cfg):
     # The client is named when the ceremony starts, and only there.
     assert _post(port, "/passkey/challenge", {"client": "someone"})[0] == 400
     assert _post(port, "/passkey/challenge", {})[0] == 400
-    assert _post(port, "/passkey/challenge", {"purpose": "proof", "client": "tickr-ios"})[0] \
-        == 400
+    assert _post(port, "/passkey/challenge",
+                 {"purpose": "password-set", "client": "tickr-ios"})[0] == 400
     assert _post(port, "/passkey/challenge", {"client": "tickr-web"})[0] == 400  # web is off
     _, body, _ = _post(port, "/passkey/challenge", {"client": "tickr-ios"})
     assert _post(port, "/passkey/sign-in", {"credential": device.assertion(body["challenge"]),

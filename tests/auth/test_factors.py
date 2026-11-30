@@ -34,15 +34,15 @@ def _claims(token):
     return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
 
 
-def _proof(store, cfg, device):
-    challenge = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF)["challenge"]
+def _proof(store, cfg, device, purpose=passkey.PROOF_PASSWORD):
+    challenge = passkey.challenge(store, cfg.passkey, purpose=purpose)["challenge"]
     return device.assertion(challenge)
 
 
 def _enrolled(factors_, cfg, device, now):
     f, store, _ = factors_
     f.set_password(_proof(store, cfg, device), GOOD, now=now)
-    started = f.totp_enroll_start(_proof(store, cfg, device), now=now)
+    started = f.totp_enroll_start(_proof(store, cfg, device, passkey.PROOF_TOTP), now=now)
     secret = base64.b32decode(started["secret"] + "=" * (-len(started["secret"]) % 8))
     step = int(now.timestamp() // cfg.totp.step_seconds)
     f.totp_enroll_confirm(started["enrollment"], totp.code(secret, step, cfg.totp.digits),
@@ -123,7 +123,7 @@ def test_factor_changes_need_a_proof_challenge_not_a_sign_in_one(factors, cfg):
         f.set_password(device.assertion(sign_in_challenge), GOOD)
     with pytest.raises(Refusal, match="challenge unknown"):
         f.totp_enroll_start(device.assertion(sign_in_challenge))
-    proof = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF)["challenge"]
+    proof = passkey.challenge(store, cfg.passkey, purpose=passkey.PROOF_PASSWORD)["challenge"]
     with pytest.raises(Refusal, match="challenge unknown"):  # a proof never signs in
         passkey.sign_in(store, cfg.passkey, device.assertion(proof))
 
@@ -334,7 +334,7 @@ def test_a_new_passkey_is_registered_behind_a_proof_and_then_signs_in(factors, c
     from authenticator import Authenticator
 
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     options = started["options"]
     assert options["authenticatorSelection"]["userVerification"] == "required"
     assert [c["id"] for c in options["excludeCredentials"]] == [passkey.b64url(b"credential-one")]
@@ -355,7 +355,7 @@ def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
     from authenticator import Authenticator
 
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     other = Authenticator(credential_id=b"credential-two")
     with pytest.raises(Refusal, match="registration refused"):
         flows.register_finish(f, started["registration"],
@@ -365,7 +365,7 @@ def test_a_registration_failing_a_check_is_refused(factors, cfg, change):
 
 def test_registering_a_stored_credential_again_adds_nothing(factors, cfg):
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     before = store.read().passkeys_of(OWNER)
     with pytest.raises(Refusal, match="credential exists"):
         flows.register_finish(f, started["registration"],
@@ -377,7 +377,7 @@ def test_a_refused_registration_cannot_be_tried_again(factors, cfg):
     from authenticator import Authenticator
 
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     challenge = started["options"]["challenge"]
     other = Authenticator(credential_id=b"credential-two")
     with pytest.raises(Refusal, match="registration refused"):
@@ -392,7 +392,7 @@ def test_removing_the_proving_passkey_ends_its_registration(factors, cfg):
     from authenticator import Authenticator
 
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     with store.ceremony() as work:
         assert work.remove_passkey(b"credential-one")  # the owner's last passkey, too
     other = Authenticator(credential_id=b"credential-two")
@@ -409,7 +409,7 @@ def test_a_disabled_account_cannot_finish_a_registration(factors, cfg):
     from authenticator import Authenticator
 
     f, store, device = factors
-    started = flows.register_start(f, _proof(store, cfg, device))
+    started = flows.register_start(f, _proof(store, cfg, device, passkey.PROOF_REGISTER))
     store.read().db.execute("UPDATE accounts SET active = 0")
     other = Authenticator(credential_id=b"credential-two")
     with pytest.raises(Refusal, match="account may not sign in"):
@@ -426,7 +426,7 @@ def test_an_enrolment_sealed_with_a_dropped_key_is_refused(factors, cfg):
     f, store, device = factors
     now = datetime.now(UTC)
     f.set_password(_proof(store, cfg, device), GOOD, now=now)
-    started = f.totp_enroll_start(_proof(store, cfg, device), now=now)
+    started = f.totp_enroll_start(_proof(store, cfg, device, passkey.PROOF_TOTP), now=now)
     later = flows.Factors(cfg, store, f.passwords, _other_key_box())
     with pytest.raises(Refusal) as refused:
         later.totp_enroll_confirm(started["enrollment"], "000000", now=now)

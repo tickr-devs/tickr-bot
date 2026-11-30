@@ -38,8 +38,15 @@ from tickr.auth.config import PasskeyConfig
 from tickr.auth.store import Account, Passkey, Refusal, Store
 
 PURPOSE = "passkey-sign-in"  # a challenge for signing in
-PROOF = "passkey-proof"  # a challenge for proving presence before a factor change
-PURPOSES = {"sign-in": PURPOSE, "proof": PROOF}  # the names the challenge route takes
+# A proof of presence authorizes exactly one kind of change: its challenge is asked for that
+# change and consumed only by it, so a proof made to set a password cannot enrol TOTP or add a
+# passkey.
+PROOF_PASSWORD = "passkey-proof-password-set"
+PROOF_TOTP = "passkey-proof-totp-enroll"
+PROOF_REGISTER = "passkey-proof-passkey-register"
+# The names the challenge route takes (config.CHALLENGE_PURPOSES) and the stored purpose.
+PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
+            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER}
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent
