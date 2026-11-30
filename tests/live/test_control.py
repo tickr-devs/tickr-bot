@@ -253,7 +253,7 @@ def test_reducing_sells_are_reserved_together(armed):
         dispatch.admit(store, _op("x1", Kind.PLACE, Role.CLOSE, 60), AUTHORITY, epoch, cleared,
                        NOW)
     for op_id in ("a1", "k1"):
-        dispatch.resolve(store, ENV, op_id, epoch)
+        dispatch.resolve(store, ENV, op_id, epoch, NOW)
     dispatch.admit(store, _op("x2", Kind.PLACE, Role.CLOSE, 60), AUTHORITY, epoch, cleared, NOW)
     # The close is admitted but not yet listed by the broker: it still reserves its 60.
     with pytest.raises(NotAdmitted):
@@ -291,7 +291,7 @@ def test_off_only_after_every_admission_is_resolved_and_flat_is_read(armed):
     store, epoch = armed
     dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
     store.off(ENV)
-    flat = control.Flat(AUTHORITY.account_digest, NOW)
+    flat = control.Flat(AUTHORITY.account_digest, NOW + LIFETIME)
     with pytest.raises(LiveRefused) as refused:
         store.finish_off(ENV, flat)
     assert refused.value.cause is Cause.UNRESOLVED
@@ -301,11 +301,16 @@ def test_off_only_after_every_admission_is_resolved_and_flat_is_read(armed):
     with pytest.raises(NotAdmitted):
         dispatch.admit(store, _op("x", Kind.CANCEL, Role.ENTRY, 0, "e1", 1), AUTHORITY, epoch,
                        None, NOW)
-    dispatch.resolve(store, ENV, "e1", new)
+    dispatch.resolve(store, ENV, "e1", new, NOW + KEEP)
     assert dispatch.unresolved(store, ENV) == []
     with pytest.raises(LiveRefused) as refused:
-        store.finish_off(ENV, control.Flat("b" * 64, NOW))
+        store.finish_off(ENV, control.Flat("b" * 64, NOW + LIFETIME))
     assert refused.value.cause is Cause.NOT_FLAT
+    # A flat read taken before the entry's outcome was known proves nothing: it may have filled.
+    for stale in (NOW, NOW + KEEP):
+        with pytest.raises(LiveRefused) as refused:
+            store.finish_off(ENV, control.Flat(AUTHORITY.account_digest, stale))
+        assert refused.value.cause is Cause.NOT_FLAT
     assert store.finish_off(ENV, flat).state is State.OFF
     with pytest.raises(NotAdmitted) as refused:
         dispatch.admit(store, _op("e9", Kind.PLACE, Role.ENTRY, 1), AUTHORITY, new, None, NOW)
@@ -316,5 +321,30 @@ def test_a_live_sender_settles_only_its_own_admissions(armed):
     store, epoch = armed
     dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
     with pytest.raises(NotAdmitted):
-        dispatch.resolve(store, ENV, "e1", epoch + 1)  # not a started epoch, not its own
-    dispatch.resolve(store, ENV, "e1", epoch)
+        dispatch.resolve(store, ENV, "e1", epoch + 1, NOW)  # not a started epoch, not its own
+    dispatch.resolve(store, ENV, "e1", epoch, NOW)
+
+
+def test_an_unresolved_amend_reserves_its_larger_quantity(armed):
+    store, epoch = armed
+    store.off(ENV)
+    held = Holding("ABC", Decimal(50), stops={"s1": Decimal(30)})
+    dispatch.admit(store, _op("a1", Kind.AMEND, Role.STOP, 50, "s1", 1), AUTHORITY, epoch,
+                   held, NOW)
+    # The amend may still land at 50: a close of 20 would make 70 against 50 held.
+    with pytest.raises(NotAdmitted) as refused:
+        dispatch.admit(store, _op("x1", Kind.PLACE, Role.CLOSE, 20), AUTHORITY, epoch, held, NOW)
+    assert refused.value.refusal is Refusal.OVER_HOLDING
+
+
+def test_admissions_of_another_environment_reserve_nothing_here(live, tmp_path):
+    store, private, point, session = live
+    other = replace(AUTHORITY, environment="sandbox")
+    for authority in (AUTHORITY, other):
+        _arm(store, private, point, session, authority)
+    epochs = {a.environment: store.start_sender(a.environment) for a in (AUTHORITY, other)}
+    held = Holding("ABC", Decimal(50))
+    for authority in (other, AUTHORITY):
+        store.off(authority.environment)
+        dispatch.admit(store, _op(f"x-{authority.environment}", Kind.PLACE, Role.CLOSE, 50),
+                       authority, epochs[authority.environment], held, NOW)

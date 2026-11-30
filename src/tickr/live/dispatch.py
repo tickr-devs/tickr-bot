@@ -124,20 +124,21 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
         elif state is State.WINDING_DOWN and opening(op):
             refusal = Refusal.ENTRIES_STOPPED
         elif state is State.WINDING_DOWN:
-            refusal = _reducing(db, op, holding)
+            refusal = _reducing(db, op, holding, authority.environment, switch.account_digest)
         if refusal is None:
             db.execute("INSERT INTO admissions VALUES "
-                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                        (op.op_id, authority.environment,
                         Store.read_switch(db, authority.environment).revision, sender_epoch,
                         switch.account_digest, switch.generation, op.kind.value, op.role.value,
                         op.symbol, op.client_order_id, op.op_version, str(op.quantity),
-                        int(opening(op)), AdmissionState.ADMITTED.value, now.isoformat()))
+                        int(opening(op)), AdmissionState.ADMITTED.value, now.isoformat(), None))
     if refusal is not None:
         raise NotAdmitted(refusal)
 
 
-def _reducing(db, op: Operation, holding: Holding | None) -> Refusal | None:
+def _reducing(db, op: Operation, holding: Holding | None, environment: str,
+              account_digest: str) -> Refusal | None:
     """Refuse a winding_down send that is not a bounded reduction of the bot's own holding."""
     if op.role is Role.ENTRY:  # a cancel of the bot's own working entry
         if holding is not None and op.client_order_id not in holding.entries:
@@ -154,26 +155,25 @@ def _reducing(db, op: Operation, holding: Holding | None) -> Refusal | None:
         return None
     if op.kind is Kind.AMEND and op.client_order_id not in working:
         return Refusal.NOT_OWN
-    # Every sell that may still execute counts once: the broker's working stops and closes, and
-    # admitted sells whose outcome is unknown and which the broker did not list yet. An amend
-    # replaces its own order's quantity; a new order adds to the rest.
-    listed = {**holding.stops, **holding.closes}
-    uncertain = ZERO
-    for coid, kind, quantity in db.execute(
-            "SELECT client_order_id, kind, quantity FROM admissions WHERE symbol = ? AND "
-            "state = ? AND role != ?", (op.symbol, AdmissionState.ADMITTED.value,
-                                        Role.ENTRY.value)).fetchall():
-        if coid not in listed and kind != Kind.CANCEL.value:
-            uncertain += Decimal(quantity)
-    reserved = sum(listed.values(), ZERO) + uncertain
-    if op.kind is Kind.AMEND:
-        reserved -= listed[op.client_order_id]
-    if reserved + op.quantity > holding.held:
+    # Every sell order counts once, at the largest quantity it may hold: the broker's listed
+    # quantity, or that of an admitted place or amend whose outcome is unknown (an amend may
+    # still land). The operation being admitted counts the same way for its own order. Cancels
+    # free nothing until they are resolved and the broker no longer lists the order.
+    reserved = {**holding.stops, **holding.closes}
+    for coid, quantity in db.execute(
+            "SELECT client_order_id, quantity FROM admissions WHERE environment = ? AND "
+            "account_digest = ? AND symbol = ? AND state = ? AND role != ? AND kind != ?",
+            (environment, account_digest, op.symbol, AdmissionState.ADMITTED.value,
+             Role.ENTRY.value, Kind.CANCEL.value)).fetchall():
+        reserved[coid] = max(reserved.get(coid, ZERO), Decimal(quantity))
+    reserved[op.client_order_id] = max(reserved.get(op.client_order_id, ZERO), op.quantity)
+    if sum(reserved.values(), ZERO) > holding.held:
         return Refusal.OVER_HOLDING
     return None
 
 
-def resolve(store: Store, environment: str, op_id: str, sender_epoch: int) -> None:
+def resolve(store: Store, environment: str, op_id: str, sender_epoch: int,
+            now: datetime) -> None:
     """The broker outcome of an admitted operation is known, read on its original account. Only
     its own sender may settle it while that sender can still transmit; anyone may once a newer
     sender epoch has started (the old sender is fenced and admits nothing more)."""
@@ -183,8 +183,8 @@ def resolve(store: Store, environment: str, op_id: str, sender_epoch: int) -> No
         current = Store.read_switch(db, environment).sender_epoch
         if row is None or (row[0] != sender_epoch and row[0] >= current):
             raise NotAdmitted(Refusal.OLD_SENDER)
-        db.execute("UPDATE admissions SET state = ? WHERE op_id = ?",
-                   (AdmissionState.RESOLVED.value, op_id))
+        db.execute("UPDATE admissions SET state = ?, resolved_at = ? WHERE op_id = ?",
+                   (AdmissionState.RESOLVED.value, now.isoformat(), op_id))
 
 
 def unresolved(store: Store, environment: str) -> list[str]:

@@ -187,6 +187,7 @@ CREATE TABLE admissions (op_id TEXT PRIMARY KEY, environment TEXT NOT NULL,
   generation INTEGER NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL, symbol TEXT NOT NULL,
   client_order_id TEXT NOT NULL, op_version INTEGER NOT NULL, quantity TEXT NOT NULL,
   opening INTEGER NOT NULL, state TEXT NOT NULL, admitted_at TEXT NOT NULL,
+  resolved_at TEXT,
   UNIQUE (client_order_id, kind, op_version)) STRICT;
 """
 
@@ -462,7 +463,9 @@ class Store:
     def finish_off(self, environment: str, flat: Flat) -> Switch:
         """winding_down -> off, atomically with the check that every admitted send is resolved
         and that a fresh reconciliation on the armed account shows it flat. A failed or empty
-        local read is never a Flat: the caller builds one only from a successful broker read."""
+        local read is never a Flat: the caller builds one only from a successful broker read.
+        The read must be later than every admission and every resolution of the environment, so
+        a fill that landed after an older flat read is never left unmanaged."""
         with self._write() as db:
             current = self.read_switch(db, environment)
             if current.state is not State.WINDING_DOWN:
@@ -472,6 +475,12 @@ class Store:
             if db.execute("SELECT 1 FROM admissions WHERE environment = ? AND state != ?",
                           (environment, "resolved")).fetchone():
                 raise LiveRefused(Cause.UNRESOLVED)
+            for admitted, resolved in db.execute(
+                    "SELECT admitted_at, resolved_at FROM admissions WHERE environment = ?",
+                    (environment,)).fetchall():
+                if any(datetime.fromisoformat(at) >= flat.read_at
+                       for at in (admitted, resolved) if at is not None):
+                    raise LiveRefused(Cause.NOT_FLAT)
             self.advance(db, environment, State.OFF)
             return self.read_switch(db, environment)
 

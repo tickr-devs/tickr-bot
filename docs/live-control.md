@@ -11,7 +11,7 @@ and the owner authorization file stay the only barrier (CLAUDE.md rule 5).
 |---|---|
 | `off` | Nothing is sent for the environment. |
 | `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, config revision, authorization revision and the session's security version. |
-| `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until the armed account is read flat and every admitted send has a known outcome. Then `finish_off` turns the switch `off`. |
+| `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. |
 
 Off is never a blind stop: positions keep their broker stops and are closed by the engine's
 normal exit rules, on the account they were opened on.
@@ -61,10 +61,11 @@ In `winding_down`:
 - a stop or close is cancelled only as the engine's staged exit step (stop before a close, or a
   close being repriced);
 - an amend targets a working bot order;
-- sell quantities are reserved together against the freshly reconciled bot-owned quantity:
-  working stops and closes as the broker lists them, plus admitted sells whose outcome is not
-  known yet and which the broker does not list. An amend replaces its own order's quantity, so a
-  same-quantity reprice of a full stop passes; a second sell over the held quantity does not;
+- sell quantities are reserved together against the freshly reconciled bot-owned quantity,
+  per order at the largest quantity it may hold: its listed quantity, or that of an admitted
+  place or amend of it whose outcome is not known yet (in this environment and armed account).
+  So a same-quantity reprice of a full stop passes; a second sell over the held quantity, or one
+  beside an unresolved amend that would take the total over, does not;
 - without a fresh holding for the symbol no reducing sell is admitted (`exposure_unknown`).
 
 If the armed account, generation or owner is gone, nothing is sent at all; broker stops stay as
