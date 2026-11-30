@@ -44,10 +44,12 @@ PURPOSE = "passkey-sign-in"  # a challenge for signing in
 PROOF_PASSWORD = "passkey-proof-password-set"
 PROOF_TOTP = "passkey-proof-totp-enroll"
 PROOF_REGISTER = "passkey-proof-passkey-register"
+PROOF_CODES = "passkey-proof-recovery-codes"  # a new set of recovery codes
 LIVE = "passkey-live-on"  # a challenge the site asks for the bot's one Live-on binding
 # The names the challenge route takes (config.CHALLENGE_PURPOSES) and the stored purpose.
 PURPOSES = {"sign-in": PURPOSE, "password-set": PROOF_PASSWORD,
-            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE}
+            "totp-enroll": PROOF_TOTP, "passkey-register": PROOF_REGISTER, "live-on": LIVE,
+            "recovery-codes": PROOF_CODES}
 REFUSED = "passkey_refused"  # the public code of every failed check
 BUSY = "busy"  # too many challenges waiting
 LIMITED = "rate_limited"  # the account's failure budget is spent

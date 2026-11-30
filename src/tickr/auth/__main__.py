@@ -19,6 +19,8 @@
   independent channel (docs/auth.md, "Recovery"), retire every factor of the account, end its
   sign-ins and write the one-use secret of a replacement-passkey approval to a new 0600 file,
   never to the terminal.
+- `recovery-requests`: every recovery request (account id and time), oldest first; a
+  request changes nothing, the operator still verifies the owner independently.
 - `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
   grant key variable) to a new 0600 file, never to the terminal.
 - `new-data-key --version <n> --out <file>`: the same for one data key that seals TOTP
@@ -77,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     recover = commands.add_parser("recover")
     recover.add_argument("--id", required=True)
     recover.add_argument("--out", type=Path, required=True)
+    commands.add_parser("recovery-requests")
     new_key = commands.add_parser("new-grant-key")
     new_key.add_argument("--out", type=Path, required=True)
     new_data = commands.add_parser("new-data-key")
@@ -170,6 +173,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"approved; every factor of {args.id} is retired and its sign-ins end when the "
               f"revoke reaches the trading API; the one-use secret is in {args.out} (0600), "
               f"valid {cfg.recovery.approval_seconds} s")
+        return 0
+    if args.command == "recovery-requests":
+        for account_id, opened_at in store.read().db.execute(
+                "SELECT account_id, opened_at FROM recovery_requests ORDER BY id"):
+            print(account_id, opened_at)
         return 0
     if args.command == "reseal":
         box = secretbox.from_environment(cfg.secrets.data_key_variable)

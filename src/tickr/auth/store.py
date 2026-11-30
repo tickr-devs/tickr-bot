@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 7  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 8  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -147,6 +147,23 @@ CREATE TABLE recovery_approvals (
   ended_at TEXT
 );
 """
+# Added in version 8: recovery codes (HMAC verifiers only, one set per account) and the recovery
+# requests a password plus a saved code opens (tickr.auth.recovery); a request changes nothing.
+SCHEMA_8 = """
+CREATE TABLE recovery_codes (
+  verifier BLOB PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  key_version INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open', 'used', 'void')),
+  created_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE TABLE recovery_requests (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  opened_at TEXT NOT NULL
+);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -156,7 +173,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               # The bot's binding a Live challenge was asked for (base64url SHA-256); '' else.
               4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';",
               5: SCHEMA_6,
-              6: SCHEMA_7}
+              6: SCHEMA_7,
+              7: SCHEMA_8}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 

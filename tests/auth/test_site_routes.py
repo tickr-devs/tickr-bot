@@ -15,8 +15,9 @@ from conftest import CONFIG
 from test_email import KEYS
 from test_factors import GOOD, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
+from test_recovery_codes import CODE_KEYS
 
-from tickr.auth import config, emailcode, flows, grant, passkey, server
+from tickr.auth import config, emailcode, flows, grant, passkey, recoverycodes, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
@@ -54,6 +55,7 @@ def serve(factors, rsa_key):  # noqa: F811
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
         svc.email = emailcode.EmailCodes(web, svc.factors, KEYS)
+        svc.codes = recoverycodes.RecoveryCodes(web, svc.factors, CODE_KEYS)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         started.append(httpd)

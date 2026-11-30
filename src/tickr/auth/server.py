@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import emailcode, flows, grant, passkey, recovery
+from tickr.auth import emailcode, flows, grant, passkey, recovery, recoverycodes
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
@@ -69,6 +69,7 @@ class Service:
     factors: flows.Factors | None = None
     revoker: Revoker | None = None  # delivers revoke events; woken after a change made here
     email: emailcode.EmailCodes | None = None  # emailed first step; None while [email] is off
+    codes: recoverycodes.RecoveryCodes | None = None  # None while [recovery] is off
     pruned_at: float = 0.0
     prune_lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -222,6 +223,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             email_on = cfg.email.enabled and cfg.totp.enabled and service.email is not None
             recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
                 and service.factors is not None
+            codes_on = recovery_on and service.codes is not None
             return {
                 "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
                 "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
@@ -240,6 +242,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/email/sign-in": (email_on, self._email_sign_in),
                 "/recovery/register/start": (recovery_on, self._recovery_start),
                 "/recovery/register/finish": (recovery_on, self._recovery_finish),
+                "/recovery/codes": (codes_on, self._recovery_codes),
+                "/recovery/request": (codes_on and cfg.password.enabled, self._recovery_request),
             }
 
         def _body(self) -> dict[str, Any]:
@@ -341,6 +345,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self._shape(body, {"secret"})
             return self._guarded(address, lambda: Answer(
                 HTTPStatus.OK, recovery.register_start(service.factors, body["secret"])))
+
+        def _recovery_codes(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"proof"})
+
+            def run() -> Answer:
+                codes = service.codes.new_set(body["proof"])
+                service.wake_revoker()
+                return Answer(HTTPStatus.OK, {"codes": codes})
+            return self._guarded(address, run)
+
+        def _recovery_request(self, body: dict[str, Any], address: str) -> Answer:
+            """The same answer for every refusal; an accepted request gives no grant."""
+            self._shape(body, {"email", "password", "code"})
+
+            def run() -> Answer:
+                service.codes.open_request(body["email"], body["password"], body["code"],
+                                           address_allowed=self._budget("password"))
+                return Answer(HTTPStatus.OK, {"status": "received"})
+            return self._guarded(address, run, "password")
 
         def _recovery_finish(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"registration", "credential"})
