@@ -87,12 +87,14 @@ variable "jobs" {
       instance_types = ["m7i.16xlarge", "m7a.16xlarge", "m6i.16xlarge", "m6a.16xlarge"]
     }
     # Label tables and the tick content check: one process per core, about 6 GB each, so the
-    # memory-rich .16xlarge types (64 vCPU, 512 GB) let every core work. One machine = the
-    # 64 vCPU spot quota, so it runs only while tickr-download and tickr-train are at 0.
+    # memory-rich .16xlarge types (64 vCPU, 512 GB) let every core work. 4 x 64 vCPU = the
+    # 256 vCPU spot quota, so it runs only while tickr-download and tickr-train are at 0; the job
+    # script shares the days between the machines (create-only claims in the bucket).
     labels = {
       script         = "scripts/labelboot.sh"
       disk_gb        = 500
       disk_mbps      = 500
+      machines       = 4
       instance_types = ["r7a.16xlarge", "r6a.16xlarge", "r6i.16xlarge", "r7i.16xlarge", "r5a.16xlarge", "r5.16xlarge"]
     }
   }

@@ -65,9 +65,10 @@ Every machine start still needs the owner's yes on a named sum.
   `scripts/tickboot.sh`; the job script shares the days between the machines.
 - `tickr-train`: one machine of 64 vCPU and 256 GB (m-type .16xlarge), 500 GB gp3 disk at
   500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search: several fits side by side).
-- `tickr-labels`: one memory-rich machine of 64 vCPU and 512 GB (r-type .16xlarge), 500 GB gp3
-  disk at 500 MB/s, runs `scripts/labelboot.sh` (label tables and the tick content check: one
-  process per core, about 6 GB each, so every core works). The job script and its runner are
+- `tickr-labels`: up to 4 memory-rich machines of 64 vCPU and 512 GB (r-type .16xlarge), 500 GB
+  gp3 disk at 500 MB/s, runs `scripts/labelboot.sh` (label tables and the tick content check: one
+  process per core, about 6 GB each, so every core works; the job script shares the days between
+  the machines). The job script and its runner are
   research files in the bucket (`scripts/l1/job/`), pinned by md5 inside the job script.
 
 Each group keeps at most `machines` spot machines, picks among several instance types in every
@@ -133,8 +134,8 @@ The 24-hour power-off stays: the group simply replaces that machine and the job 
 The deadline is a working rule, not a security barrier: the research user and the job machine
 may write the bucket, so they could move it. The budget mail is the hard backstop.
 
-The spot quota is shared: download (4 x 16 = 64), train (64) and labels (64) each need the whole
-64 vCPU approved, so they run one after the other unless the spot quota is raised.
+The spot quota (256 vCPU) is shared: download (4 x 16 = 64), train (64) and labels (4 x 64 = 256)
+run one after the other while labels needs the whole quota.
 
 ### The download job (`jobs/`)
 
