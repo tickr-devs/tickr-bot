@@ -488,7 +488,35 @@ def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa
     assert [_token(c) for c in calls] == [UPDATE_TOKEN]  # one attempt
     assert "HTTP 410 Unregistered (token removed)" in world.journal[-1]["failures"][0]
     assert UPDATE_TOKEN not in {t.token for t in store.read().values()}
-    assert world.look(positions=(POSITION,)) == (Event.UPDATE, [])
+    # The gone token is never tried again: with no update token left, nothing is pushed.
+    assert world.look(positions=(POSITION, OTHER)) == (None, [])
+    assert world.journal[-1]["failures"] == [live_activity.NO_UPDATE_TOKEN]
+
+
+def test_an_update_no_device_took_waits_for_the_new_activitys_token(cfg, store, environ):  # noqa: F811
+    """A push-to-start made a new activity: the old update token answers 410 and the new one is
+    not registered yet. The change (here the pause cleared) is not marked sent, so the first look
+    after the app registers the new token pushes it, at priority 10, since the phone still shows
+    the start's pause."""
+    wire = Wire({UPDATE_TOKEN: (410, b'{"reason":"Unregistered"}')})
+    world = World(cfg, store, environ, wire)
+    block = EntryBlock("entry_stop", "Entries stopped by the operator.")
+    event, calls = world.look(positions=(PENDING,), entry_block=block)
+    assert (event, _aps(calls[0])["content-state"]["state"]) == (Event.START, "paused")
+    _, calls = world.look(positions=(POSITION,))  # the old activity's token: 410, dropped
+    assert [_token(c) for c in calls] == [UPDATE_TOKEN]
+    assert world.look(positions=(POSITION,)) == (None, [])  # no token yet: nothing marked sent
+    assert world.look(positions=(POSITION,)) == (None, [])
+    journaled = [r for r in world.journal if r.get("failures") == [live_activity.NO_UPDATE_TOKEN]]
+    assert len(journaled) == 1  # once per wait, not per look
+    new_token = "f6" * 32
+    store.register("phone", PushToken(PushTokenKind.ACTIVITY_UPDATE, new_token, "development",
+                                      "bot.tickr.ios", IOS, AT))
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.UPDATE and [_token(c) for c in calls] == [new_token]
+    assert _aps(calls[0])["content-state"]["state"] == "open"
+    assert calls[0][2]["apns-priority"] == "10"
+    assert world.look(positions=(POSITION,)) == (None, [])  # delivered: nothing more to push
 
 
 def test_a_signed_out_devices_activity_tokens_are_never_pushed_and_are_dropped(
