@@ -18,6 +18,8 @@ address from the trusted proxy's X-Forwarded-For).
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import sys
 import threading
@@ -30,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import flows, passkey
+from tickr.auth import flows, grant, passkey
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
@@ -51,6 +53,8 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
 FACTORS = ("passkey", "password", "totp")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
+LIVE_ROLE = "owner"  # only the designated owner account may confirm Live, never an admin
+BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
 @dataclass
@@ -196,21 +200,7 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
         def _handle(self) -> Answer:
             if self.headers.get("Host") not in cfg.server.hosts:
                 raise Answer(HTTPStatus.MISDIRECTED_REQUEST, {"error": "misdirected"})
-            passwords_on = cfg.password.enabled and cfg.totp.enabled
-            routes = {
-                "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
-                "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
-                "/password/sign-in": (passwords_on, self._password_sign_in),
-                "/totp/sign-in": (passwords_on, self._totp_sign_in),
-                "/password/set": (cfg.password.enabled, self._set_password),
-                "/totp/enroll": (cfg.totp.enabled, self._totp_enroll),
-                "/totp/enroll/confirm": (cfg.totp.enabled, self._totp_confirm),
-                "/passkey/register/start": (cfg.passkey.enabled and service.factors is not None,
-                                            self._register_start),
-                "/passkey/register/finish": (cfg.passkey.enabled
-                                             and service.factors is not None,
-                                             self._register_finish),
-            }
+            routes = self._routes()
             found = routes.get(self.path[len(prefix):]) if self.path.startswith(prefix) else None
             if found is None or not found[0]:
                 raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
@@ -224,6 +214,25 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             except (authlimit.BadForwardedFor, ValueError):
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"}) from None
             return found[1](body, address)
+
+        def _routes(self) -> dict[str, tuple[bool, Callable[[dict[str, Any], str], Answer]]]:
+            """The dispatch table: config.ROUTES, each with its switch and handler."""
+            passwords_on = cfg.password.enabled and cfg.totp.enabled
+            return {
+                "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
+                "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
+                "/password/sign-in": (passwords_on, self._password_sign_in),
+                "/totp/sign-in": (passwords_on, self._totp_sign_in),
+                "/password/set": (cfg.password.enabled, self._set_password),
+                "/totp/enroll": (cfg.totp.enabled, self._totp_enroll),
+                "/totp/enroll/confirm": (cfg.totp.enabled, self._totp_confirm),
+                "/passkey/register/start": (cfg.passkey.enabled and service.factors is not None,
+                                            self._register_start),
+                "/passkey/register/finish": (cfg.passkey.enabled
+                                             and service.factors is not None,
+                                             self._register_finish),
+                "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
+            }
 
         def _body(self) -> dict[str, Any]:
             if self.headers.get_content_type() != JSON:
@@ -248,10 +257,21 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             if self._from_site and named not in cfg.server.site_purposes:
                 raise Answer(HTTPStatus.FORBIDDEN, {"error": "forbidden_origin"})
             client = body.get("client", "")
-            # A sign-in names its app or site here, at the start; a proof names none.
-            wanted = self._client_ok(client) if purpose == passkey.PURPOSE \
-                else "client" not in body
-            if set(body) - {"purpose", "client"} or purpose is None or not wanted:
+            binding = body.get("binding", "")
+            if purpose == passkey.LIVE:
+                # Only the site asks, for its own client and one binding the bot issued; the
+                # binding is checked again by the bot against the intent it holds.
+                if not cfg.live.enabled:
+                    raise Answer(HTTPStatus.NOT_FOUND, {"error": "not_found"})
+                wanted = (self._from_site and self._client_ok(client)
+                          and set(body) == {"purpose", "client", "binding"}
+                          and _binding_ok(binding))
+            elif purpose == passkey.PURPOSE:
+                # A sign-in names its app or site here, at the start; a factor proof names none.
+                wanted = self._client_ok(client) and set(body) - {"purpose", "client"} == set()
+            else:
+                wanted = set(body) - {"purpose"} == set()
+            if purpose is None or not wanted:
                 raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
             held = service.address_challenges.acquire(address)
             if held is not None:
@@ -262,7 +282,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 return Answer(HTTPStatus.OK, passkey.challenge(service.store, cfg.passkey,
                                                                purpose=purpose,
                                                                requester=address,
-                                                               client=client))
+                                                               client=client,
+                                                               binding=binding))
             except Refusal as refusal:
                 raise Answer(STATUS[refusal.code], {"error": refusal.code}) from None
 
@@ -325,6 +346,37 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                                       body["credential"])
                 return Answer(HTTPStatus.OK, {"status": "ok"})
             return self._guarded(address, run)
+
+        def _live_proof(self, body: dict[str, Any], address: str) -> Answer:
+            """A Live proof for the owner who just confirmed the bot's Live-on binding with a
+            fresh user-verified passkey (the challenge of purpose live-on). Only the site
+            asks; nothing here turns Live on: the bot checks the proof against its own intent."""
+            self._shape(body, {"credential"})
+            if not self._from_site:
+                raise Answer(HTTPStatus.BAD_REQUEST, {"error": "bad_request"})
+            return self._guarded(address, lambda: self._proof(passkey.sign_in(
+                service.store, cfg.passkey, body["credential"], purpose=passkey.LIVE,
+                account_allowed=self._budget("passkey"))))
+
+        def _proof(self, signed: passkey.SignedIn) -> Answer:
+            now = datetime.now(UTC)
+            account = signed.account
+            with service.store.ceremony() as work:
+                if account.role != LIVE_ROLE or signed.client not in cfg.grant.web_clients \
+                        or not _binding_ok(signed.binding):
+                    work.journal(now, "live_proof_refused", account.id, "not the owner's site")
+                    raise Refusal(passkey.REFUSED, "not the owner's site", account.id)
+                if flows.current(work, account.id, account.security_version) is None:
+                    work.journal(now, "live_proof_refused", account.id, "account changed")
+                    raise Refusal(passkey.REFUSED, "account changed")
+                if work.revoke_pending(account.id):
+                    work.journal(now, "live_proof_refused", account.id, "revocation pending")
+                    raise Refusal(REVOCATION_PENDING, "revocation pending")
+                work.journal(now, "live_proof_signed", account.id, "ok")
+            proof, lifetime = service.signer.live_proof(cfg.live, account.id, signed.client,
+                                                        signed.binding, now,
+                                                        account.security_version)
+            return Answer(HTTPStatus.OK, {"proof": proof, "expires_in": lifetime})
 
         def _shape(self, body: dict[str, Any], keys: set[str]) -> None:
             if set(body) != keys or ("client" in keys and not self._client_ok(body["client"])):
@@ -406,6 +458,17 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
     return Handler
+
+
+def _binding_ok(value: object) -> bool:
+    """Whether `value` is base64url without padding of exactly BINDING_BYTES."""
+    if not isinstance(value, str) or "=" in value:
+        return False
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except (ValueError, binascii.Error):
+        return False
+    return len(raw) == BINDING_BYTES and grant.b64(raw) == value
 
 
 def serve(service: Service) -> None:

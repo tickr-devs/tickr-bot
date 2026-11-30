@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 4  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 5  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -103,7 +103,9 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
                  + SCHEMA_2,
               2: SCHEMA_3,
               # The client (app or site) a sign-in challenge was asked for; '' for a proof.
-              3: "ALTER TABLE challenges ADD COLUMN client TEXT NOT NULL DEFAULT '';"}
+              3: "ALTER TABLE challenges ADD COLUMN client TEXT NOT NULL DEFAULT '';",
+              # The bot's binding a Live challenge was asked for (base64url SHA-256); '' else.
+              4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';"}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -227,20 +229,24 @@ class Ceremony:
         return total, mine
 
     def add_challenge(self, challenge: bytes, purpose: str, expires_at: float,
-                      requester: str = "", client: str = "") -> None:
+                      requester: str = "", client: str = "", binding: str = "") -> None:
         """`requester` (the client address key) is kept as a digest only; `client` is the
-        app or site the sign-in was started for ('' for a proof)."""
-        self.db.execute("INSERT INTO challenges (digest, purpose, expires_at, requester, client) "
-                        "VALUES (?, ?, ?, ?, ?)",
+        app or site the ceremony was started for ('' for a factor proof); `binding` the bot's
+        binding of a Live challenge ('' for any other)."""
+        self.db.execute("INSERT INTO challenges (digest, purpose, expires_at, requester, client, "
+                        "binding) VALUES (?, ?, ?, ?, ?, ?)",
                         (digest(challenge), purpose, expires_at,
-                         digest(requester.encode()), client))
+                         digest(requester.encode()), client, binding))
 
-    def consume_challenge(self, challenge: bytes, purpose: str, now: float) -> str | None:
-        """Once for a waiting, unexpired challenge of this purpose, the client it was asked
-        for; None otherwise. It is gone after."""
+    def consume_challenge(self, challenge: bytes, purpose: str,
+                          now: float) -> tuple[str, str] | None:
+        """Once for a waiting, unexpired challenge of this purpose, the (client, binding) it
+        was asked with; None otherwise. It is gone after."""
         row = self.db.execute("DELETE FROM challenges WHERE digest = ? RETURNING purpose, "
-                              "expires_at, client", (digest(challenge),)).fetchone()
-        return row[2] if row is not None and row[0] == purpose and row[1] > now else None
+                              "expires_at, client, binding", (digest(challenge),)).fetchone()
+        if row is None or row[0] != purpose or row[1] <= now:
+            return None
+        return row[2], row[3]
 
     # accounts and passkeys
 

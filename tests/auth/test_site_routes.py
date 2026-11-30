@@ -19,6 +19,7 @@ from tickr.auth import config, flows, grant, passkey, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
+BINDING = grant.b64(bytes(range(32)))  # any one SHA-256-sized binding
 
 
 def test_a_proof_authorizes_only_the_change_it_was_asked_for(factors, cfg):  # noqa: F811
@@ -45,7 +46,8 @@ def serve(factors, rsa_key):  # noqa: F811
     started = []
 
     def start(cfg):
-        web = replace(cfg, grant=replace(cfg.grant, web_enabled=True))
+        web = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
+                      live=replace(cfg.live, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
@@ -80,6 +82,12 @@ def _preflight(port, path):
                  extra={"Access-Control-Request-Method": "POST"})[0]
 
 
+def test_the_dispatch_table_is_exactly_the_configured_routes(factors, cfg, rsa_key):  # noqa: F811
+    f, store, _ = factors
+    handler = server.handler(server.Service.build(cfg, store, grant.signer(rsa_key, cfg.grant), f))
+    assert tuple(handler.__new__(handler)._routes()) == config.ROUTES  # noqa: SLF001
+
+
 def test_every_configured_route_is_served(serve, cfg):
     port = serve(cfg)
     for route in config.ROUTES:
@@ -110,6 +118,8 @@ def test_the_shipped_list_lets_the_site_run_every_ceremony(serve, cfg):
         assert _preflight(port, route) == 204, route
     for named in config.CHALLENGE_PURPOSES:
         body = {"client": "tickr-web"} if named == "sign-in" else {"purpose": named}
+        if named == "live-on":
+            body = {"purpose": named, "client": "tickr-web", "binding": BINDING}
         assert _call(port, "POST", "/passkey/challenge", body, SITE)[0] == 200, named
 
 

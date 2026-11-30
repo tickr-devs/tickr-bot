@@ -21,13 +21,19 @@ from datetime import datetime
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from tickr.auth.config import GrantConfig
+from tickr.auth.config import GrantConfig, LiveConfig
 
 ALGORITHM = "RS256"
 TOKEN_USE = "access"  # the claim the bot's signin.check expects
 JTI_BYTES = 16  # 128 random bits per grant id
 VERSION_CLAIM = "sv"  # the account's security version; the bot's signin.VERSION_CLAIM
 NEW_KEY_EXPONENT = 65537  # the usual RSA public exponent (F4)
+# A Live proof is its own token type, never a grant (RFC 8725 section 3.11): its header `typ`,
+# `token_use` and `purpose` differ from a grant's, and its audience is `[live] proof_audience`.
+LIVE_TYPE = "tickr-live-proof+jwt"  # the bot's signin.LIVE_TYPE
+LIVE_USE = "live-proof"  # the bot's signin.LIVE_USE
+LIVE_PURPOSE = "live-on"  # the one action a Live proof confirms
+BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
 
 
 class GrantKeyError(Exception):
@@ -52,10 +58,26 @@ class Signer:
             "iat": issued, "exp": issued + self.rules.lifetime_seconds,
             "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
         }
-        header = {"alg": ALGORITHM, "typ": "JWT", "kid": self.kid}
+        return self._signed("JWT", claims), self.rules.lifetime_seconds
+
+    def live_proof(self, live: LiveConfig, account_id: str, client: str, binding: str,
+                   now: datetime, security_version: int) -> tuple[str, int]:
+        """A signed Live proof: the owner `account_id`, at `security_version`, confirmed with a
+        fresh user-verified passkey the bot's Live-on intent `binding`, on the site `client`."""
+        issued = int(now.timestamp())
+        claims = {
+            "iss": self.rules.issuer, "aud": live.proof_audience, "sub": account_id,
+            "client_id": client, "token_use": LIVE_USE, "purpose": LIVE_PURPOSE,
+            BINDING_CLAIM: binding, "iat": issued, "exp": issued + live.proof_lifetime_seconds,
+            "jti": secrets.token_urlsafe(JTI_BYTES), VERSION_CLAIM: security_version,
+        }
+        return self._signed(LIVE_TYPE, claims), live.proof_lifetime_seconds
+
+    def _signed(self, typ: str, claims: dict) -> str:
+        header = {"alg": ALGORITHM, "typ": typ, "kid": self.kid}
         signing_input = f"{_b64(_json(header))}.{_b64(_json(claims))}".encode("ascii")
         signature = self.key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-        return f"{signing_input.decode('ascii')}.{_b64(signature)}", self.rules.lifetime_seconds
+        return f"{signing_input.decode('ascii')}.{_b64(signature)}"
 
 
 def from_environment(rules: GrantConfig) -> Signer:
@@ -107,3 +129,6 @@ def _json(value: dict) -> bytes:
 
 def _b64(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+b64 = _b64  # base64url without padding, for the server's canonical-form checks

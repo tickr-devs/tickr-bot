@@ -37,6 +37,7 @@ password and TOTP are off.
 | `/auth/v1/totp/enroll/confirm` | `{enrollment, code}` | `200 {status: "ok"}` |
 | `/auth/v1/passkey/register/start` | `{proof}` | `200 {registration, options}` (WebAuthn creation options) |
 | `/auth/v1/passkey/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
+| `/auth/v1/live/proof` | `{credential}` | `200 {proof, expires_in}` (site only, `[live] enabled`) |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
@@ -66,6 +67,19 @@ authorizes: `password-set` for `/password/set`, `totp-enroll` for `/totp/enroll`
 `passkey-register` for `/passkey/register/start`. Each route consumes only its own purpose, so a
 proof made for one change cannot authorize another; a proof never signs in, and a sign-in
 challenge never proves.
+
+Live proof (off while `[live] enabled` is false; both parts then answer 404): the site asks the
+bot for a Live-on intent, then for a challenge here with `{"purpose": "live-on", "client",
+"binding"}`, where `binding` is the bot's (base64url of 32 bytes) and is kept with the challenge.
+Only a request with the site's Origin and a site client may ask. `/live/proof` takes the
+assertion (user verification required, a PIN is enough) and, only for the account with role
+`owner` (never an admin), at its current security version and with no revoke waiting, returns
+a proof: an RS256 token signed with the grant key but of its own type (header `typ`
+`tickr-live-proof+jwt`, `token_use` `live-proof`, `purpose` `live-on`, no `scope`), with
+`aud` `[live] proof_audience`, `sub`, `client_id`, `sv`, `binding`, `jti` and a lifetime of
+`[live] proof_lifetime_seconds`. The bot's `signin.check` refuses it as a grant and
+`signin.check_live_proof` refuses every grant. A proof turns nothing on: the bot compares its
+binding with the intent it issued, spends that intent once and decides at its own commit point.
 
 The password routes answer only with both `[password] enabled` and `[totp] enabled`; the
 enrolment routes with their own switch.

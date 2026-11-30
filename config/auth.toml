@@ -29,9 +29,10 @@ cors_max_age_seconds = 600
 # included; any other route answers 403 forbidden_origin to it. Requests without an Origin are not limited by this list.
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
-               "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish"]
+               "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
+               "/live/proof"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
-site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register"]
+site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -161,3 +162,12 @@ timeout_seconds = 5
 retry_seconds = 2
 # Longest wait between retries, seconds (the doubling stops here), so a returning trading API is reached within a minute; read by revoker.
 max_retry_seconds = 60
+
+[live]
+# Whether the site may get a Live proof (POST <prefix>/live/proof, challenge purpose "live-on"); needs [grant] web_enabled; false = both
+# answer 404; read by the server.
+enabled = false
+# `aud` of a Live proof: only the bot's web Live-on route accepts it; differs from both grant audiences; read by grant.
+proof_audience = "https://api.tickr.bot/live"
+# Seconds a Live proof lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
+proof_lifetime_seconds = 60

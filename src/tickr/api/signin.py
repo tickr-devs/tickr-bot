@@ -41,6 +41,12 @@ SEQUENCE, INTEGER, BIT_STRING, OID, NULL = 0x30, 0x02, 0x03, 0x06, 0x05
 LONG_LENGTH = 0x80  # a DER length byte with this bit set counts the length bytes that follow
 JWS_PARTS = 3  # header, payload, signature
 VERSION_CLAIM = "sv"  # the account's security version when the grant was signed (tickr-auth)
+# A Live proof (tickr-auth's grant.live_proof) is its own token type, validated by its own
+# profile (RFC 8725 section 3.11): `check` refuses it and `check_live_proof` refuses a grant.
+LIVE_TYPE = "tickr-live-proof+jwt"  # its header `typ`
+LIVE_USE = "live-proof"  # its `token_use`
+LIVE_PURPOSE = "live-on"  # its `purpose`: the one action it confirms
+BINDING_CLAIM = "binding"  # the bot's binding of the Live-on intent being confirmed
 
 
 class SignInRefused(Exception):
@@ -78,6 +84,27 @@ class Rules:
     clock_skew_seconds: int  # how far the provider's clock may run ahead of the bot's (iat check)
     # Whether a grant without VERSION_CLAIM is refused (on once the issuer always sends it).
     require_version: bool = False
+
+
+@dataclass(frozen=True)
+class LiveRules:
+    """What a Live proof must say: its own audience, the site's clients, the owner account."""
+    issuer: str
+    audience: str
+    clients: frozenset[str]
+    accounts: frozenset[str]
+    max_lifetime_seconds: int
+    clock_skew_seconds: int
+
+
+@dataclass(frozen=True)
+class LiveProof:
+    account: str  # `sub`
+    client: str  # `client_id`: the site
+    binding: str  # BINDING_CLAIM, compared by the caller with the intent it issued
+    jti: str
+    expires_at: datetime
+    security_version: int  # VERSION_CLAIM, always present
 
 
 @dataclass(frozen=True)
@@ -155,8 +182,11 @@ def lifetime(payload: dict, max_lifetime_seconds: int, clock_skew_seconds: int,
 
 def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     """The grant `token` carries, or SignInRefused with the first check that failed."""
-    _, payload = signed_claims(token, key)
+    header, payload = signed_claims(token, key)
     # Claims are read only once the signature holds: nothing unsigned decides anything.
+    if header.get("typ") == LIVE_TYPE or payload.get("token_use") == LIVE_USE \
+            or "purpose" in payload or BINDING_CLAIM in payload:
+        raise SignInRefused("a Live proof is not a grant")
     if payload.get("iss") != rules.issuer:
         raise SignInRefused("the grant is from another issuer")
     audience = payload.get("aud")
@@ -182,6 +212,36 @@ def check(token: str, key: PublicKey, rules: Rules, now: datetime) -> Grant:
     if version is not None and not (_whole(version) and version >= 0):
         raise SignInRefused("the grant's security version is malformed")
     return Grant(account, client, jti, expires_at, version)
+
+
+def check_live_proof(token: str, key: PublicKey, rules: LiveRules, now: datetime) -> LiveProof:
+    """The Live proof `token` carries, or SignInRefused with the first check that failed. It
+    says only that the owner account approved `binding` with a fresh user-verified passkey;
+    the caller compares the binding with its own intent and spends that intent once."""
+    header, payload = signed_claims(token, key)
+    if header.get("typ") != LIVE_TYPE:
+        raise SignInRefused("the token is not a Live proof")
+    if payload.get("iss") != rules.issuer:
+        raise SignInRefused("the proof is from another issuer")
+    if payload.get("aud") != rules.audience:  # one exact audience, never a list
+        raise SignInRefused("the proof is for another audience")
+    if payload.get("token_use") != LIVE_USE or payload.get("purpose") != LIVE_PURPOSE \
+            or "scope" in payload:
+        raise SignInRefused("the proof is not for turning Live on")
+    expires_at = lifetime(payload, rules.max_lifetime_seconds, rules.clock_skew_seconds, now)
+    client, account, jti = payload.get("client_id"), payload.get("sub"), payload.get("jti")
+    if not isinstance(client, str) or client not in rules.clients:
+        raise SignInRefused("the proof is for another client")
+    if not isinstance(account, str) or account not in rules.accounts:
+        raise SignInRefused("this account may not turn Live on")
+    if not isinstance(jti, str) or not jti:
+        raise SignInRefused("the proof has no id")
+    version, binding = payload.get(VERSION_CLAIM), payload.get(BINDING_CLAIM)
+    if not (_whole(version) and version >= 0):
+        raise SignInRefused("the proof carries no security version")
+    if not isinstance(binding, str) or not binding:
+        raise SignInRefused("the proof binds no intent")
+    return LiveProof(account, client, binding, jti, expires_at, version)
 
 
 def jti_digest(jti: str) -> str:
