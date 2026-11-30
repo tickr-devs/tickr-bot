@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 5  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 6  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -98,6 +98,38 @@ CREATE TABLE outbox (
   delivered_at TEXT
 );
 """
+# Added in version 6: emailed sign-in codes, the mail outbox that carries them, and the request
+# log their budgets count (tickr.auth.emailcode). A code row keeps only an HMAC verifier; an outbox
+# row keeps the sealed recipient and code until it is sent, dropped or expired.
+SCHEMA_6 = """
+CREATE TABLE email_codes (
+  digest TEXT PRIMARY KEY,
+  account_id TEXT NOT NULL REFERENCES accounts(id),
+  client TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  key_version INTEGER NOT NULL,
+  verifier BLOB NOT NULL,
+  expires_at REAL NOT NULL,
+  wrong INTEGER NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open', 'used', 'void')),
+  created_at REAL NOT NULL
+);
+CREATE TABLE mail_outbox (
+  id TEXT PRIMARY KEY,
+  code_digest TEXT NOT NULL UNIQUE REFERENCES email_codes(digest),
+  sealed BLOB,
+  state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'dropped')),
+  claimed_until REAL,
+  sends INTEGER NOT NULL,
+  created_at REAL NOT NULL
+);
+CREATE TABLE mail_requests (
+  at REAL NOT NULL,
+  scope TEXT NOT NULL,
+  key TEXT NOT NULL
+);
+CREATE INDEX mail_requests_key ON mail_requests (scope, key, at);
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -105,7 +137,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               # The client (app or site) a sign-in challenge was asked for; '' for a proof.
               3: "ALTER TABLE challenges ADD COLUMN client TEXT NOT NULL DEFAULT '';",
               # The bot's binding a Live challenge was asked for (base64url SHA-256); '' else.
-              4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';"}
+              4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';",
+              5: SCHEMA_6}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -277,6 +310,7 @@ class Ceremony:
                         (secrets.token_hex(EVENT_ID_BYTES), account_id, version, cause,
                          now.isoformat()))
         self.end_pending_of(account_id)  # no ceremony started before the change finishes
+        self.void_email_codes(account_id)
         return version
 
     def revoke_pending(self, account_id: str) -> bool:
@@ -390,6 +424,15 @@ class Ceremony:
     def end_pending_of(self, account_id: str) -> None:
         """End every half-finished ceremony of the account (after a security change)."""
         self.db.execute("DELETE FROM pending WHERE account_id = ?", (account_id,))
+
+    def void_email_codes(self, account_id: str) -> None:
+        """Void the account's open emailed codes and erase their unsent mail (a newer code or
+        a security change supersedes them; mail already handed over stays unusable)."""
+        self.db.execute("UPDATE mail_outbox SET sealed = NULL, state = 'dropped' WHERE state = "
+                        "'queued' AND code_digest IN (SELECT digest FROM email_codes WHERE "
+                        "account_id = ? AND state = 'open')", (account_id,))
+        self.db.execute("UPDATE email_codes SET state = 'void' WHERE account_id = ? AND "
+                        "state = 'open'", (account_id,))
 
     def pending_attempt(self, token: bytes) -> None:
         self.db.execute("UPDATE pending SET attempts = attempts + 1 WHERE digest = ?",

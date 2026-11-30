@@ -12,10 +12,11 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 from conftest import CONFIG
+from test_email import KEYS
 from test_factors import GOOD, _proof
 from test_factors import factors as factors  # noqa: F401 - the fixture
 
-from tickr.auth import config, flows, grant, passkey, server
+from tickr.auth import config, emailcode, flows, grant, passkey, server
 from tickr.auth.store import Refusal
 
 SITE = "https://tickr.bot"
@@ -47,9 +48,11 @@ def serve(factors, rsa_key):  # noqa: F811
 
     def start(cfg):
         web = replace(cfg, grant=replace(cfg.grant, web_enabled=True),
-                      live=replace(cfg.live, enabled=True))
+                      live=replace(cfg.live, enabled=True),
+                      email=replace(cfg.email, enabled=True))
         svc = server.Service.build(web, store, grant.signer(rsa_key, web.grant),
                                    replace(f, cfg=web))
+        svc.email = emailcode.EmailCodes(web, svc.factors, KEYS)
         httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(svc))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         started.append(httpd)
