@@ -53,6 +53,22 @@ def test_total_loss_retires_every_factor_and_one_new_passkey_signs_in(factors, c
         recovery.register_start(f, secret, now=now)
 
 
+def test_no_approval_secret_is_at_rest_while_a_registration_waits(factors, cfg):
+    f, store, _ = factors
+    now = datetime.now(UTC)
+    secret = recovery.approve(cfg, store, OWNER, now)
+    recovery.register_start(f, secret, now=now)
+    raw = passkey.unb64url(secret)
+    with open(store.path, "rb") as stored:
+        content = stored.read()
+    for table in ("pending", "recovery_approvals", "journal"):
+        for row in store.read().db.execute(f"SELECT * FROM {table}"):
+            for value in row:
+                text = value if isinstance(value, bytes) else str(value).encode()
+                assert raw not in text and secret.encode() not in text, table
+    assert raw not in content
+
+
 def test_opening_the_page_spends_nothing_and_one_attempt_per_registration(factors, cfg):
     f, store, _ = factors
     now = datetime.now(UTC)

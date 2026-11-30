@@ -71,14 +71,14 @@ def register_start(factors: Factors, secret: object,
     cfg = factors.cfg
     raw = _secret(secret)
     with factors.store.ceremony() as work:
-        found = _open(work, raw, now) if raw else None
+        found = _open(work, digest(raw), now) if raw else None
         if found is None:
             work.journal(now, "recovery_register_refused", None, "no open approval")
             raise Refusal(passkey.REFUSED, "no open approval")
         account = found
         challenge = secrets.token_bytes(cfg.passkey.challenge_bytes)
         token = factors._pending(work, account.id, REGISTER,
-                                 flows._registration_data(challenge, raw), now,
+                                 flows._registration_data(challenge, digest(raw).encode()), now,
                                  account.security_version)
         handle = work.user_handle(account.id)
         work.journal(now, "recovery_register_started", account.id, "ok")
@@ -96,8 +96,9 @@ def register_finish(factors: Factors, token: object, credential: Any,
             raise Refusal(passkey.REFUSED, "no pending recovery registration")
         account_id, data, _, version = found
         work.end_pending(raw)  # one attempt per registration
-        challenge, secret = flows._registration_parts(data)
-        account = _open(work, secret, now)
+        # Only the approval's digest is kept with the registration, never its secret.
+        challenge, approval = flows._registration_parts(data)
+        account = _open(work, approval.decode(), now)
         if account is None or account.id != account_id or account.security_version != version:
             work.journal(now, "recovery_register_refused", account_id, "approval ended")
             raise Refusal(passkey.REFUSED, "approval ended", account_id)
@@ -105,16 +106,17 @@ def register_finish(factors: Factors, token: object, credential: Any,
                     credential, now)
         spent = work.db.execute("UPDATE recovery_approvals SET state = 'used', ended_at = ? "
                                 "WHERE digest = ? AND state = 'open'",
-                                (now.isoformat(), digest(secret))).rowcount
+                                (now.isoformat(), approval.decode())).rowcount
         if spent != 1:  # unreachable inside BEGIN IMMEDIATE; never store a second passkey
             raise RuntimeError("approval spent twice")
         work.journal(now, "recovery_passkey_registered", account_id, "ok")
 
 
-def _open(work: Any, secret: bytes, now: datetime) -> Any:
-    """The account of an open, unexpired approval bound to its current security version."""
+def _open(work: Any, approval: str, now: datetime) -> Any:
+    """The account of an open, unexpired approval (by its digest) bound to its current
+    security version."""
     row = work.db.execute("SELECT account_id, version, expires_at, state FROM "
-                          "recovery_approvals WHERE digest = ?", (digest(secret),)).fetchone()
+                          "recovery_approvals WHERE digest = ?", (approval,)).fetchone()
     if row is None or row[3] != "open" or row[2] <= now.timestamp():
         return None
     return flows.current(work, row[0], row[1])
