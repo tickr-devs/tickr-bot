@@ -87,7 +87,8 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nex
     if unreadable is not None:  # deadline reads that fail: a count, or "always"
         (state / "unreadable").write_text(f"{unreadable}\n")
     stubs = {
-        "aws": AWS_STUB.format(state=state, until=int(time.time()) + 3600 if until is None else until),
+        "aws": AWS_STUB.format(
+            state=state, until=int(time.time()) + 3600 if until is None else until),
         "shutdown": f'#!/bin/sh\necho "$*" >> {state}/shutdown\n',
         "sleep": "#!/bin/sh\n",
         "curl": curl,
@@ -223,16 +224,19 @@ def test_a_passed_deadline_stops_before_the_job_starts(tmp_path):
     past = int(time.time()) - 60
     r, read = _run(tmp_path, job="exit 0\n", until=past)
     assert read("done") is None and read("stopped") == "stop"
-    assert read("cause").split(" ", 1)[1] == f"until-passed deadline {past} (before the job started)"
+    assert read("cause").split(" ", 1)[1] == (
+        f"until-passed deadline {past} (before the job started)")
 
 
 def test_a_deadline_without_digits_stops_at_once(tmp_path):
     r, read = _run(tmp_path, job="exit 0\n", until="tomorrow")
-    assert read("cause").split(" ", 1)[1] == "until-passed deadline garbled (before the job started)"
+    assert read("cause").split(" ", 1)[1] == (
+        "until-passed deadline garbled (before the job started)")
     assert "deadline unreadable" not in r.stdout
 
 
 def test_a_done_marker_stops_before_the_job_starts(tmp_path):
     r, read = _run(tmp_path, job="exit 0\n", done=True)
     assert read("stopped") == "stop" and read("failures") is None
-    assert read("cause").split(" ", 1)[1] == "done-marker jobs/j/done is set (before the job started)"
+    assert read("cause").split(" ", 1)[1] == (
+        "done-marker jobs/j/done is set (before the job started)")
