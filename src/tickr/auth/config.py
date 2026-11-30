@@ -15,9 +15,11 @@ from urllib.parse import urlsplit
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
           "/passkey/register/finish", "/live/proof", "/email/request", "/email/sign-in",
-          "/recovery/register/start", "/recovery/register/finish")
+          "/recovery/register/start", "/recovery/register/finish", "/recovery/codes",
+          "/recovery/request")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
-CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on")
+CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on",
+                      "recovery-codes")
 
 
 class ConfigError(ValueError):
@@ -159,6 +161,9 @@ class RecoveryConfig:
     enabled: bool
     approval_seconds: int
     handle_bytes: int
+    codes_count: int
+    code_bytes: int
+    codes_key_variable: str
 
 
 @dataclass(frozen=True)
@@ -204,6 +209,7 @@ MIN_CODE_DIGITS = 6  # NIST SP 800-63B-4 section 3.1.3: an out-of-band secret of
 MAX_CODE_DIGITS = 9  # a code fits the decimal length a person types
 MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 section 14.6.1)
 MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
+MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -323,6 +329,12 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[email] enabled: no mail sender is available yet")
     if not MIN_HANDLE_BYTES <= cfg.recovery.handle_bytes <= MAX_HANDLE_BYTES:
         raise ConfigError(f"[recovery] handle_bytes: {MIN_HANDLE_BYTES} to {MAX_HANDLE_BYTES}")
+    if cfg.recovery.code_bytes < MIN_CODE_BYTES:
+        raise ConfigError(f"[recovery] code_bytes: at least {MIN_CODE_BYTES}")
+    if cfg.recovery.codes_key_variable in (cfg.secrets.data_key_variable,
+                                           cfg.email.verifier_key_variable,
+                                           cfg.email.outbox_key_variable):
+        raise ConfigError("[recovery] codes_key_variable: its own key variable")
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")

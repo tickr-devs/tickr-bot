@@ -42,6 +42,8 @@ password and TOTP are off.
 | `/auth/v1/email/sign-in` | `{ceremony, code}` | `200 {pending, second_step: "totp", expires_in}` |
 | `/auth/v1/recovery/register/start` | `{secret}` | `200 {registration, options}` (`[recovery] enabled`) |
 | `/auth/v1/recovery/register/finish` | `{registration, credential}` | `200 {status: "ok"}` |
+| `/auth/v1/recovery/codes` | `{proof}` (purpose `recovery-codes`) | `200 {codes}` (shown once) |
+| `/auth/v1/recovery/request` | `{email, password, code}` | `200 {status: "received"}` (no grant) |
 
 `credential` is the WebAuthn assertion in its JSON form (`id`, `rawId`, `type`, `response` with
 `clientDataJSON`, `authenticatorData`, `signature`, `userHandle`, base64url). `client` is named
@@ -297,10 +299,27 @@ every older approval with the version.
 file, the private channel (and its fallback) that carries it to the verified owner without
 passing through terminal or session transcripts or service logs, and how the approval is
 audited. The total-loss path is rehearsed with a test owner before the current sign-in is
-retired. Recovery codes (password plus a saved code opening a request) come next.
+retired.
+
+## Recovery codes
+
+`recovery/codes` makes a new set behind a fresh passkey proof made for that change (purpose
+`recovery-codes`): `[recovery] codes_count` codes of `code_bytes` random bytes, base32, shown
+once (`src/tickr/auth/recoverycodes.py`). The store keeps an HMAC-SHA-256 verifier of each,
+under `[recovery] codes_key_variable` (versioned like the data key, used for nothing else),
+bound to the account. The same transaction voids the previous set and raises the security
+version, which signs out every device of the account, the asking one included (sign in again
+after saving the codes); a recovery approval voids the set too.
+
+`recovery/request` checks the address and the password as a password sign-in does, then exactly
+one code (spaces and dashes ignored, case ignored), and in one transaction spends it and records
+a request. Every failure is the same `password_refused` and counts against the same budgets. A
+request gives no grant, no session and changes no factor: `python -m tickr.auth
+recovery-requests` lists them, and the operator still verifies the owner independently before
+running `recover`.
 
 ## Not yet here
 
-The mail sender and its worker, recovery codes and the recovery handoff; the service's image,
+The mail sender and its worker, and the recovery handoff (codes and approvals stay off with it); the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).

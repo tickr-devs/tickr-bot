@@ -3,10 +3,11 @@
 
 `approve` is run by the operator (`python -m tickr.auth recover`) once the owner has been
 verified through the independent channel. In one transaction it retires every factor of the
-account (passkeys, password, TOTP), voids every open ceremony, emailed code and older approval,
-raises the security version (so the trading API ends every session and device of the account
-through the revoke outbox) and binds one approval to the new version. The approval's secret is
-returned once to the caller, which writes it to a new 0600 file; the store keeps its digest.
+account (passkeys, password, TOTP, recovery codes), voids every open ceremony, emailed code and
+older approval, raises the security version (so the trading API ends every session and device
+of the account through the revoke outbox) and binds one approval to the new version. The
+approval's secret is returned once to the caller, which writes it to a new 0600 file; the store
+keeps its digest.
 
 `register_start` (the secret in a POST body) opens a registration bound to the approval, the
 account's own stored user handle, a fresh challenge, the RP and the origin; it spends nothing.
@@ -22,7 +23,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import Any
 
-from tickr.auth import flows, passkey
+from tickr.auth import flows, passkey, recoverycodes
 from tickr.auth.config import AuthConfig
 from tickr.auth.flows import Factors
 from tickr.auth.store import Refusal, Store, digest
@@ -57,6 +58,7 @@ def approve(cfg: AuthConfig, store: Store, account_id: str,
         db.execute("DELETE FROM passkeys WHERE account_id = ?", (account_id,))
         db.execute("DELETE FROM passwords WHERE account_id = ?", (account_id,))
         db.execute("DELETE FROM totp WHERE account_id = ?", (account_id,))
+        recoverycodes.void(work, account_id, now)
         version = work.advance(account_id, "recovery_approved", now)
         db.execute("INSERT INTO recovery_approvals VALUES (?, ?, ?, ?, 'open', ?, NULL)",
                    (digest(secret), account_id, version,

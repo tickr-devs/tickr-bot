@@ -31,9 +31,10 @@ cors_max_age_seconds = 600
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
                "/live/proof", "/email/request", "/email/sign-in",
-               "/recovery/register/start", "/recovery/register/finish"]
+               "/recovery/register/start", "/recovery/register/finish",
+               "/recovery/codes", "/recovery/request"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
-site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on"]
+site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -212,3 +213,10 @@ enabled = false
 approval_seconds = 900
 # Random bytes of a new WebAuthn user handle, 16 to 64, given to an account that has none when recovery is approved; read by recovery.
 handle_bytes = 32
+# Recovery codes in one set, each shown once and spent once; a new set voids the old one; read by recovery.
+codes_count = 10
+# Random bytes of one recovery code (128 bits, at least 16), shown as base32; read by recovery.
+code_bytes = 16
+# Environment variable holding the HMAC keys of recovery code verifiers ("<version>:<base64 of 32 bytes>", newest last, like
+# [secrets]), apart from every other key; never printed; read by recovery when the switch is on.
+codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
