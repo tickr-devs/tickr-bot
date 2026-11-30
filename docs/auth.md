@@ -216,6 +216,22 @@ passkeys; the whole file is checked before anything is written), `list-passkeys 
 `new-grant-key --out`, `new-data-key --version --out`, `reseal`,
 `public-key`.
 
+## Image and server
+
+`ops/auth/Dockerfile` builds the service's own image: the hashed pins of
+`ops/auth/requirements.txt`, `src/tickr/auth`, `tickr.api.authlimit` and `config/auth.toml`,
+nothing else of the bot (its allowlist is `ops/auth/Dockerfile.dockerignore`). It runs as its own
+user (`tickr-auth`, uid 1501 on the server, never the bot's 1500), with a read-only root, no
+capabilities, and one writable folder for the store. `server-image.yml` pushes it from main as
+`tickr-bot:auth-<commit>` after `ops/auth/smoke.sh` has started it and checked that it serves;
+CI's docker-image job does the same for every pull request.
+
+`ops/auth/compose.yaml` is its own compose project (`tickr-auth`): the trading stack never
+depends on it, so with it stopped or failing the bot, its API and position protection keep
+running and only new sign-ins fail. Its memory, CPU and process limits are measured and
+commented there. The host's side (the account, its env file, its store folder, the firewall
+rules for its uid and the `/auth/v1` route) is tickr-infra's.
+
 ## Not yet here
 
 Emailed code and recovery codes; the service's image,

@@ -1,0 +1,65 @@
+# tickr-auth on the bot server: its own compose project, started and stopped on its own. The
+# trading stack (ops/docker/compose.yaml) never depends on it: with this service stopped, absent
+# or failing, the bot, its API and position protection keep running; only new sign-ins fail.
+#
+# Run with these host variables set (paths and the image only, no values):
+#   TICKR_AUTH_IMAGE        the release image <registry>/tickr-bot:auth-<commit>, already pulled
+#   TICKR_AUTH_UID          uid and gid of the server's tickr-auth account (never the bot's)
+#   TICKR_AUTH_CONFIG_HOST  absolute path of the auth.toml to run with (root-owned, read-only)
+#   TICKR_AUTH_ENV_HOST     absolute path of its env file (/run/tickr-auth/env: tmpfs, 0600,
+#                           owned by tickr-auth), written by the host's tickr-secrets
+#   TICKR_AUTH_DATA_HOST    absolute path of its store folder (0700, owned by tickr-auth), on the
+#                           data disk and outside every folder the bot's containers mount
+name: tickr-auth
+
+services:
+  auth:
+    image: ${TICKR_AUTH_IMAGE:?the tickr-auth image to run}
+    # Only an image already on the host runs: compose never pulls and has nothing to build.
+    pull_policy: never
+    user: "${TICKR_AUTH_UID:?uid of the tickr-auth account}:${TICKR_AUTH_UID:?uid of the tickr-auth account}"
+    # Host networking, as the bot: the service binds 127.0.0.1 only ([server] listen_host, checked
+    # at start) and Caddy on the host forwards /auth/v1 to it. What this uid may reach on the
+    # host (loopback ports, instance metadata) is limited by the host's firewall rules for it.
+    network_mode: host
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      TICKR_ENV_FILE: /run/tickr-auth/env
+    volumes:
+      - type: bind
+        source: ${TICKR_AUTH_CONFIG_HOST:?absolute path of auth.toml}
+        target: /app/config/auth.toml
+        read_only: true
+      - type: bind
+        source: ${TICKR_AUTH_ENV_HOST:?absolute path of the tickr-auth env file}
+        target: /run/tickr-auth/env
+        read_only: true
+      - type: bind
+        source: ${TICKR_AUTH_DATA_HOST:?absolute path of the tickr-auth store folder}
+        target: /app/data-auth
+    restart: unless-stopped
+    # Memory cap, MiB: measured 27 MiB serving idle and 56 MiB peak for a process running the two
+    # Argon2id hashes [password] max_concurrent_hashes allows at once (19 MiB each); 192 leaves
+    # room for [server] max_concurrent_requests request threads. No swap beyond it.
+    mem_limit: 192m
+    memswap_limit: 192m
+    # Half of one of the t3.small's two vCPUs: measured 0.03 s per hash and 0.09 s for two at
+    # once at this share, so sign-ins stay fast and the bot keeps the rest.
+    cpus: 0.5
+    # Processes and threads: one process with [server] max_concurrent_requests request threads,
+    # the revoke sender and the accept loop; 64 bounds a runaway.
+    pids_limit: 64
+    # When the host runs out of memory the kernel kills this service first, never the bot.
+    oom_score_adj: 1000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"  # rotate the log at 10 MB
+        max-file: "5"    # keep 5 rotated files

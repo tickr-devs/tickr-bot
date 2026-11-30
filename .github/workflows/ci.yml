@@ -160,3 +160,22 @@ jobs:
             /app/ops/docker/compose.yaml | cmp - ops/docker/compose.yaml
           docker run --rm --pull never --network none --entrypoint cat tickr:ci \
             /app/ops/systemd/deploy-server.sh | cmp - ops/systemd/deploy-server.sh
+      # tickr-auth's own image (ops/auth/Dockerfile): built with the server's uid as
+      # server-image.yml does, started the way the server runs it and checked to serve; its
+      # compose file must refuse to run without each host variable.
+      - run: |
+          docker build -f ops/auth/Dockerfile \
+            --build-arg TICKR_AUTH_UID=1501 --build-arg TICKR_AUTH_GID=1501 -t tickr-auth:ci .
+          ops/auth/smoke.sh tickr-auth:ci
+      - run: |
+          if docker compose -f ops/auth/compose.yaml config -q 2>/dev/null; then
+            echo "the tickr-auth compose file accepted missing host variables" >&2
+            exit 1
+          fi
+      - run: docker compose -f ops/auth/compose.yaml config -q
+        env:
+          TICKR_AUTH_IMAGE: tickr-auth:ci
+          TICKR_AUTH_UID: "1501"
+          TICKR_AUTH_CONFIG_HOST: /srv/tickr-auth/etc/auth.toml
+          TICKR_AUTH_ENV_HOST: /run/tickr-auth/env
+          TICKR_AUTH_DATA_HOST: /srv/tickr/data-auth
