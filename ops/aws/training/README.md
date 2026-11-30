@@ -65,10 +65,12 @@ Every machine start still needs the owner's yes on a named sum.
   `scripts/tickboot.sh`; the job script shares the days between the machines.
 - `tickr-train`: one machine of 64 vCPU and 256 GB (m-type .16xlarge), 500 GB gp3 disk at
   500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search: several fits side by side).
-- `tickr-labels`: one memory-rich machine of 64 vCPU and 512 GB (r-type .16xlarge), 500 GB gp3
-  disk at 500 MB/s, runs `scripts/labelboot.sh` (label tables and the tick content check: one
-  process per core, about 6 GB each, so every core works). The job script and its runner are
-  research files in the bucket (`scripts/l1/job/`), pinned by md5 inside the job script.
+- `tickr-labels`: up to 4 machines of 64 vCPU, 512 GB (r-type .16xlarge) or 256 GB (m-type
+  .16xlarge, enough for the label build), 500 GB gp3 disk at 500 MB/s, runs
+  `scripts/labelboot.sh` (label tables; the job script shares the days between the machines). The
+  tick content check needs about 384 GB, so before it runs here again the group goes back to the
+  r-types only. The job script and its runner are research files in the bucket
+  (`scripts/l1/job/`), pinned by md5 inside the job script.
 
 Each group keeps at most `machines` spot machines, picks among several instance types in every
 zone (`capacity-optimized`, the least interrupted pools) and replaces a machine AWS takes back,
@@ -133,8 +135,8 @@ The 24-hour power-off stays: the group simply replaces that machine and the job 
 The deadline is a working rule, not a security barrier: the research user and the job machine
 may write the bucket, so they could move it. The budget mail is the hard backstop.
 
-The spot quota is shared: download (4 x 16 = 64), train (64) and labels (64) each need the whole
-64 vCPU approved, so they run one after the other unless the spot quota is raised.
+The spot quota (256 vCPU) is shared: download (4 x 16 = 64), train (64) and labels (4 x 64 = 256)
+run one after the other while labels needs the whole quota.
 
 ### The download job (`jobs/`)
 
@@ -205,10 +207,13 @@ that fit the 8 vCPU spot quota of a new account.
 The research user may start only `allowed_instance_types` (spot) and `ondemand_instance_types`
 (on-demand) from these templates, but IAM cannot limit how many machines or their user data (so
 the 24-hour power-off can be dropped). Those rest on:
-- the account's EC2 vCPU quotas, set to what one machine needs: in Service Quotas, "All Standard
-  (A, C, D, H, I, M, R, T, Z) Spot Instance Requests" = 64 and the on-demand standard quota no
-  higher than the bot plus one small machine (8 vCPU) needs. A new account may start lower than 64: request the spot increase
-  right after the account is created, it can take a day;
+- the account's EC2 vCPU quotas: in Service Quotas, "All Standard (A, C, D, H, I, M, R, T, Z) Spot
+  Instance Requests" = 256, what the label job's four 64-vCPU machines need. At 256 the quota no
+  longer limits the research user to one large machine: through the launch templates (not only
+  through the groups) the research key can start up to 256 vCPU of spot, four 64-vCPU machines at
+  once. The on-demand standard quota stays no higher than the bot plus one small machine (8 vCPU)
+  needs. A new account starts lower than 256: request the spot increase well before the first
+  label build, it can take a day;
 - deleting the research key when the training round ends;
 - the budget mail.
 
