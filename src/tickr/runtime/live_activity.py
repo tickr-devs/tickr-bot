@@ -36,6 +36,10 @@ device to push to, nothing is marked and the next look tries again (like a start
 by itself while silent. The first fresh status after it is one update with reason
 `bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal
 content once something changes or the bot has answered for that same span again.
+While it stays silent, the same alarm is pushed once more, at priority 10, after each regular
+open or close (the calendar) since the last push: the app's footnote under a silent bot depends
+on the time (no broker stops outside the regular session), and a Live Activity is drawn again
+only when a push arrives.
 
 The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
 carries `aps.stale-date` = push time + `stale_after_seconds`, and after `keepalive_seconds`
@@ -52,13 +56,14 @@ import json
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from enum import StrEnum
 from typing import Any
 
 from tickr.api import contract
 from tickr.api.contract import AccountV1, PushTokenKind, QuotesV1, StatusV1, StopState
+from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar
 from tickr.config import Config, LiveActivityConfig
 from tickr.engine.core import OPERATOR_FENCES, Fence
 from tickr.runtime.alerts import ApnsClient, NotifyError
@@ -296,6 +301,8 @@ class Publisher:
         # first keep-alive after one may come early, with content already shown.
         self._kept_at: int | None = None
         self._kept_outcome: str | None = None
+        # The session calendar, read on first need while the bot is silent; None until read.
+        self._calendar: SessionCalendar | None = None
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
         self._status_at: int | None = None
         if self._sent is not None and isinstance(self._sent.content.get("status_at"), int):
@@ -369,9 +376,10 @@ class Publisher:
             # started (a state file without `status_at`), since the last push, whose content
             # came from a status fresh at that time.
             since = sent.sent_at if active and self._status_at is None else self._status_at
-            if (not active or sent.events.get(SILENT) or since is None
-                    or unix - since <= silent_after):
+            if not active or since is None or unix - since <= silent_after:
                 return None
+            if sent.events.get(SILENT):
+                return self._crossed(sent, now, unix)
             return self._silent(sent, unix)
         seen = observe(status, self._account(now), now,
                        self._config.alerts.fence_alert_after_seconds, self._bids(now))
@@ -492,6 +500,36 @@ class Publisher:
         data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
         return Event.UPDATE
+
+    def _crossed(self, sent: Sent, now: datetime, unix: int) -> Event | None:
+        """The silent alarm again, unchanged, at priority 10, once the regular session opened or
+        closed since it was last pushed, so the app draws its time-dependent footnote again.
+        Nothing when the calendar cannot say (outside its coverage, an unreadable file) or there
+        is no device to push to: the next look tries again."""
+        then = self._regular(datetime.fromtimestamp(sent.sent_at, UTC))
+        here = self._regular(now)
+        if then is None or here is None or then == here:
+            return None
+        devices, failures = self._recipients(Event.UPDATE)
+        if not devices:
+            return None
+        self._sent = replace(sent, sent_at=unix)
+        self._save(self._sent)  # before the push: never pushed twice, also across a restart
+        data = payload(Event.UPDATE, sent.content, unix, self._live)
+        self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
+        return Event.UPDATE
+
+    def _regular(self, instant: datetime) -> bool | None:
+        """Whether `instant` is in a regular session: False on a weekend or holiday, None when
+        the calendar cannot say."""
+        try:
+            if self._calendar is None:
+                self._calendar = SessionCalendar.load(
+                    (self._config.root / self._config.session.calendar_file).parent)
+            return self._calendar.day_at(instant).in_regular_session(instant)
+        except CalendarRefused as refused:
+            closed = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
+            return False if refused.cause in closed else None
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live
