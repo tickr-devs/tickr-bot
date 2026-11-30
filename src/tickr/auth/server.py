@@ -32,7 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from tickr.api import authlimit
-from tickr.auth import emailcode, flows, grant, passkey
+from tickr.auth import emailcode, flows, grant, passkey, recovery
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
 from tickr.auth.password import HashBusy
@@ -220,6 +220,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
             """The dispatch table: config.ROUTES, each with its switch and handler."""
             passwords_on = cfg.password.enabled and cfg.totp.enabled
             email_on = cfg.email.enabled and cfg.totp.enabled and service.email is not None
+            recovery_on = cfg.recovery.enabled and cfg.passkey.enabled \
+                and service.factors is not None
             return {
                 "/passkey/challenge": (cfg.passkey.enabled, self._challenge),
                 "/passkey/sign-in": (cfg.passkey.enabled, self._passkey_sign_in),
@@ -236,6 +238,8 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 "/live/proof": (cfg.passkey.enabled and cfg.live.enabled, self._live_proof),
                 "/email/request": (email_on, self._email_request),
                 "/email/sign-in": (email_on, self._email_sign_in),
+                "/recovery/register/start": (recovery_on, self._recovery_start),
+                "/recovery/register/finish": (recovery_on, self._recovery_finish),
             }
 
         def _body(self) -> dict[str, Any]:
@@ -332,6 +336,20 @@ def handler(service: Service) -> type[BaseHTTPRequestHandler]:
                 return Answer(HTTPStatus.OK, {"pending": token, "second_step": "totp",
                                               "expires_in": cfg.pending.seconds})
             return self._guarded(address, run, "email")
+
+        def _recovery_start(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"secret"})
+            return self._guarded(address, lambda: Answer(
+                HTTPStatus.OK, recovery.register_start(service.factors, body["secret"])))
+
+        def _recovery_finish(self, body: dict[str, Any], address: str) -> Answer:
+            self._shape(body, {"registration", "credential"})
+
+            def run() -> Answer:
+                recovery.register_finish(service.factors, body["registration"],
+                                         body["credential"])
+                return Answer(HTTPStatus.OK, {"status": "ok"})
+            return self._guarded(address, run)
 
         def _set_password(self, body: dict[str, Any], address: str) -> Answer:
             self._shape(body, {"proof", "password"})

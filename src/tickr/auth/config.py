@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 # dispatch table must name exactly these).
 ROUTES = ("/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in",
           "/password/set", "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start",
-          "/passkey/register/finish", "/live/proof", "/email/request", "/email/sign-in")
+          "/passkey/register/finish", "/live/proof", "/email/request", "/email/sign-in",
+          "/recovery/register/start", "/recovery/register/finish")
 # The purposes POST /passkey/challenge takes: a sign-in, or a proof for exactly one change.
 CHALLENGE_PURPOSES = ("sign-in", "password-set", "totp-enroll", "passkey-register", "live-on")
 
@@ -154,6 +155,13 @@ class EmailConfig:
 
 
 @dataclass(frozen=True)
+class RecoveryConfig:
+    enabled: bool
+    approval_seconds: int
+    handle_bytes: int
+
+
+@dataclass(frozen=True)
 class LimitsConfig:
     failures_per_address: int
     failures_per_account: int
@@ -177,6 +185,7 @@ class AuthConfig:
     revoke: RevokeConfig
     live: LiveConfig
     email: EmailConfig
+    recovery: RecoveryConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
     @property
@@ -193,6 +202,8 @@ MIN_CHALLENGE_BYTES = 16  # WebAuthn L3 section 13.4.3: at least 16 random bytes
 MAX_CHALLENGE_BYTES = 255  # a pending registration stores the challenge length in one byte
 MIN_CODE_DIGITS = 6  # NIST SP 800-63B-4 section 3.1.3: an out-of-band secret of at least 6 digits
 MAX_CODE_DIGITS = 9  # a code fits the decimal length a person types
+MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 section 14.6.1)
+MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -208,7 +219,8 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
     sections = {"server": ServerConfig, "store": StoreConfig, "passkey": PasskeyConfig,
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
-                "revoke": RevokeConfig, "live": LiveConfig, "email": EmailConfig}
+                "revoke": RevokeConfig, "live": LiveConfig, "email": EmailConfig,
+                "recovery": RecoveryConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -309,5 +321,10 @@ def _check(cfg: AuthConfig) -> None:
         # No mail sender is built yet: the code path is complete and tested, the delivery is
         # not, so the switch cannot be turned on by configuration alone.
         raise ConfigError("[email] enabled: no mail sender is available yet")
+    if not MIN_HANDLE_BYTES <= cfg.recovery.handle_bytes <= MAX_HANDLE_BYTES:
+        raise ConfigError(f"[recovery] handle_bytes: {MIN_HANDLE_BYTES} to {MAX_HANDLE_BYTES}")
+    if cfg.recovery.enabled:
+        # The secret's handoff from the operator to the verified owner is not built yet.
+        raise ConfigError("[recovery] enabled: the approval handoff is not available yet")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")

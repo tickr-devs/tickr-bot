@@ -30,7 +30,8 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof", "/email/request", "/email/sign-in"]
+               "/live/proof", "/email/request", "/email/sign-in",
+               "/recovery/register/start", "/recovery/register/finish"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
 site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on"]
 
@@ -202,3 +203,12 @@ max_sends = 3
 verifier_key_variable = "TICKR_AUTH_EMAIL_VERIFIER_KEY"
 # Environment variable holding the AES-256-GCM keys that seal queued mail (same format), apart from the data and verifier keys; never printed; read by emailcode.
 outbox_key_variable = "TICKR_AUTH_EMAIL_OUTBOX_KEY"
+
+[recovery]
+# Whether POST <prefix>/recovery/register/* answers (a replacement passkey after the operator's `recover` approval); false = 404.
+# Refused at load while the approval secret's handoff to the verified owner is not built; read by the server.
+enabled = false
+# Seconds an operator's approval stays usable for one replacement passkey (15 minutes); read by recovery.
+approval_seconds = 900
+# Random bytes of a new WebAuthn user handle, 16 to 64, given to an account that has none when recovery is approved; read by recovery.
+handle_bytes = 32

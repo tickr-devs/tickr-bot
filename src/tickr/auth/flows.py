@@ -248,6 +248,22 @@ REGISTER = "passkey-register"  # pending kind of a passkey registration
 RP_NAME = "tickr.bot"  # shown by the passkey sheet when a passkey is created
 
 
+def creation_options(cfg: AuthConfig, account: Account, handle: bytes, challenge: bytes,
+                     exclude: list[bytes]) -> dict[str, Any]:
+    """WebAuthn creation options: a discoverable credential with user verification, ES256 or
+    RS256, the account's own user handle, its existing credentials excluded."""
+    options = webauthn.generate_registration_options(
+        rp_id=cfg.passkey.rp_id, rp_name=RP_NAME, user_name=account.email,
+        user_id=handle, challenge=challenge, timeout=cfg.pending.seconds * passkey.MILLISECONDS,
+        authenticator_selection=AuthenticatorSelectionCriteria(
+            resident_key=ResidentKeyRequirement.REQUIRED,
+            user_verification=UserVerificationRequirement.REQUIRED),
+        exclude_credentials=[PublicKeyCredentialDescriptor(id=c) for c in exclude],
+        supported_pub_key_algs=[COSEAlgorithmIdentifier(a)
+                                for a in sorted(passkey.ALLOWED_ALGORITHMS)])
+    return json.loads(webauthn.options_to_json(options))
+
+
 def register_start(factors: Factors, proof: Any, now: datetime | None = None) -> dict[str, Any]:
     """Options for creating one more passkey on the proving account (after a fresh passkey
     proof): the account's user handle, its existing credentials excluded, a discoverable
@@ -258,7 +274,10 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
                              purpose=passkey.PROOF_REGISTER)
     with factors.store.ceremony() as work:
         keys = work.passkeys_of(signed.account.id)
-        handle = keys[0].user_handle
+        handle = work.user_handle(signed.account.id)
+        if handle is None:  # its passkeys disagree on the handle: resolve that first
+            work.journal(now, "passkey_register_refused", signed.account.id, "no stable handle")
+            raise Refusal(passkey.REFUSED, "no stable user handle", signed.account.id)
         challenge = secrets.token_bytes(cfg.passkey.challenge_bytes)
         # The proving credential is kept with the challenge: removing it ends the registration.
         _proved(work, signed.account, now)
@@ -266,16 +285,9 @@ def register_start(factors: Factors, proof: Any, now: datetime | None = None) ->
                                  _registration_data(challenge, signed.credential_id), now,
                                  signed.account.security_version)
         work.journal(now, "passkey_register_started", signed.account.id, "ok")
-    options = webauthn.generate_registration_options(
-        rp_id=cfg.passkey.rp_id, rp_name=RP_NAME, user_name=signed.account.email,
-        user_id=handle, challenge=challenge, timeout=cfg.pending.seconds * passkey.MILLISECONDS,
-        authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key=ResidentKeyRequirement.REQUIRED,
-            user_verification=UserVerificationRequirement.REQUIRED),
-        exclude_credentials=[PublicKeyCredentialDescriptor(id=k.credential_id) for k in keys],
-        supported_pub_key_algs=[COSEAlgorithmIdentifier(a)
-                                for a in sorted(passkey.ALLOWED_ALGORITHMS)])
-    return {"registration": token, "options": json.loads(webauthn.options_to_json(options))}
+    options = creation_options(cfg, signed.account, handle, challenge,
+                               [k.credential_id for k in keys])
+    return {"registration": token, "options": options}
 
 
 def register_finish(factors: Factors, token: object, credential: Any,
@@ -297,28 +309,35 @@ def register_finish(factors: Factors, token: object, credential: Any,
         if current(work, account_id, version) is None:
             work.journal(now, "passkey_register_refused", account_id, "account may not sign in")
             raise Refusal(passkey.REFUSED, "account may not sign in", account_id)
-        try:
-            client = json.loads(passkey.unb64url(credential["response"]["clientDataJSON"]))
-            if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
-                raise ValueError("cross-origin or embedded ceremony")
-            verified = webauthn.verify_registration_response(
-                credential=credential, expected_challenge=challenge,
-                expected_rp_id=cfg.passkey.rp_id, expected_origin=cfg.passkey.origin,
-                require_user_verification=True,
-                supported_pub_key_algs=[COSEAlgorithmIdentifier(a)
-                                        for a in sorted(passkey.ALLOWED_ALGORITHMS)])
-        except Exception as exc:  # noqa: BLE001 - every failure is one refusal, committed
-            work.journal(now, "passkey_register_refused", account_id, type(exc).__name__)
-            raise Refusal(passkey.REFUSED, "registration refused", account_id) from None
-        if work.passkey(verified.credential_id) is not None:
-            work.journal(now, "passkey_register_refused", account_id, "credential exists")
-            raise Refusal(passkey.REFUSED, "credential exists", account_id)
-        handle = proving.user_handle
-        eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
-        work.add_passkey(Passkey(verified.credential_id, account_id, handle,
-                                 verified.credential_public_key, verified.sign_count, eligible),
-                         now)
+        added(work, cfg, account_id, work.user_handle(account_id) or b"", challenge, credential,
+              now)
         work.journal(now, "passkey_registered", account_id, "ok")
+
+
+def added(work: Any, cfg: AuthConfig, account_id: str, handle: bytes, challenge: bytes,
+          credential: Any, now: datetime) -> None:
+    """Verify a new passkey's creation (this challenge, rp and origin, user verification, an
+    allowed algorithm, not cross-origin or embedded) and store it under `handle`; any failure
+    is one journaled refusal."""
+    try:
+        client = json.loads(passkey.unb64url(credential["response"]["clientDataJSON"]))
+        if client.get("crossOrigin") not in (None, False) or "topOrigin" in client:
+            raise ValueError("cross-origin or embedded ceremony")
+        verified = webauthn.verify_registration_response(
+            credential=credential, expected_challenge=challenge,
+            expected_rp_id=cfg.passkey.rp_id, expected_origin=cfg.passkey.origin,
+            require_user_verification=True,
+            supported_pub_key_algs=[COSEAlgorithmIdentifier(a)
+                                    for a in sorted(passkey.ALLOWED_ALGORITHMS)])
+    except Exception as exc:  # noqa: BLE001 - every failure is one refusal, committed
+        work.journal(now, "passkey_register_refused", account_id, type(exc).__name__)
+        raise Refusal(passkey.REFUSED, "registration refused", account_id) from None
+    if work.passkey(verified.credential_id) is not None:
+        work.journal(now, "passkey_register_refused", account_id, "credential exists")
+        raise Refusal(passkey.REFUSED, "credential exists", account_id)
+    eligible = verified.credential_device_type == CredentialDeviceType.MULTI_DEVICE
+    work.add_passkey(Passkey(verified.credential_id, account_id, handle,
+                             verified.credential_public_key, verified.sign_count, eligible), now)
 
 
 def _registration_data(challenge: bytes, prover: bytes) -> bytes:

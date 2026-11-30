@@ -14,6 +14,11 @@
 - `sign-out-everywhere --id <account id>`: raise the account's security version only, ending
   every sign-in of it on the trading API.
 - `disable-account --id <account id>`: the account may no longer sign in; its sign-ins end too.
+- `recover --id <account id> --out <file>`: refused while `[recovery] enabled` is false; after
+  the owner was verified through the
+  independent channel (docs/auth.md, "Recovery"), retire every factor of the account, end its
+  sign-ins and write the one-use secret of a replacement-passkey approval to a new 0600 file,
+  never to the terminal.
 - `new-grant-key --out <file>`: write a new signing key (base64 PKCS#8 DER, the value of the
   grant key variable) to a new 0600 file, never to the terminal.
 - `new-data-key --version <n> --out <file>`: the same for one data key that seals TOTP
@@ -33,7 +38,17 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tickr.auth import config, flows, grant, passkey, password, revoker, secretbox, server
+from tickr.auth import (
+    config,
+    flows,
+    grant,
+    passkey,
+    password,
+    recovery,
+    revoker,
+    secretbox,
+    server,
+)
 from tickr.auth.store import Account, Store
 
 DEFAULT_CONFIG = Path("config/auth.toml")
@@ -59,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     everywhere.add_argument("--id", required=True)
     disable = commands.add_parser("disable-account")
     disable.add_argument("--id", required=True)
+    recover = commands.add_parser("recover")
+    recover.add_argument("--id", required=True)
+    recover.add_argument("--out", type=Path, required=True)
     new_key = commands.add_parser("new-grant-key")
     new_key.add_argument("--out", type=Path, required=True)
     new_data = commands.add_parser("new-data-key")
@@ -129,6 +147,29 @@ def main(argv: list[str] | None = None) -> int:
                 work.add_passkey(key, now)
                 work.journal(now, "passkey_imported", key.account_id, "ok")
         print(f"imported {len(keys)} passkey(s)")
+        return 0
+    if args.command == "recover":
+        if not cfg.recovery.enabled:
+            # Retiring factors whose replacement no route accepts would only lock the account.
+            print("not approved: [recovery] enabled is false, so no replacement passkey could "
+                  "be registered; nothing changed", file=sys.stderr)
+            return 1
+        # The file is created first, so an existing one stops the command before any change.
+        fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
+        try:
+            secret = recovery.approve(cfg, store, args.id, now)
+        except BaseException as exc:
+            os.close(fd)
+            args.out.unlink()
+            if not isinstance(exc, recovery.NotApproved):
+                raise
+            print(f"not approved: {exc}", file=sys.stderr)
+            return 1
+        with os.fdopen(fd, "w", encoding="ascii") as out:
+            out.write(secret + "\n")
+        print(f"approved; every factor of {args.id} is retired and its sign-ins end when the "
+              f"revoke reaches the trading API; the one-use secret is in {args.out} (0600), "
+              f"valid {cfg.recovery.approval_seconds} s")
         return 0
     if args.command == "reseal":
         box = secretbox.from_environment(cfg.secrets.data_key_variable)
