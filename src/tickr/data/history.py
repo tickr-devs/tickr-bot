@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from typing import Any
 
 from tickr.broker.base import BrokerError
 from tickr.calendar import (
@@ -203,6 +204,9 @@ class HistoryReader:
         self._refusals: dict[tuple[str, date, int], HistoryUnavailable] = {}
         self._unstored: set[tuple[str, date, int]] = set()
         self._pushed: set[tuple[str, date, int]] = set()  # pushed out, not read back yet
+        # Bar starts kept once for every history of the day asked on (`_shared`).
+        self._starts: dict[datetime, datetime] = {}
+        self._starts_day: date | None = None
 
     @classmethod
     def from_config(cls, config: Config, source: MarketData,
@@ -227,6 +231,8 @@ class HistoryReader:
             self._refusals = {k: v for k, v in self._refusals.items() if k[1] == before}
             self._unstored = {k for k in self._unstored if k[1] == before}
             self._pushed = {k for k in self._pushed if k[1] == before}
+            if self._starts_day != before:
+                self._starts, self._starts_day = {}, before
             missing: list[str] = []
             days: list[MarketDay] | None = None
             for symbol in dict.fromkeys(symbols):
@@ -328,8 +334,9 @@ class HistoryReader:
             del pending[item.symbol]
             try:
                 history = SessionHistory(item.symbol, tuple(d.ny_date for d in days),
-                                         self._window(item.symbol, days,
-                                                      item.received.values()), item.pages)
+                                         self._shared(self._window(item.symbol, days,
+                                                                   item.received.values())),
+                                         item.pages)
             except HistoryUnavailable as exc:
                 self._refuse(refused, before, sessions, exc)
                 return
@@ -435,6 +442,24 @@ class HistoryReader:
                                      f"no bars on {', '.join(empty)}")
         return tuple(kept)
 
+    def _shared(self, bars: tuple[Bar, ...]) -> tuple[Bar, ...]:
+        """`bars` rebuilt so that equal values are one object: within the history, each price,
+        volume and the symbol (a value is the same when its type and text are, so "12.3" and
+        "12.30" stay apart and every bar keeps exactly what was read); across the day's
+        histories, each start. A bar built field by field holds about 790 bytes, shared about
+        215 (synthetic 5-session histories, tests/data/test_history.py keeps the sharing): the
+        histories in memory, and the observer process's copies of them (pickle keeps sharing
+        within one message), are the bot's largest holding."""
+        values: dict[tuple[type, str], Any] = {}
+        starts = self._starts
+        out = []
+        for bar in bars:
+            prices = (bar.open, bar.high, bar.low, bar.close, bar.volume)
+            out.append(Bar(values.setdefault((str, bar.symbol), bar.symbol),
+                           starts.setdefault(bar.start, bar.start),
+                           *(values.setdefault((type(v), str(v)), v) for v in prices)))
+        return tuple(out)
+
     # -- disk cache
     def _path(self, before: date, symbol: str, sessions: int) -> Path | None:
         if self._directory is None:
@@ -456,7 +481,7 @@ class HistoryReader:
         if any(b.symbol != symbol for b in bars):
             raise HistoryUnavailable(symbol, HistoryCause.CACHE, f"{path}: another symbol")
         return SessionHistory(symbol, tuple(d.ny_date for d in days),
-                              self._window(symbol, days, bars), 0)
+                              self._shared(self._window(symbol, days, bars)), 0)
 
     def _store(self, before: date, sessions: int, history: SessionHistory) -> None:
         path = self._path(before, history.symbol, sessions)

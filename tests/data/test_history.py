@@ -398,3 +398,21 @@ def test_a_budget_stop_keeps_the_symbols_finished_before_it(tmp_path):
     again = rd.prior_sessions(symbols, MONDAY, 5)
     assert again.error is None and len(again.found) == 45
     assert again.requests == 4  # only the 25 not finished: two batches x two pages
+
+
+def test_equal_values_are_kept_once_fetched_and_loaded(tmp_path):
+    md = FakeMarketData()
+    for symbol in ("AAA", "BBB"):
+        for day in [date(2026, 11, 6), *WEEK, MONDAY]:
+            bars = session_bars(symbol, day)
+            # one price written another way: equal as a Decimal, kept apart (its own text)
+            first = bars[1]
+            bars[1] = Bar(symbol, first.start, Decimal("10.0"), first.high, first.low,
+                          first.close, first.volume)
+            md.add_bars(bars)
+    for rd in (reader(md, tmp_path), reader(md, tmp_path)):  # fetched, then loaded from disk
+        a, b = (one(rd, s, MONDAY, 5) for s in ("AAA", "BBB"))
+        assert len({id(x.close) for x in a.bars}) == 1  # one 10 for the whole history
+        assert len({id(x.symbol) for x in a.bars}) == 1
+        assert a.bars[1].open is not a.bars[0].open and str(a.bars[1].open) == "10.0"
+        assert all(x.start is y.start for x, y in zip(a.bars, b.bars, strict=True))
