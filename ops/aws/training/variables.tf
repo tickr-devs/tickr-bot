@@ -86,11 +86,14 @@ variable "jobs" {
       disk_mbps      = 500
       instance_types = ["m7i.16xlarge", "m7a.16xlarge", "m6i.16xlarge", "m6a.16xlarge"]
     }
-    # Label tables and the tick content check. The r-types (64 vCPU, 512 GB) fit one process per
-    # core at about 6 GB each; the label build peaks near 7 GB a day built on 4 processes, so the
-    # 256 GB m-types of 64 vCPU fit it too and widen the spot pools. 4 x 64 vCPU = the
-    # 256 vCPU spot quota, so it runs only while tickr-download and tickr-train are at 0; the job
-    # script shares the days between the machines (create-only claims in the bucket).
+    # Label tables. The label build peaks near 7 GB per day built with 16 processes (heaviest
+    # day measured), so 4 days at a time fit the 256 GB m-types of 64 vCPU as well as the r-types
+    # (512 GB), and the extra pools widen spot capacity. The tick content check (one process per
+    # core, about 6 GB each, about 384 GB) does not fit an m-type: before that check runs in this
+    # group again, this list goes back to the r-types only, since a job script refusing a smaller
+    # machine would make its start depend on the pool AWS picks. 4 x 64 vCPU = the 256 vCPU spot
+    # quota, so it runs only while tickr-download and tickr-train are at 0; the job script shares
+    # the days between the machines (create-only claims in the bucket).
     labels = {
       script         = "scripts/labelboot.sh"
       disk_gb        = 500
