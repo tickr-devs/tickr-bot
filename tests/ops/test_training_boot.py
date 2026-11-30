@@ -29,6 +29,9 @@ case "$*" in
     fi
     echo {until} ;;
   "s3 cp - s3://b/jobs/j/stop-"*) cat > $S/cause ;;
+  *"--key jobs/j/until")
+    [ -e $S/until-gone ] && {{ echo "Not Found"; exit 254; }}
+    echo "connection reset"; exit 255 ;;
   "s3api head-object"*) echo "Not Found"; exit 254 ;;
   "s3 cp s3://b/scripts/job.sh "*) [ -e $S/job.sh ] && cp $S/job.sh "$4" || exit 1 ;;
   "s3 cp s3://b/jobs/j/failures -") [ -e $S/failures ] && cat $S/failures || exit 1 ;;
@@ -67,7 +70,8 @@ esac
 """
 
 
-def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nexit 1\n"):
+def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nexit 1\n",
+         gone=False):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -75,6 +79,8 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nex
         (state / "failures").write_text(f"{failures}\n")
     if job is not None:
         (state / "job.sh").write_text(job)
+    if gone:  # S3 answers 404 for the deadline
+        (state / "until-gone").write_text("")
     if unreadable is not None:  # deadline reads that fail: a count, or "always"
         (state / "unreadable").write_text(f"{unreadable}\n")
     stubs = {
@@ -202,3 +208,9 @@ def test_a_spot_notice_is_recorded_under_the_machine_before_the_job_stops(tmp_pa
     assert read("stopped") is None  # the group replaces the machine and the job resumes
     assert read("cause").split(" ", 1)[1] == 'spot-notice {"action": "terminate"}'
     assert "s3 cp - s3://b/jobs/j/stop-i-0abc.txt" in read("calls")
+
+
+def test_a_deleted_deadline_stops_at_once(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", unreadable="always", gone=True)
+    assert read("cause").split(" ", 1)[1] == "until-passed deadline gone (before the job started)"
+    assert "deadline unreadable" not in r.stdout

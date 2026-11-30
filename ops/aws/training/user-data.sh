@@ -66,18 +66,25 @@ s3_read() {
   for _ in 1 2 3 4 5; do aws s3 cp "$1" - 2>/dev/null && return 0; sleep 3; done
   return 1
 }
-is_done() {
+# 0: the object exists; 1: S3 answered that it does not (404); 2: unknown.
+exists() {
   for _ in 1 2 3; do
-    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/done" 2>&1) && return 0
+    out=$(aws s3api head-object --bucket ${bucket} --key "jobs/${job}/$1" 2>&1) && return 0
     case "$out" in *"Not Found"*|*404*) return 1 ;; esac
     sleep 3
   done
-  return 1
+  return 2
 }
-# 0: allowed; 1: the deadline was read and has passed; 2: unknown (the deadline could not be
-# read: S3, credentials or the metadata service failing); 3: the done marker is set.
+is_done() { exists done; }
+# 0: allowed; 1: the deadline was read and has passed, or S3 says it is gone (a deleted
+# deadline stops at once); 2: unknown (the deadline could not be read: S3, credentials or the
+# metadata service failing); 3: the done marker is set.
 allowed() {
-  raw=$(s3_read "$M/until") || return 2
+  u=""
+  if ! raw=$(s3_read "$M/until"); then
+    exists until; [ $? -eq 1 ] && { u=gone; return 1; }
+    return 2
+  fi
   u=$(echo "$raw" | tr -dc 0-9)
   [ -n "$u" ] || return 2
   [ "$(date +%s)" -lt "$u" ] || return 1
