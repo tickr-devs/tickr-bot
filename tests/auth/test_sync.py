@@ -83,3 +83,36 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
     with store.ceremony() as work:
         work.advance(OWNER, "password_set", datetime.now(UTC))
     assert revision(store) > 0
+
+
+# Tables with an account column whose writes are use, not authority (store.py, SCHEMA_10).
+NOT_AUTHORITY = {"challenges", "journal", "pending", "email_codes", "mail_outbox",
+                 "mail_requests", "recovery_requests"}
+
+
+def test_every_table_that_holds_authority_has_its_triggers(setup):
+    store, _ = setup
+    db = store.read().db
+    tables = {name for (name,) in db.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    triggers = {name for (name,) in db.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger'")}
+    for table in tables - NOT_AUTHORITY - {"authority", "sqlite_sequence"}:
+        columns = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+        if table != "accounts" and "account_id" not in columns:
+            continue
+        assert f"revision_{table}_insert" in triggers, table
+        if table != "outbox":  # an event is only ever queued; its delivery is bookkeeping
+            assert f"revision_{table}_update" in triggers, table
+
+
+def test_an_email_or_a_passkey_changed_in_place_moves_the_revision(setup):
+    store, _ = setup
+    start = revision(store)
+    with store.ceremony() as work:
+        work.db.execute("UPDATE accounts SET email = 'new@example.invalid' WHERE id = ?",
+                        (OWNER,))
+    assert revision(store) == start + 1
+    with store.ceremony() as work:
+        work.db.execute("UPDATE passkeys SET public_key = x'00'")
+    assert revision(store) == start + 2
