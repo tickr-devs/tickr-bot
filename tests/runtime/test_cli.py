@@ -97,7 +97,8 @@ def test_run_bot_starts_when_only_the_strategy_is_refused(config_path, monkeypat
 
 
 def test_alert_command(config_path, capsys):
-    assert main(["--config", str(config_path), "alert", "bot-crashed", "test"]) == 0
+    # No notifier here (tests/conftest.py): recorded, but nobody was told, so not 0.
+    assert main(["--config", str(config_path), "alert", "bot-crashed", "test"]) == 1
     record = _records(capsys.readouterr().out)[0]
     assert record["kind"] == "bot-crashed" and record["text"] == "test"
 
@@ -235,3 +236,46 @@ def test_any_record_failure_never_stops_the_bot_start(config_path, monkeypatch, 
     assert marker.exists()
     records = _records(capsys.readouterr().out)
     assert {"record": "preflight-record-failed", "error": "ValueError"} in records
+
+
+class _Channel:
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+
+    def notify(self, title: str, text: str) -> None:
+        if self.error is not None:
+            raise self.error
+
+
+def test_a_test_alert_without_telegram_fails_and_names_the_variables(config_path, capsys):
+    # tests/conftest.py gives every test no notifier, as a `docker exec` shell has.
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
+    captured = capsys.readouterr()
+    assert _records(captured.out)[0]["delivery"] == "no-notifier"
+    assert "TICKR_TELEGRAM_BOT_TOKEN" in captured.err and "run --rm preflight" in captured.err
+
+
+def _channels(monkeypatch, **channels):
+    from tickr.runtime.alerts import Channels
+    monkeypatch.setattr(runtime_main, "default_notifier",
+                        lambda *a, **k: Channels((), tuple(channels.items())))
+
+
+def test_a_test_alert_telegram_showed_is_0(config_path, monkeypatch, capsys):
+    _channels(monkeypatch, telegram=_Channel(), feed=_Channel())
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 0
+    shown = {r.get("channel") for r in _records(capsys.readouterr().out)
+             if r["delivery"] == "shown"}
+    assert shown == {"telegram", "feed"}
+
+
+def test_a_test_alert_with_a_failed_channel_is_1(config_path, monkeypatch, capsys):
+    from tickr.runtime.alerts import NotifyError
+    _channels(monkeypatch, telegram=_Channel(), push=_Channel(NotifyError("HTTP 410")))
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
+
+
+def test_a_test_alert_only_the_feed_showed_is_1(config_path, monkeypatch, capsys):
+    from tickr.runtime.alerts import NotifyError
+    _channels(monkeypatch, telegram=_Channel(NotifyError("HTTP 401")), feed=_Channel())
+    assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
