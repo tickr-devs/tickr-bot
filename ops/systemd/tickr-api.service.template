@@ -1,14 +1,14 @@
-# Tickr local API: always on (compose service `api`, restart: unless-stopped). It needs no
-# credential: no env file is mounted into it (compose service `api` has no x-with-env). Compose
-# still interpolates the whole file, so the env file's PATH must be set here like in every unit,
-# or `up -d api` refuses (TICKR_ENV_FILE_HOST is required by x-with-env). Docker publishes no port (network_mode: host,
-# loopback bind from [api] in bot.toml).
+# Tickr local API: always on (compose service `api`, restart: unless-stopped). The env file
+# {{ENV_FILE}}, written by tickr-secrets.service, is mounted read-only, and the entrypoint takes
+# from it only the variable NAMES in limits.env's TICKR_API_ENV_VARIABLES (the chart client's app
+# key and secret, or none); never the account id. Only its path is named here, never a value.
+# Docker publishes no port (network_mode: host, loopback bind from [api] in bot.toml).
 # Rendered by `python -m tickr.runtime render-systemd`; see docs/deploy-server.md.
 [Unit]
 Description=Tickr local API
 RequiresMountsFor={{DATA_HOST}}
-Requires=docker.service
-After=docker.service
+Requires=docker.service tickr-secrets.service
+After=docker.service tickr-secrets.service
 
 [Service]
 Type=oneshot

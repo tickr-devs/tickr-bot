@@ -82,9 +82,28 @@ x-with-env: &with-env
     #   read_only: true
 
 services:
+  # The API reads only the variables named in TICKR_API_ENV_VARIABLES from the env file (the
+  # entrypoint's TICKR_ENV_ONLY): the active environment's app key and secret when [chart]
+  # webull_enabled, which the chart client needs; none otherwise. Never the account id or any
+  # other credential (launchd.api_credential_variables, the same names the Mac's API job gets).
   api:
     <<: *tickr
     command: ["python", "-m", "tickr.api", "--config", "/app/config/bot.toml"]
+    environment:
+      TICKR_ENV_FILE: /run/tickr/env
+      TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}
+    volumes:
+      - type: bind
+        source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
+        target: /app/config/bot.toml
+        read_only: true
+      - type: bind
+        source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
+        target: /app/data
+      - type: bind
+        source: ${TICKR_ENV_FILE_HOST:?absolute path of the env file}
+        target: /run/tickr/env
+        read_only: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the
