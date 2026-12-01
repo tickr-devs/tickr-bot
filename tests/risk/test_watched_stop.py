@@ -130,7 +130,8 @@ def test_a_frozen_book_above_the_stop_breaches_on_a_live_trade_under_it() -> Non
     state, verdicts = WatchState(started=0.0), []
     for i in range(LIM.confirm_checks):
         result = watch(STOP, q("9.90", "9.91", age=60), NOW, i + 1.0, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"))
+                       feed_alive=True, last_trade=D("9.70"),
+                       last_trade_time=NOW - timedelta(seconds=LIM.confirm_checks - i))
         state = result.state
         verdicts.append(result.verdict)
     assert verdicts[-1] is Watch.BREACH
@@ -156,3 +157,38 @@ def test_a_book_too_old_for_its_live_trades_is_blind_in_its_time() -> None:
         state = result.state
         verdicts.append(result.verdict)
     assert verdicts[-1] is Watch.BLIND and Watch.BREACH not in verdicts
+
+
+def checks_with_trade(book_age: float, times: list[float]) -> list[Watch]:
+    """One check per entry of `times` (the newest trade's age, s) at 9.70, under the stop."""
+    state, verdicts = WatchState(started=0.0), []
+    for i, age in enumerate(times):
+        result = watch(STOP, q("9.90", "9.91", age=book_age), NOW, i + 1.0, state, LIM,
+                       feed_alive=True, last_trade=D("9.70"),
+                       last_trade_time=NOW - timedelta(seconds=age))
+        state = result.state
+        verdicts.append(result.verdict)
+    return verdicts
+
+
+def test_one_print_under_the_stop_counts_once() -> None:
+    assert Watch.BREACH not in checks_with_trade(1, [1.0] * (LIM.confirm_checks + 3))
+
+
+def test_a_live_trade_under_the_stop_breaches_whatever_the_book_age() -> None:
+    old = float(LIM.alive_book_max_age_seconds) + 1
+    times = [float(LIM.confirm_checks - i) for i in range(LIM.confirm_checks)]
+    assert checks_with_trade(old, times)[-1] is Watch.BREACH
+
+
+def test_one_print_under_a_usable_book_above_the_stop_holds_past_the_blind_time() -> None:
+    step = float(LIM.max_gap_seconds) / 2
+    checks = int(LIM.blind_seconds / D(str(step))) + 3
+    state, verdicts = WatchState(started=0.0), []
+    for i in range(checks):
+        result = watch(STOP, q("9.90", "9.91"), NOW, (i + 1) * step, state, LIM,
+                       feed_alive=True, last_trade=D("9.70"),
+                       last_trade_time=NOW - timedelta(seconds=1))
+        state = result.state
+        verdicts.append(result.verdict)
+    assert set(verdicts) == {Watch.HOLD}

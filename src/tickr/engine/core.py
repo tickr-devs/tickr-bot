@@ -1921,7 +1921,9 @@ class Engine:
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
             feed_alive=seen is not None and seen.feed_alive,
-            last_trade=seen.last_price if seen is not None and seen.feed_alive else None)
+            last_trade=seen.last_price if seen is not None and seen.feed_alive else None,
+            last_trade_time=seen.last_trade_time if seen is not None and seen.feed_alive
+            else None)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:

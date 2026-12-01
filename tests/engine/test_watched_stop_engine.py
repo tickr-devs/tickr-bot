@@ -364,9 +364,10 @@ def test_a_broken_book_with_a_recent_trade_prices_from_the_trade(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     t = rig.open(monkeypatch)
     rig.bid, rig.ask_gap = D("9.00"), D("2.00")  # spread far over the ceiling: not usable
-    rig.last = (D("8.80"), 1.0)
-    rig.run(int(BLIND // POLL) + 3)
+    rig.last = (D("8.80"), 1.0)  # a new print on every pass: each counts toward the breach
+    rig.run(CONFIRM + 2)
     [sell] = exit_sells(rig)
+    assert rig.store.journal(WATCH_VERDICT, t)[0].body["verdict"] == "breach"
     assert sell.limit_price == D("8.75")  # the trade at 8.80 less 0.5 %
     assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-trade"
 
