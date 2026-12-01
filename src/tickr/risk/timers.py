@@ -122,3 +122,13 @@ def current_window(calendar: SessionCalendar | None, session: SessionConfig,
     except CalendarRefused:
         return None
     return None if window is None else window.kind
+
+
+def flatten_times(day: MarketDay, session: SessionConfig) -> dict[WindowKind, datetime]:
+    """When a trade of each enabled window is flattened: its window's own flatten, or, for a
+    window that carries its trades on (`flatten` None), the day's last window's flatten.
+    Raises CalendarRefused on invalid offsets."""
+    windows = trading_windows(day, session)
+    last = windows[-1].flatten
+    assert last is not None  # the day's last window always flattens (trading_windows)
+    return {w.kind: last if w.flatten is None else w.flatten for w in windows}

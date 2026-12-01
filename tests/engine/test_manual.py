@@ -258,6 +258,13 @@ def test_flatten_deadline_from_calendar():
     assert flatten_deadline(CFG, CAL, late) == late
     saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
     assert flatten_deadline(CFG, CAL, saturday) == saturday
+    # Carried across sessions into an enabled post-market: its flatten, not the regular one.
+    from dataclasses import replace as dc_replace
+    post = dc_replace(CFG, session=dc_replace(CFG.session, postmarket_enabled=True,
+                                              carry_across_sessions=True))
+    from tickr.risk.timers import WindowKind, flatten_times
+    last = flatten_times(CAL.day_at(late), post.session)[WindowKind.POST]
+    assert flatten_deadline(post, CAL, late) == last > late
 
 
 def test_refused_close_never_loops(tmp_path):

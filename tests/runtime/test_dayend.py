@@ -229,3 +229,48 @@ def test_a_day_without_any_known_view_is_recorded_unknown_at_stop(tmp_path):
     day.service.day_end.finish()
     (record,) = day.records()
     assert (record["broker_read"], record["day_clean"]) == (False, None)
+
+
+def extended_day(tmp_path: Path, *, carry: bool) -> tuple[Day, object]:
+    """A service whose day has both extended windows; `carry` as `[session]` says."""
+    from dataclasses import replace as dc_replace
+
+    session = dc_replace(CFG.session, premarket_enabled=True, postmarket_enabled=True,
+                         carry_across_sessions=carry)
+    day = Day(tmp_path)
+    day.engine.config = dc_replace(CFG, session=session)
+    day.service.config = day.engine.config
+    return day, session
+
+
+def test_carried_trades_flatten_at_the_last_window_not_the_regular_one(tmp_path):
+    from tickr.risk.timers import WindowKind, flatten_times
+
+    day, session = extended_day(tmp_path, carry=True)
+    times = flatten_times(CALENDAR.day_at(MONDAY), session)
+    assert times[WindowKind.REGULAR] == times[WindowKind.POST] > FLATTEN
+    t = day.open()
+    day.now = FLATTEN + timedelta(seconds=1)
+    day.service.flatten_due()
+    assert day.engine.trade(t).exit_requested is None  # carried into the post-market
+    day.now = times[WindowKind.POST]
+    day.service.flatten_due()
+    assert day.engine.trade(t).exit_requested == "session-flatten"
+
+
+def test_without_carry_a_trade_flattens_at_its_own_window(tmp_path, monkeypatch):
+    from tickr.engine import core
+    from tickr.risk.timers import WindowKind, flatten_times
+
+    day, session = extended_day(tmp_path, carry=False)
+    times = flatten_times(CALENDAR.day_at(MONDAY), session)
+    assert times[WindowKind.PRE] < times[WindowKind.REGULAR] == FLATTEN < times[WindowKind.POST]
+    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
+    post = day.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
+                                 reserved_usd=D(20))
+    day.now = FLATTEN
+    day.service.flatten_due()
+    assert day.engine.trade(post).exit_requested is None  # not the regular flatten
+    day.now = times[WindowKind.POST]
+    day.service.flatten_due()
+    assert day.engine.trade(post).exit_requested == "session-flatten"

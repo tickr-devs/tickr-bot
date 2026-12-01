@@ -45,6 +45,7 @@ from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
 from tickr.risk.admission import Admission, AdmissionLimits, session_refusal
 from tickr.risk.causes import AdmissionCause
+from tickr.risk.timers import WindowKind, flatten_times
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
     AccountReads,
@@ -245,6 +246,9 @@ class Service:
         self._flatten_day: date | None = None
         self._flatten_at: datetime | None = None
         self._flatten_passed = False  # the flatten time of _flatten_day has been reached
+        # Flatten time of a trade by its window (risk.timers.flatten_times); a window not
+        # listed (no calendar answer) flattens at `_flatten_at`.
+        self._window_flatten: dict[WindowKind, datetime] = {}
         self.day_end = DayEnd(engine, calendar, watch)
         self.latency: LatencyLog | None = LatencyLog(engine)
         self._skipping: str | None = None  # cause of the current protect-first episode
@@ -658,9 +662,10 @@ class Service:
     # --- session timer ---------------------------------------------------------------------
 
     def flatten_due(self) -> None:
-        """At the session's flatten time (or at once with no usable calendar or session)
-        ask every open trade to exit through the normal path; from the flatten time plus
-        grace, check by broker reads that the day ended flat (runtime/dayend.py)."""
+        """At a trade's flatten time ask it to exit through the normal path: its window's own
+        flatten, or the day's last window's when trades are carried across sessions (at once
+        with no usable calendar or session). From the day's last flatten time plus grace,
+        check by broker reads that the day ended flat (runtime/dayend.py)."""
         now = self.now()
         day = now.astimezone(NEW_YORK).date()
         if self._flatten_day != day:
@@ -668,14 +673,24 @@ class Service:
             self._flatten_passed = False
             self._flatten_at = (now if self.calendar is None
                                 else flatten_deadline(self.config, self.calendar, now))
-        if self._flatten_at is None or now < self._flatten_at:
+            self._window_flatten = {}
+            if self.calendar is not None:
+                try:
+                    self._window_flatten = flatten_times(self.calendar.day_at(now),
+                                                         self.config.session)
+                except CalendarRefused:
+                    pass  # flatten_deadline already answered `now` for such a day
+        if self._flatten_at is None:
+            return
+        for trade in self.engine.trades():
+            due = self._window_flatten.get(trade.trading_window, self._flatten_at)
+            if now >= min(due, self._flatten_at) and not trade.exit_requested:
+                self.engine.request_exit(trade.trade_id, "session-flatten")
+        if now < self._flatten_at:
             return
         if not self._flatten_passed:
             self._flatten_passed = True
             self.engine.broker_view = None  # only reads from now on can show the day's end
-        for trade in self.engine.trades():
-            if not trade.exit_requested:
-                self.engine.request_exit(trade.trade_id, "session-flatten")
         self.day_end.check(self._flatten_at, now)
 
     # --- working entries -------------------------------------------------------------------
