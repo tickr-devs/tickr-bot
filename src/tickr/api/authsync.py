@@ -10,12 +10,15 @@ change (tickr/auth/sync.py there). This side keeps, in one private file:
 - per account: the highest security version seen (it only rises), eligibility and the Live
   role as of `as_of` (the revision they were last set from), and a block with its cause;
 - `pending`: accounts a revoke event restricted, held until a complete snapshot at or after
-  the event's revision has been applied.
+  the event's revision has been applied;
+- `distrusted`: set by the first snapshot or event of another generation. From then on every
+  account is refused with that cause until the store's lineage is settled (a later step): an
+  unchanged checkpoint must not keep answering for a store that may have been restored.
 
 Rules (each refusal names one cause):
-- a snapshot of another generation, or of a lower revision than applied, is not applied
-  (`generation_changed`, `snapshot_older`); the caller fetches again and quarantines on a
-  repeat (a later step);
+- a snapshot or an event of another generation changes no account and distrusts the whole
+  checkpoint at once (`generation_changed`); a snapshot of a lower revision than applied is
+  not applied (`snapshot_older`);
 - a known account missing from a snapshot (`account_missing`), or a version lower than one
   learned at or before the snapshot's revision (`version_lower`), blocks that account until an
   operator clears it (a snapshot older than an event may show the older version: no block);
@@ -49,6 +52,7 @@ NOT_ELIGIBLE = "not_eligible"
 PENDING = "pending_snapshot"
 UNKNOWN_ACCOUNT = "unknown_account"
 UNINITIALIZED = "uninitialized"
+CAUSE = re.compile(r"^[a-z_]{1,32}$")  # a stored cause: one of the names above
 
 
 class SnapshotError(ValueError):
@@ -71,6 +75,7 @@ class Checkpoint:
     revision: int  # the highest complete snapshot applied
     accounts: dict[str, AccountState] = field(default_factory=dict)
     pending: dict[str, int] = field(default_factory=dict)  # account -> event revision
+    distrusted: str | None = None  # a cause refusing every account (another generation seen)
 
 
 def parse_snapshot(document: Any) -> tuple[str, int, dict[str, dict[str, Any]]]:
@@ -110,7 +115,7 @@ def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, s
     why it was not applied (GENERATION_CHANGED, SNAPSHOT_OLDER)."""
     generation, revision, accounts = parse_snapshot(document)
     if generation != checkpoint.generation:
-        return checkpoint, GENERATION_CHANGED
+        return replace(checkpoint, distrusted=GENERATION_CHANGED), GENERATION_CHANGED
     if revision < checkpoint.revision:
         return checkpoint, SNAPSHOT_OLDER
     states = dict(checkpoint.accounts)
@@ -133,14 +138,18 @@ def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, s
         states[account] = AccountState(max(old.version, row["version"]), eligible, live, as_of,
                                        version_at, blocked)
     pending = {a: r for a, r in checkpoint.pending.items() if r > revision}
-    return Checkpoint(generation, revision, states, pending), None
+    return Checkpoint(generation, revision, states, pending, checkpoint.distrusted), None
 
 
-def apply_event(checkpoint: Checkpoint, account: str, version: int, revision: int,
-                eligible: bool | None) -> Checkpoint:
-    """A revoke event for one account: its version rises at once; "not eligible" applies at
-    once; the account is held pending until a complete snapshot at or past `revision`. The
-    checkpoint's own revision does not move."""
+def apply_event(checkpoint: Checkpoint, generation: str, account: str, version: int,
+                revision: int, eligible: bool | None) -> Checkpoint:
+    """A revoke event for one account of store `generation`: its version rises at once; "not
+    eligible" applies at once; the account is held pending until a complete snapshot at or past
+    `revision` (the store revision of the change itself, never a send time). The checkpoint's
+    own revision does not move. An event of another generation changes no account and
+    distrusts the checkpoint."""
+    if generation != checkpoint.generation:
+        return replace(checkpoint, distrusted=GENERATION_CHANGED)
     old = checkpoint.accounts.get(account, AccountState(0, False, False, 0, 0))
     state = old
     if version >= old.version:
@@ -157,6 +166,8 @@ def refused(checkpoint: Checkpoint | None, account: str, live: bool = False) -> 
     or None when it may."""
     if checkpoint is None:
         return UNINITIALIZED
+    if checkpoint.distrusted is not None:
+        return checkpoint.distrusted
     state = checkpoint.accounts.get(account)
     if state is None:
         return UNKNOWN_ACCOUNT
@@ -176,35 +187,52 @@ def render(checkpoint: Checkpoint) -> str:
                          "as_of": s.as_of, "version_at": s.version_at, "blocked": s.blocked}
                      for a, s in sorted(checkpoint.accounts.items())},
         "pending": dict(sorted(checkpoint.pending.items())),
+        "distrusted": checkpoint.distrusted,
     }, indent=1) + "\n"
 
 
 def parse(text: str) -> Checkpoint:
-    """A checkpoint file's content, or SnapshotError (never completed by guessing)."""
+    """A checkpoint file's content, or SnapshotError (never completed by guessing): read as
+    strictly as `parse_snapshot` reads a snapshot."""
     try:
         document = json.loads(text)
     except ValueError:
         raise SnapshotError("checkpoint not JSON") from None
     if not isinstance(document, dict) \
-            or set(document) != {"generation", "revision", "accounts", "pending"}:
+            or set(document) != {"generation", "revision", "accounts", "pending",
+                                 "distrusted"}:
         raise SnapshotError("checkpoint keys")
     generation, revision = document["generation"], document["revision"]
     accounts, pending = document["accounts"], document["pending"]
+    distrusted = document["distrusted"]
     if not isinstance(generation, str) or not GENERATION.match(generation) \
-            or type(revision) is not int or revision < 0 \
-            or not isinstance(accounts, dict) or not isinstance(pending, dict) \
-            or any(type(r) is not int or r < 0 for r in pending.values()):
+            or not _count(revision) or not isinstance(accounts, dict) \
+            or not isinstance(pending, dict) \
+            or any(not _name(a) or not _count(r) for a, r in pending.items()) \
+            or not (distrusted is None or _cause(distrusted)):
         raise SnapshotError("checkpoint header")
     states = {}
     for account, row in accounts.items():
-        if not isinstance(row, dict) \
+        if not _name(account) or not isinstance(row, dict) \
                 or set(row) != {"version", "eligible", "live", "as_of", "version_at",
                                 "blocked"} \
-                or type(row["version"]) is not int or type(row["eligible"]) is not bool \
-                or type(row["live"]) is not bool or type(row["as_of"]) is not int \
-                or type(row["version_at"]) is not int \
-                or not (row["blocked"] is None or isinstance(row["blocked"], str)):
+                or not _count(row["version"]) or type(row["eligible"]) is not bool \
+                or type(row["live"]) is not bool or not _count(row["as_of"]) \
+                or not _count(row["version_at"]) \
+                or not (row["blocked"] is None or _cause(row["blocked"])):
             raise SnapshotError("checkpoint account")
         states[account] = AccountState(row["version"], row["eligible"], row["live"],
                                        row["as_of"], row["version_at"], row["blocked"])
-    return Checkpoint(generation, revision, states, dict(pending))
+    return Checkpoint(generation, revision, states, dict(pending), distrusted)
+
+
+def _count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _name(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _cause(value: Any) -> bool:
+    return isinstance(value, str) and CAUSE.match(value) is not None
