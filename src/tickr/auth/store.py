@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 9  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 10  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -180,7 +180,7 @@ def _revision_trigger(name: str, event: str, table: str, account: str) -> str:
             f"WHERE id = {account}; END;")
 
 
-# (name, event, table, the account the row belongs to)
+# (name, event, table, the account the row belongs to), as version 9 created them
 REVISION_TRIGGERS = (
     ("accounts_insert", "INSERT", "accounts", "NEW.id"),
     ("accounts_update", "UPDATE OF role, active, security_version, user_handle", "accounts",
@@ -210,6 +210,20 @@ CREATE TABLE authority (
 INSERT INTO authority VALUES (1, lower(hex(randomblob(16))), 0);
 ALTER TABLE accounts ADD COLUMN changed_revision INTEGER NOT NULL DEFAULT 0;
 """ + "\n".join(_revision_trigger(*row) for row in REVISION_TRIGGERS) + "\n"
+# Added in version 10: an account's email counts as authority (the emailed code and the
+# recovery mail go to it), and so does a passkey row changed in place. Left out on purpose, as
+# use rather than authority: challenges, half-finished ceremonies, the journal, the mail outbox
+# and its request log, recovery requests (they change nothing), and emailed sign-in codes
+# (single use, minutes long, bound to the security version they were issued at, so a version
+# change voids them). A data-key rotation re-seals each TOTP secret and so moves the revision
+# with no authority change: a higher revision says "look again", never "access changed".
+SCHEMA_10 = """
+DROP TRIGGER revision_accounts_update;
+""" + _revision_trigger("accounts_update",
+                        "UPDATE OF email, role, active, security_version, user_handle",
+                        "accounts", "NEW.id") + "\n" + _revision_trigger(
+    "passkeys_update", "UPDATE OF credential_id, account_id, user_handle, public_key",
+    "passkeys", "NEW.account_id") + "\n"
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -221,7 +235,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               5: SCHEMA_6,
               6: SCHEMA_7,
               7: SCHEMA_8,
-              8: SCHEMA_9}
+              8: SCHEMA_9,
+              9: SCHEMA_10}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 

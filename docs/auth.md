@@ -210,7 +210,13 @@ The store has an identity and an authority revision (schema 9, the `authority` t
 transaction as every write changing who may sign in or with what (an account's role, activity,
 security version or user handle; a passkey, password or TOTP added, changed or removed; a
 recovery code or approval issued or spent; a revoke event queued). Each account records the
-revision of its own last such change. A sign count, last-used time or TOTP step does not move it.
+revision of its own last such change; since schema 10 an email change and a passkey row changed
+in place count too. A sign count, last-used time or TOTP step does not move it, and neither do
+emailed sign-in codes (single use, minutes long, void at a version change) or recovery requests
+(they change nothing). A data-key rotation re-seals TOTP secrets and so moves the revision
+without changing authority: a higher revision means "read again", not "access changed". A
+release older than the store's schema refuses to open it (a rollback needs the matching store
+backup).
 `tickr.auth.sync.snapshot` reads every account's version, eligibility (active and a signing
 role), Live role, last change and oldest unacknowledged revoke event in one transaction, for the
 trading API's reconciliation; nothing serves it yet.
