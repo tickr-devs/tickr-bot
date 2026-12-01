@@ -379,14 +379,15 @@ def _watchdog(config_path: Path) -> int:
                                  status_path=status_path, data_dir=cfg.root / cfg.run.data_dir,
                                  free=WATCHDOG_DISK_FREE)
     running = cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_running_file
-    watchdog.mark_running(running, WATCHDOG_NOW(), journal, sentinel)
     # A stop signal (Docker's SIGTERM on stop, recreate or host shutdown) ends the watchdog at
     # once, even inside a sleep, and removes the run marker; any other end leaves the marker, so
-    # the next start reports it.
+    # the next start reports it. The handlers come first, so a stop while the marker is being
+    # written is a clean stop too.
     previous = {sig: signal.signal(sig, _watchdog_stop) for sig in STOP_SIGNALS}
     code = int(ExitCode.READY)
     days = 0
     try:
+        watchdog.mark_running(running, WATCHDOG_NOW(), journal, sentinel)
         while WATCHDOG_DAYS is None or days < WATCHDOG_DAYS:
             days += 1
             code = _watchdog_day(cfg, sentinel, alerter, journal, database, lock_path,
