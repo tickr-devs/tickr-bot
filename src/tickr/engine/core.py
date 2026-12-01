@@ -25,7 +25,7 @@ from typing import Any
 from tickr.broker.base import Broker, BrokerError, OrderNotFound, RateLimited, Refused
 from tickr.config import Config, GateResult
 from tickr.engine import chase
-from tickr.risk import watched_stop
+from tickr.risk import extended_exit, watched_stop
 from tickr.risk.ticks import CENT, tick
 from tickr.risk.timers import WindowKind
 from tickr.store import IN_LIST_LIMIT, Store, marks
@@ -48,6 +48,11 @@ PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
+# The refusal code of a send our own request budget refused: nothing reached the broker.
+RATE_LIMITED = "rate-limited"
+# One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
+# from, journaled with the order's intent.
+EXTENDED_EXIT_PRICE = "extended-exit-price"
 
 
 class Leg(StrEnum):
@@ -420,6 +425,7 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
+                 monotonic: Callable[[], float] = time.monotonic,
                  ) -> None:
         self.store = store
         self.broker = broker
@@ -437,8 +443,19 @@ class Engine:
         # no stop there, F7), or None; the default has none, so such a watch goes blind.
         self.watch_quote = watch_quote
         # Per extended trade: what its watch remembers between checks (risk.watched_stop).
-        # Memory only: after a restart the watch starts again, so the blind clock restarts too.
+        # Memory only: after a restart the first check counts the outage (`_open_at_start`).
         self._watches: dict[str, watched_stop.WatchState] = {}
+        # Seconds that only move forward: watch gaps, the blind clock and exit spacing.
+        self.monotonic = monotonic
+        # Extended trades open when this process started (`recover`): their first watch check
+        # counts the time nobody watched (risk.watched_stop.WatchState.after_outage).
+        self._open_at_start: set[str] = set()
+        # Per extended trade: the last usable bid seen and its provider time (exit pricing).
+        self._last_usable: dict[str, tuple[Decimal, datetime]] = {}
+        # Per extended exit order: when it was sent, or first seen after a start (monotonic).
+        self._exit_sent: dict[str, float] = {}
+        # Per extended exit order the broker ended: when the bot first saw it ended (monotonic).
+        self._exit_ended: dict[str, float] = {}
         self._positions: list[Position] | None = None  # this pass's positions read
         # The latest reconcile's reads; None after a failed read (or when a caller drops it).
         self.broker_view: BrokerView | None = None
@@ -990,8 +1007,8 @@ class Engine:
             # OutcomeUnknown in the adapter). Not a broker rejection, so it
             # does not count against stop retries; the next step decides again.
             with self.store.transaction():
-                self._set_send_state(cid, SendState.REFUSED, {"code": "rate-limited"},
-                                     refusal="rate-limited")
+                self._set_send_state(cid, SendState.REFUSED, {"code": RATE_LIMITED},
+                                     refusal=RATE_LIMITED)
             return
         except Refused as exc:
             with self.store.transaction():
@@ -1016,6 +1033,12 @@ class Engine:
                 "UPDATE trades SET stop_failures = stop_failures + 1, "
                 "last_stop_failure_at = COALESCE(?, last_stop_failure_at) WHERE trade_id = ?",
                 (self.clock() if spaced else None, row.trade_id))
+        elif row.leg is Leg.EXIT and (self.trade(row.trade_id).trading_window
+                                      is not WindowKind.REGULAR):
+            # An extended trade's exit goes on after a refusal: the next attempt waits the
+            # slow spacing (`_watched_exit`); nothing else would protect the position.
+            self.store.append("exit-refused", {"client_order_id": row.client_order_id},
+                              key=row.trade_id, run_id=self.run_id)
         elif row.leg is Leg.EXIT:
             if self.trade(row.trade_id).reduce_state is ReduceState.SENT:
                 self.store.execute("UPDATE trades SET reduce_state = ? WHERE trade_id = ?",
@@ -1827,7 +1850,7 @@ class Engine:
                 self._set_reduce(trade, ReduceState.DONE, {"why": "exit requested"})
             trade = self.trade(trade.trade_id)
         if trade.trading_window is not WindowKind.REGULAR:
-            self._advance_watched(trade, entry, exits, expected)
+            self._advance_watched(trade, entry, exits, held, expected)
             return
         if trade.state is TradeState.EXITING and not (
                 self._has_fence(Fence.SHUTTING_DOWN) and not any(e.live for e in exits)):
@@ -1847,13 +1870,12 @@ class Engine:
     # --- bot-watched stop (extended hours, design v2.1 section 3) ----------------------------
 
     def _advance_watched(self, trade: TradeRow, entry: OrderRow, exits: list[OrderRow],
-                         expected: Decimal) -> None:
+                         held: Decimal | None, expected: Decimal) -> None:
         """An extended-hours trade: Webull takes no stop there (F7), so no broker stop is ever
         placed for it and the unprotected clock does not apply; the bot checks its stop price
-        itself on every pass (`_watch_stop`). Its exit is LIMIT orders priced from the market
-        (design v2.1 section 5), not built yet: until then a requested exit cancels the entry
-        and holds the rest under an operator fence, never a MARKET order or a broker stop.
-        `open_trade` refuses such a trade (`PROTECTED_WINDOWS`) until that path exists."""
+        itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
+        market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
+        (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
         if trade.state is not TradeState.EXITING:
             self._watch_stop(trade, expected)
             return
@@ -1861,41 +1883,124 @@ class Engine:
         if entry.live and not self._has_fence(Fence.CANCEL_FAILED, entry.client_order_id):
             self._cancel(entry)
             return
-        selling = sum((e.open_quantity for e in exits if e.live), ZERO)
-        if expected - selling > 0 and not self._has_fence(Fence.EXIT_REFUSED, trade.trade_id):
-            self._set_fence(Fence.EXIT_REFUSED, trade.trade_id, (
-                f"{trade.exit_requested} of {expected - selling} {trade.symbol} in the "
-                f"{trade.trading_window}: no LIMIT exit path outside the regular session yet; "
-                "close the position in the Webull app"))
+        self._watched_exit(trade, exits, held, expected)
 
     def _watch_stop(self, trade: TradeRow, expected: Decimal) -> None:
         """One check of an extended trade's stop (risk.watched_stop.watch) once it holds
-        shares. A BREACH or BLIND verdict is journaled with the exit request it causes, in one
-        transaction, so it is acted on once: the trade is exiting from then on and is not
-        watched again."""
+        shares. Gaps and the blind clock run on the monotonic clock, the quote's age on the
+        wall clock. A BREACH or BLIND verdict is journaled only with the exit request it caused,
+        in one transaction: acted on once, and the trade is not watched again while exiting."""
         tid = trade.trade_id
         if expected <= 0:
             self._watches.pop(tid, None)  # nothing held yet: nothing to protect
             return
         if not self.store.journal("stop-from-fill", tid):
             trade = self._stop_from_fill(trade, [])  # no broker stop ever: derive it once
-        mono = self.clock()
-        state = self._watches.get(tid) or watched_stop.WatchState(started=mono)
+        mono = self.monotonic()
+        state = self._watches.get(tid) or watched_stop.WatchState(
+            started=mono, after_outage=tid in self._open_at_start)
+        lim = watched_stop.watch_limits(trade.trading_window, self.config)
         seen = self.watch_quote(trade.symbol)
+        now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
-            trade.stop_price, None if seen is None else seen.quote,
-            datetime.fromtimestamp(mono, UTC), mono, state,
-            watched_stop.watch_limits(trade.trading_window, self.config),
+            trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
             feed_alive=seen is not None and seen.feed_alive)
         self._watches[tid] = result.state
+        self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
             return
         with self.store.transaction():
-            self.store.append(WATCH_VERDICT, {
-                "verdict": result.verdict, "cause": result.cause, "stop": trade.stop_price,
-                "last_usable_bid": result.state.last_usable_bid,
-                "last_usable_time": result.state.last_usable_time}, key=tid, run_id=self.run_id)
-            self.exit_request_row(tid, f"watched-stop-{result.verdict}")
+            if self.exit_request_row(tid, f"watched-stop-{result.verdict}"):
+                self.store.append(WATCH_VERDICT, {
+                    "verdict": result.verdict, "cause": result.cause,
+                    "stop": trade.stop_price, "last_usable_bid": result.state.last_usable_bid,
+                    "last_usable_time": result.state.last_usable_time},
+                    key=tid, run_id=self.run_id)
+
+    def _note_usable(self, trade_id: str, state: watched_stop.WatchState) -> None:
+        if state.last_usable_bid is not None and state.last_usable_time is not None:
+            self._last_usable[trade_id] = (state.last_usable_bid, state.last_usable_time)
+
+    def _exit_base(self, trade: TradeRow) -> tuple[Decimal, str, datetime] | None:
+        """What an exit attempt is priced from: the current usable book's bid, else the last
+        usable bid this process saw for the trade, else the one its watch verdict recorded;
+        None when there is none (the exit holds and tries again on the next pass)."""
+        seen = self.watch_quote(trade.symbol)
+        if seen is not None:
+            lim = watched_stop.watch_limits(trade.trading_window, self.config)
+            now = datetime.fromtimestamp(self.clock(), UTC)
+            if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is None:
+                self._last_usable[trade.trade_id] = (seen.quote.bid, seen.quote.provider_time)
+                return seen.quote.bid, "bid", seen.quote.provider_time
+        last = self._last_usable.get(trade.trade_id)
+        if last is not None:
+            return last[0], "last-usable-bid", last[1]
+        for row in reversed(self.store.journal(WATCH_VERDICT, trade.trade_id)):
+            bid, at = row.body.get("last_usable_bid"), row.body.get("last_usable_time")
+            if bid is not None and at is not None:
+                return Decimal(str(bid)), "verdict-bid", datetime.fromisoformat(str(at))
+        return None
+
+    def _exit_waits(self, last: OrderRow, mono: float) -> bool:
+        """Whether the next exit attempt waits after `last` ended. Only a cancel the bot asked
+        for, confirmed by Detail, is re-offered at once, and a send our own request budget
+        refused (nothing reached Webull) goes again on the next pass. Anything else (refused by
+        the broker, or REJECTED, CANCELLED or EXPIRED by it: a halt, the session's end) waits
+        `[session] extended_exit_slow_seconds` from when the bot first saw it ended."""
+        if last.send_state is SendState.REFUSED and self.store.query(
+                "SELECT 1 FROM orders WHERE client_order_id = ? AND refusal = ?",
+                (last.client_order_id, RATE_LIMITED)):
+            return False
+        if (last.cancel_state is not None and last.broker_state is OrderState.CANCELLED):
+            return False
+        ended = self._exit_ended.setdefault(last.client_order_id, mono)
+        return mono - ended < float(self.config.session.extended_exit_slow_seconds)
+
+    def _watched_exit(self, trade: TradeRow, exits: list[OrderRow], held: Decimal | None,
+                      expected: Decimal) -> None:
+        """One SELL LIMIT (session ALL) at a time for what is held, priced by
+        risk.extended_exit from the market. An unfilled one is cancelled once its time is up
+        and only after Detail shows it ended is the rest offered again, one offset step lower:
+        never two at once, never a replace. A refused one waits the slow spacing. There is no
+        floor and no end but flat: each attempt is a new decision recorded before its send."""
+        tid = trade.trade_id
+        session = self.config.session
+        live = [e for e in exits if e.live]
+        attempts = [e for e in exits if e.order_type is OrderType.LIMIT
+                    and e.send_state is not SendState.REFUSED]
+        mono = self.monotonic()
+        if live:
+            row = live[-1]
+            if row.cancelling or not row.verified:
+                return  # a cancel or an unknown send waits for a broker read; nothing is sent
+            sent = self._exit_sent.get(row.client_order_id)
+            due = float(extended_exit.spacing_seconds(len(attempts) - 1, session))
+            if sent is None:
+                self._exit_sent[row.client_order_id] = mono  # after a start: a full period
+            elif (mono - sent >= due and row.client_order_id in self._detail_answered_ids):
+                self._cancel(row)
+            return
+        if exits and self._exit_waits(exits[-1], mono):
+            return
+        if not self._may_close(trade, held, expected):
+            return  # never sell on positions and Detail that disagree; the fence is set
+        base = self._exit_base(trade)
+        if base is None:
+            return  # no usable bid ever seen: hold and look again on the next pass
+        bid, source, at = base
+        limit = extended_exit.exit_price(bid, len(attempts), session)
+        if limit is None:
+            return
+        with self.store.transaction():
+            cid = self._write_intent(tid, Leg.EXIT, trade.symbol, Side.SELL, OrderType.LIMIT,
+                                     expected, limit_price=limit)
+            self.store.append(EXTENDED_EXIT_PRICE, {
+                "client_order_id": cid, "attempt": len(attempts), "base": bid,
+                "source": source, "base_time": at,
+                "offset_percent": extended_exit.offset_percent(len(attempts), session),
+                "limit_price": limit}, key=tid, run_id=self.run_id)
+        self._exit_sent[cid] = mono
+        self._send(cid)
 
     def _cap_stops(self, trade: TradeRow, entry: OrderRow) -> None:
         """An entry filling in pieces adds stops with each observation; the session flatten
@@ -2570,12 +2675,20 @@ class Engine:
                 pending.append(f"{trade.trade_id}: entry or exit still working")
             if self._has_fence(Fence.UNPROTECTED, trade.trade_id):
                 pending.append(f"{trade.trade_id}: position without a verified stop")
+            if (trade.trading_window is not WindowKind.REGULAR
+                    and trade.state is not TradeState.OPENING):
+                # No broker stop protects it once the process ends: it is exited first.
+                self.request_exit(trade.trade_id, "shutdown")
+                pending.append(f"{trade.trade_id}: {trade.trading_window} position has no "
+                               "broker stop; exiting before the stop")
         return pending
 
     # --- startup ---------------------------------------------------------------------------
 
     def recover(self) -> None:
         """Call once at startup before anything else. Fences entries until reconciled."""
+        self._open_at_start = {t.trade_id for t in self.trades()
+                               if t.trading_window is not WindowKind.REGULAR}
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
         # Only rows a crash can leave half done: never attempted, attempted without an answer,

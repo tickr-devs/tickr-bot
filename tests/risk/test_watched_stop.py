@@ -107,3 +107,20 @@ def test_a_watch_gap_is_blind() -> None:
     assert result.state.last_check == gap and result.state.breach_checks == 1
     # The exit is priced from the book the gap check itself received, when it is usable.
     assert result.state.last_usable_bid == D("9.80")
+
+
+@pytest.mark.parametrize("quote", [None, q("9.80", "9.81"), q("9.90", "9.95", age=999)])
+def test_after_an_outage_the_first_check_is_blind_without_a_usable_book_above_the_stop(
+        quote) -> None:
+    result = watch(STOP, quote, NOW, 0.0, WatchState(started=0.0, after_outage=True), LIM,
+                   feed_alive=False)
+    assert result.verdict is Watch.BLIND
+    assert "first check after a start" in result.cause
+    assert not result.state.after_outage
+
+
+def test_after_an_outage_a_usable_book_above_the_stop_holds() -> None:
+    result = watch(STOP, q("9.90", "9.91"), NOW, 0.0,
+                   WatchState(started=0.0, after_outage=True), LIM, feed_alive=False)
+    assert result.verdict is Watch.HOLD
+    assert result.state.last_safe == 0.0
