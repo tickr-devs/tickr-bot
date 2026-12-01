@@ -241,6 +241,11 @@ extended_blind_seconds = 30
 # provider time (premarket_/postmarket_max_quote_age_seconds). Proposal awaiting the owner and probe Q1 in the
 # pre-market; read by runtime.extended_watch.
 extended_liveness_seconds = 10
+# Bot-watched stop: oldest book, seconds from its provider time, that still counts as usable while the symbol's own trades
+# prove the feed live; older, it is not usable (the watch goes blind in its time and exits), so a book that stopped
+# moving cannot hold a trade forever while the symbol trades. Proposal awaiting the owner and a measure of how long
+# pre-market and post-market books stay unchanged; read by risk.watched_stop.
+extended_alive_book_max_age_seconds = 120
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
 # percent under the base (the current usable bid, else the last usable bid seen); percent. Proposal awaiting the owner;
 # read by risk.extended_exit.
