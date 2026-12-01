@@ -886,7 +886,8 @@ class ApiServer(ThreadingHTTPServer):
                 self.build_past_day_in_child(day, today)
                 found = self.settled.get(day, key, path)
                 if found is None:
-                    raise PastDayBuildFailed(f"the past-day build kept no answer for {path} on "
+                    route = path  # a route of settled.ROUTES, never a file path
+                    raise PastDayBuildFailed(f"the past-day build kept no answer for {route} on "
                                              f"{day.isoformat()} (its cause is in the API log)")
                 return found
             try:
