@@ -78,13 +78,15 @@ variable "jobs" {
       instance_types = ["c7a.4xlarge", "m7a.4xlarge", "c6a.4xlarge", "m6a.4xlarge", "c7i.4xlarge", "c6i.4xlarge", "m6i.4xlarge"]
     }
     # Layer 1 settings search: several LightGBM fits side by side over the development package,
-    # so only the 256 GB types (m-type .16xlarge). On a 128 GB c-type the job script refuses and
-    # stops the job, which would make a start depend on which pool AWS picks.
+    # held in memory. Four fits at 10% rows on a 512 GB r-type left about 19% of memory free
+    # (about 415 GB used), so only the 512 GB types (r-type .16xlarge); the job script refuses a
+    # machine under its memory floor, which on a 256 GB m-type would make a start depend on which
+    # pool AWS picks. r5a is left out: on the label build it gave the fewest rows per spot dollar.
     train = {
       script         = "scripts/l1boot.sh"
       disk_gb        = 500
       disk_mbps      = 500
-      instance_types = ["m7i.16xlarge", "m7a.16xlarge", "m6i.16xlarge", "m6a.16xlarge"]
+      instance_types = ["r7a.16xlarge", "r6a.16xlarge", "r6i.16xlarge", "r7i.16xlarge", "r5.16xlarge"]
     }
     # Label tables. The label build peaks near 25 GB with 4 days at a time x 16 processes
     # (measured on the full build), so the 256 GB m-types of 64 vCPU fit. Only m-types: on the
