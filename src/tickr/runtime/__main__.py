@@ -643,8 +643,8 @@ def main(argv: list[str] | None = None) -> int:
                 _alert(args.config, None, AlertKind.WATCHDOG_CANNOT_CHECK, text)
 
             again()
-            # The host restarts a watchdog that ends again: wait instead, so a
-            # config that stays invalid alerts once a day, not on every relaunch.
+            # A watchdog that ends may be started again: wait instead, so a config
+            # that stays invalid alerts once a day, not on every start.
             WATCHDOG_HOLD(again)
         return int(ExitCode.CONFIG_INVALID)
     return int(ExitCode.CONFIG_INVALID)  # pragma: no cover
