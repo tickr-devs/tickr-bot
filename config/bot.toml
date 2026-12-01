@@ -1315,8 +1315,8 @@ bot_start_local = "04:00"
 # read by runtime.jobtimes.
 launch_weekdays = [1, 2, 3, 4, 5]
 # Watchdog job start, server local time HH:MM, same weekdays, at or before bot_start_local. It then runs at every hour, also
-# nights and weekends (its timer starts it on the weekdays above; if it ends, nothing starts it again before the next
-# timer start), and waits for its calendar-derived broker checks;
+# nights and weekends (it also starts at boot; Docker restarts it after a crash, and that start alerts), and waits for
+# its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: after the
@@ -1349,6 +1349,11 @@ watchdog_journal_file = "watchdog.jsonl"
 # Watchdog alert state (which crash, disk level and calendar refusal it already alerted), relative to data_dir, so a
 # relaunched watchdog never alerts the same finding twice; read by runtime.watchdog.
 watchdog_state_file = "watchdog-state.json"
+# Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
+# SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
+# stopped until Docker started it again, and it alerts watchdog-cannot-check once a New York day; read by
+# runtime.__main__ (watchdog).
+watchdog_running_file = "watchdog-running.json"
 # Seconds after the bot process took its lock (the lock file's time) during which a live bot without a fresh status, or
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
 # environment, which it must be above) and the startup reconcile; read by runtime.watchdog.

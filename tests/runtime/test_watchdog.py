@@ -4,6 +4,7 @@ import dataclasses
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
 from datetime import UTC, date, datetime, timedelta
@@ -289,6 +290,102 @@ def test_cli_watchdog_on_a_weekend_exits_3_without_alert(config_path, monkeypatc
     assert clock.now == datetime(2026, 11, 15, 5, tzinfo=UTC)
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert [x["record"] for x in lines if x["record"] == "alert"] == []
+
+
+WEEKEND = datetime(2026, 11, 14, 14, tzinfo=UTC)  # Saturday 09:00 ET: no session
+
+
+def run_marker(cfg) -> Path:
+    return cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_running_file
+
+
+def run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=None) -> tuple[int, list]:
+    clock = Clock(WEEKEND)
+    clock.on_sleep = on_sleep
+    monkeypatch.setattr(runtime_main, "WATCHDOG_NOW", clock)
+    monkeypatch.setattr(runtime_main, "WATCHDOG_SLEEP", clock.sleep)
+    code = runtime_main.main(["--config", str(config_path), "watchdog"])
+    return code, [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+
+
+def test_a_watchdog_that_ended_without_a_stop_signal_alerts_once_a_day(config_path, monkeypatch,
+                                                                        capsys):
+    cfg = config_module.load(config_path)
+    marker = run_marker(cfg)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"started": "2026-11-14T08:00:00+00:00"}), "utf-8")
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    (unclean,) = [x for x in lines if x["record"] == watchdog.UNCLEAN_END]
+    assert unclean["previous_start"] == "2026-11-14T08:00:00+00:00"
+    (alert,) = [x for x in lines if x["record"] == "alert"]
+    assert alert["kind"] == "watchdog-cannot-check"
+    assert ("ended without a clean stop (that run started 2026-11-14T08:00:00+00:00)"
+            in alert["text"])
+    assert not marker.exists()  # this run ended normally
+    # A crash loop the same New York day: every start is journaled, the alert is not repeated.
+    marker.write_text("not json", "utf-8")
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert [x["previous_start"] for x in lines if x["record"] == watchdog.UNCLEAN_END] == [
+        "unknown: unreadable marker"]
+    assert [x for x in lines if x["record"] == "alert"] == []
+
+
+def test_a_stop_signal_ends_the_watchdog_at_once_and_clears_its_marker(config_path, monkeypatch,
+                                                                         capsys):
+    cfg = config_module.load(config_path)
+    seen = []
+
+    def stop(now):
+        seen.append(run_marker(cfg).exists())
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    code, lines = run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=stop)
+    # The marker was there while it ran; exit 1 only because tests have no alert channel.
+    assert code == 1 and seen == [True]
+    assert (lines[-1]["record"], lines[-1]["signal"]) == (watchdog.STOPPED, "SIGTERM")
+    assert not run_marker(cfg).exists()
+    assert signal.getsignal(signal.SIGTERM) is not runtime_main._watchdog_stop
+    _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert [x for x in lines if x["record"] in (watchdog.UNCLEAN_END, "alert")] == []
+
+
+def test_a_stop_before_the_marker_work_is_done_keeps_an_unreported_unclean_end(
+        config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+    marker = run_marker(cfg)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"started": "2026-11-14T08:00:00+00:00"}), "utf-8")
+
+    def stopped_while_marking(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(watchdog, "mark_running", stopped_while_marking)
+    run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert marker.exists()  # the next start still reports the crash before this run
+
+
+def test_a_crashed_watchdog_leaves_its_marker(config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+
+    def crash(now):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        run_weekend_watchdog(config_path, monkeypatch, capsys, on_sleep=crash)
+    assert run_marker(cfg).exists()
+
+
+def test_a_marker_that_cannot_be_written_alerts_once_a_day(cfg, tmp_path):
+    marker = tmp_path / "running"
+    marker.mkdir()  # a folder where the file should be: unreadable and unwritable
+    guard, recorder = sentinel(cfg, Clock(SATURDAY_NIGHT), tmp_path)
+    journal = watchdog.Journal(tmp_path / "watchdog.jsonl")
+    for _ in range(2):
+        watchdog.mark_running(marker, SATURDAY_NIGHT, journal, guard)
+    texts = [s for s in recorder.shown if "run marker" in s]
+    assert len(texts) == 1 and "watchdog-cannot-check" in texts[0]
+    assert [r["record"] for r in records(tmp_path / "watchdog.jsonl")].count(
+        watchdog.RUN_MARKER_FAILED) == 2
 
 
 def test_cli_watchdog_day_through_the_read_only_broker(config_path, monkeypatch, capsys):
@@ -613,7 +710,7 @@ def test_crash_at_any_hour_alerts_bot_down_once_per_crash(cfg, tmp_path):
 def test_same_finding_new_process_no_second_alert(cfg, tmp_path):
     write_state(cfg, SATURDAY_NIGHT - timedelta(minutes=5), contract.BotState.RUNNING)
     shown = []
-    for relaunch in range(3):  # systemd restarts a watchdog that ended
+    for relaunch in range(3):  # Docker restarts a watchdog that ended
         guard, recorder = sentinel(cfg, Clock(SATURDAY_NIGHT), tmp_path, free_mb=5000)
         at = SATURDAY_NIGHT + timedelta(minutes=relaunch)
         guard.check(at)

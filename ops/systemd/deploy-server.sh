@@ -60,7 +60,7 @@
 # nothing is enabled); (5d) recreate a running watchdog container from the new release
 # (`docker compose up -d watchdog`, still under the lock; a stopped one is left to its timer;
 # watchdog-state-unknown, watchdog-not-recreated: systemd is then not reloaded and nothing is
-# enabled), and reload systemd; (6) enable the timers, the restart and start request watches and the API. The bot is
+# enabled), and reload systemd; (6) enable the timers, the restart and start request watches, the API, the chart feed and the watchdog's start at boot. The bot is
 # never started or stopped here.
 #
 # Overrides (names only): TICKR_UNITS_DIR (default /etc/systemd/system), TICKR_SYSTEMCTL
@@ -359,7 +359,8 @@ fi
 exec 9<&-  # release the compose lock
 "$systemctl" daemon-reload
 "$systemctl" enable tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
-  tickr-bot-restart.path tickr-bot-start.path tickr-api.service tickr-chart-feed.service
+  tickr-bot-restart.path tickr-bot-start.path tickr-api.service tickr-chart-feed.service \
+  tickr-watchdog.service
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
 "$systemctl" restart tickr-api.service tickr-chart-feed.service

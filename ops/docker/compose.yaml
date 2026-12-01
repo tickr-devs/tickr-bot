@@ -22,7 +22,7 @@
 #   chart-feed always on, restarted by Docker                           -> `up -d chart-feed`
 #   preflight  scheduled by the host, never restarted                   -> `run --rm preflight`
 #   bot        scheduled by the host, never restarted (crash = alert)   -> `up -d bot`
-#   watchdog   scheduled by the host, separate from the bot, never restarted -> `up -d watchdog`
+#   watchdog   separate from the bot, restarted by Docker; started at boot and by its timer -> `up -d watchdog`
 # The host scheduler (systemd timers, see the doc) starts them at the [runtime] times.
 
 # Project name: the host units (tickr-bot-restart.service passes -p tickr) and a person typing
@@ -174,7 +174,10 @@ services:
     profiles: ["jobs"]
     command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
               "watchdog"]
-    restart: "no"
+    # Restarted by Docker when it ends any way but `docker stop` (a crash, an out-of-memory
+    # kill), so the safety checks resume at once; its next start finds the run marker and alerts
+    # watchdog-cannot-check ([runtime] watchdog_running_file).
+    restart: unless-stopped
     pid: host
 
   # Nightly backtest data (python -m tickr.backtest nightly, docs/backtest.md): reads market data

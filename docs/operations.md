@@ -558,7 +558,12 @@ position would go overnight without a broker-side stop. The watchdog job (`pytho
 is a separate process that covers this:
 
 - It runs at every hour: its timer starts it at `[runtime] watchdog_start_local` (at or before
-  the bot's start); a deploy recreates a running one. Each New York day it takes the day's checks from the calendar; weekends and
+  the bot's start), `tickr-watchdog.service` starts it at boot, and a deploy recreates a running
+  one. Docker restarts it when it ends any way but `docker stop` (a crash, an out-of-memory
+  kill). It writes a run marker (`[runtime] watchdog_running_file`) when it starts and removes it
+  on a stop signal; a start that finds the marker journals `watchdog-unclean-end` and alerts
+  `watchdog-cannot-check` (once a New York day), since nothing checked between the end and the
+  restart. Each New York day it takes the day's checks from the calendar; weekends and
   market closures have no broker checks and no alert for that. Half days: it checks (a position
   after the flatten time is wrong on any day).
 - At every hour, also nights and weekends, every `watchdog_bot_check_seconds`: `bot-down` and
