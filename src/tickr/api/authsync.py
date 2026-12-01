@@ -30,6 +30,11 @@ Rules (each refusal names one cause):
 
 An account may sign in, refresh or command only when eligible, unblocked and not pending
 (`allowed`). Nothing here reads a clock: freshness is the caller's.
+
+The checkpoint file (`load`, `save`): a missing file is no checkpoint, so every account is
+refused (`uninitialized`); nothing here makes a first checkpoint by itself. A lost file
+therefore fails closed: `first` is called only by an explicit provisioning step, never because
+the file is absent. A file out of shape is a SnapshotError, never replaced by a fresh one.
 """
 
 from __future__ import annotations
@@ -37,9 +42,10 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
-GENERATION = re.compile(r"^[0-9a-f]{32}$")
+GENERATION = re.compile(r"[0-9a-f]{32}")  # used with fullmatch
 ACCOUNT_FIELDS = frozenset({"version", "eligible", "live", "changed_revision",
                             "oldest_undelivered_seconds"})
 
@@ -52,7 +58,7 @@ NOT_ELIGIBLE = "not_eligible"
 PENDING = "pending_snapshot"
 UNKNOWN_ACCOUNT = "unknown_account"
 UNINITIALIZED = "uninitialized"
-CAUSE = re.compile(r"^[a-z_]{1,32}$")  # a stored cause: one of the names above
+CAUSE = re.compile(r"[a-z_]{1,32}")  # a stored cause, one of the names above (fullmatch)
 
 
 class SnapshotError(ValueError):
@@ -84,7 +90,7 @@ def parse_snapshot(document: Any) -> tuple[str, int, dict[str, dict[str, Any]]]:
         raise SnapshotError("snapshot keys")
     generation, revision, accounts = (document["generation"], document["revision"],
                                       document["accounts"])
-    if not isinstance(generation, str) or not GENERATION.match(generation) \
+    if not isinstance(generation, str) or not GENERATION.fullmatch(generation) \
             or type(revision) is not int or revision < 0 or not isinstance(accounts, dict):
         raise SnapshotError("snapshot header")
     for account, row in accounts.items():
@@ -205,7 +211,7 @@ def parse(text: str) -> Checkpoint:
     generation, revision = document["generation"], document["revision"]
     accounts, pending = document["accounts"], document["pending"]
     distrusted = document["distrusted"]
-    if not isinstance(generation, str) or not GENERATION.match(generation) \
+    if not isinstance(generation, str) or not GENERATION.fullmatch(generation) \
             or not _count(revision) or not isinstance(accounts, dict) \
             or not isinstance(pending, dict) \
             or any(not _name(a) or not _count(r) for a, r in pending.items()) \
@@ -235,4 +241,24 @@ def _name(value: Any) -> bool:
 
 
 def _cause(value: Any) -> bool:
-    return isinstance(value, str) and CAUSE.match(value) is not None
+    return isinstance(value, str) and CAUSE.fullmatch(value) is not None
+
+
+def load(path: Path) -> Checkpoint | None:
+    """The checkpoint in `path`; None when there is no file (every account refused), or
+    SnapshotError / OSError when it cannot be read as one (the caller refuses every account)."""
+    try:
+        text = path.read_text("ascii")
+    except FileNotFoundError:
+        return None
+    except UnicodeDecodeError:
+        raise SnapshotError("checkpoint not ASCII") from None
+    return parse(text)
+
+
+def save(path: Path, checkpoint: Checkpoint) -> None:
+    """Write `checkpoint` to `path` (0600, atomic, synced with its directory) before anything
+    acts on it."""
+    from tickr.api.server import _write_private  # the API's one private-file writer
+
+    _write_private(path, render(checkpoint))

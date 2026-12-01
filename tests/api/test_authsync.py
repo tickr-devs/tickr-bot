@@ -131,3 +131,30 @@ def test_the_checkpoint_file_is_read_as_strictly_as_a_snapshot(change):
     change(document)
     with pytest.raises(s.SnapshotError):
         s.parse(json.dumps(document))
+
+
+def test_a_trailing_newline_is_not_a_generation_or_a_cause():
+    document = json.loads(s.render(start()))
+    for change in (lambda d: d.update(generation=GEN + "\n"),
+                   lambda d: d.update(distrusted=s.GENERATION_CHANGED + "\n")):
+        bad = json.loads(json.dumps(document))
+        change(bad)
+        with pytest.raises(s.SnapshotError):
+            s.parse(json.dumps(bad))
+    with pytest.raises(s.SnapshotError):
+        s.first(snap(5, dict([OWNER])) | {"generation": GEN + "\n"})
+
+
+def test_a_missing_checkpoint_file_refuses_everyone_and_is_never_made_by_loading(tmp_path):
+    path = tmp_path / "authsync.json"
+    assert s.load(path) is None and s.refused(s.load(path), "1") == s.UNINITIALIZED
+    assert not path.exists()
+    cp = s.apply_event(start(), GEN, "2", 2, 9, eligible=False)
+    s.save(path, cp)
+    assert s.load(path) == cp and path.stat().st_mode & 0o777 == 0o600
+    path.write_text("{")
+    with pytest.raises(s.SnapshotError):
+        s.load(path)
+    path.write_bytes(b"\xff")
+    with pytest.raises(s.SnapshotError):
+        s.load(path)
