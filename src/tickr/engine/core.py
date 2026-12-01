@@ -53,6 +53,7 @@ RATE_LIMITED = "rate-limited"
 # Journal row and send refusal: an extended trade's order held back because its own trading
 # window is not the one open now (no window open, or a hand-over not done yet).
 OUTSIDE_WINDOW = "outside-window"
+NO_WINDOW_OPEN = "no trading window open"  # its cause when no enabled window is open
 # One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
 # from, journaled with the order's intent.
 EXTENDED_EXIT_PRICE = "extended-exit-price"
@@ -1934,7 +1935,7 @@ class Engine:
             return None
         now = self.window_now()
         if now is None:
-            return "no trading window open"
+            return NO_WINDOW_OPEN
         if now is not trade.trading_window:
             return f"{trade.trading_window} trade in the {now} window: not handed over"
         return None
@@ -1955,7 +1956,7 @@ class Engine:
             with self.store.transaction():
                 self.store.append(OUTSIDE_WINDOW, {"cause": cause}, key=tid,
                                   run_id=self.run_id)
-        if expected > 0 and self.window_now is not None and self.window_now() is None:
+        if expected > 0 and cause == NO_WINDOW_OPEN:  # one clock read per pass decides both
             self._set_fence(Fence.HELD_OUTSIDE_SESSIONS, tid, (
                 f"{expected} {trade.symbol} held with no session open; Webull takes no "
                 f"order now"))
