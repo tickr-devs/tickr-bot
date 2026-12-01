@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tickr.api import authsync as s
@@ -32,17 +34,33 @@ def test_a_first_snapshot_allows_its_eligible_accounts_and_only_the_owner_for_li
     assert s.refused(None, "1") == s.UNINITIALIZED
 
 
-def test_another_generation_or_an_older_snapshot_is_not_applied():
+def test_an_older_snapshot_is_not_applied():
     cp = start()
-    assert s.apply_snapshot(cp, snap(6, dict([OWNER, ADMIN]), "cd" * 16)) == (
-        cp, s.GENERATION_CHANGED)
     assert s.apply_snapshot(cp, snap(4, dict([OWNER, ADMIN]))) == (cp, s.SNAPSHOT_OLDER)
+
+
+def test_the_first_snapshot_of_another_generation_refuses_every_account_at_once():
+    cp = start()
+    after, why = s.apply_snapshot(cp, snap(6, dict([OWNER, ADMIN]), "cd" * 16))
+    assert why == s.GENERATION_CHANGED and after.accounts == cp.accounts
+    assert s.refused(after, "1") == s.GENERATION_CHANGED == s.refused(after, "2")
+    # A later snapshot of the old generation does not lift it.
+    after, why = s.apply_snapshot(after, snap(7, dict([OWNER, ADMIN])))
+    assert why is None and s.refused(after, "1", live=True) == s.GENERATION_CHANGED
+    assert s.parse(s.render(after)) == after
+
+
+def test_an_event_of_another_generation_changes_no_account_and_refuses_every_account():
+    cp = start()
+    after = s.apply_event(cp, "cd" * 16, "1", 9, 12, eligible=True)
+    assert after.accounts == cp.accounts and after.pending == cp.pending
+    assert s.refused(after, "1") == s.GENERATION_CHANGED == s.refused(after, "2")
 
 
 def test_an_event_for_one_account_never_acknowledges_another_in_flight():
     cp = start()
     # Account 2's event at revision 12 arrives; account 1's at 11 is still in flight.
-    cp = s.apply_event(cp, "2", 2, 12, eligible=None)
+    cp = s.apply_event(cp, GEN, "2", 2, 12, eligible=None)
     assert cp.revision == 5  # no complete snapshot past 5 yet
     assert s.refused(cp, "2") == s.PENDING and s.refused(cp, "1") is None
     # A complete snapshot at 12 carries account 1's change too and clears the hold.
@@ -52,7 +70,7 @@ def test_an_event_for_one_account_never_acknowledges_another_in_flight():
 
 
 def test_a_disable_is_never_cleared_by_an_older_eligible_snapshot():
-    cp = s.apply_event(start(), "1", 2, 12, eligible=False)
+    cp = s.apply_event(start(), GEN, "1", 2, 12, eligible=False)
     assert s.refused(cp, "1") == s.PENDING
     # A snapshot taken at 11, before the disable, arrives late.
     cp, why = s.apply_snapshot(cp, snap(11, {"1": (1, True, True, 1), "2": ADMIN[1]}))
@@ -89,7 +107,27 @@ def test_a_snapshot_out_of_shape_is_refused(bad):
 
 
 def test_the_checkpoint_survives_its_file():
-    cp = s.apply_event(start(), "2", 2, 9, eligible=False)
+    cp = s.apply_event(start(), GEN, "2", 2, 9, eligible=False)
     assert s.parse(s.render(cp)) == cp
     with pytest.raises(s.SnapshotError):
         s.parse("{")
+
+
+@pytest.mark.parametrize("change", [
+    lambda d: d["accounts"].update({"": d["accounts"]["1"]}),
+    lambda d: d["accounts"]["1"].update(version=-1),
+    lambda d: d["accounts"]["1"].update(as_of=-1),
+    lambda d: d["accounts"]["1"].update(version_at=-1),
+    lambda d: d["accounts"]["1"].update(blocked=""),
+    lambda d: d["accounts"]["1"].update(blocked="Not A Cause"),
+    lambda d: d["pending"].update({"": 3}),
+    lambda d: d["pending"].update({"1": -1}),
+    lambda d: d.update(revision=-1),
+    lambda d: d.update(distrusted=""),
+    lambda d: d.pop("distrusted"),
+])
+def test_the_checkpoint_file_is_read_as_strictly_as_a_snapshot(change):
+    document = json.loads(s.render(start()))
+    change(document)
+    with pytest.raises(s.SnapshotError):
+        s.parse(json.dumps(document))
