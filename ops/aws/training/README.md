@@ -63,8 +63,9 @@ Every machine start still needs the owner's yes on a named sum.
 `autorestart.tf` adds one Auto Scaling group per job in `var.jobs`:
 - `tickr-download`: up to 4 machines of 16 vCPU (.4xlarge), 300 GB gp3 disk at 500 MB/s, runs
   `scripts/tickboot.sh`; the job script shares the days between the machines.
-- `tickr-train`: one machine of 64 vCPU and 256 GB (m-type .16xlarge), 500 GB gp3 disk at
-  500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search: several fits side by side).
+- `tickr-train`: one machine of 64 vCPU and 512 GB (r-type .16xlarge, r5a left out for its cost
+  per row), 500 GB gp3 disk at 500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search:
+  several fits side by side, the package held in memory; four fits at 10% rows used about 415 GB).
 - `tickr-labels`: up to 4 machines of 64 vCPU, 512 GB (r-type .16xlarge) or 256 GB (m-type
   .16xlarge, enough for the label build), 500 GB gp3 disk at 500 MB/s, runs
   `scripts/labelboot.sh` (label tables; the job script shares the days between the machines). The
