@@ -250,6 +250,24 @@ if [ "$(dirname "$start_request")" != "$control" ]; then
 fi
 # Only the control folder is created, under the verified mount, owned by the image's user.
 install -d -m 700 -o "$image_uid" -g "$image_gid" "$control"
+# Every environment's Webull token folder, named in limits.env: the API container hides each
+# under an empty tmpfs, and Docker would create a missing mount target itself, owned by root,
+# where the bot could then not write its token. Created here, owned by the image's user, when
+# missing; one that is a link or not a folder is refused.
+active_token_dir=$(sed -n 's/^TICKR_TOKEN_DIR=//p' "$scratch/limits.env")
+other_token_dir=$(sed -n 's/^TICKR_OTHER_TOKEN_DIR=//p' "$scratch/limits.env")
+for name in "$active_token_dir" "$other_token_dir"; do
+  case $name in
+    ""|.|..|*/*|*[!A-Za-z0-9._-]*) echo "refused: token-dir-unsafe: the rendered limits.env names no token folder or one that is not one plain folder name; nothing was installed" >&2; exit 1 ;;
+  esac
+  if [ -L "$data/$name" ] || { [ -e "$data/$name" ] && [ ! -d "$data/$name" ]; }; then
+    echo "refused: token-dir-unsafe: $data/$name is a link or not a folder; nothing was installed" >&2
+    exit 1
+  fi
+  if [ ! -d "$data/$name" ]; then
+    install -d -m 700 -o "$image_uid" -g "$image_gid" "$data/$name"
+  fi
+done
 # The compose lock the restart and start units hold around their compose command (render-systemd
 # names it compose.lock in the control folder): created once, never replaced (a unit may hold it).
 lock="$control/compose.lock"

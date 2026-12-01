@@ -17,7 +17,9 @@ the data folder:
   `unavailable` with a cause free of secrets. A request older than the answer timeout is dropped
   unread: the API has stopped waiting, so reading it would spend budget for nobody.
 - `state.json` says whether the feed serves (`ready` with its provider) or not (`off` with the
-  cause); the API answers 503 with that cause while it is not ready.
+  cause); the API answers 503 with that cause while it is not ready. A serving feed touches it
+  after every request and every pass, so a `ready` older than the answer timeout means the feed
+  has stopped (a crash leaves `ready` behind): the API refuses at once instead of waiting.
 
     python -m tickr.chartfeed --config config/bot.toml
 """
@@ -72,6 +74,10 @@ RATE_LIMITED, UNAVAILABLE, REFUSED = "rate_limited", "unavailable", "refused"
 # While the feed has written no state yet (it starts, or builds its client): the API's long-
 # standing wording, which the apps know (api/reasons.py chart_starting).
 FEED_NOT_READY = "chart market data is starting: its Webull client is still being built"
+# A `ready` state not touched within [chart] feed_answer_timeout_seconds: the feed stopped
+# without removing it (api/reasons.py chart_client_failed).
+FEED_SILENT = ("chart market data unavailable: FeedSilent: the chart feed has not shown it is "
+               "serving within [chart] feed_answer_timeout_seconds")
 
 
 class FeedRateLimited(RateLimited):
@@ -142,6 +148,7 @@ class FeedSource:
         """(READY, provider) or (OFF, cause); a state file that cannot be read is
         FeedUnavailable."""
         try:
+            touched = self.paths.state.stat().st_mtime
             raw = json.loads(self.paths.state.read_text("utf-8"))
             state, detail = raw["state"], raw["detail"]
         except FileNotFoundError:
@@ -151,6 +158,8 @@ class FeedSource:
                 from None
         if state not in (READY, OFF) or not isinstance(detail, str):
             raise FeedUnavailable("chart feed: state not one it writes")
+        if state == READY and time.time() - touched > self.timeout_seconds:
+            return OFF, FEED_SILENT
         return state, detail
 
     @property
@@ -297,9 +306,9 @@ def _remove_request(folder: int, name: str) -> bool:
     return True
 
 
-def _write_answer(folder: int, name: str, value: dict[str, Any]) -> None:
-    """Write an answer by name in the answers folder's handle: a new temporary file (never an
-    existing entry, never through a link), synced, then renamed over the answer's name."""
+def _write_in(folder: int, name: str, value: dict[str, Any]) -> None:
+    """Write a file by name in a folder's handle (an answer, or the state): a new temporary file
+    (never an existing entry, never through a link), synced, then renamed over the name."""
     data = (json.dumps(value, separators=(",", ":")) + "\n").encode("utf-8")
     temp = f".{name}.{uuid.uuid4().hex}.tmp"
     fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666,
@@ -324,7 +333,7 @@ def _discard(requests: int, answers: int, name: str, cause: str) -> str:
     A non-empty folder named like a request stays (nothing under it is touched): LEFT."""
     removed = _remove_request(requests, name)
     try:
-        _write_answer(answers, name, {"kind": REFUSED, "cause": f"request refused: {cause}"})
+        _write_in(answers, name, {"kind": REFUSED, "cause": f"request refused: {cause}"})
     except OSError:
         pass
     if not removed:
@@ -387,7 +396,7 @@ def _serve_in(requests: int, answers: int, name: str, source: MarketData,
                                                f"{safe_cause(exc)}"}
         done = f"{symbol} {span.value} failed: {type(exc).__name__}"
     try:
-        _write_answer(answers, name, body)
+        _write_in(answers, name, body)
     except OSError as exc:
         done = f"{done}; answer not written ({type(exc).__name__})"
     _remove_request(requests, name)
@@ -446,20 +455,47 @@ def folder_problem(paths: FeedPaths) -> str | None:
     return None
 
 
+def _open_root(paths: FeedPaths, stack: ExitStack) -> int:
+    fd = os.open(paths.root, _FOLDER)
+    stack.callback(os.close, fd)
+    return fd
+
+
 def write_state(paths: FeedPaths, state: str, detail: str) -> None:
-    _write_json(paths.state, {"state": state, "detail": detail,
-                              "at": contract.format_time(datetime.now(UTC))})
+    """Write state.json through the feed folder's handle (OSError when it is a link)."""
+    with ExitStack() as stack:
+        _write_in(_open_root(paths, stack), STATE_FILE,
+                  {"state": state, "detail": detail,
+                   "at": contract.format_time(datetime.now(UTC))})
+
+
+def touch_state(paths: FeedPaths) -> None:
+    """Show the API the feed still serves: state.json's time set to now, by name through the
+    feed folder's handle, never through a link. Nothing to touch is no error (the next write
+    makes it)."""
+    with ExitStack() as stack:
+        try:
+            os.utime(STATE_FILE, dir_fd=_open_root(paths, stack), follow_symlinks=False)
+        except OSError:
+            pass
+
+
+def remove_state(paths: FeedPaths) -> None:
+    with ExitStack() as stack:
+        try:
+            os.unlink(STATE_FILE, dir_fd=_open_root(paths, stack))
+        except OSError:
+            pass
 
 
 def refuse_folders(paths: FeedPaths, problem: str, log: Callable[[str], None]) -> None:
     """Stop serving on a handoff folder the feed must not use: the state says why when the
     feed's own folder is a real folder (never written through a link)."""
     cause = f"chart market data is off: {problem}"
-    if not paths.root.is_symlink() and paths.root.is_dir():
-        try:
-            write_state(paths, OFF, cause)
-        except OSError:
-            pass
+    try:
+        write_state(paths, OFF, cause)  # never through a link: the handle refuses one
+    except OSError:
+        pass
     log(f"tickr chartfeed: {cause}")
 
 
@@ -482,7 +518,9 @@ def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seco
             if done.startswith(LEFT):
                 left.add(name)  # reported once; it stays until someone removes it
             log(f"tickr chartfeed: {done}")
+            touch_state(paths)
         sweep_answers(paths, timeout_seconds)
+        touch_state(paths)
         stop.wait(poll_seconds)
         problem = folder_problem(paths)
     if problem is not None:
@@ -556,7 +594,7 @@ def run(cfg: config_module.Config, stop: threading.Event,
     serve(paths, source, cfg.chart.bars_per_request, float(cfg.chart.feed_poll_seconds),
           float(cfg.chart.feed_answer_timeout_seconds), stop, log)
     # Stopped (a restart or a deploy): no state, so the API answers "starting" until it is back.
-    paths.state.unlink(missing_ok=True)
+    remove_state(paths)
     return 0
 
 

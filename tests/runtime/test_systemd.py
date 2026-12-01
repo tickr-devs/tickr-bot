@@ -115,7 +115,7 @@ def _service_block(repo: Path, name: str) -> str:
     return block.group(1)
 
 
-def test_the_api_gets_no_env_file_and_cannot_see_the_token_folder(repo):
+def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     # The API is internet-facing: a process that took it over must find no Webull credential and
     # no token to sign a request with. The chart feed holds both and listens on no port.
     api = _service_block(repo, "api")
@@ -123,6 +123,10 @@ def test_the_api_gets_no_env_file_and_cannot_see_the_token_folder(repo):
     assert "TICKR_ENV_FILE" not in api and "TICKR_ENV_ONLY" not in api
     assert ("      - type: tmpfs\n"
             "        target: /app/data/${TICKR_TOKEN_DIR:?run render-systemd and load its "
+            "limits.env}\n"
+            "        read_only: true\n"
+            "      - type: tmpfs\n"
+            "        target: /app/data/${TICKR_OTHER_TOKEN_DIR:?run render-systemd and load its "
             "limits.env}\n"
             "        read_only: true\n") in api
     feed = _service_block(repo, "chart-feed")
@@ -142,6 +146,8 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
         f"{env.app_key_variable},{env.app_secret_variable}")
     assert env.account_variable not in values["TICKR_CHART_FEED_ENV_VARIABLES"]
     assert values["TICKR_TOKEN_DIR"] == env.token_dir
+    others = [e.token_dir for n, e in cfg.environments.items() if n != cfg.run.environment]
+    assert [values["TICKR_OTHER_TOKEN_DIR"]] == others
     text = config_path.read_text("utf-8")
     text, count = re.subn(r"(?m)^webull_enabled = true", "webull_enabled = false", text)
     assert count == 1
@@ -150,14 +156,29 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
     assert off["TICKR_CHART_FEED_ENV_VARIABLES"] == ""
 
 
+@pytest.mark.parametrize("active", [True, False])
 @pytest.mark.parametrize("token_dir", ["../outside", "a/b", "."])
-def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, token_dir):
+def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, token_dir, active):
     cfg = _pinned(config_path)
     text = config_path.read_text("utf-8")
-    old = f'token_dir = "{cfg.environment.token_dir}"'
+    env = cfg.environment if active else next(
+        e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    old = f'token_dir = "{env.token_dir}"'
     assert old in text
     config_path.write_text(text.replace(old, f'token_dir = "{token_dir}"'), "utf-8")
     with pytest.raises(config_module.ConfigError, match="token_dir"):
+        systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
+
+
+def test_token_folders_shared_between_environments_are_refused(config_path):
+    cfg = _pinned(config_path)
+    other = next(e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    text = config_path.read_text("utf-8")
+    old = f'token_dir = "{other.token_dir}"'
+    assert old in text
+    config_path.write_text(text.replace(old, f'token_dir = "{cfg.environment.token_dir}"'),
+                           "utf-8")
+    with pytest.raises(config_module.ConfigError, match="must differ"):
         systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
 
 
@@ -411,8 +432,9 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '    echo "PathExists=$data/control/restart-request" > "$out/tickr-bot-restart.path"\n'
         '    echo "PathExists=$data/control/start-request" > "$out/tickr-bot-start.path"\n'
         '    : > "$out/ports.env"\n'
-        '    printf "TICKR_BOT_EXIT_TIMEOUT=1\\nTICKR_IMAGE=%s\\n" "${RENDER_IMAGE:-$image}" \\\n'
-        '      > "$out/limits.env" ;;\n'
+        '    printf "TICKR_BOT_EXIT_TIMEOUT=1\\nTICKR_TOKEN_DIR=%s\\nTICKR_OTHER_TOKEN_DIR=%s\\n'
+        'TICKR_IMAGE=%s\\n" "${ACTIVE_TOKEN_DIR-token-a}" "${OTHER_TOKEN_DIR-token-b}" \\\n'
+        '      "${RENDER_IMAGE:-$image}" > "$out/limits.env" ;;\n'
         f'  *" require-flat") exit {0 if flat else 1} ;;\n'
         '  *" migrate-database")\n'
         '    [ -z "${MIGRATE_FAILS:-}" ] || exit 1\n'
@@ -647,6 +669,41 @@ def test_deploy_script_installs_the_units_when_flat(tmp_path):
     assert control.stat().st_uid == os.getuid()
     # The bot unit is never started or restarted by a deploy.
     assert not re.search(r"(start|restart) .*tickr-bot\.service", log)
+    # Both token folders exist before the API's tmpfs masks them (Docker would make them root's).
+    for name in ("token-a", "token-b"):
+        folder = tmp_path / "data" / name
+        assert folder.is_dir() and stat.S_IMODE(folder.stat().st_mode) == 0o700
+        assert folder.stat().st_uid == os.getuid()
+
+
+def test_deploy_script_keeps_an_existing_token_folder_as_it_is(tmp_path):
+    (tmp_path / "data").mkdir()
+    token = tmp_path / "data" / "token-a"
+    token.mkdir(mode=0o700)
+    (token / "kept").write_text("x", "utf-8")
+    done = _deploy(tmp_path, flat=True)
+    assert done.returncode == 0, done.stderr
+    assert (token / "kept").read_text("utf-8") == "x"
+
+
+@pytest.mark.parametrize("extra, make", [
+    ({"OTHER_TOKEN_DIR": ""}, None),
+    ({"OTHER_TOKEN_DIR": "../x"}, None),
+    ({}, "link"),
+    ({}, "file"),
+])
+def test_deploy_script_refuses_a_token_folder_it_cannot_hide(tmp_path, extra, make):
+    (tmp_path / "data").mkdir()
+    target = tmp_path / "data" / "token-b"
+    if make == "link":
+        (tmp_path / "elsewhere").mkdir()
+        target.symlink_to(tmp_path / "elsewhere")
+    elif make == "file":
+        target.write_text("", "utf-8")
+    done = _deploy(tmp_path, flat=True, **extra)
+    assert done.returncode == 1 and "refused: token-dir-unsafe" in done.stderr
+    assert list((tmp_path / "units").iterdir()) == []
+    assert not (tmp_path / "systemctl.log").exists()
 
 
 def _deploy_with_bot(tmp_path: Path, state: str, **extra: str) -> subprocess.CompletedProcess:
@@ -757,6 +814,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.environment.app_key_variable},"
                         f"{cfg.environment.app_secret_variable}\n"
                         f"TICKR_TOKEN_DIR={cfg.environment.token_dir}\n"
+                        "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -1132,6 +1190,7 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_ENV_FILE_HOST": "/run/tickr/env", "TICKR_BOT_EXIT_TIMEOUT": "1",
                   "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_CHART_FEED_ENV_VARIABLES": "K,S",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
+                  "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
                   "TICKR_DATA_HOST": "/srv/tickr/data"}
 

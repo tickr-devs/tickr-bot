@@ -125,6 +125,7 @@ jobs:
       TICKR_API_MEMORY_LIMIT_MB: "1024"
       TICKR_CHART_FEED_ENV_VARIABLES: WEBULL_SANDBOX_APP_KEY,WEBULL_SANDBOX_APP_SECRET
       TICKR_TOKEN_DIR: webull-token-sandbox
+      TICKR_OTHER_TOKEN_DIR: webull-token-production
       TICKR_NIGHTLY_OUT: data/nightly
       TICKR_NIGHTLY_SEED: data/nightly-seed
       TICKR_DATA_HOST: /srv/tickr/data

@@ -38,6 +38,9 @@ x-tickr: &tickr
   network_mode: host
   # tini as PID 1: forwards SIGTERM to the supervisor and reaps children.
   init: true
+  # No core dumps: a crashed job's memory (credentials, the Webull token) never lands on disk.
+  ulimits:
+    core: 0
   volumes:
     - type: bind
       source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
@@ -83,9 +86,11 @@ x-with-env: &with-env
     #   read_only: true
 
 services:
-  # The API is internet-facing: it gets no env file and no credential, and the active
-  # environment's Webull token folder ([environments.*] token_dir under the data folder,
-  # TICKR_TOKEN_DIR in limits.env) is hidden from it under an empty read-only tmpfs. Its chart
+  # The API is internet-facing: it gets no env file and no credential, and every environment's
+  # Webull token folder ([environments.*] token_dir under the data folder: TICKR_TOKEN_DIR, the
+  # active one, and TICKR_OTHER_TOKEN_DIR in limits.env) is hidden from it under an empty
+  # read-only tmpfs. deploy-server.sh creates both folders first (Docker would make a missing
+  # mount target itself, owned by root). Its chart
   # bars come from the service `chart-feed` below through files under [chart] feed_dir.
   api:
     <<: *tickr
@@ -100,6 +105,9 @@ services:
         target: /app/data
       - type: tmpfs
         target: /app/data/${TICKR_TOKEN_DIR:?run render-systemd and load its limits.env}
+        read_only: true
+      - type: tmpfs
+        target: /app/data/${TICKR_OTHER_TOKEN_DIR:?run render-systemd and load its limits.env}
         read_only: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an

@@ -85,15 +85,34 @@ class Paths:
     image: str
 
 
-def _token_dir(config: Config) -> str:
-    """The active environment's token folder, hidden from the API container: one plain folder
-    name under the data folder, so the mask covers exactly it."""
-    name = config.environment.token_dir
-    if not PLAIN_FOLDER.match(name):
-        raise ConfigError(f"[environments.{config.environment_name}] token_dir must be one plain "
-                          f"folder name under [run] data_dir to be hidden from the API, not "
-                          f"{name!r}")
-    return name
+# The compose.yaml variables of the token folders hidden from the API, one empty read-only tmpfs
+# each: the active environment's first, then every other environment's in name order. Hiding a
+# folder needs its own tmpfs entry in compose.yaml, so a bot.toml with another number of
+# environments is refused until compose.yaml has one entry per environment.
+TOKEN_DIR_VARIABLES = ("TICKR_TOKEN_DIR", "TICKR_OTHER_TOKEN_DIR")
+
+
+def _token_dirs(config: Config) -> dict[str, str]:
+    """Every environment's Webull token folder, hidden from the API container: each one plain
+    folder name under the data folder, so its mask covers exactly it, and all different."""
+    names = [config.run.environment] + sorted(n for n in config.environments
+                                              if n != config.run.environment)
+    if len(names) != len(TOKEN_DIR_VARIABLES):
+        raise ConfigError(f"compose.yaml hides {len(TOKEN_DIR_VARIABLES)} Webull token folders "
+                          f"from the API ({', '.join(TOKEN_DIR_VARIABLES)}), one per environment, "
+                          f"but [environments] has {len(names)}: add or remove a tmpfs entry "
+                          "of the api service and its variable here")
+    dirs = {}
+    for variable, env in zip(TOKEN_DIR_VARIABLES, names, strict=True):
+        name = config.environments[env].token_dir
+        if not PLAIN_FOLDER.match(name):
+            raise ConfigError(f"[environments.{env}] token_dir must be one plain folder name "
+                              f"under [run] data_dir to be hidden from the API, not {name!r}")
+        dirs[variable] = name
+    if len(set(dirs.values())) != len(dirs):
+        raise ConfigError("[environments.*] token_dir must differ between environments: each "
+                          "environment's token folder is hidden from the API on its own")
+    return dirs
 
 
 def _safe(name: str, value: str) -> str:
@@ -224,14 +243,14 @@ def ports_env(config: Config) -> str:
 def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]:
     """The values compose.yaml interpolates: from [runtime] (the bot's stop_grace_period is its
     exit timeout; the API's memory limit; the env-file variable NAMES the chart feed may read,
-    as on the Mac; the token folder hidden from the API; the nightly fetch's folders), the host
-    data folder and the image."""
+    as on the Mac; every environment's token folder, hidden from the API; the nightly fetch's
+    folders), the host data folder and the image."""
     runtime = config.runtime
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
             "TICKR_CHART_FEED_ENV_VARIABLES": ",".join(
                 launchd.chart_feed_credential_variables(config)),
-            "TICKR_TOKEN_DIR": _token_dir(config),
+            **_token_dirs(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
             "TICKR_DATA_HOST": _safe("data", data_host),
