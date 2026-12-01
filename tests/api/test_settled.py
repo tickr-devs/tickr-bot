@@ -14,8 +14,13 @@ from tickr import config
 from tickr.api import contract, settled
 from tickr.api import server as server_module
 from tickr.api.__main__ import main as api_main
-from tickr.api.history import History
-from tickr.api.server import PastDayBuildFailed, make_remote_server, settings_from_config
+from tickr.api.history import History, HistoryUnavailable
+from tickr.api.server import (
+    PastDayBuildFailed,
+    make_remote_server,
+    make_server,
+    settings_from_config,
+)
 from tickr.observers.log import DecisionLog
 from tickr.strategy.base import Role
 
@@ -405,3 +410,50 @@ def test_build_day_refuses_a_day_that_is_not_past(cfg, capsys):  # noqa: F811
         api_main(["--config", path, "build-day", "--day", NEXT.isoformat(),
                   "--today", NEXT.isoformat()])
     assert "--day before --today" in capsys.readouterr().err
+
+
+def _elsewhere(api, cfg, config="bot.toml"):  # noqa: F811
+    """The serving API's setup (make_server(warm=True)): past days are built by a child."""
+    api.settings = replace(api.settings, config_file=cfg.root / "config" / config)
+    api.past_days_elsewhere = True
+    api.history.bars_index.elsewhere = api.build_past_day_elsewhere
+
+
+def test_a_request_for_a_past_day_is_built_by_the_child_too(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _elsewhere(api, cfg)
+    _body(api, "/flow")
+    api.history.day(DAY, NEXT)  # the bars index: already built by the same child
+    assert api.captured_bars._closed is None and api.decisions._past is None
+    assert list(_day_folder(api).glob(f"{settled.BARS_FOLDER}-*/{settled.SYMBOLS_FILE}"))
+
+
+def test_a_past_day_the_child_could_not_build_is_refused_not_parsed_here(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _elsewhere(api, cfg, config="missing.toml")
+    resp, payload = request(api, "GET", f"/flow?date={DAY.isoformat()}")
+    assert resp.status == 503 and "exit code 2" in contract.parse_json(payload)["cause"]
+    with pytest.raises(HistoryUnavailable, match="exit code 2"):
+        api.history.day(DAY, NEXT)
+    assert api.captured_bars._closed is None and api.decisions._past is None
+
+
+def test_a_child_killed_by_a_signal_is_named_so(api, cfg, monkeypatch):  # noqa: F811
+    _past(api)
+    _elsewhere(api, cfg)
+    monkeypatch.setattr(server_module.subprocess, "run",
+                        lambda command, **kw: subprocess.CompletedProcess(command, -9))
+    with pytest.raises(PastDayBuildFailed, match="killed by signal 9"):
+        api.build_past_day_in_child(DAY, NEXT)
+
+
+def test_the_serving_api_builds_every_past_day_in_a_child(cfg):  # noqa: F811
+    server = make_server(replace(settings_from_config(cfg), port=0), warm=True)
+    try:
+        assert server.past_days_elsewhere and server.warmer.enabled
+        assert server.warmer.warm == server.build_past_day_in_child
+        assert server.history.bars_index.elsewhere == server.build_past_day_elsewhere
+    finally:
+        server.server_close()

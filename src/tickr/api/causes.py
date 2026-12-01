@@ -28,6 +28,7 @@ REFUSALS = frozenset({
     "tickr.api.advisor.DecisionRefused",
     "tickr.api.cleanday._Unreadable",
     "tickr.api.history.HistoryUnavailable",
+    "tickr.api.settled.PastDayBuildFailed",
     "tickr.api.history.MalformedJournal",
     "tickr.api.observer_results.NoInputs",
     "tickr.api.lab_replay.LabReplayRefused",

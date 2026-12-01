@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import threading
 import time
@@ -149,6 +150,9 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
     written to disk, api/settled.py), run by the serving API as a child process so the parse's
     memory goes back to the system when this process ends. Binds no socket and holds no
     credential. 0 when built, 1 when the day's files could not be read (the cause type only)."""
+    # Its own limit too: the serving API stops it at the same time, but a child whose API
+    # stopped first ends here (SIGALRM's default action) instead of running on.
+    signal.alarm(settings.past_day_build_timeout_seconds)
     server = ApiServer(settings, listen=False)
     started = time.monotonic()
     try:
