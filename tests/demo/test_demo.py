@@ -88,7 +88,7 @@ def small(scenario_path: Path):
     late = SymbolPlan("CCC", D(40), D(3000), ScreenerKind.GAINERS, (
         ("11:05", "11:20", D("46.00"), HOT),))
     return replace(full, past=((breakout,),), today=(again, held, late), clock="11:30",
-                   texture=Texture(*(D(0),) * 6),
+                   texture=Texture(*(D(0),) * 6, 1),
                    commands=(DemoCommand("10:35", api.CommandKind.ENTRY_STOP_ON, None),
                              DemoCommand("10:38", api.CommandKind.ENTRY_STOP_OFF, None)))
 
@@ -169,9 +169,37 @@ def test_texture_gives_real_looking_bars_the_same_on_every_run():
     # and every high reaches it.
     holding = [(b, p) for b, p in zip(bars, planned, strict=True) if p.open == p.close]
     assert holding and all(b.close <= p.close <= b.high for b, p in holding)
-    off = Texture(*(D(0),) * 6)
+    off = Texture(*(D(0),) * 6, 1)
     assert [(b.close, b.volume) for b in textured(planned, off)] == [
         (b.close, b.volume) for b in planned]
+
+
+def _wall_bars(world, symbols):
+    """Every symbol's minute bars (history and the day), keyed by New York wall time and their
+    place in the list, so worlds built on different dates compare."""
+    return {s: [(b.start.astimezone(NEW_YORK).time(), b.open, b.high, b.low, b.close, b.volume)
+                for b in world.history.get(s, []) + world.today[s]] for s in symbols}
+
+
+def test_demo_day_bars_do_not_depend_on_the_date():
+    """The texture is seeded without the calendar date: a build replays the same bars whatever
+    day it runs on (summer or winter time), so whether the demo day is flat at `clock` cannot
+    change from one date to the next."""
+    calendar = SessionCalendar.load(ROOT / "config" / "calendar")
+    scenario = load(ROOT / "config" / "demo.toml")
+    history = config.load(ROOT / "config" / "bot.toml").market_data.history_sessions
+    symbols = [p.symbol for p in scenario.today]
+    seen = []
+    for today in (date(2026, 7, 15), date(2026, 11, 30), date(2026, 12, 1)):
+        days = demo.sessions(calendar, today, 1 + history)
+        session = demo.Session(ROOT / "config" / "bot.toml", scenario, calendar, days[-1],
+                               days[:-1])
+        seen.append(_wall_bars(session.world(scenario.today), symbols))
+    assert seen[0] == seen[1] == seen[2]
+    # Each history day still gets its own texture.
+    first = seen[0][symbols[0]]
+    per_day = len(first) // (history + 1)
+    assert history > 1 and first[:per_day] != first[per_day:2 * per_day]
 
 
 def test_sessions_skip_weekends():
