@@ -197,8 +197,9 @@ Items from earlier versions of this file that are built:
   server address, and how is a key revoked at once. Status: decided; the owner asks.
 - **O5** Free disk space on the Mac: the old "Valentyn" account holds about 102 GB. Status: the owner
   cleans up.
-- **O6** Mac fallback after the server move: the Mac's launchd jobs are disabled and its 6.9 GB data
-  copy is kept as a rollback; delete it about 2026-12-11, only with the owner's yes. Status: waiting
+- **O6** Mac data copy after the server move: the Mac's launchd jobs, their plists and the pinned Mac
+  releases are removed and the repository no longer has a Mac mode (there is no Mac rollback); the
+  6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
 - **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
   iPhone after its reinstall). Status: waiting on the owner.
