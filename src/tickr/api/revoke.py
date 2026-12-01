@@ -25,7 +25,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tickr.api import devices, revocation
+from tickr.api import contract, devices, revocation
 from tickr.api.server import (
     LOCAL_DEVICE,
     SIMULATOR_DEVICE,
@@ -195,9 +195,20 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
                 holders | {LOCAL_DEVICE: None, SIMULATOR_DEVICE: None})
         except StoreError as exc:
             left += f"; push tokens not swept ({type(exc).__name__})"
+        # A repeat that finds nothing to write still makes the earlier writes durable: their
+        # rename may have landed while the directory sync after it failed.
+        for folder in {settings.revocation_path.parent, settings.devices_path.parent,
+                       settings.alerts.push_tokens.path.parent}:
+            if folder.is_dir():
+                contract.fsync_dir(folder)
     if ended or left:
-        _alert(api, f"a security change on account {account!r} ended the sign-in of "
-                    f"{', '.join(repr(n) for n in ended) or 'no device'}{left}")
+        text = (f"a security change on account {account!r} ended the sign-in of "
+                f"{', '.join(repr(n) for n in ended) or 'no device'}{left}")
+        # tickr-auth repeats an unacknowledged event until it gets 204: a repeat that finds
+        # the same state again is not alerted again.
+        if api.revoke_alerted.get(account) != text:
+            api.revoke_alerted[account] = text
+            _alert(api, text)
     if left:
         raise CleanupPending(left.lstrip("; "))
     return ended

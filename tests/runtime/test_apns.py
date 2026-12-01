@@ -720,10 +720,35 @@ def test_a_schema_3_store_is_read_unbound_and_written_back_bound(store):
 def test_a_token_of_an_earlier_holder_of_a_name_is_swept(store):
     store.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
                                        AT, family="ab" * 16))
-    # "tablet" is now held by another sign-in; "phone" by one whose tokens carry no family.
-    assert set(store.keep_devices({"tablet": "cd" * 16, "phone": "ef" * 16})) == {
-        "tablet", "local"}
-    assert list(store.read()) == [("phone", ALERT)]
+    # "tablet" is now held by another sign-in, "phone" by a sign-in although its token carries
+    # no family (registered before binding, or by a paired device that held the name): neither
+    # token is proven to be its holder's.
+    assert set(store.keep_devices({"tablet": "cd" * 16, "phone": "ef" * 16, "local": None})) == {
+        "tablet", "phone"}
+    assert list(store.read()) == [("local", ALERT)]
     store.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
                                        AT, family="cd" * 16))
-    assert store.keep_devices({"tablet": "cd" * 16, "phone": None}) == ()
+    assert store.keep_devices({"tablet": "cd" * 16, "local": None}) == ()
+
+
+def test_only_the_current_holder_of_a_name_is_pushed_to(store, environ, tmp_path):
+    held, ended = "ab" * 16, "cd" * 16
+    listed = tmp_path / "devices.json"
+    listed.write_text(json.dumps({"devices": [
+        {"name": "tablet", "session": {"family": held}}, {"name": "phone"}]}), "ascii")
+    bound = PushTokenStore(store.path, listed)
+    bound.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
+                                       AT, family=held))
+    # A sign-in that ended while its tokens could not be dropped, under a name no one holds.
+    bound.register("gone", PushToken(ALERT, "c3" * 32, "development", "bot.tickr.ios", IOS,
+                                     AT, family=ended))
+    wire = Wire()
+    notifier(bound, environ, wire, Clock()).notify_kind(NORMAL.value, "T", "x")
+    assert sorted(path for _, path, _, _ in wire.calls) == sorted(
+        APNS_PATH + t for t in (IOS_TOKEN, MAC_TOKEN, "e5" * 32))
+    # The device list unreadable: no sign-in can be confirmed, the unbound tokens still go.
+    listed.write_text("{", "ascii")
+    wire = Wire()
+    notifier(bound, environ, wire, Clock()).notify_kind(NORMAL.value, "T", "x")
+    assert sorted(path for _, path, _, _ in wire.calls) == sorted(
+        APNS_PATH + t for t in (IOS_TOKEN, MAC_TOKEN))

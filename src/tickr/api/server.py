@@ -552,6 +552,9 @@ class ApiServer(ThreadingHTTPServer):
         self.alerter: Alerter | None = shared.alerter if shared is not None else None
         # Guards that one Alerter, so it is shared with it: both listeners alert under one lock.
         self.alert_lock = shared.alert_lock if shared is not None else threading.Lock()
+        # The last revoke alert per account (api/revoke.py): a retry that changes nothing is
+        # not alerted again.
+        self.revoke_alerted: dict[str, str] = {}
         # The remote port's failed-authentication budgets per client address (api/authlimit.py).
         self.auth_limits = {
             TOKEN_ROUTE_KIND: authlimit.AuthLimiter(
@@ -1817,6 +1820,24 @@ class Handler(BaseHTTPRequestHandler):
             raise RuntimeError("no authorized device name")  # answered as a typed 500
         return self.device_name
 
+    @contextlib.contextmanager
+    def _holding_name(self) -> Iterator[bool]:
+        """Under the pairing locks (the push store's lock is only ever taken inside them):
+        whether the caller's sign-in still holds its device name, so a registration or removal
+        that `_guard` let in never lands on a replacement sign-in a revoke or a new sign-in put
+        there meanwhile. The local app, the Simulator and a paired device hold it by their
+        token alone; a signed-in device only while its sign-in (family) is the name's holder.
+        Raises DeviceFileError or OSError when the device list cannot be read."""
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            name = self._push_device()
+            if self.device_family is None:
+                yield True
+                return
+            holder = next((d for d in load_devices(settings) if d.name == name), None)
+            yield holder is not None and holder.session is not None \
+                and holder.session.family == self.device_family
+
     def _register_push_token(self) -> None:
         """POST /push-token with {"token", "environment", "bundle_id", "platform"} and an
         optional "kind" ("alert" when left out): store this device's APNs token of that kind,
@@ -1836,7 +1857,14 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", safe_cause(exc))
             return
         try:
-            settings.push_tokens.register(self._push_device(), token)
+            with self._holding_name() as holds:
+                if not holds:
+                    self._error("unauthorized", "this sign-in has ended")
+                    return
+                settings.push_tokens.register(self._push_device(), token)
+        except (OSError, devices.DeviceFileError) as exc:
+            self._error("unavailable", safe_cause(exc))
+            return
         except StoreError as exc:
             self._error("unavailable", f"{safe_cause(exc)}; delete the file to start over")
             return
@@ -1853,7 +1881,14 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", safe_cause(exc))
             return
         try:
-            self.server.settings.alerts.push_tokens.remove(self._push_device(), kind)
+            with self._holding_name() as holds:
+                if not holds:
+                    self._error("unauthorized", "this sign-in has ended")
+                    return
+                self.server.settings.alerts.push_tokens.remove(self._push_device(), kind)
+        except (OSError, devices.DeviceFileError) as exc:
+            self._error("unavailable", safe_cause(exc))
+            return
         except StoreError as exc:
             self._error("unavailable", f"{safe_cause(exc)}; delete the file to start over")
             return
@@ -2211,7 +2246,9 @@ class Handler(BaseHTTPRequestHandler):
         name = device.name
         try:
             # Under the pairing locks (the store lock is only ever taken inside them).
-            settings.alerts.push_tokens.renew(name, issued.refresh_expires_at)
+            settings.alerts.push_tokens.renew(
+                name, issued.refresh_expires_at,
+                None if device.session is None else device.session.family)
         except (OSError, StoreError) as exc:
             # The refresh stands: at worst the push tokens expire at the old refresh token's
             # end, are dropped, and the app registers again at its next launch.
@@ -2742,7 +2779,7 @@ def _write_private(path: Path, text: str) -> None:
         os.fsync(handle.fileno())
     os.replace(tmp, path)
     # The directory entry too: a revoke is acknowledged only once its floor survives a power cut.
-    contract._fsync_dir(path.parent)
+    contract.fsync_dir(path.parent)
 
 
 def pairing_link(address: str, code: str) -> str:
