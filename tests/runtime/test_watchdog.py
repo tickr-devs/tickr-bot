@@ -1033,3 +1033,18 @@ def test_a_refused_extended_restart_says_webull_holds_no_stop_and_names_the_wind
     [shown] = recorder.shown
     assert "Webull holds no stop for 1 position(s); sell by hand before 20:00" in shown
     assert "the stop is DAY" not in shown
+
+
+def test_an_unreadable_trade_window_still_alerts_the_bot_down(cfg, tmp_path, monkeypatch):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "post-market")
+
+    def broken(path):
+        raise ValueError("not a window")
+
+    monkeypatch.setattr(watchdog, "open_trade_windows", broken)
+    runs = Runs()
+    guard, recorder = make(ext, Clock(POST_EVENING), None, tmp_path, runs)
+    guard.bot_check(POST_EVENING)
+    assert runs.calls == [] and "bot-down-with-open-trade" in kinds(recorder)

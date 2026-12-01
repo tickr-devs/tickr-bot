@@ -737,8 +737,8 @@ class Watchdog:
         if window is not None:
             try:
                 bare = without_broker_stop(open_trade_windows(self._database), window.kind)
-            except sqlite3.Error:
-                bare = 0  # unknown: the plain bot-down alert below still fires
+            except Exception:  # noqa: BLE001 - whatever fails, the plain bot-down alert fires
+                bare = 0  # unknown count: the alerts below still run
             if bare and self.extended_restart(now, why, bare, window):
                 return
         if now >= self.restart_at and self.restart(now, why, count):
