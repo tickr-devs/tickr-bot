@@ -16,6 +16,7 @@ from decimal import ROUND_DOWN, Decimal
 from tickr.calendar import NEW_YORK, CalendarRefused, SessionCalendar
 from tickr.config import Config
 from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, TradeState
+from tickr.risk.timers import flatten_times
 
 CENT = Decimal("0.01")
 PERCENT = Decimal(100)
@@ -86,15 +87,16 @@ def check_window(config: Config, calendar: SessionCalendar, now: datetime) -> da
 
 
 def flatten_deadline(config: Config, calendar: SessionCalendar, now: datetime) -> datetime:
-    """Today's flatten time; `now` (exit at once) when today has no session or the regular
-    session is already over. Used by resume/exit so a recovered trade never stays overnight."""
+    """Today's last flatten time: that of the day's last enabled window (the regular session's
+    as shipped; the post-market's when it is enabled, since trades are carried on until it);
+    `now` (exit at once) when today has no session or that time has passed. Used by
+    resume/exit and the session timer so a trade never stays overnight."""
     try:
-        day = calendar.day_at(now)
-        times = day.session_times(config.session.last_entry_minutes_before_close,
-                                  config.session.flatten_minutes_before_close)
+        times = flatten_times(calendar.day_at(now), config.session)
     except CalendarRefused:
         return now
-    return now if now >= times.flatten else times.flatten
+    last = max(times.values())
+    return now if now >= last else last
 
 
 def close_refusal(config: Config, calendar: SessionCalendar | None,
