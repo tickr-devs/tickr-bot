@@ -201,7 +201,10 @@ every release.
    to start. CI's release image sets it to the commit.
 5. Token folder in the data folder (name from `[environments.*] token_dir`), then preflight:
    ```sh
-   C="docker compose -f /srv/tickr/etc/compose.yaml --profile jobs"
+   # compose as deploy-server.sh runs it: limits.env plus the bot.toml and env file paths
+   C="env TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml TICKR_ENV_FILE_HOST=/run/tickr/env \
+      docker compose --env-file /srv/tickr/etc/limits.env -f /srv/tickr/etc/compose.yaml \
+      -p tickr --profile jobs"
    $C run --rm preflight mkdir -m 700 /app/data/webull-token-sandbox
    $C run --rm preflight; echo $?      # 1, alert-channel-missing, until Telegram is set
    ```
@@ -212,8 +215,11 @@ every release.
    $C run --rm preflight python -m tickr.runtime --config /app/config/bot.toml \
        alert preflight-failed "test alert from the server"
    ```
+   Never `docker exec` into a running container for this: only the entrypoint loads the env
+   file, so such a shell has no channel, prints `"delivery": "no-notifier"` and exits 1.
    It sends one alert through every configured channel, exactly like the bot's jobs (same
-   image, env file and config), and prints a JSON `alert` line `"delivery": "sending"`, then
+   image, env file and config), exits 0 only when Telegram showed it and no channel failed, and
+   prints a JSON `alert` line `"delivery": "sending"`, then
    one per channel once it has answered: `"delivery":
    "shown"` with `"channel": "telegram"` when Telegram accepted it, or `"failed"` with an
    `error` naming only the HTTP status or the failure type (never the token or chat id).
@@ -558,7 +564,9 @@ When something is wrong and you cannot open files on the server, build the secre
 it to your computer:
 
 ```sh
-C="docker compose -f /srv/tickr/etc/compose.yaml --profile jobs"
+C="env TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml TICKR_ENV_FILE_HOST=/run/tickr/env \
+   docker compose --env-file /srv/tickr/etc/limits.env -f /srv/tickr/etc/compose.yaml \
+   -p tickr --profile jobs"
 $C run --rm preflight tickr diagnostics --out /app/data/diagnostics-$(date +%F).zip --days 7
 # on the server the file is /srv/tickr/data/diagnostics-<DATE>.zip (TICKR_DATA_HOST)
 scp <SERVER_USER>@<SERVER_HOST>:/srv/tickr/data/diagnostics-<DATE>.zip ~/Downloads/
