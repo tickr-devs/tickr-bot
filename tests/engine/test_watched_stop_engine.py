@@ -21,6 +21,7 @@ from tickr.config import GateResult
 from tickr.engine import core
 from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
+    HANDED_WATCH_ENDED,
     OUTSIDE_WINDOW,
     WATCH_VERDICT,
     WINDOW_HANDED_OVER,
@@ -566,6 +567,21 @@ def test_the_watch_ends_once_the_broker_stop_is_verified(
     rig.run(CONFIRM + 2)
     assert rig.verdicts(t) == []  # the broker stop protects it now
     assert t not in rig.engine._watches
+    assert len(rig.store.journal(HANDED_WATCH_ENDED, t)) == 1  # ended once, for good
+    rig.engine.recover()  # a restart does not start it again
+    assert t not in rig.engine._watched_until_stop
+
+
+def test_a_restart_before_the_broker_stop_keeps_the_handed_over_trade_watched(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")
+    rig.run()
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    rig.engine._watched_until_stop.clear()  # as a new process
+    rig.engine.recover()
+    assert t in rig.engine._watched_until_stop
 
 
 def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
@@ -636,3 +652,44 @@ def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays
     rig.run(2)
     [sell] = exit_sells(rig)
     assert sell.limit_price == (D("9.00") * D("0.995")).quantize(D("0.01"), ROUND_DOWN)
+
+
+def test_at_0930_a_partly_filled_pre_market_entry_is_cancelled_and_the_rest_protected(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
+    rig.engine.recover()
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(1), D(10))
+    rig.run()
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert rig.engine.order(entry.client_order_id).broker_state is OrderState.CANCELLED
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    [stop] = [s for s in stops(rig, t) if s.live]
+    assert stop.quantity == D(1)
+
+
+def test_a_cancel_webull_refuses_keeps_the_trade_in_its_window_and_alerts(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tickr.broker.base import Refused
+
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.engine.request_exit(t, "test")
+    rig.run(2)
+    [limit] = exit_sells(rig)
+
+    def refuse(_cid: str) -> None:
+        raise Refused("NO", "cannot cancel")
+
+    monkeypatch.setattr(rig.broker, "cancel", refuse)
+    guard(rig, WindowKind.REGULAR)
+    rig.run(int((CFG.orders.cancel_retry_attempts + 2) * 3) + 6)
+    # The LIMIT (session ALL) still works as the exit at the broker; the trade keeps its
+    # window, so no stop or MARKET order is added beside it, and the operator is alerted.
+    assert rig.engine.trade(t).trading_window is WindowKind.PRE
+    assert rig.engine.order(limit.client_order_id).live
+    assert any(n.startswith((Fence.CANCEL_FAILED, Fence.CANCEL_UNKNOWN))
+               for n in rig.engine.fences())
+    assert len(exit_sells(rig)) == 1

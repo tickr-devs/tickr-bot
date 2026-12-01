@@ -58,6 +58,9 @@ NO_WINDOW_OPEN = "no trading window open"  # its cause when no enabled window is
 # Journal row: an extended trade became a trade of the window open now (design v2.1 section 6),
 # {from, to, held, stop_price}.
 WINDOW_HANDED_OVER = "window-handed-over"
+# Journal row: a trade handed to the regular session stopped being bot-watched (a broker stop
+# of it was verified, or its exit was asked); the watch is not started again after that.
+HANDED_WATCH_ENDED = "handed-watch-ended"
 # One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
 # from, journaled with the order's intent.
 EXTENDED_EXIT_PRICE = "extended-exit-price"
@@ -473,6 +476,9 @@ class Engine:
         # of them. Not given: no window guard (tests that do not model the day).
         self.window_now = window_now
         self._outside_noted: dict[str, str] = {}  # trade id -> cause journaled for it
+        # Regular trades handed over from an extended window and still bot-watched until a
+        # broker stop of theirs is verified (`_watched_until_protected`); rebuilt by `recover`.
+        self._watched_until_stop: set[str] = set()
         # Per extended trade: what its watch remembers between checks (risk.watched_stop).
         # Memory only: after a restart the first check counts the outage (`_open_at_start`).
         self._watches: dict[str, watched_stop.WatchState] = {}
@@ -1545,7 +1551,7 @@ class Engine:
         """One pass: read positions, observe orders within budget, advance every trade."""
         self.watch_refresh([t.symbol for t in self.trades()
                             if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watches])
+                            or t.trade_id in self._watched_until_stop])
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1988,21 +1994,27 @@ class Engine:
         self._last_usable.pop(tid, None)
         self._outside_noted.pop(tid, None)
         self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
+        if target is WindowKind.REGULAR and trade.trading_window is not WindowKind.REGULAR:
+            self._watched_until_stop.add(tid)
 
     def _watched_until_protected(self, trade: TradeRow, stops: list[OrderRow],
                                  expected: Decimal) -> None:
         """A regular trade handed over from an extended window keeps its bot-watched stop,
         with that window's limits, until a broker stop of it is verified; a BREACH or BLIND
-        then asks for its exit, which is the regular close. Ends for good once protected."""
+        then asks for its exit, which is the regular close. Once protected or exiting, the
+        end is journaled and the watch is never started again (a later replace or resurrect
+        leaves it to the regular unprotected clock)."""
         tid = trade.trade_id
-        handed = self.store.journal(WINDOW_HANDED_OVER, tid)
-        if not handed or handed[-1].body["from"] == WindowKind.REGULAR:
-            self._watches.pop(tid, None)
+        if tid not in self._watched_until_stop:
             return
         if any(self.protects(s) for s in stops) or trade.state is TradeState.EXITING:
+            self._watched_until_stop.discard(tid)
             self._watches.pop(tid, None)
+            with self.store.transaction():
+                self.store.append(HANDED_WATCH_ENDED, {"state": trade.state}, key=tid,
+                                  run_id=self.run_id)
             return
-        came_from = handed[-1].body["from"]
+        came_from = self.store.journal(WINDOW_HANDED_OVER, tid)[-1].body["from"]
         self._watch_stop(trade, expected, window=WindowKind(came_from))
 
     def _window_refusal(self, trade: TradeRow) -> str | None:
@@ -2880,6 +2892,14 @@ class Engine:
         """Call once at startup before anything else. Fences entries until reconciled."""
         self._open_at_start = {t.trade_id for t in self.trades()
                                if t.trading_window is not WindowKind.REGULAR}
+        for t in self.trades():
+            handed = self.store.journal(WINDOW_HANDED_OVER, t.trade_id)
+            ended = self.store.journal(HANDED_WATCH_ENDED, t.trade_id)
+            if (t.trading_window is WindowKind.REGULAR and handed
+                    and handed[-1].body["from"] != WindowKind.REGULAR
+                    and not (ended and ended[-1].seq > handed[-1].seq)):
+                self._watched_until_stop.add(t.trade_id)
+                self._open_at_start.add(t.trade_id)  # unwatched meanwhile: as an outage
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
         # Only rows a crash can leave half done: never attempted, attempted without an answer,
