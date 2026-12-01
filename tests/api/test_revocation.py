@@ -414,7 +414,8 @@ def test_a_registration_never_lands_on_a_replacement_sign_in(settings, serve, pr
         if len(calls) == 1:
             return found  # what the guard sees
         # Meanwhile a new sign-in took the name.
-        return tuple(replace(d, session=replace(d.session, family="ef" * 16))
+        return tuple(replace(d, sha256=devices.digest("the new holder's token"),
+                             session=replace(d.session, family="ef" * 16))
                      if d.name == NAME else d for d in found)
 
     monkeypatch.setattr(api_server, "load_devices", replaced_after_the_guard)
@@ -441,3 +442,34 @@ def test_a_token_from_before_binding_keeps_its_signed_in_recipient(settings, ser
     assert api_server.bind_push_tokens(settings) == 1  # at API start
     assert [t.family for t in store.current(store.read()).values()] == [family]
     assert api_server.bind_push_tokens(settings) == 0  # once only
+
+
+def test_a_sign_in_a_raised_floor_ended_registers_nothing(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    # The floor rose and the process died before the device list dropped the sign-in.
+    settings.revocation_path.write_text(revocation.render(
+        revocation.raised(floors(settings), ACCOUNT, 2, unbound=True)), "ascii")
+    store = settings.alerts.push_tokens
+    assert store.current(store.read()) == {}  # its token is no longer pushed to
+    assert NAME in stored(settings)
+
+
+def test_a_paired_device_whose_name_was_paired_again_registers_nothing(
+        settings, serve, monkeypatch):
+    server = serve(settings)
+    old = devices.Device("Old phone", devices.digest("old-token"), ISSUED, None)
+    settings.devices_path.write_text(devices.render((old,)), "ascii")
+    real, calls = api_server.load_devices, []
+
+    def paired_again_after_the_guard(settings_):
+        calls.append(1)
+        found = real(settings_)
+        return found if len(calls) == 1 else tuple(
+            replace(d, sha256=devices.digest("new-token")) for d in found)
+
+    monkeypatch.setattr(api_server, "load_devices", paired_again_after_the_guard)
+    resp, _ = remote(server, "POST", "/push-token", token="old-token", body=push_body())
+    assert resp.status == 401 and push_tokens(settings) == {}

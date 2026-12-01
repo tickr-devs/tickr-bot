@@ -781,7 +781,8 @@ def _once(channel: Notifier, name: str, kind: str | None, title: str, text: str,
 def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.environ,
                      feed: Path | None = None,
                      data_dir: Path | None = None,
-                     devices_file: str | None = None) -> Notifier | None:
+                     devices_file: str | None = None,
+                     revocation_file: str | None = None) -> Notifier | None:
     """The channels for this machine: Telegram once one of its variables is set, the apps' push
     once an APNs variable is set (given the data folder that holds their device tokens) and,
     given its path, the alerts feed file, all in the background because the network can take
@@ -799,8 +800,10 @@ def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.envir
         # Imported here: alert_routing imports this module (its delivery names).
         from tickr.runtime.alert_routing import LOCKED
         locked = frozenset(kind.value for kind in LOCKED)
-        store = PushTokenStore(data_dir / config.push_tokens_file,
-                               None if devices_file is None else data_dir / devices_file)
+        store = PushTokenStore(
+            data_dir / config.push_tokens_file,
+            None if devices_file is None else data_dir / devices_file,
+            None if revocation_file is None else data_dir / revocation_file)
         background.append((PUSH, ApnsNotifier(
             config, store, environ, critical=locked.__contains__,
             ended=_ignore_ended if feed is None else ended_to_feed(feed))))
