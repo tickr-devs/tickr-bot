@@ -433,3 +433,22 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
         order, state=OrderState.EXPIRED, raw_status="EXPIRED")
     rig.run(2)
     assert f"{Fence.EXTENDED_EXIT_SLOW}:{t}" in rig.engine.fences()
+
+
+def test_every_step_refreshes_the_watched_books_the_drain_too(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[list[str]] = []
+    rig.engine.watch_refresh = asked.append
+    t = rig.open(monkeypatch)
+    asked.clear()
+    rig.engine.shutdown_pending()
+    assert asked and asked[-1] == ["ABC"]
+    assert rig.engine.trade(t).exit_requested == "shutdown"
+
+
+def test_a_frozen_book_with_a_live_trade_under_the_stop_is_exited(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.last = (D("9.70"), 1.0)  # the book stays at 10.00 while the symbol trades at 9.70
+    rig.run(CONFIRM + 1)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-breach"

@@ -434,6 +434,7 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
+                 watch_refresh: Callable[[list[str]], None] = lambda _symbols: None,
                  monotonic: Callable[[], float] = time.monotonic,
                  ) -> None:
         self.store = store
@@ -451,6 +452,9 @@ class Engine:
         # The book a bot-watched stop is checked against (an extended-hours trade, Webull takes
         # no stop there, F7), or None; the default has none, so such a watch goes blind.
         self.watch_quote = watch_quote
+        # Reads the books `watch_quote` serves for the given symbols; called at the start of
+        # every step (the loop's and the drain's), for the extended trades' symbols.
+        self.watch_refresh = watch_refresh
         # Per extended trade: what its watch remembers between checks (risk.watched_stop).
         # Memory only: after a restart the first check counts the outage (`_open_at_start`).
         self._watches: dict[str, watched_stop.WatchState] = {}
@@ -1511,6 +1515,8 @@ class Engine:
 
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
+        self.watch_refresh([t.symbol for t in self.trades()
+                            if t.trading_window is not WindowKind.REGULAR])
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1914,7 +1920,8 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
-            feed_alive=seen is not None and seen.feed_alive)
+            feed_alive=seen is not None and seen.feed_alive,
+            last_trade=seen.last_price if seen is not None and seen.feed_alive else None)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:

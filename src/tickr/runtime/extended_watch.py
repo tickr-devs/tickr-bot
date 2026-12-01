@@ -20,9 +20,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from tickr.broker.base import BrokerError
 from tickr.config import Config
-from tickr.data.base import ExtendedQuotes, MarketDataError
+from tickr.data.base import ExtendedQuotes
 from tickr.risk.watched_stop import WatchQuote
 from tickr.store import Store
 from tickr.types import ExtendedQuote
@@ -92,7 +91,9 @@ class ExtendedWatchFeed:
         mono = self.monotonic()
         try:
             found = self.market.extended_snapshot(wanted)
-        except (BrokerError, MarketDataError) as exc:
+        except Exception as exc:  # noqa: BLE001 - any failure of this read is "no book"
+            # Whatever the adapter raised, the watch must still run (it goes blind in its time)
+            # and the engine step after it must not be skipped.
             self._failed(wanted, f"read failed: {type(exc).__name__}")
             return
         now = self.now()

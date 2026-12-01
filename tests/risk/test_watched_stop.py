@@ -124,3 +124,20 @@ def test_after_an_outage_a_usable_book_above_the_stop_holds() -> None:
                    WatchState(started=0.0, after_outage=True), LIM, feed_alive=False)
     assert result.verdict is Watch.HOLD
     assert result.state.last_safe == 0.0
+
+
+def test_a_frozen_book_above_the_stop_breaches_on_a_live_trade_under_it() -> None:
+    state, verdicts = WatchState(started=0.0), []
+    for i in range(LIM.confirm_checks):
+        result = watch(STOP, q("9.90", "9.91", age=10_800), NOW, i + 1.0, state, LIM,
+                       feed_alive=True, last_trade=D("9.70"))
+        state = result.state
+        verdicts.append(result.verdict)
+    assert verdicts[-1] is Watch.BREACH
+    assert "newest trade 9.70" in result.cause
+
+
+def test_a_live_trade_above_the_stop_holds() -> None:
+    result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
+                   feed_alive=True, last_trade=D("9.85"))
+    assert result.verdict is Watch.HOLD
