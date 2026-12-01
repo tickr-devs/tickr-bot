@@ -2893,6 +2893,17 @@ def list_devices(settings: ApiSettings) -> tuple[devices.Device, ...]:
         return load_devices(settings)
 
 
+def bind_push_tokens(settings: ApiSettings) -> int:
+    """At start: bind each push token registered before tokens carried their sign-in to the
+    sign-in holding its name now (`PushTokenStore.bind`), so the sender, which pushes only to
+    each name's current holder, keeps every signed-in recipient. Under the pairing locks; how
+    many were bound. Raises DeviceFileError, OSError or StoreError (the caller says so)."""
+    with _pairing_lock(settings):
+        signed_in = {d.name: d.session.family for d in load_devices(settings)
+                     if d.session is not None}
+        return settings.alerts.push_tokens.bind(signed_in)
+
+
 def drop_push_tokens(settings: ApiSettings, name: str) -> str:
     """Drop the APNs tokens of `name`, a device just signed out or revoked, or a name just taken
     by a new sign-in or pairing, so nothing is pushed to the earlier holder again. "" when done;

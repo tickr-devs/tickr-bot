@@ -29,6 +29,7 @@ import queue
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -541,7 +542,14 @@ class ApnsClient:
                         failures.append(f"an ended sign-in not reported: {exc}")
         # Only the current holder of each name: a token of a sign-in that ended (its cleanup
         # still pending) or of an earlier holder of a reused name is never a recipient.
-        live = [token for _key, token in sorted(self._store.current(tokens).items())
+        current = self._store.current(tokens)
+        left_out = sorted({short_hash(t.token) for k, t in tokens.items()
+                           if k not in current and t.kind is kind})
+        if left_out:
+            # Visible in the log: a recipient whose name is held by another sign-in, or by none.
+            sys.stderr.write(f"push: {len(left_out)} token(s) not current, left out: "
+                             f"{', '.join(left_out)}\n")
+        live = [token for _key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
         return Recipients(live, tuple(failures))
 

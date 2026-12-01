@@ -421,3 +421,23 @@ def test_a_registration_never_lands_on_a_replacement_sign_in(settings, serve, pr
     resp, _ = remote(server, "POST", "/push-token", token=answer["access_token"],
                      body=push_body())
     assert resp.status == 401 and push_tokens(settings) == {}
+
+
+def test_a_token_from_before_binding_keeps_its_signed_in_recipient(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    family = stored(settings)[NAME].session.family
+    # As the earlier release wrote it: schema 3, no family.
+    store = settings.alerts.push_tokens
+    old = json.loads(store.path.read_text("utf-8"))
+    old["schema_version"] = 3
+    for kinds in old["devices"].values():
+        for entry in kinds.values():
+            del entry["family"]
+    store.path.write_text(json.dumps(old), "utf-8")
+    assert store.current(store.read()) == {}  # unbound under a signed-in name: not current
+    assert api_server.bind_push_tokens(settings) == 1  # at API start
+    assert [t.family for t in store.current(store.read()).values()] == [family]
+    assert api_server.bind_push_tokens(settings) == 0  # once only

@@ -362,6 +362,20 @@ class PushTokenStore:
                 _write_private(self.path, _text(kept))
             return tuple(sorted({k[0] for k in tokens if k not in kept}))
 
+    def bind(self, signed_in: dict[str, str]) -> int:
+        """Give each unbound token (schema 3) whose name a sign-in holds now that sign-in's
+        family: `signed_in` maps each name held by a sign-in to its family. The API does this
+        once at start, under the pairing locks, so a token registered before binding keeps its
+        recipient (the trust the earlier release gave it: a name a new sign-in took had its
+        tokens dropped then). How many were bound."""
+        with self._locked():
+            tokens = self.read()
+            bound = {k: replace(t, family=signed_in[k[0]]) for k, t in tokens.items()
+                     if t.family is None and k[0] in signed_in}
+            if bound:
+                _write_private(self.path, _text(tokens | bound))
+            return len(bound)
+
     def renew(self, device: str, expires_at: datetime, family: str | None) -> int:
         """Move the expiry of `device`'s expiring tokens registered by sign-in `family` to
         `expires_at` (it refreshed); how many there were. A token without an expiry is left
