@@ -1145,6 +1145,7 @@ class Handler(BaseHTTPRequestHandler):
         # When that device is signed out unless it refreshes (None: its access does not expire);
         # set with the name.
         self.device_expires_at: datetime | None = None
+        self.device_family: str | None = None  # the caller's sign-in (Session.family), if any
         self._web_extra = {}
         host = self.headers.get("Host")
         origin = self.headers.get("Origin")
@@ -1307,6 +1308,7 @@ class Handler(BaseHTTPRequestHandler):
         # end; the refresh token's never passes the sign-in's, so it is the one.
         self.device_expires_at = (None if device.session is None
                                   else device.session.refresh_expires_at)
+        self.device_family = None if device.session is None else device.session.family
         return True
 
     def _web_guard(self, web: websession.WebRules) -> bool:
@@ -1379,6 +1381,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         self.device_name = device.name
         self.device_expires_at = device.session.access_expires_at if device.session else None
+        self.device_family = device.session.family if device.session else None
         return True
 
     def _match_device(self, header: str) -> tuple[tuple[devices.Device, ...] | Exception,
@@ -1827,7 +1830,8 @@ class Handler(BaseHTTPRequestHandler):
         settings = self.server.settings.alerts
         try:
             token = parse_registration(body, settings.apns_topics, settings.apns_environments,
-                                       self.server.clock(), expires_at=self.device_expires_at)
+                                       self.server.clock(), expires_at=self.device_expires_at,
+                                       family=self.device_family)
         except BadRegistration as exc:
             self._error("bad_request", safe_cause(exc))
             return
@@ -2737,6 +2741,8 @@ def _write_private(path: Path, text: str) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, path)
+    # The directory entry too: a revoke is acknowledged only once its floor survives a power cut.
+    contract._fsync_dir(path.parent)
 
 
 def pairing_link(address: str, code: str) -> str:

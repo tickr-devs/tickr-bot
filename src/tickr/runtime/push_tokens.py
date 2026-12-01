@@ -6,9 +6,10 @@ sender pushes to), `activity_start` (a Live Activity push-to-start token) or `ac
 publisher (`runtime/live_activity.py`) to the activity kinds.
 
 The store is one JSON file under data_dir (`[alerts] push_tokens_file`, 0600, written atomically):
-`{"schema_version": 3, "devices": {"<device name>": {"<kind>": {"token", "environment",
-"bundle_id", "platform", "registered_at", "expires_at"}}}}`. The API is its writer; the push
-sender reads it on each alert and removes a token APNs says is gone (410 or BadDeviceToken).
+`{"schema_version": 4, "devices": {"<device name>": {"<kind>": {"token", "environment",
+"bundle_id", "platform", "registered_at", "expires_at", "family"}}}}`. The API is its writer;
+the push sender reads it on each alert and removes a token APNs says is gone (410 or
+BadDeviceToken).
 
 `expires_at` is when the registering device is signed out unless it refreshes: its live refresh
 token's end (`Session.refresh_expires_at` in api/devices.py, which never passes the sign-in's own
@@ -28,7 +29,14 @@ expiry moves forward with it); signing the device out or revoking it, or its
 name being taken by a new sign-in or pairing, drops its tokens (`remove_device`). Schema 1 keyed
 devices by the SHA-256 of their bearer token, which changes at every refresh; schema 2 carried no
 sign-in expiry. Such a file is refused (`OldSchema`), never completed by guessing: delete it and
-each app registers again at its next launch. A device
+each app registers again at its next launch.
+
+`family` is the sign-in that registered the token (`Session.family` in api/devices.py, the same
+across its refreshes), null for a device without one (paired, `LOCAL`, the Simulator). A sweep
+(`keep_devices`) keeps a token only while that same sign-in still holds the name, so a name taken
+by a new sign-in never keeps the earlier holder's tokens, and the new holder's are never dropped
+for the old one. Schema 3 has no `family`: its entries are read with none and kept while their
+name is listed, as before; each app's next registration replaces them with bound ones. A device
 token is personal data: it is never logged or put in an error; `short_hash` names one in a journal
 line instead.
 """
@@ -52,7 +60,11 @@ from tickr.api import contract
 from tickr.api.contract import PushPlatform as Platform
 from tickr.api.contract import PushTokenKind as Kind
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
+# A sign-in id as api/devices.FAMILY writes it (16 random bytes, hex); not imported from there,
+# which needs the crypto libraries the alert sender runs without.
+FAMILY = re.compile(r"^[0-9a-f]{32}$")
+UNBOUND_SCHEMA = 3  # read as written: its entries carry no `family` (see above)
 # Refused, never migrated: what each older schema lacks cannot be filled in without a guess.
 OLD_SCHEMAS = {
     1: "keyed by bearer-token digests that change at every refresh",
@@ -66,7 +78,8 @@ DEVICE_TOKEN = re.compile(r"^(?:[0-9a-fA-F]{2}){1,100}$")
 SHORT_HASH_DIGITS = 8  # hex digits of a token's SHA-256 shown in a journal line
 _FIELDS = frozenset({"token", "environment", "bundle_id", "platform"})
 _ENTRY = frozenset({"token", "environment", "bundle_id", "platform", "registered_at",
-                    "expires_at"})
+                    "expires_at", "family"})
+_UNBOUND_ENTRY = _ENTRY - {"family"}  # schema 3
 Key = tuple[str, Kind]  # (device key, token kind): one token each
 
 
@@ -94,6 +107,9 @@ class PushToken:
     # None for a device whose access does not expire (paired, LOCAL, the Simulator). Never
     # pushed to from this time on.
     expires_at: datetime | None = None
+    # The sign-in (`Session.family`) that registered it; None for a device without one, or an
+    # entry of schema 3. `keep_devices` keeps a bound token only while that sign-in holds its name.
+    family: str | None = None
 
     def expired(self, now: datetime) -> bool:
         return self.expires_at is not None and now >= self.expires_at
@@ -106,11 +122,11 @@ def short_hash(token: str) -> str:
 
 def parse_registration(body: dict[str, Any], topics: tuple[str, ...],
                        environments: Collection[str], now: datetime, *,
-                       expires_at: datetime | None) -> PushToken:
+                       expires_at: datetime | None, family: str | None = None) -> PushToken:
     """The token a POST /push-token body registers, or BadRegistration naming the field.
     `kind` is optional and `alert` when left out. `expires_at` is when the registering device
-    is signed out unless it refreshes (None when its access does not expire), never taken from
-    the body."""
+    is signed out unless it refreshes (None when its access does not expire) and `family` the
+    caller's sign-in (None without one), both from its authorization, never from the body."""
     if not _FIELDS <= set(body) <= _FIELDS | {"kind"}:
         raise BadRegistration('body must be exactly {"token", "environment", "bundle_id", '
                               '"platform"} and optionally "kind"')
@@ -128,7 +144,7 @@ def parse_registration(body: dict[str, Any], topics: tuple[str, ...],
     if not isinstance(platform, str) or platform not in set(Platform):
         raise BadRegistration('platform must be "ios" or "macos"')
     return PushToken(kind, token.lower(), environment, bundle_id, Platform(platform), now,
-                     expires_at)
+                     expires_at, family)
 
 
 def parse_kind(value: Any) -> Kind:
@@ -144,8 +160,9 @@ def _parse(text: str) -> dict[Key, PushToken]:
         raise ValueError("keys must be exactly schema_version and devices")
     if body["schema_version"] in OLD_SCHEMAS:
         raise OldSchema(body["schema_version"])
-    if body["schema_version"] != SCHEMA_VERSION:
+    if body["schema_version"] not in (SCHEMA_VERSION, UNBOUND_SCHEMA):
         raise ValueError(f"schema_version {body['schema_version']!r}")
+    shape = _ENTRY if body["schema_version"] == SCHEMA_VERSION else _UNBOUND_ENTRY
     if not isinstance(body["devices"], dict):
         raise ValueError("devices must be an object")
     out = {}
@@ -154,8 +171,11 @@ def _parse(text: str) -> dict[Key, PushToken]:
             raise ValueError("a device's tokens must be an object")
         for kind_name, entry in kinds.items():
             kind = Kind(kind_name)  # ValueError for an unknown kind
-            if not isinstance(entry, dict) or set(entry) != _ENTRY:
+            if not isinstance(entry, dict) or set(entry) != shape:
                 raise ValueError("a token entry is out of shape")
+            family = entry.get("family")
+            if family is not None and not (isinstance(family, str) and FAMILY.match(family)):
+                raise ValueError("a family is not a sign-in id")
             if not isinstance(entry["token"], str) or not DEVICE_TOKEN.match(entry["token"]):
                 raise ValueError("a device token is not hex")
             if not (isinstance(entry["bundle_id"], str)
@@ -166,7 +186,7 @@ def _parse(text: str) -> dict[Key, PushToken]:
                                             entry["bundle_id"], Platform(entry["platform"]),
                                             contract.parse_time(entry["registered_at"]),
                                             None if expires is None
-                                            else contract.parse_time(expires))
+                                            else contract.parse_time(expires), family)
     return out
 
 
@@ -176,7 +196,8 @@ def _text(tokens: dict[Key, PushToken]) -> str:
         devices.setdefault(device, {})[kind.value] = {
             "token": t.token, "environment": t.environment, "bundle_id": t.bundle_id,
             "platform": t.platform.value, "registered_at": contract.format_time(t.registered_at),
-            "expires_at": None if t.expires_at is None else contract.format_time(t.expires_at)}
+            "expires_at": None if t.expires_at is None else contract.format_time(t.expires_at),
+            "family": t.family}
     return json.dumps({"schema_version": SCHEMA_VERSION, "devices": devices},
                       indent=2, sort_keys=True) + "\n"
 
@@ -194,8 +215,17 @@ def _write_private(path: Path, text: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
+        _fsync_dir(path.parent)  # the new directory entry survives a power cut too
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def _fsync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 class PushTokenStore:
@@ -268,12 +298,17 @@ class PushTokenStore:
                 _write_private(self.path, _text(kept))
             return len(tokens) - len(kept)
 
-    def keep_devices(self, devices: frozenset[str]) -> tuple[str, ...]:
-        """Drop every token of a device not in `devices` (a sign-in that ended while its tokens
-        could not be dropped); the names whose tokens were dropped, sorted. Safe to repeat."""
+    def keep_devices(self, holders: dict[str, str | None]) -> tuple[str, ...]:
+        """Keep only the tokens of a listed holder: `holders` maps each device name to the
+        sign-in (`Session.family`) that holds it now, None for a device without one. A token is
+        dropped when its name is not listed (a sign-in that ended while its tokens could not be
+        dropped) or when it is bound to another sign-in than the one holding the name now (an
+        earlier holder of a reused name). An unbound token (schema 3) is kept while its name is
+        listed. The names whose tokens were dropped, sorted. Safe to repeat."""
         with self._locked():
             tokens = self.read()
-            kept = {k: t for k, t in tokens.items() if k[0] in devices}
+            kept = {k: t for k, t in tokens.items() if k[0] in holders
+                    and (t.family is None or t.family == holders[k[0]])}
             if len(kept) < len(tokens):
                 _write_private(self.path, _text(kept))
             return tuple(sorted({k[0] for k in tokens if k not in kept}))

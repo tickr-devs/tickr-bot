@@ -700,3 +700,30 @@ def test_every_sender_takes_live_recipients_from_one_place(store, environ):
         assert recipients.failures == ()
         assert all(t.expires_at is None for t in recipients.tokens)
     assert sorted(store.read()) == [("local", ALERT), ("phone", ALERT)]
+
+
+def test_a_schema_3_store_is_read_unbound_and_written_back_bound(store):
+    old = json.loads(store.path.read_text("utf-8"))
+    old["schema_version"] = 3
+    for kinds in old["devices"].values():
+        for entry in kinds.values():
+            del entry["family"]
+    store.path.write_text(json.dumps(old), "utf-8")
+    assert {t.family for t in store.read().values()} == {None}
+    store.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
+                                       AT, family="ab" * 16))
+    written = json.loads(store.path.read_text("utf-8"))
+    assert written["schema_version"] == 4
+    assert written["devices"]["tablet"]["alert"]["family"] == "ab" * 16
+
+
+def test_a_token_of_an_earlier_holder_of_a_name_is_swept(store):
+    store.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
+                                       AT, family="ab" * 16))
+    # "tablet" is now held by another sign-in; "phone" by one whose tokens carry no family.
+    assert set(store.keep_devices({"tablet": "cd" * 16, "phone": "ef" * 16})) == {
+        "tablet", "local"}
+    assert list(store.read()) == [("phone", ALERT)]
+    store.register("tablet", PushToken(ALERT, "e5" * 32, "development", "bot.tickr.ios", IOS,
+                                       AT, family="cd" * 16))
+    assert store.keep_devices({"tablet": "cd" * 16, "phone": None}) == ()

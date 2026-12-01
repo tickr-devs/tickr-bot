@@ -177,13 +177,18 @@ restarted. Body exactly
 "security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>"}`. Under the
 pairing locks the account's floor rises to the version (written first), every sign-in below it and
 every unbound one is removed from the device list in one write, their open challenges are voided,
-their push tokens dropped and push tokens of any device no longer listed are swept; then `204`
-and a `device-session` alert naming the ended devices. A sign-in at `POST /session` or `POST
+their push tokens dropped and push tokens of any device no longer listed, or bound to an earlier
+holder of a reused name, are swept; then `204` and a `device-session` alert naming the ended
+devices. The floor file and its directory entry are synced to disk before any answer. When the
+push store cannot be cleaned the answer is `503 cleanup_pending`: the floor and device list are
+already in force, and tickr-auth's retry of the same event repeats the sweep until it answers
+`204`. A sign-in at `POST /session` or `POST
 /web/session` that sweeps sign-ins a raised floor ended (cleanup a crash left undone) names them
 in its own `device-session` alert. A repeated or older event leaves the floor
 as it is and only finishes cleanup a crash left undone, so retries are safe and never end a later
 sign-in. `401` (token), `403` (not loopback, or a Host other than this listener's), `400` (body),
-`409 unknown_account`, `411` (no Content-Length), `413`, `415`, `503` (a file it needs is unreadable), `404` for any other
+`409 unknown_account`, `411` (no Content-Length), `413`, `415`, `503 unavailable` (a file it needs is
+unreadable), `503 cleanup_pending` (above), `404` for any other
 route or method.
 
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
@@ -1350,8 +1355,12 @@ sender).
 - `push-token-v1`: `{registered, kind, environment, bundle_id, platform, registered_at}`;
   after DELETE `registered` is false and all but `kind` null. The device token is never echoed or logged;
   the bot's journal names a device by the first 8 hex digits of the token's SHA-256.
-- The store is `<data_dir>/<[alerts] push_tokens_file>`, mode 0600, written atomically,
-  `schema_version` 3 (keyed by device name, each token with its `expires_at` or null). A
+- The store is `<data_dir>/<[alerts] push_tokens_file>`, mode 0600, written atomically (file
+  and directory entry synced), `schema_version` 4 (keyed by device name, each token with its
+  `expires_at` or null and its `family`: the sign-in that registered it, null for a paired
+  device). A schema-3 file (no `family`) is read with every family null and written back as 4.
+  Cleanup after a revoke keeps a token only while its name is held by the same sign-in, so a
+  name a new sign-in reuses never keeps pushing to the earlier holder. A
   schema-1 file (keyed by bearer-token digest, which changes at every refresh) or schema-2 file
   (no sign-in end) is refused with `503`, never completed by guessing: delete it and each app
   registers again at its next launch.

@@ -6,10 +6,12 @@ the account, with a bearer token whose SHA-256 is in `[api] revoke_token_hash_fi
 only in tickr-auth's secret). Under the pairing locks, the account's floor rises to the version
 and is written first (api/revocation.py), so every sign-in below it loses access and refresh at
 that moment. Then the device list drops them in one write, their open challenges are voided,
-their push tokens dropped, and push tokens left by any ended sign-in are swept. The answer is 204
-only after all of that. The operation is idempotent: a repeated or older event leaves the floor
-where it is and only finishes cleanup, so duplicate or out-of-order delivery never ends a later
-sign-in. Nothing secret is logged; the token is never echoed.
+their push tokens dropped, and push tokens left by any ended sign-in, or bound to an earlier
+holder of a name a new sign-in took, are swept. The answer is 204 only after all of that; if the
+push store could not be cleaned, it is 503 (the floor stands) and tickr-auth's retry of the same
+event repeats the sweep until it succeeds. The operation is idempotent: a repeated or older
+event leaves the floor where it is and only finishes cleanup, so duplicate or out-of-order
+delivery never ends a later sign-in. Nothing secret is logged; the token is never echoed.
 """
 
 from __future__ import annotations
@@ -100,6 +102,13 @@ class RevokeHandler(BaseHTTPRequestHandler):
                              f"({type(exc).__name__})\n")
             self._error(503, "unavailable")
             return
+        except CleanupPending:
+            # The floor is in force; only the acknowledgement waits, so tickr-auth sends the
+            # same event again and the repeat finishes the sweep.
+            sys.stderr.write(f"api revoke: event {body['event_id']} applied, push tokens not "
+                             "yet swept; answering 503 until a repeat sweeps them\n")
+            self._error(503, "cleanup_pending")
+            return
         sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
                          f"account {body['account']!r} at version {body['security_version']}: "
                          f"{len(ended)} sign-in(s) ended\n")
@@ -154,9 +163,16 @@ class RevokeHandler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
 
+class CleanupPending(Exception):
+    """The floor and the device list are written, but push tokens of an ended sign-in may
+    remain; the same event applied again finishes the sweep. The text says why (no token)."""
+
+
 def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
     """Raise `account`'s floor to `version` and end every sign-in below it (and every unbound
-    one); the names ended by this call. Repeating it only finishes what a crash left undone."""
+    one); the names ended by this call. Repeating it only finishes what a crash left undone.
+    CleanupPending when the push store could not be swept: the revoke is in force, its
+    acknowledgement waits for a repeat that sweeps."""
     settings = api.settings
     with api.pair_lock, _pairing_lock(settings):
         floors = revocation.load(settings.revocation_path)
@@ -172,14 +188,18 @@ def apply(api: ApiServer, account: str, version: int) -> tuple[str, ...]:
             api.challenges.void(name)
             left += drop_push_tokens(settings, name)
         try:
-            # Tokens of a sign-in an earlier, interrupted revoke ended.
+            # Tokens of a sign-in an earlier, interrupted revoke ended, and tokens bound to an
+            # earlier holder of a name now held by another sign-in.
+            holders = {d.name: (d.session.family if d.session else None) for d in kept}
             settings.alerts.push_tokens.keep_devices(
-                frozenset({d.name for d in kept} | {LOCAL_DEVICE, SIMULATOR_DEVICE}))
+                holders | {LOCAL_DEVICE: None, SIMULATOR_DEVICE: None})
         except StoreError as exc:
             left += f"; push tokens not swept ({type(exc).__name__})"
     if ended or left:
         _alert(api, f"a security change on account {account!r} ended the sign-in of "
                     f"{', '.join(repr(n) for n in ended) or 'no device'}{left}")
+    if left:
+        raise CleanupPending(left.lstrip("; "))
     return ended
 
 

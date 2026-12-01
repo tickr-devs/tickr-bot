@@ -16,9 +16,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.api import devices, revocation, signin
-from tickr.api.revoke import RevokeServer, apply, make_revoke_server
+from tickr.api import server as api_server
+from tickr.api.revoke import CleanupPending, RevokeServer, apply, make_revoke_server
 from tickr.api.server import LOCAL_DEVICE, SIMULATOR_DEVICE
-from tickr.runtime.push_tokens import parse_registration
+from tickr.runtime.push_tokens import PushTokenStore, StoreError, parse_registration
 
 from .test_remote import _serve, remote
 from .test_server import Clock, doc, request
@@ -306,3 +307,66 @@ def test_a_revoke_keeps_every_legitimate_push_token(settings, serve, provider):
     # A repeated event sweeps tokens without a device ("Gone"), and only those.
     assert apply(server, ACCOUNT, 2) == ()
     assert set(push_tokens(settings)) == {NAME, "Old phone", LOCAL_DEVICE, SIMULATOR_DEVICE}
+
+
+def _failing_store(monkeypatch):
+    def fail(*_args, **_kwargs):
+        raise StoreError("disk full")
+    monkeypatch.setattr(PushTokenStore, "remove_device", fail)
+    monkeypatch.setattr(PushTokenStore, "keep_devices", fail)
+
+
+def test_the_listener_withholds_204_until_the_push_tokens_are_swept(
+        settings, revoker, provider, monkeypatch):
+    server, listener = revoker
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    with monkeypatch.context() as broken:
+        _failing_store(broken)
+        resp, payload = post(listener, BODY)
+        assert resp.status == 503 and doc(payload) == {"error": "cleanup_pending"}
+        # The revoke is in force all the same.
+        assert floors(settings).accounts == {ACCOUNT: 2} and NAME not in stored(settings)
+        assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 401
+        assert set(push_tokens(settings)) == {NAME}
+        assert post(listener, BODY)[0].status == 503  # still nothing swept
+    assert post(listener, BODY)[0].status == 204  # the retry of the same event
+    assert push_tokens(settings) == {}
+
+
+def test_a_reused_name_never_keeps_the_earlier_holders_push_tokens(
+        settings, serve, provider, monkeypatch):
+    server = serve(settings)
+    first = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=first["access_token"],
+                  body=push_body(token="b1" * 32))[0].status == 200
+    with monkeypatch.context() as broken:
+        _failing_store(broken)
+        with pytest.raises(CleanupPending):
+            apply(server, ACCOUNT, 2)
+        # A new sign-in takes the name while the old token could not be dropped.
+        assert sign_in(server, grant(provider, sv=2))[0].status == 200
+    assert set(push_tokens(settings)) == {NAME}  # still the earlier holder's token
+    assert apply(server, ACCOUNT, 2) == ()  # the retry sweeps it by its sign-in
+    assert push_tokens(settings) == {}
+    later = doc(sign_in(server, grant(provider, sv=2), name="Mac")[1])
+    assert remote(server, "POST", "/push-token", token=later["access_token"],
+                  body=push_body(token="b2" * 32))[0].status == 200
+    assert apply(server, ACCOUNT, 2) == ()
+    assert push_tokens(settings) == {"Mac": {"alert": "b2" * 32}}
+
+
+def test_the_floor_is_in_the_directory_before_the_revoke_is_acknowledged(
+        settings, serve, provider, monkeypatch):
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    synced = []
+    real = api_server.contract._fsync_dir
+    monkeypatch.setattr(api_server.contract, "_fsync_dir",
+                        lambda path: (synced.append(path), real(path)))
+    apply(server, ACCOUNT, 2)
+    assert settings.revocation_path.parent in synced
+    # What a restart reads back: the raised floor, still owner-only.
+    assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 2}
+    assert stat.S_IMODE(settings.revocation_path.stat().st_mode) == 0o600
