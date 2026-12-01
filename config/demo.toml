@@ -67,6 +67,12 @@ texture_move = "0.25"
 texture_move_cap = "0.012"
 # Largest change of a minute's volume either way, of that volume (below 1).
 texture_volume = "0.45"
+# Seed of the texture's random draws, a whole number: with the symbol, the New York wall time and
+# the session's place before the demo day it fixes every bar, never the calendar date, so every
+# date replays the same day. The scenario's trades depend on the draw (whether a breakout clears
+# the recent highs, whether a stop is reached): this seed is the one the live-loop test and the
+# CI fixture build check. Read by tickr.demo.
+texture_seed = 1
 # Chart-only daily history, so the apps' D charts (1M, 3M, 1Y) and indicators such as RSI 14 have
 # data: this many weekdays before the minute history ([market_data] history_sessions sessions)
 # each get one D bar, a seeded random walk ending at the symbol's `base`. Holidays are not

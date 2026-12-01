@@ -221,6 +221,9 @@ class Session:
     day: date
     history_days: list[date]
     chart: bool = False  # the demo day: D charts get [market] chart_days older days
+    # Sessions between this one and the demo day (0: the demo day); with the place of each
+    # history day it seeds the bars' texture, so no bar depends on the calendar date.
+    sessions_before: int = 0
 
     def world(self, plans: tuple[SymbolPlan, ...],
               listed: tuple[tuple[str, str], ...] = (), start: str | None = None) -> World:
@@ -233,8 +236,10 @@ class Session:
         world = World(ny(self.day, start or s.bot_start), market_day, s.half_spread, s.quote_size,
                       s.provider, cash_account(s.buying_power))
         for plan in plans:
-            history = [b for d in self.history_days for b in textured(flat_bars(
-                plan.symbol, self.calendar.day(d), plan.base, s.history_volume), s.texture)]
+            count = len(self.history_days)
+            history = [b for k, d in enumerate(self.history_days) for b in textured(flat_bars(
+                plan.symbol, self.calendar.day(d), plan.base, s.history_volume), s.texture,
+                self.sessions_before + count - k)]
             today = day_bars(plan.symbol, market_day, plan.base, plan.volume, plan.legs, s.wick)
             daily = []
             if self.chart:
@@ -242,7 +247,8 @@ class Session:
                 daily = daily_history(plan.symbol, weekdays_before(first, s.chart_days),
                                       plan.base, s.history_volume * session_minutes(market_day),
                                       s.chart_walk)
-            world.add_symbol(plan.symbol, textured(today, s.texture), history, (plan.screener,),
+            world.add_symbol(plan.symbol, textured(today, s.texture, self.sessions_before),
+                             history, (plan.screener,),
                              daily, listed_from.get(plan.symbol))
         return world
 
@@ -343,7 +349,7 @@ def replay(repo: Path, scenario: Scenario, today: date,
         index = history_count + n
         demo_day = n == len(scenario.past)
         session = Session(config_path, scenario, calendar, days[index],
-                          days[index - history_count:index], demo_day)
+                          days[index - history_count:index], demo_day, len(scenario.past) - n)
         world = session.world(plans, scenario.listed if demo_day else ())
         if demo_day:
             return cfg, session.day, _demo_day(session, world, cfg, log)
