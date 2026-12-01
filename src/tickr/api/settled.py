@@ -33,7 +33,7 @@ answers are built once and kept:
 
 `DayBarsIndex` does the same for the bars GET /days/<date> and /bars read: a past day's captured
 bars by symbol, indexed once per bars file. The API builds the latest past day ahead
-(`ApiServer._warm_past_day`, api/warm.py), so the morning's first pick of yesterday is already
+(`ApiServer.warm_past_day`, api/warm.py), so the morning's first pick of yesterday is already
 built. Display only: nothing here is read by the bot.
 """
 

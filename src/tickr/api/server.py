@@ -33,6 +33,7 @@ import math
 import os
 import re
 import secrets
+import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -138,8 +139,17 @@ from tickr.runtime.push_tokens import (
 from tickr.strategy.base import Role
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+BUILD_DAY = "build-day"  # python -m tickr.api command: build one past day's answers and end
+
+
+class PastDayBuildFailed(Exception):
+    """The child process that builds a past day (`python -m tickr.api build-day`) failed or
+    did not end in time; the message names its exit code or the timeout only."""
+
+
 # What a failed read of a past day's files raises while warming it (api/warm.py).
-WARM_ERRORS = (HistoryUnavailable, CaptureError, RecordFileError, ObserverError, OSError)
+WARM_ERRORS = (HistoryUnavailable, CaptureError, RecordFileError, ObserverError, OSError,
+               PastDayBuildFailed)
 COMMAND_SOURCE = "api"
 JSON_TYPE = "application/json"
 LOCAL_DEVICE = devices.LOCAL  # the device name of a request on the local port (no token there)
@@ -276,6 +286,7 @@ class ApiSettings:
     settled_dir: Path  # <data_dir>/<[api] settled_cache_dir>/<environment>: past days' answers
     settled_memory_days: int  # [api] settled_memory_days
     settled_disk_days: int  # [api] settled_disk_days
+    past_day_build_timeout_seconds: int  # [api] past_day_build_timeout_seconds
 
 
 def read_remote_hosts(path: Path) -> tuple[str, ...]:
@@ -373,6 +384,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         raise ConfigError(f"[api] lab_replay_niceness must be 0-{MAX_NICENESS}")
     if min(api.settled_memory_days, api.settled_disk_days) < 1:
         raise ConfigError("[api] settled_memory_days and settled_disk_days must be at least 1")
+    if api.past_day_build_timeout_seconds <= 0:
+        raise ConfigError("[api] past_day_build_timeout_seconds must be positive")
     for key in ("lab_replay_data_dir", "lab_replay_results_dir", "settled_cache_dir"):
         parts = PurePosixPath(getattr(api, key)).parts
         if not parts or parts[0] == "/" or any(p in (".", "..") for p in parts) \
@@ -466,6 +479,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         settled_dir=data / api.settled_cache_dir / cfg.environment_name,
         settled_memory_days=api.settled_memory_days,
         settled_disk_days=api.settled_disk_days,
+        past_day_build_timeout_seconds=api.past_day_build_timeout_seconds,
     )
 
 
@@ -529,7 +543,10 @@ class ApiServer(ThreadingHTTPServer):
     def __init__(self, settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
                  remote: bool = False, inbox_lock: threading.Lock | None = None,
                  start_lock: threading.Lock | None = None,
-                 lab: LabReplay | None = None, shared: ApiServer | None = None) -> None:
+                 lab: LabReplay | None = None, shared: ApiServer | None = None,
+                 listen: bool = True) -> None:
+        """`listen` False: no socket is bound (`python -m tickr.api build-day` uses the readers
+        only)."""
         self.settings = settings
         self.clock = clock
         # GET /status api_started_at: clients read /settings again when it changes.
@@ -606,7 +623,7 @@ class ApiServer(ThreadingHTTPServer):
             self.skipped = SkippedAfter(settings.simulation, settings.after.minutes,
                                         settings.check_places, self.captured_bars)
             # The latest past day's files, read once per New York date (api/warm.py).
-            self.warmer = PastDayWarmer(self.history.latest_past_day, self._warm_past_day,
+            self.warmer = PastDayWarmer(self.history.latest_past_day, self.warm_past_day,
                                         WARM_ERRORS)
             # Past days' answers built once and kept (api/settled.py).
             self.settled = settled.SettledAnswers(
@@ -616,7 +633,7 @@ class ApiServer(ThreadingHTTPServer):
             self.chart = Chart(settings.chart)
         self.start_runner = run_command  # runs [api] start_bot_command; replaced in tests
         port = settings.remote_port if remote else settings.port
-        super().__init__((settings.host, port), Handler)
+        super().__init__((settings.host, port), Handler, bind_and_activate=listen)
 
     def auth_blocked(self, kind: str, key: str) -> None:
         """One log line and the `remote-auth-blocked` alert when `key` used up its `kind`
@@ -645,7 +662,7 @@ class ApiServer(ThreadingHTTPServer):
         if self.auth_alert is not None:
             self.auth_alert(text)
 
-    def _warm_past_day(self, day: date, today: date) -> None:
+    def warm_past_day(self, day: date, today: date) -> None:
         """Builds what a pick of past day `day` reads: its trades (GET /days/<date>, which
         indexes its captured bars by symbol on disk) and every answer of `settled.ROUTES`, kept
         on disk too (api/settled.py). Once kept, a later warming (after a restart) only stamps
@@ -660,6 +677,30 @@ class ApiServer(ThreadingHTTPServer):
                 self.history.day(day, today)
             finally:
                 self.release_past_day()
+
+    def build_past_day_in_child(self, day: date, today: date) -> None:
+        """The warm of `day` (`warm_past_day`) run by a child process, `python -m tickr.api
+        build-day`, which writes the day's answers and bars index to disk (api/settled.py) and
+        ends. Parsing a past day takes hundreds of MB; in this process that memory stayed with
+        it after the parse was dropped (CPython keeps freed memory), so every start held a past
+        day's worth on top of today's. The child's memory goes back to the system when it ends.
+        Holds the past-day build lock meanwhile, so a request for a past day waits for the
+        child instead of parsing beside it. Raises PastDayBuildFailed."""
+        config = self.settings.config_file
+        if config is None:
+            raise PastDayBuildFailed("no config file to give the child process")
+        command = [sys.executable, "-m", "tickr.api", "--config", str(config), BUILD_DAY,
+                   "--day", day.isoformat(), "--today", today.isoformat()]
+        timeout = self.settings.past_day_build_timeout_seconds
+        with self.settled.build_lock:
+            try:
+                done = subprocess.run(command, stdin=subprocess.DEVNULL, timeout=timeout,
+                                      check=False)
+            except subprocess.TimeoutExpired:
+                raise PastDayBuildFailed(f"build-day did not end within {timeout} s "
+                                         "([api] past_day_build_timeout_seconds)") from None
+        if done.returncode != 0:
+            raise PastDayBuildFailed(f"build-day ended with exit code {done.returncode}")
 
     def release_past_day(self) -> None:
         """Drop every reader's parse of a past day once its answers and bars index are built
@@ -2670,6 +2711,9 @@ def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
     """`warm`: read the latest past day into the caches once per New York date (api/warm.py);
     `python -m tickr.api serve` turns it on."""
     server = ApiServer(settings, clock)
+    if warm:
+        # The serving process never parses a past day for the warm: a child does it.
+        server.warmer.warm = server.build_past_day_in_child
     server.warmer.enabled = warm
     return server
 

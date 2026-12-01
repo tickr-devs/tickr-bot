@@ -11,7 +11,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Bar:
     """One completed bar. `start` is the bar's opening time (aware datetime)."""
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 
@@ -203,3 +204,18 @@ def test_a_failed_read_keeps_nothing_of_it(log, monkeypatch):
         cache.records(DAY, DAY)
     monkeypatch.setattr(decision_cache, "record_from_mapping", original)
     _same(cache, log)  # no record twice
+
+
+def test_todays_records_share_equal_values_and_keep_each_spelling(log):
+    """Equal strategy names, symbols, rule names and thresholds are one object across records
+    (`_shared`), so a busy day's records hold far less; a Decimal written another way stays its
+    own, so every record still reads exactly as recorded."""
+    _append(log, _record(), _record(minute=1), _record(minute=2, entry_high=Decimal("12.10")),
+            _record(minute=3, entry_high=Decimal("12.1")))
+    cache = DecisionCache(log)
+    first, second, third, fourth = cache.records(DAY, DAY)
+    assert first.decision.symbol is second.decision.symbol
+    assert first.decision.strategy is second.decision.strategy
+    assert first.decision.checks[0].rule is second.decision.checks[0].rule
+    assert str(third.decision.entry_high) == "12.10" and str(fourth.decision.entry_high) == "12.1"
+    _same(cache, log)

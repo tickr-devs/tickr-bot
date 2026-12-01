@@ -70,7 +70,7 @@ class Admission(StrEnum):
     NOT_APPLICABLE = "not_applicable"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DecisionRecord:
     time: datetime
     bar_start: datetime

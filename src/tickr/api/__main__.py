@@ -27,7 +27,9 @@ import argparse
 import os
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping
+from datetime import date
 from pathlib import Path
 
 from tickr import config as config_module
@@ -35,7 +37,10 @@ from tickr.api import contract
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
+    BUILD_DAY,
+    WARM_ERRORS,
     ApiServer,
+    ApiSettings,
     bind_push_tokens,
     list_devices,
     make_remote_server,
@@ -139,19 +144,45 @@ def check_credentials(cfg: config_module.Config, environ: Mapping[str, str] = os
     return thread
 
 
+def build_day(settings: ApiSettings, day: date, today: date) -> int:
+    """`python -m tickr.api build-day`: the warm of past day `day` (its answers and bars index
+    written to disk, api/settled.py), run by the serving API as a child process so the parse's
+    memory goes back to the system when this process ends. Binds no socket and holds no
+    credential. 0 when built, 1 when the day's files could not be read (the cause type only)."""
+    server = ApiServer(settings, listen=False)
+    started = time.monotonic()
+    try:
+        server.warm_past_day(day, today)
+    except WARM_ERRORS as exc:
+        print(f"api build-day {day.isoformat()}: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    finally:
+        server.server_close()
+    print(f"api build-day {day.isoformat()}: built in {time.monotonic() - started:.1f} s",
+          file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.api")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                         help="path to bot.toml")
     parser.add_argument("command", nargs="?",
                         choices=("serve", "pair", "devices", "revoke", "pair-simulator",
-                                 "unpair-simulator"),
+                                 "unpair-simulator", BUILD_DAY),
                         default="serve",
                         help="serve the API (default), pair a device, list the paired devices, "
                              "revoke one, or give the iOS Simulator on this Mac its own token "
                              "(unpair-simulator revokes it)")
     parser.add_argument("--name", help="the device to pair or revoke (pair, revoke)")
+    parser.add_argument("--day", type=date.fromisoformat,
+                        help="the past New York date to build (build-day, run by the API)")
+    parser.add_argument("--today", type=date.fromisoformat,
+                        help="the serving API's New York date (build-day)")
     args = parser.parse_args(argv)
+    if args.command == BUILD_DAY and (args.day is None or args.today is None
+                                      or args.day >= args.today):
+        parser.error(f"{BUILD_DAY} needs --day before --today")
     if args.command in ("pair", "revoke") and (args.name is None or not valid_name(args.name)):
         parser.error(f"{args.command} needs --name: letters, digits, space, dot, dash and "
                      "underscore, starting and ending with a letter or digit")
@@ -168,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
             token_file = pair_simulator(settings)
         if args.command == "unpair-simulator":
             unpair_simulator(settings)
+        if args.command == BUILD_DAY:
+            return build_day(settings, args.day, args.today)
     except ReservedName as exc:
         print(f"{exc}.", file=sys.stderr)
         return 2

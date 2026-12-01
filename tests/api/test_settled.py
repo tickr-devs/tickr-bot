@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import threading
 from dataclasses import replace
 from datetime import date, timedelta
@@ -11,8 +12,10 @@ import pytest
 
 from tickr import config
 from tickr.api import contract, settled
+from tickr.api import server as server_module
+from tickr.api.__main__ import main as api_main
 from tickr.api.history import History
-from tickr.api.server import make_remote_server, settings_from_config
+from tickr.api.server import PastDayBuildFailed, make_remote_server, settings_from_config
 from tickr.observers.log import DecisionLog
 from tickr.strategy.base import Role
 
@@ -225,7 +228,7 @@ def test_warming_holds_the_build_lock_for_the_whole_day(api, cfg, monkeypatch): 
         return original(d, today)
 
     monkeypatch.setattr(api.history, "day", day)
-    api._warm_past_day(DAY, NEXT)
+    api.warm_past_day(DAY, NEXT)
     assert seen == [True]
 
 
@@ -234,7 +237,7 @@ def test_a_past_day_build_keeps_no_parse_of_that_day(api, cfg):  # noqa: F811
     API returns that memory instead of carrying a past day between picks."""
     _records(cfg)
     _past(api)
-    api._warm_past_day(DAY, NEXT)
+    api.warm_past_day(DAY, NEXT)
     assert api.captured_bars._closed is None
     assert api.decisions._past is None
     assert api.screener_chips._identity is None and api.discovery_day._identity is None
@@ -263,7 +266,7 @@ def test_the_phone_listener_shares_the_kept_answers(api, cfg):  # noqa: F811
 def test_warming_the_latest_past_day_builds_and_keeps_it(api, cfg):  # noqa: F811
     _records(cfg)
     _past(api)
-    api._warm_past_day(DAY, NEXT)
+    api.warm_past_day(DAY, NEXT)
     key = api.settled_key(DAY, NEXT)
     assert all(api.settled.get(DAY, key, route) is not None for route in settled.ROUTES)
     assert list(_day_folder(api).glob(f"{settled.BARS_FOLDER}-*/{settled.SYMBOLS_FILE}"))
@@ -360,3 +363,45 @@ def test_the_cache_folder_must_be_a_plain_subfolder(cfg):  # noqa: F811
                                  'settled_cache_dir = "../elsewhere"'), "utf-8")
     with pytest.raises(config.ConfigError, match="settled_cache_dir"):
         settings_from_config(config.load(path))
+
+
+def test_a_child_process_builds_the_past_day_and_this_one_parses_nothing(api, cfg):  # noqa: F811
+    """The warm runs `python -m tickr.api build-day` (`build_past_day_in_child`): the day's
+    answers and bars index reach the disk and the serving process holds no parse of the day,
+    so the memory of that parse goes back to the system with the child."""
+    _records(cfg)
+    _past(api)
+    api.settings = replace(api.settings, config_file=cfg.root / "config" / "bot.toml")
+    api.build_past_day_in_child(DAY, NEXT)
+    assert api.captured_bars._closed is None and api.decisions._past is None
+    key = api.settled_key(DAY, NEXT)
+    assert all(api.settled.get(DAY, key, route) is not None for route in settled.ROUTES)
+    assert list(_day_folder(api).glob(f"{settled.BARS_FOLDER}-*/{settled.SYMBOLS_FILE}"))
+    assert api.captured_bars._closed is None and api.decisions._past is None
+
+
+def test_a_failed_child_build_is_refused_with_its_exit_code(api, cfg):  # noqa: F811
+    _past(api)
+    api.settings = replace(api.settings, config_file=cfg.root / "config" / "missing.toml")
+    with pytest.raises(PastDayBuildFailed, match="exit code 2"):
+        api.build_past_day_in_child(DAY, NEXT)
+
+
+def test_a_child_build_that_does_not_end_is_stopped(api, cfg, monkeypatch):  # noqa: F811
+    _past(api)
+    api.settings = replace(api.settings, config_file=cfg.root / "config" / "bot.toml")
+
+    def hangs(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(server_module.subprocess, "run", hangs)
+    with pytest.raises(PastDayBuildFailed, match="past_day_build_timeout_seconds"):
+        api.build_past_day_in_child(DAY, NEXT)
+
+
+def test_build_day_refuses_a_day_that_is_not_past(cfg, capsys):  # noqa: F811
+    path = str(cfg.root / "config" / "bot.toml")
+    with pytest.raises(SystemExit):
+        api_main(["--config", path, "build-day", "--day", NEXT.isoformat(),
+                  "--today", NEXT.isoformat()])
+    assert "--day before --today" in capsys.readouterr().err
