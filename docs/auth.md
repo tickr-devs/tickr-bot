@@ -205,6 +205,16 @@ user handles, counters), challenge digests and the journal (time, event, account
 address, no credential, nothing typed). Journal lines older than `[store] journal_days` are
 deleted at start and once a day while serving.
 
+The store has an identity and an authority revision (schema 9, the `authority` table): a random
+`generation` written once, and a `revision` that SQLite triggers raise by one in the same
+transaction as every write changing who may sign in or with what (an account's role, activity,
+security version or user handle; a passkey, password or TOTP added, changed or removed; a
+recovery code or approval issued or spent; a revoke event queued). Each account records the
+revision of its own last such change. A sign count, last-used time or TOTP step does not move it.
+`tickr.auth.sync.snapshot` reads every account's version, eligibility (active and a signing
+role), Live role, last change and oldest unacknowledged revoke event in one transaction, for the
+trading API's reconciliation; nothing serves it yet.
+
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
