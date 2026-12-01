@@ -96,24 +96,101 @@ def test_templates_hold_no_clock_time(repo):
 def test_every_job_requires_the_secrets_unit_and_holds_no_value(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
-    for job in ("preflight", "bot", "watchdog", "nightly-fetch"):
+    for job in ("api", "preflight", "bot", "watchdog", "nightly-fetch"):
         text = (out / f"tickr-{job}.service").read_text("utf-8")
         assert "Requires=docker.service tickr-secrets.service\n" in text
         assert "After=docker.service tickr-secrets.service\n" in text
         assert "Environment=TICKR_ENV_FILE_HOST=/run/tickr/env\n" in text
-    api = (out / "tickr-api.service").read_text("utf-8")
-    # The API needs no credential: it does not wait for the secrets unit, and compose mounts no
-    # env file into it (test below). It still names the env file's path: compose interpolates the
-    # whole file, and x-with-env requires it.
-    assert "tickr-secrets.service" not in api
-    assert "Environment=TICKR_ENV_FILE_HOST=/run/tickr/env\n" in api
 
 
-def test_compose_mounts_no_env_file_into_the_api(repo):
+def _api_block(repo: Path) -> str:
     text = (repo / "ops" / "docker" / "compose.yaml").read_text("utf-8")
     api = re.search(r"(?ms)^  api:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", text)
     assert api is not None
-    assert "with-env" not in api.group(1) and "/run/tickr/env" not in api.group(1)
+    return api.group(1)
+
+
+def _service_block(repo: Path, name: str) -> str:
+    text = (repo / "ops" / "docker" / "compose.yaml").read_text("utf-8")
+    block = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", text)
+    assert block is not None
+    return block.group(1)
+
+
+def test_compose_never_mounts_the_bots_env_file_into_the_api(repo):
+    # The API is internet-facing: a file-read bug there must not reach the account id or any
+    # other credential. It mounts only its own file, written by api-env with the listed names.
+    api = _service_block(repo, "api")
+    assert "with-env" not in api and "/run/tickr/env" not in api
+    assert "TICKR_ENV_FILE_HOST" not in api
+    assert "source: ${TICKR_API_ENV_DIR_HOST:?run render-systemd and load its limits.env}/env\n" \
+        in api
+    assert "TICKR_ENV_FILE: /run/tickr-api/env\n" in api
+    only = "TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}\n"
+    assert only in api
+    writer = _service_block(repo, "api-env")
+    assert only in writer and "network_mode: none\n" in writer
+    assert '"tickr.runtime.apienv", "--out", "/run/tickr-api/env"' in writer
+
+
+def test_the_api_unit_writes_its_env_file_before_it_starts(config_path, repo, tmp_path):
+    out = tmp_path / "out"
+    _render(config_path, out)
+    api = (out / "tickr-api.service").read_text("utf-8")
+    assert "RuntimeDirectory=tickr-api\nRuntimeDirectoryMode=0700\n" in api
+    pre = "ExecStartPre=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs " \
+          "run --rm api-env\n"
+    assert api.index(pre) < api.index("ExecStart=/usr/bin/docker compose")
+    limits = (out / "limits.env").read_text("utf-8")
+    assert f"TICKR_API_ENV_DIR_HOST={systemd.API_ENV_DIR}\n" in limits
+    assert systemd.API_ENV_DIR.name == systemd.API_RUNTIME_DIRECTORY
+
+
+def test_the_api_reads_the_chart_keys_only_when_charts_are_on(config_path, repo, tmp_path):
+    cfg = _pinned(config_path)
+    env = cfg.environment
+    values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
+    assert cfg.chart.webull_enabled
+    assert values["TICKR_API_ENV_VARIABLES"] == (
+        f"{env.app_key_variable},{env.app_secret_variable}")
+    assert env.account_variable not in values["TICKR_API_ENV_VARIABLES"]
+    text = config_path.read_text("utf-8")
+    text, count = re.subn(r"(?m)^webull_enabled = true", "webull_enabled = false", text)
+    assert count == 1
+    config_path.write_text(text, "utf-8")
+    off = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
+    assert off["TICKR_API_ENV_VARIABLES"] == ""
+
+
+ENTRYPOINT = ROOT / "ops" / "docker" / "entrypoint.sh"
+SHOW = 'for n in KEY SECRET ACCOUNT; do eval "v=\\${$n-unset}"; printf "%s=%s;" "$n" "$v"; done'
+
+
+def _entrypoint(tmp_path: Path, **values: str) -> subprocess.CompletedProcess:
+    # Made-up values in a file of the test's own; only named variables reach the shell.
+    env_file = tmp_path / "env"
+    env_file.write_text('KEY=k\nSECRET="s 1"\nACCOUNT=a\nname=ACCOUNT\necho out\n', "utf-8")
+    env = {"PATH": "/usr/bin:/bin", "TICKR_ENV_FILE": str(env_file), **values}
+    return subprocess.run(["sh", str(ENTRYPOINT), "sh", "-c", SHOW], capture_output=True,
+                          text=True, check=False, env=env)
+
+
+def test_the_entrypoint_loads_only_the_named_variables(tmp_path):
+    done = _entrypoint(tmp_path, TICKR_ENV_ONLY="KEY,SECRET")
+    assert (done.returncode, done.stdout, done.stderr) == (
+        0, "KEY=k;SECRET=s 1;ACCOUNT=unset;", "")
+    done = _entrypoint(tmp_path, TICKR_ENV_ONLY="")
+    assert (done.returncode, done.stdout) == (0, "KEY=unset;SECRET=unset;ACCOUNT=unset;")
+    # Without TICKR_ENV_ONLY (the jobs) the whole file is sourced, its own output included.
+    done = _entrypoint(tmp_path)
+    assert (done.returncode, done.stdout) == (0, "out\nKEY=k;SECRET=s 1;ACCOUNT=a;")
+
+
+@pytest.mark.parametrize("names", ["KEY,BAD-NAME", "$(id)", "1KEY", "*"])
+def test_the_entrypoint_refuses_a_name_that_is_not_a_variable_name(tmp_path, names):
+    done = _entrypoint(tmp_path, TICKR_ENV_ONLY=names)
+    assert done.returncode == 2 and done.stdout == ""
+    assert "not a variable name" in done.stderr
 
 
 def test_every_compose_unit_sets_every_variable_compose_requires(config_path, repo, tmp_path):
@@ -122,7 +199,7 @@ def test_every_compose_unit_sets_every_variable_compose_requires(config_path, re
     # every service, not only the one it starts. CI's compose check sets all of them globally.
     out = tmp_path / "out"
     _render(config_path, out)
-    required = set(re.findall(r"\$\{(\w+):\?", (repo / "ops" / "docker" / "compose.yaml")
+    required = set(re.findall(r"\$\{(\w+):?\?", (repo / "ops" / "docker" / "compose.yaml")
                               .read_text("utf-8")))
     assert {"TICKR_IMAGE", "TICKR_ENV_FILE_HOST", "TICKR_CONFIG_HOST"} <= required
     limits = set(re.findall(r"(?m)^(\w+)=", (out / "limits.env").read_text("utf-8")))
@@ -678,6 +755,9 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     rendered = (out / "limits.env").read_text("utf-8")
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
+                        f"TICKR_API_ENV_VARIABLES={cfg.environment.app_key_variable},"
+                        f"{cfg.environment.app_secret_variable}\n"
+                        "TICKR_API_ENV_DIR_HOST=/run/tickr-api\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -819,8 +899,10 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     assert re.findall(r"(?m)^name: (.*)$", compose) == ["tickr"]
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
-    assert compose.count("source: ${TICKR_DATA_HOST:?") == 2
-    assert compose.count("target: /app/data\n") == 2
+    # Three volume lists hold it (x-tickr, x-with-env, api): a merged list is replaced, never
+    # extended.
+    assert compose.count("source: ${TICKR_DATA_HOST:?") == 3
+    assert compose.count("target: /app/data\n") == 3
 
 
 COMPOSE_BOT = """name: tickr
@@ -1049,7 +1131,8 @@ def test_compose_runs_only_the_image_it_is_given():
 
 COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_ENV_FILE_HOST": "/run/tickr/env", "TICKR_BOT_EXIT_TIMEOUT": "1",
-                  "TICKR_API_MEMORY_LIMIT_MB": "1024",
+                  "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_API_ENV_VARIABLES": "K,S",
+                  "TICKR_API_ENV_DIR_HOST": "/run/tickr-api",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
                   "TICKR_DATA_HOST": "/srv/tickr/data"}
 

@@ -123,6 +123,8 @@ jobs:
       TICKR_ENV_FILE_HOST: /srv/tickr/etc/env
       TICKR_BOT_EXIT_TIMEOUT: "1"
       TICKR_API_MEMORY_LIMIT_MB: "1024"
+      TICKR_API_ENV_VARIABLES: WEBULL_SANDBOX_APP_KEY,WEBULL_SANDBOX_APP_SECRET
+      TICKR_API_ENV_DIR_HOST: /run/tickr-api
       TICKR_NIGHTLY_OUT: data/nightly
       TICKR_NIGHTLY_SEED: data/nightly-seed
       TICKR_DATA_HOST: /srv/tickr/data

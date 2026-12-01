@@ -82,9 +82,30 @@ x-with-env: &with-env
     #   read_only: true
 
 services:
+  # The API never gets the bot's env file (/run/tickr/env, the account id and every credential):
+  # it is internet-facing. Its own file ${TICKR_API_ENV_DIR_HOST}/env (tmpfs, tickr-api.service's
+  # RuntimeDirectory) holds only the names in TICKR_API_ENV_VARIABLES: the active environment's
+  # app key and secret when [chart] webull_enabled, none otherwise (the names the Mac's API job
+  # gets, launchd.api_credential_variables). The service `api-env` below writes it before every
+  # start; the entrypoint's TICKR_ENV_ONLY loads only those names again as a second guard.
   api:
     <<: *tickr
     command: ["python", "-m", "tickr.api", "--config", "/app/config/bot.toml"]
+    environment:
+      TICKR_ENV_FILE: /run/tickr-api/env
+      TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}
+    volumes:
+      - type: bind
+        source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
+        target: /app/config/bot.toml
+        read_only: true
+      - type: bind
+        source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
+        target: /app/data
+      - type: bind
+        source: ${TICKR_API_ENV_DIR_HOST:?run render-systemd and load its limits.env}/env
+        target: /run/tickr-api/env
+        read_only: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the
@@ -94,6 +115,27 @@ services:
     # When the host itself runs out, the kernel kills the API first (the highest score), so the
     # bot and the watchdog keep running while the API restarts.
     oom_score_adj: 1000
+
+  # Writes the API's env file (python -m tickr.runtime.apienv): run once by tickr-api.service
+  # before `up -d api`. No network; reads the bot's env file through the entrypoint's
+  # TICKR_ENV_ONLY (only the listed names are exported) and writes only those names.
+  api-env:
+    <<: *tickr
+    profiles: ["jobs"]
+    network_mode: none
+    command: ["python", "-m", "tickr.runtime.apienv", "--out", "/run/tickr-api/env"]
+    restart: "no"
+    environment:
+      TICKR_ENV_FILE: /run/tickr/env
+      TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}
+    volumes:
+      - type: bind
+        source: ${TICKR_ENV_FILE_HOST:?absolute path of the env file}
+        target: /run/tickr/env
+        read_only: true
+      - type: bind
+        source: ${TICKR_API_ENV_DIR_HOST:?run render-systemd and load its limits.env}
+        target: /run/tickr-api
 
   preflight:
     <<: [*with-env, *tickr]
