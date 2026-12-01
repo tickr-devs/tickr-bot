@@ -739,7 +739,7 @@ class Watchdog:
                 bare = without_broker_stop(open_trade_windows(self._database), window.kind)
             except sqlite3.Error:
                 bare = 0  # unknown: the plain bot-down alert below still fires
-            if bare and self.extended_restart(now, why, bare, window.kind):
+            if bare and self.extended_restart(now, why, bare, window):
                 return
         if now >= self.restart_at and self.restart(now, why, count):
             return
@@ -772,12 +772,20 @@ class Watchdog:
         except (OSError, ValueError, KeyError, TypeError):
             return False  # unknown: the plain alerts apply (the refusal was alerted)
 
-    def _refuse(self, now: datetime, cause: str) -> bool:
+    def _refuse(self, now: datetime, cause: str, *,
+                bare: tuple[int, TradingWindow] | None = None) -> bool:
+        """Alert a refused start. `bare`: the count of positions Webull holds no stop for and
+        the window they are in (the extended restart); otherwise the regular DAY-stop text."""
         self.journal.write(RESTART, {"at": now.isoformat(), "started": False, "cause": cause})
+        if bare is None:
+            act = (f"close the position by hand before {_ny(self.day.regular_close)}; "
+                   "the stop is DAY")
+        else:
+            act = (f"Webull holds no stop for {bare[0]} position(s); sell by hand before "
+                   f"{_ny(bare[1].closes)}")
         self.alert(AlertKind.WATCHDOG_RESTART_REFUSED,
                    "the bot is not running with an open trade and the watchdog will not start "
-                   f"it: {cause}. Open the Webull app: close the position by hand before "
-                   f"{_ny(self.day.regular_close)}; the stop is DAY")
+                   f"it: {cause}. Open the Webull app: {act}")
         return True
 
     def restart(self, now: datetime, why: str, count: int, *, record: Path | None = None,
@@ -836,16 +844,18 @@ class Watchdog:
         return True
 
     def extended_restart(self, now: datetime, why: str, count: int,
-                         window: WindowKind) -> bool:
+                         trading_window: TradingWindow) -> bool:
         """The bot is down while `count` trades hold shares Webull keeps no working stop for
         in `window`: start it at once, a second time only after
         `watchdog_start_grace_seconds`, never a third; then one critical alert for the window.
         Each attempt is recorded before its command runs. False when nothing was done (the
         caller alerts bot-down as usual), True otherwise."""
         path = self._extended_restart_file
+        window = trading_window.kind
+        bare = (count, trading_window)
         if now.astimezone(NEW_YORK).date() != self.day.ny_date:
             return self._refuse(now, "the clock's New York date is not the calendar day "
-                                     f"{self.day.ny_date.isoformat()}")
+                                     f"{self.day.ny_date.isoformat()}", bare=bare)
         try:
             record = json.loads(path.read_text("utf-8")) if path.exists() else {}
             same = (record.get("ny_date") == self.day.ny_date.isoformat()
@@ -853,7 +863,7 @@ class Watchdog:
             attempts = [datetime.fromisoformat(a) for a in record["attempts"]] if same else []
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
             return self._refuse(now, f"restart record {path.name} unreadable "
-                                     f"({type(exc).__name__})")
+                                     f"({type(exc).__name__})", bare=bare)
         grace = float(self.config.runtime.watchdog_start_grace_seconds)
         if len(attempts) >= 2:
             if window.value not in self._extended_failed:
@@ -868,13 +878,14 @@ class Watchdog:
         marker = stopmarker.describe(self.config)
         if marker is not None:
             return self._refuse(now, f"{marker}; the watchdog never starts a bot the operator "
-                                     "stopped")
+                                     "stopped", bare=bare)
         try:  # durable before the command: never more than two attempts in a window
             contract.write_atomic(path, json.dumps(
                 {"ny_date": self.day.ny_date.isoformat(), "window": window.value,
                  "attempts": [a.isoformat() for a in attempts] + [now.isoformat()]}) + "\n")
         except OSError as exc:
-            return self._refuse(now, f"restart record cannot be written ({type(exc).__name__})")
+            return self._refuse(now, f"restart record cannot be written ({type(exc).__name__})",
+                                bare=bare)
         runtime = self.config.runtime
         try:
             code = self._runner(restart_command(self.config),

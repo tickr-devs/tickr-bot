@@ -1018,3 +1018,18 @@ def test_database_checks_at_the_boundaries_and_after_the_last_close(cfg, tmp_pat
 def test_the_regular_session_alone_has_no_database_checks(cfg, tmp_path):
     guard, _ = make(cfg, Clock(MORNING), None, tmp_path)
     assert guard.db_checks == []
+
+
+def test_a_refused_extended_restart_says_webull_holds_no_stop_and_names_the_window_close(
+        cfg, tmp_path):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "post-market")
+    stopmarker.write(ext, "cmd-1", POST_EVENING)
+    runs = Runs()
+    guard, recorder = make(ext, Clock(POST_EVENING), None, tmp_path, runs)
+    guard.bot_check(POST_EVENING)
+    assert runs.calls == [] and kinds(recorder) == ["watchdog-restart-refused"]
+    [shown] = recorder.shown
+    assert "Webull holds no stop for 1 position(s); sell by hand before 20:00" in shown
+    assert "the stop is DAY" not in shown
