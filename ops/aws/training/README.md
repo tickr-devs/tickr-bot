@@ -65,8 +65,8 @@ Every machine start still needs the owner's yes on a named sum.
   `scripts/tickboot.sh`; the job script shares the days between the machines.
 - `tickr-train`: one machine of 64 vCPU and 256 GB (m-type .16xlarge), 500 GB gp3 disk at
   500 MB/s, runs `scripts/l1boot.sh` (layer 1 settings search: several fits side by side).
-- `tickr-labels`: up to 4 machines of 64 vCPU, 512 GB (r-type .16xlarge) or 256 GB (m-type
-  .16xlarge, enough for the label build), 500 GB gp3 disk at 500 MB/s, runs
+- `tickr-labels`: up to 4 machines of 64 vCPU and 256 GB (m-type .16xlarge only: on the full
+  label build the r-types labelled 1.5 to 2.4 times fewer rows per spot dollar), 500 GB gp3 disk at 500 MB/s, runs
   `scripts/labelboot.sh` (label tables; the job script shares the days between the machines). The
   tick content check needs about 384 GB, so before it runs here again the group goes back to the
   r-types only. The job script and its runner are research files in the bucket
