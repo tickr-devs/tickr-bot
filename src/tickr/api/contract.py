@@ -3794,7 +3794,8 @@ def summarize(status: StatusV1 | None, age_seconds: Decimal | None, stale: bool,
 # ---------------------------------------------------------------- atomic files
 
 
-def _fsync_dir(path: Path) -> None:
+def fsync_dir(path: Path) -> None:
+    """Sync a directory, so an entry just created or replaced in it survives a power cut."""
     fd = os.open(path, os.O_RDONLY)
     try:
         os.fsync(fd)
@@ -3816,7 +3817,7 @@ def write_atomic(path: Path, text: str) -> None:
     finally:
         if temp.exists():
             temp.unlink()
-    _fsync_dir(path.parent)
+    fsync_dir(path.parent)
 
 
 def write_status(path: Path | str, status: StatusV1) -> None:
@@ -3947,8 +3948,8 @@ def retire_command(item: InboxItem, processed_dir: Path | str) -> Path:
     processed.mkdir(parents=True, exist_ok=True)
     target = processed / item.path.name
     os.replace(item.path, target)
-    _fsync_dir(item.path.parent)
-    _fsync_dir(processed)
+    fsync_dir(item.path.parent)
+    fsync_dir(processed)
     return target
 
 

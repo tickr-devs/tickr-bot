@@ -36,6 +36,7 @@ from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
     ApiServer,
+    bind_push_tokens,
     list_devices,
     make_remote_server,
     make_server,
@@ -220,6 +221,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"config error: {exc}", file=sys.stderr)
         return 2
     server = make_server(settings, warm=True)
+    try:
+        bound = bind_push_tokens(settings)
+    except (OSError, DeviceFileError, StoreError) as exc:
+        print(f"api: push tokens not bound to their sign-ins ({type(exc).__name__}); a "
+              "signed-in app gets pushes again once it registers", file=sys.stderr)
+    else:
+        if bound:
+            print(f"api: {bound} push token(s) bound to the sign-in holding their device",
+                  file=sys.stderr)
     # risk-command-used: shared by the remote listener made below.
     server.alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                              _api_notifier(cfg))

@@ -190,7 +190,8 @@ def _default_notifier(cfg: config_module.Config) -> Any:
     from tickr.runtime.alerts import default_notifier, feed_path
     return default_notifier(cfg.alerts,
                             feed=feed_path(cfg.root, cfg.run.data_dir, cfg.alerts),
-                            data_dir=cfg.root / cfg.run.data_dir)
+                            data_dir=cfg.root / cfg.run.data_dir,
+                            devices_file=cfg.api.remote_devices_file)
 
 
 def _disk_free(path: Path) -> int:

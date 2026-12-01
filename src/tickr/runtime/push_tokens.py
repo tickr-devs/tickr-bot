@@ -49,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
@@ -64,6 +65,9 @@ SCHEMA_VERSION = 4
 # A sign-in id as api/devices.FAMILY writes it (16 random bytes, hex); not imported from there,
 # which needs the crypto libraries the alert sender runs without.
 FAMILY = re.compile(r"^[0-9a-f]{32}$")
+# Names that hold their tokens without being in the device list, as api/devices.LOCAL and
+# api/devices.SIMULATOR write them (not imported, for the same reason as FAMILY).
+UNLISTED_HOLDERS = frozenset({"local", "simulator"})
 UNBOUND_SCHEMA = 3  # read as written: its entries carry no `family` (see above)
 # Refused, never migrated: what each older schema lacks cannot be filled in without a guess.
 OLD_SCHEMAS = {
@@ -215,17 +219,9 @@ def _write_private(path: Path, text: str) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp, path)
-        _fsync_dir(path.parent)  # the new directory entry survives a power cut too
+        contract.fsync_dir(path.parent)  # the new directory entry survives a power cut too
     finally:
         tmp.unlink(missing_ok=True)
-
-
-def _fsync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 class PushTokenStore:
@@ -235,10 +231,14 @@ class PushTokenStore:
     sibling lock file (the store itself is replaced atomically, so it cannot carry the lock).
     An entry is removed only while it still holds that same token."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, devices_path: Path | None = None) -> None:
         self.path = path
         self.lock_path = path.with_name(f".{path.name}.lock")
         self._lock = threading.Lock()
+        # The API's device list (`[api] remote_devices_file`): who holds each name now, read at
+        # every send so a recipient whose sign-in ended is never pushed to, even while its
+        # tokens could not yet be dropped. None only where no API runs, so no sign-in exists.
+        self.devices_path = devices_path
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
@@ -250,6 +250,53 @@ class PushTokenStore:
                 yield
             finally:
                 os.close(fd)
+
+    def holders(self) -> dict[str, str | None]:
+        """Each listed device name and the sign-in (family) holding it, None for a device
+        without one; empty when the list is missing (nothing paired or signed in). StoreError
+        when it cannot be read. Read here without the API's parser, which needs libraries the
+        alert sender runs without; only the two fields used are checked."""
+        if self.devices_path is None:
+            return {}
+        try:
+            document = json.loads(self.devices_path.read_text("ascii"))
+        except FileNotFoundError:
+            return {}
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise StoreError(f"device list unreadable: {type(exc).__name__}") from None
+        out: dict[str, str | None] = {}
+        rows = document.get("devices") if isinstance(document, dict) else None
+        if not isinstance(rows, list):
+            raise StoreError("device list out of shape")
+        for row in rows:
+            session = row.get("session") if isinstance(row, dict) else None
+            family = session.get("family") if isinstance(session, dict) else None
+            if not isinstance(row, dict) or not isinstance(row.get("name"), str) \
+                    or (session is not None and not (isinstance(family, str)
+                                                     and FAMILY.match(family))):
+                raise StoreError("device list out of shape")
+            out[row["name"]] = family
+        return out
+
+    def current(self, tokens: dict[Key, PushToken]) -> dict[Key, PushToken]:
+        """The tokens whose name is held now by the sign-in that registered them, and the
+        unbound ones whose name is listed without a sign-in (a paired device) or is the local
+        app's or the Simulator's. A name a revoke took off the list keeps none, bound or not.
+        While the list cannot be read, only the local app's and the Simulator's are kept.
+        Without a list (`devices_path` None: no API, so no sign-in or pairing) all are kept."""
+        if self.devices_path is None:
+            return dict(tokens)
+        try:
+            holders = self.holders()
+        except StoreError as exc:
+            sys.stderr.write(f"push: device list unreadable ({exc}); pushing to the local app "
+                             "and the Simulator only\n")
+            return {k: t for k, t in tokens.items()
+                    if t.family is None and k[0] in UNLISTED_HOLDERS}
+        return {k: t for k, t in tokens.items()
+                if (t.family is not None and holders.get(k[0]) == t.family)
+                or (t.family is None and (k[0] in UNLISTED_HOLDERS
+                                          or (k[0] in holders and holders[k[0]] is None)))}
 
     def read(self) -> dict[Key, PushToken]:
         """Every (device, kind)'s token; empty when the file is missing; StoreError when
@@ -303,23 +350,41 @@ class PushTokenStore:
         sign-in (`Session.family`) that holds it now, None for a device without one. A token is
         dropped when its name is not listed (a sign-in that ended while its tokens could not be
         dropped) or when it is bound to another sign-in than the one holding the name now (an
-        earlier holder of a reused name). An unbound token (schema 3) is kept while its name is
-        listed. The names whose tokens were dropped, sorted. Safe to repeat."""
+        earlier holder of a reused name). An unbound token (schema 3, or a paired device's) is
+        kept only while its name is held by a device without a sign-in: under a name a sign-in
+        holds, nothing proves it is that sign-in's, so it goes and the app registers again at
+        its next launch. The names whose tokens were dropped, sorted. Safe to repeat."""
         with self._locked():
             tokens = self.read()
-            kept = {k: t for k, t in tokens.items() if k[0] in holders
-                    and (t.family is None or t.family == holders[k[0]])}
+            kept = {k: t for k, t in tokens.items()
+                    if k[0] in holders and t.family == holders[k[0]]}
             if len(kept) < len(tokens):
                 _write_private(self.path, _text(kept))
             return tuple(sorted({k[0] for k in tokens if k not in kept}))
 
-    def renew(self, device: str, expires_at: datetime) -> int:
-        """Move the expiry of `device`'s expiring tokens to `expires_at` (it refreshed); how
-        many there were. A token without an expiry is left without one."""
+    def bind(self, signed_in: dict[str, str]) -> int:
+        """Give each unbound token (schema 3) whose name a sign-in holds now that sign-in's
+        family: `signed_in` maps each name held by a sign-in to its family. The API does this
+        once at start, under the pairing locks, so a token registered before binding keeps its
+        recipient (the trust the earlier release gave it: a name a new sign-in took had its
+        tokens dropped then). How many were bound."""
+        with self._locked():
+            tokens = self.read()
+            bound = {k: replace(t, family=signed_in[k[0]]) for k, t in tokens.items()
+                     if t.family is None and k[0] in signed_in}
+            if bound:
+                _write_private(self.path, _text(tokens | bound))
+            return len(bound)
+
+    def renew(self, device: str, expires_at: datetime, family: str | None) -> int:
+        """Move the expiry of `device`'s expiring tokens registered by sign-in `family` to
+        `expires_at` (it refreshed); how many there were. A token without an expiry is left
+        without one, and one of another sign-in (an earlier holder of the name) is never
+        extended."""
         with self._locked():
             tokens = self.read()
             renewed = {k: replace(t, expires_at=expires_at) for k, t in tokens.items()
-                       if k[0] == device and t.expires_at is not None}
+                       if k[0] == device and t.expires_at is not None and t.family == family}
             if renewed:
                 _write_private(self.path, _text(tokens | renewed))
             return len(renewed)

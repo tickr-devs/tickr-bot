@@ -1359,8 +1359,17 @@ sender).
   and directory entry synced), `schema_version` 4 (keyed by device name, each token with its
   `expires_at` or null and its `family`: the sign-in that registered it, null for a paired
   device). A schema-3 file (no `family`) is read with every family null and written back as 4.
-  Cleanup after a revoke keeps a token only while its name is held by the same sign-in, so a
-  name a new sign-in reuses never keeps pushing to the earlier holder. A
+  Cleanup after a revoke keeps a token only while its name is held by the same sign-in (an
+  unbound token only while a device without a sign-in holds the name), so a name a new sign-in
+  reuses never keeps pushing to the earlier holder; an app whose token was dropped registers
+  again at its next launch. The sender reads the device list (`[api] remote_devices_file`) at
+  every push and leaves out any token whose name is not held by the sign-in that registered it,
+  so a sign-in whose cleanup is still pending is never pushed to; each token left out is named
+  by its short hash on stderr. At start the API binds every token stored before tokens carried
+  their sign-in to the sign-in holding its name then, so no signed-in recipient is lost. Registration and removal run
+  under the pairing locks and answer `401` when the caller's sign-in no longer holds its name;
+  a refresh extends only its own sign-in's tokens. A release older than schema 4 refuses this file (`503`, no pushes):
+  after such a rollback delete it and the apps register again. A
   schema-1 file (keyed by bearer-token digest, which changes at every refresh) or schema-2 file
   (no sign-in end) is refused with `503`, never completed by guessing: delete it and each app
   registers again at its next launch.

@@ -437,7 +437,7 @@ def test_a_refresh_stands_when_the_push_expiry_cannot_be_moved(settings, serve, 
     remote(server, "POST", PUSH, token=first["access_token"], body=push_body())
     before = _push_expiry(settings)
 
-    def unreadable(_name, _at):
+    def unreadable(_name, _at, _family):
         raise StoreError("push-tokens.json out of shape: ValueError")
 
     monkeypatch.setattr(settings.alerts.push_tokens, "renew", unreadable)

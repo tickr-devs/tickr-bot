@@ -362,11 +362,82 @@ def test_the_floor_is_in_the_directory_before_the_revoke_is_acknowledged(
     server = serve(settings)
     assert sign_in(server, grant(provider, sv=1))[0].status == 200
     synced = []
-    real = api_server.contract._fsync_dir
-    monkeypatch.setattr(api_server.contract, "_fsync_dir",
+    real = api_server.contract.fsync_dir
+    monkeypatch.setattr(api_server.contract, "fsync_dir",
                         lambda path: (synced.append(path), real(path)))
     apply(server, ACCOUNT, 2)
     assert settings.revocation_path.parent in synced
     # What a restart reads back: the raised floor, still owner-only.
     assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 2}
     assert stat.S_IMODE(settings.revocation_path.stat().st_mode) == 0o600
+
+
+def test_a_repeat_that_finds_the_same_state_is_not_alerted_again(
+        settings, serve, provider, monkeypatch, alerts):  # noqa: F811
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    before = len(alerts.shown)
+    with monkeypatch.context() as broken:
+        _failing_store(broken)
+        for _ in range(3):
+            with pytest.raises(CleanupPending):
+                apply(server, ACCOUNT, 2)
+    # The first names the ended sign-in, the second says only the sweep is pending; the third
+    # finds the same state and stays quiet.
+    assert len(alerts.shown) - before == 2
+    assert apply(server, ACCOUNT, 2) == ()  # swept: nothing left to say
+    assert len(alerts.shown) - before == 2
+
+
+def test_an_unbound_token_under_a_name_a_sign_in_holds_is_swept(settings, serve, provider):
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    # Registered before tokens were bound to a sign-in (or by a paired device of that name).
+    settings.alerts.push_tokens.register(NAME, parse_registration(
+        push_body(token="b7" * 32), settings.alerts.apns_topics,
+        settings.alerts.apns_environments, ISSUED, expires_at=None))
+    assert apply(server, ACCOUNT, 1) == ()
+    assert push_tokens(settings) == {}
+
+
+def test_a_registration_never_lands_on_a_replacement_sign_in(settings, serve, provider,
+                                                             monkeypatch):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    real, calls = api_server.load_devices, []
+
+    def replaced_after_the_guard(settings_):
+        found = real(settings_)
+        calls.append(1)
+        if len(calls) == 1:
+            return found  # what the guard sees
+        # Meanwhile a new sign-in took the name.
+        return tuple(replace(d, session=replace(d.session, family="ef" * 16))
+                     if d.name == NAME else d for d in found)
+
+    monkeypatch.setattr(api_server, "load_devices", replaced_after_the_guard)
+    resp, _ = remote(server, "POST", "/push-token", token=answer["access_token"],
+                     body=push_body())
+    assert resp.status == 401 and push_tokens(settings) == {}
+
+
+def test_a_token_from_before_binding_keeps_its_signed_in_recipient(settings, serve, provider):
+    server = serve(settings)
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    assert remote(server, "POST", "/push-token", token=answer["access_token"],
+                  body=push_body())[0].status == 200
+    family = stored(settings)[NAME].session.family
+    # As the earlier release wrote it: schema 3, no family.
+    store = settings.alerts.push_tokens
+    old = json.loads(store.path.read_text("utf-8"))
+    old["schema_version"] = 3
+    for kinds in old["devices"].values():
+        for entry in kinds.values():
+            del entry["family"]
+    store.path.write_text(json.dumps(old), "utf-8")
+    assert store.current(store.read()) == {}  # unbound under a signed-in name: not current
+    assert api_server.bind_push_tokens(settings) == 1  # at API start
+    assert [t.family for t in store.current(store.read()).values()] == [family]
+    assert api_server.bind_push_tokens(settings) == 0  # once only

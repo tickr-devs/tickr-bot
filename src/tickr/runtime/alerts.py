@@ -29,6 +29,7 @@ import queue
 import re
 import socket
 import ssl
+import sys
 import threading
 import time
 import urllib.error
@@ -539,7 +540,16 @@ class ApnsClient:
                         self._ended(dropped)
                     except NotifyError as exc:
                         failures.append(f"an ended sign-in not reported: {exc}")
-        live = [token for _key, token in sorted(tokens.items())
+        # Only the current holder of each name: a token of a sign-in that ended (its cleanup
+        # still pending) or of an earlier holder of a reused name is never a recipient.
+        current = self._store.current(tokens)
+        left_out = sorted({short_hash(t.token) for k, t in tokens.items()
+                           if k not in current and t.kind is kind})
+        if left_out:
+            # Visible in the log: a recipient whose name is held by another sign-in, or by none.
+            sys.stderr.write(f"push: {len(left_out)} token(s) not current, left out: "
+                             f"{', '.join(left_out)}\n")
+        live = [token for _key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
         return Recipients(live, tuple(failures))
 
@@ -770,7 +780,8 @@ def _once(channel: Notifier, name: str, kind: str | None, title: str, text: str,
 
 def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.environ,
                      feed: Path | None = None,
-                     data_dir: Path | None = None) -> Notifier | None:
+                     data_dir: Path | None = None,
+                     devices_file: str | None = None) -> Notifier | None:
     """The channels for this machine: Telegram once one of its variables is set, the apps' push
     once an APNs variable is set (given the data folder that holds their device tokens) and,
     given its path, the alerts feed file, all in the background because the network can take
@@ -788,7 +799,8 @@ def default_notifier(config: AlertsConfig, environ: Mapping[str, str] = os.envir
         # Imported here: alert_routing imports this module (its delivery names).
         from tickr.runtime.alert_routing import LOCKED
         locked = frozenset(kind.value for kind in LOCKED)
-        store = PushTokenStore(data_dir / config.push_tokens_file)
+        store = PushTokenStore(data_dir / config.push_tokens_file,
+                               None if devices_file is None else data_dir / devices_file)
         background.append((PUSH, ApnsNotifier(
             config, store, environ, critical=locked.__contains__,
             ended=_ignore_ended if feed is None else ended_to_feed(feed))))

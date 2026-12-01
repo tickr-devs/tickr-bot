@@ -91,6 +91,8 @@ SERVER_ENV_FILE = Path("/run/tickr/env")
 SERVER_DATA = Path("/srv/tickr/data")
 SERVER_CONFIG = "bot.toml"
 SERVER_USER = "tickr"
+# A device-list name no file has: with it every token of a sign-in is left out of a push.
+UNREADABLE_DEVICES_FILE = ".no-device-list"
 
 
 def _emit(record: str, body: dict[str, object]) -> None:
@@ -118,6 +120,17 @@ def _data_dir(config_path: Path) -> Path | None:
     return config_path.resolve().parent.parent / run.data_dir
 
 
+def _devices_file(config_path: Path) -> str:
+    """[api] remote_devices_file even when the rest of the config is invalid, so the push
+    still reaches only each name's current holder. When it cannot be read, a name no device
+    list can hold: every token of a sign-in is then left out (`PushTokenStore.current`)."""
+    try:
+        name = tomllib.loads(config_path.read_text("utf-8"))["api"]["remote_devices_file"]
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, KeyError, TypeError):
+        return UNREADABLE_DEVICES_FILE
+    return name if isinstance(name, str) and name.strip() else UNREADABLE_DEVICES_FILE
+
+
 def _feed(config_path: Path, alerts: config_module.AlertsConfig) -> Path | None:
     """The alerts feed file even when the rest of the config is invalid; None when [run]
     itself is not readable (Telegram still goes out)."""
@@ -143,7 +156,8 @@ def _live_activity_test(config_path: Path) -> int:
     from tickr.runtime import live_activity
     from tickr.runtime.alerts import ApnsClient, ended_to_feed
     from tickr.runtime.push_tokens import PushTokenStore
-    store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file)
+    store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
+                           cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file)
     client = ApnsClient(cfg.alerts, store,
                         ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
     ok = live_activity.test_activity(cfg, client, WATCHDOG_NOW, time.sleep, _emit)
@@ -158,7 +172,8 @@ def _alert(config_path: Path, environment: str | None, kind: AlertKind, text: st
         return
     title = f"{TITLE} {environment}" if environment else TITLE
     notifier = default_notifier(alerts, feed=_feed(config_path, alerts),
-                                data_dir=_data_dir(config_path))
+                                data_dir=_data_dir(config_path),
+                                devices_file=_devices_file(config_path))
     alerter = Alerter(alerts, title, notifier, routing=_routing(config_path, alerts))
     _emit("alert", alerter.alert(kind, text).journal_body())
     for outcome in alerter.flush():  # background channels before this process exits
@@ -302,7 +317,8 @@ def _watchdog(config_path: Path) -> int:
     journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file)
     notifier = default_notifier(cfg.alerts,
                                 feed=feed_path(cfg.root, cfg.run.data_dir, cfg.alerts),
-                                data_dir=cfg.root / cfg.run.data_dir)
+                                data_dir=cfg.root / cfg.run.data_dir,
+                                devices_file=cfg.api.remote_devices_file)
     alerter = Alerter(cfg.alerts, f"{TITLE} {cfg.environment_name}", notifier,
                       clock=WATCHDOG_NOW, routing=skipped_by(routing_path(cfg)))
     if notifier is None:
@@ -321,7 +337,8 @@ def _watchdog(config_path: Path) -> int:
         from tickr.runtime import live_activity
         from tickr.runtime.alerts import ApnsClient, ended_to_feed
         from tickr.runtime.push_tokens import PushTokenStore
-        store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file)
+        store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
+                               cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file)
         client = ApnsClient(cfg.alerts, store,
                             ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
         live_activity.start(cfg, client, journal.write, WATCHDOG_NOW)
