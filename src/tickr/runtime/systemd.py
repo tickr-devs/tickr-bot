@@ -57,6 +57,10 @@ COMPOSE_LOCK = "compose.lock"
 # Where tickr-bot-restart.service mounts the control folder, read-only, in the container that
 # checks the taken request's day (`restartrequest.check_today`).
 CHECK_MOUNT = PurePosixPath("/control")
+# The API's own env file folder: tickr-api.service's RuntimeDirectory (systemd creates it under
+# /run, tmpfs, owned by the unit's user, and removes it when the unit stops).
+API_RUNTIME_DIRECTORY = "tickr-api"
+API_ENV_DIR = PurePosixPath("/run") / API_RUNTIME_DIRECTORY
 # systemd weekday names, indexed by the launchd number (0 and 7 are both Sunday).
 _WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _WEEK_ORDER = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -194,6 +198,7 @@ def values(config: Config, paths: Paths, zone: str, compose_text: str) -> dict[s
         "CHECK_TAKEN": str(CHECK_MOUNT / (Path(request).name + restartrequest.TAKEN_SUFFIX)),
         "START_REQUEST": start,
         "START_TAKEN": start + restartrequest.TAKEN_SUFFIX,
+        "API_RUNTIME_DIRECTORY": API_RUNTIME_DIRECTORY,
         "COMPOSE_LOCK": str(Path(request).parent / COMPOSE_LOCK),
         "BOT_STOP_GRACE": str(grace),
         "PREFLIGHT_CALENDAR": _calendar(sched.preflight, sched.weekdays, zone),
@@ -217,6 +222,7 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
             "TICKR_API_ENV_VARIABLES": ",".join(launchd.api_credential_variables(config)),
+            "TICKR_API_ENV_DIR_HOST": str(API_ENV_DIR),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
             "TICKR_DATA_HOST": _safe("data", data_host),

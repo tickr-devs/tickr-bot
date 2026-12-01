@@ -1,7 +1,10 @@
-# Tickr local API: always on (compose service `api`, restart: unless-stopped). The env file
-# /run/tickr/env, written by tickr-secrets.service, is mounted read-only, and the entrypoint takes
-# from it only the variable NAMES in limits.env's TICKR_API_ENV_VARIABLES (the chart client's app
-# key and secret, or none); never the account id. Only its path is named here, never a value.
+# Tickr local API: always on (compose service `api`, restart: unless-stopped). The bot's env
+# file /run/tickr/env is never mounted into it. Before each start, compose service `api-env` (no
+# network) writes the API's own file /run/tickr-api/env (this unit's
+# RuntimeDirectory, tmpfs) with only the names in limits.env's TICKR_API_ENV_VARIABLES (the chart
+# client's app key and secret, or none); never the account id. Only paths are named here.
+# Requires tickr-secrets.service: api-env reads the file it writes, so the API does not start
+# while the secrets fetch fails, and a restart of tickr-secrets restarts the API with fresh keys.
 # Docker publishes no port (network_mode: host, loopback bind from [api] in bot.toml).
 # Rendered by `python -m tickr.runtime render-systemd`; see docs/deploy-server.md.
 [Unit]
@@ -13,10 +16,13 @@ After=docker.service tickr-secrets.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+RuntimeDirectory=tickr-api
+RuntimeDirectoryMode=0700
 User=tickr
 EnvironmentFile=/srv/tickr/etc/limits.env
 Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
 Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
+ExecStartPre=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs run --rm api-env
 ExecStart=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml up -d api
 ExecStop=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml stop api
 

@@ -7,6 +7,7 @@
 # the file, each read in a subshell that sources the file and prints that one variable (the
 # file's own output and errors are discarded: they could carry a value). Empty: nothing is read.
 # An unset or empty value is not exported, so the reader names it as missing.
+# $(...) strips trailing newlines from a value; env files hold one-line values only.
 # TICKR_ENV_FILE set but not readable (and something to load): refuse to start.
 set -eu
 if [ -n "${TICKR_ENV_FILE:-}" ]; then

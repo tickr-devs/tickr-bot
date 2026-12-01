@@ -110,14 +110,40 @@ def _api_block(repo: Path) -> str:
     return api.group(1)
 
 
-def test_compose_gives_the_api_only_the_named_variables(repo):
-    # The API never sources the whole env file (x-with-env would load the account id and every
-    # other credential): the entrypoint reads only the names in TICKR_ENV_ONLY.
-    api = _api_block(repo)
-    assert "with-env" not in api
-    assert "TICKR_ENV_FILE: /run/tickr/env\n" in api
-    assert ("TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its "
-            "limits.env}\n") in api
+def _service_block(repo: Path, name: str) -> str:
+    text = (repo / "ops" / "docker" / "compose.yaml").read_text("utf-8")
+    block = re.search(rf"(?ms)^  {name}:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", text)
+    assert block is not None
+    return block.group(1)
+
+
+def test_compose_never_mounts_the_bots_env_file_into_the_api(repo):
+    # The API is internet-facing: a file-read bug there must not reach the account id or any
+    # other credential. It mounts only its own file, written by api-env with the listed names.
+    api = _service_block(repo, "api")
+    assert "with-env" not in api and "/run/tickr/env" not in api
+    assert "TICKR_ENV_FILE_HOST" not in api
+    assert "source: ${TICKR_API_ENV_DIR_HOST:?run render-systemd and load its limits.env}/env\n" \
+        in api
+    assert "TICKR_ENV_FILE: /run/tickr-api/env\n" in api
+    only = "TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}\n"
+    assert only in api
+    writer = _service_block(repo, "api-env")
+    assert only in writer and "network_mode: none\n" in writer
+    assert '"tickr.runtime.apienv", "--out", "/run/tickr-api/env"' in writer
+
+
+def test_the_api_unit_writes_its_env_file_before_it_starts(config_path, repo, tmp_path):
+    out = tmp_path / "out"
+    _render(config_path, out)
+    api = (out / "tickr-api.service").read_text("utf-8")
+    assert "RuntimeDirectory=tickr-api\nRuntimeDirectoryMode=0700\n" in api
+    pre = "ExecStartPre=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs " \
+          "run --rm api-env\n"
+    assert api.index(pre) < api.index("ExecStart=/usr/bin/docker compose")
+    limits = (out / "limits.env").read_text("utf-8")
+    assert f"TICKR_API_ENV_DIR_HOST={systemd.API_ENV_DIR}\n" in limits
+    assert systemd.API_ENV_DIR.name == systemd.API_RUNTIME_DIRECTORY
 
 
 def test_the_api_reads_the_chart_keys_only_when_charts_are_on(config_path, repo, tmp_path):
@@ -731,6 +757,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
                         f"TICKR_API_ENV_VARIABLES={cfg.environment.app_key_variable},"
                         f"{cfg.environment.app_secret_variable}\n"
+                        "TICKR_API_ENV_DIR_HOST=/run/tickr-api\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -872,7 +899,8 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     assert re.findall(r"(?m)^name: (.*)$", compose) == ["tickr"]
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
-    # Three volume lists (x-tickr, x-with-env, api): a merged list is replaced, never extended.
+    # Three volume lists hold it (x-tickr, x-with-env, api): a merged list is replaced, never
+    # extended.
     assert compose.count("source: ${TICKR_DATA_HOST:?") == 3
     assert compose.count("target: /app/data\n") == 3
 
@@ -1104,6 +1132,7 @@ def test_compose_runs_only_the_image_it_is_given():
 COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_ENV_FILE_HOST": "/run/tickr/env", "TICKR_BOT_EXIT_TIMEOUT": "1",
                   "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_API_ENV_VARIABLES": "K,S",
+                  "TICKR_API_ENV_DIR_HOST": "/run/tickr-api",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
                   "TICKR_DATA_HOST": "/srv/tickr/data"}
 
