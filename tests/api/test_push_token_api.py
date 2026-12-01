@@ -56,7 +56,7 @@ def test_register_replace_and_delete_on_the_local_port(api, settings):  # noqa: 
     assert list(stored(settings)) == [LOCAL]
     assert stored(settings)[LOCAL] | {"registered_at": None} == {
         "token": OTHER, "environment": "production", "bundle_id": "bot.tickr.mac",
-        "platform": "macos", "registered_at": None, "expires_at": None}
+        "platform": "macos", "registered_at": None, "expires_at": None, "family": None}
     resp, payload = request(server, "DELETE", ROUTE)
     assert resp.status == 200
     assert errors(schema("push-token-v1"), doc(payload)) == []
