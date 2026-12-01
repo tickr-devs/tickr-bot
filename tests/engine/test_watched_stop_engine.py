@@ -390,3 +390,46 @@ def test_only_the_first_check_after_a_start_counts_the_outage(
     rig.bid = None
     rig.run()
     assert rig.engine.trade(t).exit_requested is None
+
+
+def test_a_blind_watch_fences_entries_until_the_trade_is_closed(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = None
+    rig.run(int(BLIND // POLL) + 3)
+    name = f"{Fence.WATCH_BLIND}:{t}"
+    assert rig.engine.fences()[name] == "bot-watched stop of ABC blind; exiting"
+    [sell] = exit_sells(rig)
+    rig.broker.fill(sell.client_order_id, D(2), sell.limit_price)
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert name not in rig.engine.fences()
+
+
+def test_a_breach_sets_no_blind_fence(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    breach(rig, monkeypatch)
+    assert not any(n.startswith(Fence.WATCH_BLIND) for n in rig.engine.fences())
+
+
+def test_a_slow_exit_is_fenced_and_alerted_until_flat(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = breach(rig, monkeypatch)
+    name = f"{Fence.EXTENDED_EXIT_SLOW}:{t}"
+    rig.run(int(REPRICE // POLL) * CFG.session.extended_exit_slow_after_attempts + 6)
+    assert name in rig.engine.fences()
+    sell = exit_sells(rig)[-1]
+    rig.broker.fill(sell.client_order_id, D(2), sell.limit_price)
+    rig.run(int(SLOW // POLL) + 3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert name not in rig.engine.fences()
+
+
+def test_a_broker_ended_attempt_is_fenced_at_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = breach(rig, monkeypatch)
+    [sell] = exit_sells(rig)
+    order = rig.broker.orders[sell.client_order_id]
+    rig.broker.orders[sell.client_order_id] = dataclasses.replace(
+        order, state=OrderState.EXPIRED, raw_status="EXPIRED")
+    rig.run(2)
+    assert f"{Fence.EXTENDED_EXIT_SLOW}:{t}" in rig.engine.fences()

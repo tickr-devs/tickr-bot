@@ -117,6 +117,12 @@ _FENCE = {
         ("order_not_listed", r"last seen working but not in the broker's open orders: proves "
          r"nothing until its Detail is read")),
     "status-unknown": _shapes(("status_unmapped", r"unmapped status '(?P<status>[^']*)'")),
+    "watch-blind": _shapes(
+        ("watch_blind", r"bot-watched stop of (?P<symbol>\S+) blind; exiting")),
+    "extended-exit-slow": _shapes(
+        ("extended_exit_slow", r"exit of (?P<quantity>" + _NUM + r") (?P<symbol>\S+) not "
+         r"filled after (?P<attempts>[0-9]+) attempts; offered again every (?P<seconds>"
+         + _NUM + r") s until flat")),
     "unprotected": _shapes(
         ("stop_covers_part", r"verified stop covers (?P<verified>" + _NUM + r") of (?P<expected>"
          + _NUM + r")")),

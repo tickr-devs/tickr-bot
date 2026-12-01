@@ -47,11 +47,13 @@ MISMATCH = frozenset({Fence.FOREIGN_POSITION, Fence.FOREIGN_ORDER, Fence.QUANTIT
 UNKNOWN_OUTCOME = frozenset({Fence.UNKNOWN_ORDER, Fence.STATUS_UNKNOWN, Fence.CANCEL_UNKNOWN,
                              Fence.REPLACE_UNRESOLVED, Fence.DETAIL_UNREADABLE,
                              Fence.ORDER_CONFLICT})
-UNPROTECTED = frozenset({Fence.UNPROTECTED_TIMEOUT, Fence.STOP_REJECTED})
+UNPROTECTED = frozenset({Fence.UNPROTECTED_TIMEOUT, Fence.STOP_REJECTED, Fence.WATCH_BLIND})
 UNPROTECTED_ALERT = "unprotected-position"  # runtime.alerts.AlertKind.UNPROTECTED_POSITION
 # Exit causes the engine and runtime give when a safety fault forces the close
-# (engine.core: stop-rejected, unprotected-too-long; runtime.market.STREAM_LOST_EXIT).
-SAFETY_EXITS = frozenset({"stop-rejected", "unprotected-too-long", "stream-lost"})
+# (engine.core: stop-rejected, unprotected-too-long, watched-stop-blind;
+# runtime.market.STREAM_LOST_EXIT).
+SAFETY_EXITS = frozenset({"stop-rejected", "unprotected-too-long", "stream-lost",
+                          "watched-stop-blind"})
 EMERGENCY = str(api.CommandKind.EMERGENCY)
 
 NOT_OVER = "the day is not over"
