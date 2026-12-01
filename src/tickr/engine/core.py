@@ -143,6 +143,15 @@ class Fence(StrEnum):
     # listed` from a listed open-orders row, cleared by an agreeing listed row. A Detail read
     # showing the order ended clears both.
     ORDER_CONFLICT = "order-conflict"
+    # An extended-hours trade's bot-watched stop went blind (no usable book above the stop, a
+    # watch gap, or the first check after a start): Webull holds no stop for it, so its exit
+    # was asked and no new entry goes out until it is closed (the fence clears then).
+    WATCH_BLIND = "watch-blind"
+    # An extended-hours trade's exit is still not filled after `[session]
+    # extended_exit_slow_after_attempts` attempts, or an attempt was refused or ended by the
+    # broker (a halt, the session's end): it is offered again every slow spacing until flat.
+    # Clears when the trade is closed.
+    EXTENDED_EXIT_SLOW = "extended-exit-slow"
 
 
 # Fences that need the operator to look before entries resume; all others clear themselves
@@ -425,6 +434,7 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
+                 watch_refresh: Callable[[list[str]], None] = lambda _symbols: None,
                  monotonic: Callable[[], float] = time.monotonic,
                  ) -> None:
         self.store = store
@@ -442,6 +452,9 @@ class Engine:
         # The book a bot-watched stop is checked against (an extended-hours trade, Webull takes
         # no stop there, F7), or None; the default has none, so such a watch goes blind.
         self.watch_quote = watch_quote
+        # Reads the books `watch_quote` serves for the given symbols; called at the start of
+        # every step (the loop's and the drain's), for the extended trades' symbols.
+        self.watch_refresh = watch_refresh
         # Per extended trade: what its watch remembers between checks (risk.watched_stop).
         # Memory only: after a restart the first check counts the outage (`_open_at_start`).
         self._watches: dict[str, watched_stop.WatchState] = {}
@@ -1502,6 +1515,8 @@ class Engine:
 
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
+        self.watch_refresh([t.symbol for t in self.trades()
+                            if t.trading_window is not WindowKind.REGULAR])
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1905,12 +1920,16 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
-            feed_alive=seen is not None and seen.feed_alive)
+            feed_alive=seen is not None and seen.feed_alive,
+            last_trade=seen.last_price if seen is not None and seen.feed_alive else None)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
             return
         with self.store.transaction():
+            if result.verdict is watched_stop.Watch.BLIND:
+                self._fence_row(Fence.WATCH_BLIND, tid,
+                                f"bot-watched stop of {trade.symbol} blind; exiting")
             if self.exit_request_row(tid, f"watched-stop-{result.verdict}"):
                 self.store.append(WATCH_VERDICT, {
                     "verdict": result.verdict, "cause": result.cause,
@@ -1991,7 +2010,13 @@ class Engine:
             elif (mono - sent >= due and row.client_order_id in self._detail_answered_ids):
                 self._cancel(row)
             return
-        if exits and self._exit_waits(exits[-1], mono):
+        waits = bool(exits) and self._exit_waits(exits[-1], mono)
+        slow = len(attempts) >= session.extended_exit_slow_after_attempts
+        if waits or slow:
+            self._set_fence(Fence.EXTENDED_EXIT_SLOW, tid, (
+                f"exit of {expected} {trade.symbol} not filled after {len(attempts)} attempts; "
+                f"offered again every {session.extended_exit_slow_seconds} s until flat"))
+        if waits:
             return
         if not self._may_close(trade, held, expected):
             return  # never sell on positions and Detail that disagree; the fence is set
@@ -2592,7 +2617,7 @@ class Engine:
         self.store.append("trade-closed", {"cause": cause}, key=trade.trade_id,
                           run_id=self.run_id)
         for fence in (Fence.UNPROTECTED, Fence.QUANTITY_MISMATCH, Fence.OVER_PROTECTED,
-                      Fence.STOP_HELD):
+                      Fence.STOP_HELD, Fence.WATCH_BLIND, Fence.EXTENDED_EXIT_SLOW):
             self._unfence_row(fence, trade.trade_id)
 
     # --- stop replace (probe F5) --------------------------------------------------------------

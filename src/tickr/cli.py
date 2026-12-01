@@ -1001,7 +1001,9 @@ def _run(path: Path) -> int:
                             clock=lambda: NOW().timestamp(),
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()),
                             watch_quote=(lambda _s: None) if watch_feed is None
-                            else watch_feed.quote, monotonic=MONOTONIC)
+                            else watch_feed.quote,
+                            watch_refresh=(lambda _s: None) if watch_feed is None
+                            else watch_feed.refresh, monotonic=MONOTONIC)
             capture = CaptureWriter.from_config(cfg, adapters.market.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
@@ -1055,8 +1057,7 @@ def _run(path: Path) -> int:
                                   observers=observers, watch=watch,
                                   account_reads=account_reads, quote_file=quote_file,
                                   disk_free=DISK_FREE,
-                                  protection=LiveProtection(cfg, Path(path)),
-                                  watch_feed=watch_feed)
+                                  protection=LiveProtection(cfg, Path(path)))
             market.bind()
             adapters.start_stream()
             quote_file.start()

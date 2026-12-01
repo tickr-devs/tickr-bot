@@ -132,3 +132,16 @@ def test_a_refused_answer_leaves_no_book(rig: Rig) -> None:
     rig.feed.refresh(["ABC"])
     assert rig.feed.quote("ABC") is None
     assert "not above 0" in rig.store.journal(WATCH_READ_FAILED)[0].body["cause"]
+
+
+def test_any_failure_of_the_read_is_no_book(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.market.set_quote(quote())
+    rig.feed.refresh(["ABC"])
+
+    def broken(_symbols: object) -> list[ExtendedQuote]:
+        raise KeyError("odd adapter failure")
+
+    monkeypatch.setattr(rig.market, "extended_snapshot", broken)
+    rig.feed.refresh(["ABC"])
+    assert rig.feed.quote("ABC") is None
+    assert rig.store.journal(WATCH_READ_FAILED)[0].body["cause"] == "read failed: KeyError"

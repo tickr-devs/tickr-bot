@@ -114,14 +114,17 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
 
 
 def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
-          state: WatchState, lim: WatchLimits, *, feed_alive: bool) -> WatchResult:
+          state: WatchState, lim: WatchLimits, *, feed_alive: bool,
+          last_trade: Decimal | None = None) -> WatchResult:
     """One check of one extended trade's stop at monotonic time `mono` (wall time `now`).
 
     BREACH: `confirm_checks` usable books with the bid at or under the stop since the last
     usable book above it. BLIND: a watch gap, or no usable book above the stop for
     `blind_seconds` without a confirmed breach (a book that flaps between broken and under the
     stop ends here), or the first check after a start without a usable book above the stop.
-    Otherwise HOLD."""
+    Otherwise HOLD. `last_trade`: the symbol's newest trade when it is what proves the feed
+    alive; a usable book whose bid is above the stop counts as under it when that trade is at
+    or under the stop (a book that stopped moving while the symbol trades lower)."""
     gap = None if state.last_check is None else mono - state.last_check
     outage = state.after_outage
     state = replace(state, last_check=mono, after_outage=False)
@@ -138,15 +141,17 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
                            state)
     if refusal is None:
         assert quote is not None
-        if quote.bid > stop_price:
+        if quote.bid > stop_price and (last_trade is None or last_trade > stop_price):
             return WatchResult(Watch.HOLD, f"bid {quote.bid} > stop {stop_price}",
                                replace(state, last_safe=mono, breach_checks=0))
         count = state.breach_checks + 1
         state = replace(state, breach_checks=count)
+        under = (f"bid {quote.bid}" if quote.bid <= stop_price
+                 else f"bid {quote.bid}, newest trade {last_trade}")
         if count >= lim.confirm_checks:
-            return WatchResult(Watch.BREACH, f"bid {quote.bid} <= stop {stop_price} on "
+            return WatchResult(Watch.BREACH, f"{under} <= stop {stop_price} on "
                                f"{count} checks", state)
-        cause = f"bid {quote.bid} <= stop {stop_price}, {count} of {lim.confirm_checks} checks"
+        cause = f"{under} <= stop {stop_price}, {count} of {lim.confirm_checks} checks"
     else:
         cause = refusal
     since = mono - (state.started if state.last_safe is None else state.last_safe)

@@ -105,6 +105,7 @@
   "entry_stop",
   "exit_not_filled",
   "exit_refused",
+  "extended_exit_slow",
   "foreign_order",
   "foreign_position",
   "market_closed",
@@ -122,6 +123,7 @@
   "unknown_order",
   "unprotected",
   "unprotected_timeout",
+  "watch_blind",
   "watchdog_started"
  ],
  "fence_reasons": {
@@ -198,6 +200,14 @@
   ],
   "exit_refused_stop_again": [
    []
+  ],
+  "extended_exit_slow": [
+   [
+    "attempts",
+    "quantity",
+    "seconds",
+    "symbol"
+   ]
   ],
   "foreign_order": [
    []
@@ -319,6 +329,11 @@
   "unprotected_stop_unreadable": [
    [
     "seconds"
+   ]
+  ],
+  "watch_blind": [
+   [
+    "symbol"
    ]
   ],
   "watchdog_record_unreadable": [
