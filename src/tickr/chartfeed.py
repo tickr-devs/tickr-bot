@@ -28,7 +28,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import signal
 import stat
 import sys
@@ -36,6 +35,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -240,10 +240,37 @@ def parse_request(text: str, bars_per_request: int) -> tuple[str, BarSpan, datet
     return symbol, BarSpan(span), when, count
 
 
-def read_request(path: Path) -> str:
-    """The request's text: a regular file opened without following a link, UTF-8, at most
-    MAX_REQUEST_BYTES; anything else raises (OSError, UnicodeDecodeError, RequestRefused)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+# A handoff folder is opened once per use, never through a link (the feed's folder by its path,
+# `requests` and `answers` relative to it), and every read, write, listing and delete of that use
+# goes through the handle by name: the API, which can write in these folders, cannot swap one for
+# a link and steer the feed elsewhere between a check and its use.
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+# The temporary name of an answer being written (as contract.write_atomic names its own).
+TEMP_NAME = re.compile(r"\.[0-9a-f]{32}\.json\.[0-9a-f]{32}\.tmp")
+# serve_one's result for a folder named like a request that is not empty: left where it is.
+LEFT = "left"
+
+
+def _open_folder(paths: FeedPaths, child: str, stack: ExitStack) -> int:
+    """A handle on `requests` or `answers`, opened without following a link (OSError if not)."""
+    root = os.open(paths.root, _FOLDER)
+    try:
+        fd = os.open(child, _FOLDER, dir_fd=root)
+    finally:
+        os.close(root)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def _lstat(folder: int, name: str) -> os.stat_result:
+    return os.stat(name, dir_fd=folder, follow_symlinks=False)
+
+
+def read_request(folder: int, name: str) -> str:
+    """The request's text: a regular file opened by name in its folder without following a
+    link, UTF-8, at most MAX_REQUEST_BYTES; anything else raises (OSError, UnicodeDecodeError,
+    RequestRefused)."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise RequestRefused("not a regular file")
@@ -255,55 +282,91 @@ def read_request(path: Path) -> str:
     return data.decode("utf-8")
 
 
-def _remove(path: Path) -> None:
-    """Remove one entry of the handoff folder without following it: a link is unlinked, a
-    folder removed with what is in it (links inside are not followed)."""
+def _remove_request(folder: int, name: str) -> bool:
+    """Remove one request entry by name, never following it: a file or a link is unlinked, a
+    folder only when empty (rmdir). False when it is still there."""
     try:
-        if path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+        if stat.S_ISDIR(_lstat(folder, name).st_mode):
+            os.rmdir(name, dir_fd=folder)
         else:
-            path.unlink(missing_ok=True)
+            os.unlink(name, dir_fd=folder)
+    except FileNotFoundError:
+        return True
     except OSError:
-        pass  # the next pass finds it again; the loop never ends on the handoff folder
+        return False  # the next pass finds it again; the loop never ends on the handoff folder
+    return True
 
 
-def _discard(request: Path, answer: Path, cause: str) -> str:
-    """A request the feed does not read: removed, answered `refused` so the API stops waiting."""
-    _remove(request)
+def _write_answer(folder: int, name: str, value: dict[str, Any]) -> None:
+    """Write an answer by name in the answers folder's handle: a new temporary file (never an
+    existing entry, never through a link), synced, then renamed over the answer's name."""
+    data = (json.dumps(value, separators=(",", ":")) + "\n").encode("utf-8")
+    temp = f".{name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o666,
+                 dir_fd=folder)
     try:
-        _write_json(answer, {"kind": REFUSED, "cause": f"request refused: {cause}"})
+        try:
+            os.write(fd, data)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(temp, name, src_dir_fd=folder, dst_dir_fd=folder)
+    except OSError:
+        try:
+            os.unlink(temp, dir_fd=folder)
+        except OSError:
+            pass
+        raise
+
+
+def _discard(requests: int, answers: int, name: str, cause: str) -> str:
+    """A request the feed does not read: removed, answered `refused` so the API stops waiting.
+    A non-empty folder named like a request stays (nothing under it is touched): LEFT."""
+    removed = _remove_request(requests, name)
+    try:
+        _write_answer(answers, name, {"kind": REFUSED, "cause": f"request refused: {cause}"})
     except OSError:
         pass
+    if not removed:
+        return f"{LEFT}: {cause}; it could not be removed"
     return f"refused: {cause}"
 
 
 def serve_one(paths: FeedPaths, name: str, source: MarketData, bars_per_request: int,
               timeout_seconds: float) -> str:
     """Answer one request file; returns what was done (for the log, never a value)."""
-    request = paths.requests / name
-    answer = paths.answers / name
+    with ExitStack() as stack:
+        try:
+            requests = _open_folder(paths, REQUESTS, stack)
+            answers = _open_folder(paths, ANSWERS, stack)
+        except OSError as exc:
+            return f"skipped: handoff folders not usable ({type(exc).__name__})"
+        return _serve_in(requests, answers, name, source, bars_per_request, timeout_seconds)
+
+
+def _serve_in(requests: int, answers: int, name: str, source: MarketData,
+              bars_per_request: int, timeout_seconds: float) -> str:
     try:
-        age = time.time() - request.lstat().st_mtime
+        age = time.time() - _lstat(requests, name).st_mtime
     except FileNotFoundError:
         return "gone"
     except OSError as exc:
-        return _discard(request, answer, f"request not readable ({type(exc).__name__})")
+        return _discard(requests, answers, name, f"request not readable ({type(exc).__name__})")
     if age > timeout_seconds:
-        _remove(request)
+        if not _remove_request(requests, name):
+            return f"{LEFT}: older than the answer timeout; it could not be removed"
         return "dropped: older than the answer timeout"
     try:
-        text = read_request(request)
+        text = read_request(requests, name)
     except FileNotFoundError:
         return "gone"
     except (OSError, RequestRefused, UnicodeDecodeError) as exc:
         cause = str(exc) if isinstance(exc, RequestRefused) else type(exc).__name__
-        return _discard(request, answer, f"request not readable ({cause})")
+        return _discard(requests, answers, name, f"request not readable ({cause})")
     try:
         symbol, span, end, count = parse_request(text, bars_per_request)
     except RequestRefused as exc:
-        _write_json(answer, {"kind": REFUSED, "cause": f"request refused: {exc}"})
-        request.unlink(missing_ok=True)
-        return f"refused: {exc}"
+        return _discard(requests, answers, name, str(exc))
     try:
         rows = source.history_bars(symbol, span, end, count)
         body: dict[str, Any] = {"kind": "bars", "bars": [_bar_json(r) for r in rows
@@ -323,40 +386,51 @@ def serve_one(paths: FeedPaths, name: str, source: MarketData, bars_per_request:
         body = {"kind": UNAVAILABLE, "cause": f"market data read failed: {type(exc).__name__}: "
                                                f"{safe_cause(exc)}"}
         done = f"{symbol} {span.value} failed: {type(exc).__name__}"
-    _write_json(answer, body)
-    request.unlink(missing_ok=True)
+    try:
+        _write_answer(answers, name, body)
+    except OSError as exc:
+        done = f"{done}; answer not written ({type(exc).__name__})"
+    _remove_request(requests, name)
     return done
 
 
 def sweep_answers(paths: FeedPaths, timeout_seconds: float) -> None:
-    """Delete answers nobody fetched (the API gave up before they were written). Entries are
-    never followed (lstat; a link is removed as a link)."""
-    try:
-        entries = list(paths.answers.iterdir())
-    except OSError:
-        return
-    for path in entries:
+    """Delete answers nobody fetched (the API gave up before they were written): only regular
+    files named as an answer or as this module's temporary answer, older than the timeout, by
+    name in the answers folder's handle. Never a folder, a link or any other name."""
+    with ExitStack() as stack:
         try:
-            if time.time() - path.lstat().st_mtime > timeout_seconds:
-                _remove(path)
+            folder = _open_folder(paths, ANSWERS, stack)
+            names = os.listdir(folder)
         except OSError:
-            continue
+            return
+        for name in names:
+            if not (REQUEST_NAME.fullmatch(name) or TEMP_NAME.fullmatch(name)):
+                continue
+            try:
+                found = _lstat(folder, name)
+                if stat.S_ISREG(found.st_mode) and time.time() - found.st_mtime > timeout_seconds:
+                    os.unlink(name, dir_fd=folder)
+            except OSError:
+                continue
 
 
 def pending_requests(paths: FeedPaths) -> list[str]:
-    """Request file names, oldest first; anything else in the folder is ignored, and a folder
-    that cannot be listed gives none."""
+    """Request file names, oldest first, listed through the requests folder's handle; anything
+    else in the folder is ignored, and a folder that cannot be opened gives none."""
     found = []
-    try:
-        entries = list(paths.requests.iterdir())
-    except OSError:
-        return []
-    for path in entries:
-        if REQUEST_NAME.fullmatch(path.name):
-            try:
-                found.append((path.lstat().st_mtime, path.name))
-            except OSError:
-                continue
+    with ExitStack() as stack:
+        try:
+            folder = _open_folder(paths, REQUESTS, stack)
+            names = os.listdir(folder)
+        except OSError:
+            return []
+        for name in names:
+            if REQUEST_NAME.fullmatch(name):
+                try:
+                    found.append((_lstat(folder, name).st_mtime, name))
+                except OSError:
+                    continue
     return [name for _, name in sorted(found)]
 
 
@@ -395,13 +469,18 @@ def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seco
     """Serve until `stop`. A handoff folder that is a link or not a folder ends serving: the
     state says why and nothing more is read, written or deleted until a restart."""
     problem = folder_problem(paths)
+    left: set[str] = set()
     if problem is None:
         write_state(paths, READY, source.provider)
     while problem is None and not stop.is_set():
         for name in pending_requests(paths):
             if stop.is_set():
                 break
+            if name in left:
+                continue
             done = serve_one(paths, name, source, bars_per_request, timeout_seconds)
+            if done.startswith(LEFT):
+                left.add(name)  # reported once; it stays until someone removes it
             log(f"tickr chartfeed: {done}")
         sweep_answers(paths, timeout_seconds)
         stop.wait(poll_seconds)

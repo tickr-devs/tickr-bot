@@ -271,3 +271,92 @@ def test_a_missing_requests_folder_never_ends_the_loop(tmp_path):
     paths.requests.rmdir()
     assert chartfeed.pending_requests(paths) == []
     assert chartfeed.folder_problem(paths) is not None
+
+
+def _stand_in_token_folder(tmp_path: Path) -> tuple[Path, list[Path]]:
+    """A folder the API must never reach through the feed, with old entries of every kind."""
+    elsewhere = tmp_path / "token"
+    elsewhere.mkdir()
+    kept = [elsewhere / "token.txt", elsewhere / f"{'1' * 32}.json",
+            elsewhere / f".{'1' * 32}.json.{'2' * 32}.tmp", elsewhere / "sub"]
+    for path in kept[:-1]:
+        path.write_text("{}", "utf-8")
+    kept[-1].mkdir()
+    (kept[-1] / "inner.txt").write_text("x", "utf-8")
+    old = time.time() - 60
+    for path in kept:
+        os.utime(path, (old, old))
+    return elsewhere, kept
+
+
+def test_answers_swapped_for_a_link_after_the_check_are_not_swept(tmp_path):
+    paths = _paths(tmp_path)
+    assert chartfeed.folder_problem(paths) is None
+    elsewhere, kept = _stand_in_token_folder(tmp_path)
+    paths.answers.rmdir()
+    paths.answers.symlink_to(elsewhere)
+    chartfeed.sweep_answers(paths, 20)
+    assert all(path.exists() for path in kept) and (kept[-1] / "inner.txt").exists()
+
+
+def test_answers_swapped_during_a_read_get_the_answer_in_the_real_folder(tmp_path):
+    paths = _paths(tmp_path)
+    elsewhere, kept = _stand_in_token_folder(tmp_path)
+    real = tmp_path / "feed" / "answers-real"
+
+    class Swapping(FakeMarketData):
+        def history_bars(self, *args: object, **kwargs: object) -> list[SessionBar]:
+            paths.answers.rename(real)
+            paths.answers.symlink_to(elsewhere)
+            return [_bar()]
+
+    name = _request(paths, GOOD)
+    assert chartfeed.serve_one(paths, name, Swapping("fake"), 1200, 20) == "ABCD M1 1 bars"
+    assert json.loads((real / name).read_text("utf-8"))["kind"] == "bars"
+    assert sorted(p.name for p in elsewhere.iterdir()) == sorted(p.name for p in kept)
+    assert not (paths.requests / name).exists()
+
+
+def test_the_sweep_deletes_only_old_answer_files(tmp_path):
+    paths = _paths(tmp_path)
+    old = time.time() - 60
+    answer = paths.answers / f"{'b' * 32}.json"
+    temp = paths.answers / f".{'b' * 32}.json.{'c' * 32}.tmp"
+    other, folder = paths.answers / "notes.txt", paths.answers / f"{'d' * 32}.json"
+    for path in (answer, temp, other):
+        path.write_text("{}", "utf-8")
+    folder.mkdir()
+    for path in (answer, temp, other, folder):
+        os.utime(path, (old, old))
+    chartfeed.sweep_answers(paths, 20)
+    assert not answer.exists() and not temp.exists() and other.exists() and folder.is_dir()
+
+
+def test_a_folder_named_like_a_request_that_is_not_empty_is_left_and_reported_once(tmp_path):
+    paths = _paths(tmp_path)
+    name = f"{'e' * 32}.json"
+    (paths.requests / name).mkdir()
+    (paths.requests / name / "inner.txt").write_text("x", "utf-8")
+    fake = FakeMarketData("fake")
+    assert chartfeed.serve_one(paths, name, fake, 1200, 20).startswith(chartfeed.LEFT)
+    assert (paths.requests / name / "inner.txt").exists()
+    fake.add_history_bars(BarSpan.M1, [_bar()])
+    stop = threading.Event()
+    lines: list[str] = []
+
+    def log(line: str) -> None:  # once the left folder is reported, a later pass serves a request
+        lines.append(line)
+        if chartfeed.LEFT in line:
+            _request(paths, GOOD, "f" * 32)
+        elif "bars" in line:
+            stop.set()
+
+    chartfeed.write_state(paths, chartfeed.READY, "fake")
+    (paths.answers / name).unlink()
+    feeder = threading.Thread(target=chartfeed.serve,
+                              args=(paths, fake, 1200, 0.01, 20.0, stop, log))
+    feeder.start()
+    assert stop.wait(5)
+    feeder.join(5)
+    assert len([line for line in lines if chartfeed.LEFT in line]) == 1
+    assert (paths.requests / name / "inner.txt").exists()
