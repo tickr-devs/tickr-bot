@@ -57,6 +57,7 @@ LIMITED = "rate_limited"  # the account's failure budget is spent
 # allauth's registrations produce (RFC 9053, IANA COSE Algorithms registry).
 ALLOWED_ALGORITHMS = frozenset({-7, -257})
 SIGNING_ROLES = frozenset({"owner", "admin"})
+LIVE_ROLE = "owner"  # only the designated owner account may confirm Live, never an admin
 MILLISECONDS = 1000
 
 

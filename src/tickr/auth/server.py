@@ -35,6 +35,7 @@ from tickr.api import authlimit
 from tickr.auth import emailcode, flows, grant, passkey, recovery, recoverycodes
 from tickr.auth.config import AuthConfig
 from tickr.auth.grant import Signer
+from tickr.auth.passkey import LIVE_ROLE
 from tickr.auth.password import HashBusy
 from tickr.auth.revoker import Revoker
 from tickr.auth.store import SECONDS_PER_DAY, Refusal, Store
@@ -53,7 +54,6 @@ STATUS = {passkey.REFUSED: HTTPStatus.UNAUTHORIZED,
 FACTORS = ("passkey", "password", "totp", "email")
 # Refusals that count as a failed credential check against the address and account budgets.
 FAILED_CHECKS = frozenset({passkey.REFUSED, flows.PASSWORD_REFUSED, flows.CODE_REFUSED})
-LIVE_ROLE = "owner"  # only the designated owner account may confirm Live, never an admin
 BINDING_BYTES = 32  # a Live binding is base64url (no padding) of one SHA-256 digest
 
 
