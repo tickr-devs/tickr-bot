@@ -698,7 +698,10 @@ def test_a_feed_that_does_not_answer_is_503_and_its_request_is_withdrawn(served,
     cfg = chart_on(tmp_path)
     paths = _feed(cfg)
     chartfeed.write_state(paths, chartfeed.READY, "webull")
-    served.chart.use(chartfeed.FeedSource(paths, 0.01, 0.05))
+    now = [0.0]  # the answer wait runs on a clock that only sleeping moves: no real time
+    served.chart.use(chartfeed.FeedSource(
+        paths, 0.01, 0.05, sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),
+        clock=lambda: now[0], wall=lambda: paths.state.stat().st_mtime))  # state stays fresh
     resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
     assert resp.status == 503 and "no answer within" in doc(payload)["cause"]
     assert not list(paths.requests.iterdir())

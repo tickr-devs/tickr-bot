@@ -132,12 +132,14 @@ class FeedSource:
 
     def __init__(self, paths: FeedPaths, poll_seconds: float, timeout_seconds: float,
                  sleep: Callable[[float], None] = time.sleep,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 wall: Callable[[], float] = time.time) -> None:
         self.paths = paths
         self.poll_seconds = poll_seconds
         self.timeout_seconds = timeout_seconds
         self._sleep = sleep
         self._clock = clock
+        self._wall = wall  # the clock of file mtimes, for the state freshness check
 
     @classmethod
     def from_config(cls, cfg: config_module.Config) -> FeedSource:
@@ -158,7 +160,7 @@ class FeedSource:
                 from None
         if state not in (READY, OFF) or not isinstance(detail, str):
             raise FeedUnavailable("chart feed: state not one it writes")
-        if state == READY and time.time() - touched > self.timeout_seconds:
+        if state == READY and self._wall() - touched > self.timeout_seconds:
             return OFF, FEED_SILENT
         return state, detail
 
