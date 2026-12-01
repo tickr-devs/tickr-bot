@@ -387,6 +387,8 @@ FIELD_SAMPLES = {
         "chart market data is starting: its Webull client is still being built",
         "chart market data unavailable: client build failed (RuntimeError)",
         "chart market data unavailable: ConfigError: WEBULL_APP_KEY is not set",
+        "chart market data unavailable: FeedSilent: the chart feed has not shown it is serving "
+        "within [chart] feed_answer_timeout_seconds",
         "chart read budget: market-data-bars: HTTP 429",
         "market data is delayed: data delayed by 15 min for ABCD",
         "market data read failed: SymbolsRefused: HTTP 417 INVALID_SYMBOL",
@@ -597,6 +599,7 @@ CAUSE_WRITERS = (
     ("api/chart.py", "_daily_rows", ("ChartRefused",)),
     ("api/server.py", "_query", ("BadQuery",)),
     ("chartfeed.py", "FEED_NOT_READY", ()),
+    ("chartfeed.py", "FEED_SILENT", ()),
     ("chartfeed.py", "run", ("=cause", "=refused", "write_state")),
     ("probes.py", "chart_client_gate", ("return", "=how", "=remove")),
     ("api/advisor.py", "NO_FOLDER", ()), ("api/advisor.py", "advisor_document", ("AdvisorRunsV1",)),
@@ -680,6 +683,8 @@ def test_a_chart_refusal_carries_its_code_and_values():
     off = contract.to_jsonable(contract.ErrorV1("unavailable", OFF_CAUSE))
     assert off["cause_codes"] == [{"code": "chart_off", "params": {}}]
     assert reasons.prose_reasons(CHART_STARTING) == (reasons.Reason("chart_starting"),)
+    from tickr.chartfeed import FEED_SILENT
+    assert [r.code for r in reasons.prose_reasons(FEED_SILENT)] == ["chart_client_failed"]
     assert reasons.prose_reasons(
         "ABCD bar at 2026-11-16T14:30:00.000Z: the provider says PRE, the calendar says RTH") == (
         reasons.Reason("chart_bar_session_differs", {"symbol": "ABCD", "time": "09:30",

@@ -360,3 +360,55 @@ def test_a_folder_named_like_a_request_that_is_not_empty_is_left_and_reported_on
     feeder.join(5)
     assert len([line for line in lines if chartfeed.LEFT in line]) == 1
     assert (paths.requests / name / "inner.txt").exists()
+
+
+def test_a_ready_state_the_feed_stopped_touching_is_refused_at_once(tmp_path):
+    paths = _paths(tmp_path)
+    chartfeed.write_state(paths, chartfeed.READY, "fake")
+    source = chartfeed.FeedSource(paths, 0.01, 20.0)
+    assert source.state() == (chartfeed.READY, "fake")
+    old = time.time() - 30
+    os.utime(paths.state, (old, old))
+    with pytest.raises(SourceRefused) as raised:
+        source.history_bars("ABCD", BarSpan.M1, END, 10)
+    assert raised.value.cause == chartfeed.FEED_SILENT
+    assert not list(paths.requests.iterdir())  # nothing asked of a feed that is not there
+    chartfeed.touch_state(paths)
+    assert source.state() == (chartfeed.READY, "fake")
+
+
+def test_a_serving_feed_keeps_its_state_fresh(tmp_path):
+    paths = _paths(tmp_path)
+    stop = threading.Event()
+    feeder = threading.Thread(target=chartfeed.serve, args=(paths, FakeMarketData("fake"), 1200,
+                                                            0.01, 5.0, stop, lambda line: None))
+    feeder.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not paths.state.exists() and time.monotonic() < deadline:
+            stop.wait(0.01)
+        old = time.time() - 30
+        os.utime(paths.state, (old, old))
+        while paths.state.stat().st_mtime == old and time.monotonic() < deadline:
+            stop.wait(0.01)
+        assert time.time() - paths.state.stat().st_mtime < 5
+    finally:
+        stop.set()
+        feeder.join(5)
+
+
+def test_the_state_is_never_written_or_removed_through_a_linked_feed_folder(tmp_path):
+    paths = _paths(tmp_path)
+    real = tmp_path / "feed-real"
+    paths.root.rename(real)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / chartfeed.STATE_FILE).write_text("kept", "utf-8")
+    paths.root.symlink_to(elsewhere)
+    with pytest.raises(OSError):
+        chartfeed.write_state(paths, chartfeed.READY, "fake")
+    chartfeed.touch_state(paths)
+    chartfeed.remove_state(paths)
+    chartfeed.refuse_folders(paths, "x", lambda line: None)
+    assert sorted(p.name for p in elsewhere.iterdir()) == [chartfeed.STATE_FILE]
+    assert (elsewhere / chartfeed.STATE_FILE).read_text("utf-8") == "kept"

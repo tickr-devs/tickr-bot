@@ -104,6 +104,16 @@ def test_templates_contain_no_numbers_or_paths_of_their_own(repo):
         assert "/Users/" not in body
 
 
+def test_every_job_writes_no_core_dump(config_path, repo, tmp_path):
+    # A core dump would put a job's memory (credentials, the Webull token) on disk.
+    config_path.write_text(mac_text(config_path.read_text("utf-8")), "utf-8")
+    jobs = _render(config_path, repo, tmp_path / "out")
+    assert len(jobs) == len(list((repo / "ops" / "launchd").glob("*.plist.template")))
+    for job in jobs.values():
+        args = job["ProgramArguments"]
+        assert args[:2] == ["/bin/sh", "-c"] and args[2].startswith("ulimit -c 0 || exit; ")
+
+
 def test_unknown_placeholder_refused():
     with pytest.raises(config_module.ConfigError, match="NOPE"):
         launchd.render_text("{{NOPE}}", {"REPO": "x"})
@@ -404,11 +414,12 @@ def test_chart_feed_credential_variables_refuse_unsafe_or_shared_names(config_pa
 def test_bot_job_sources_its_own_env_file(config_path, repo, tmp_path):
     """POST /commands/start-bot kickstarts this job without any credential variable
     (api/botstart.py): safe, because the job never takes the caller's environment; its own
-    shell sources the env file before anything else."""
+    shell sources the env file before anything else (after only `ulimit -c 0`)."""
     config_path.write_text(mac_text(config_path.read_text("utf-8")), "utf-8")
     bot = _render(config_path, repo, tmp_path / "out")["local.tickr.bot.plist"]
     args = bot["ProgramArguments"]
-    assert args[2].startswith('set -a; . "$0"; set +a;') and args[3] == str(PATHS.env_file)
+    assert args[2].startswith('ulimit -c 0 || exit; set -a; . "$0"; set +a;')
+    assert args[3] == str(PATHS.env_file)
     cfg = config_module.load(config_path)
     assert list(cfg.api.start_bot_command[:2]) == ["/bin/launchctl", "kickstart"]
     assert cfg.api.start_bot_command[-1].endswith(f"/{bot['Label']}")

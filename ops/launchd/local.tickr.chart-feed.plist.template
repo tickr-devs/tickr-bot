@@ -10,6 +10,8 @@
      reinstall after a change of [chart] webull_enabled or [run] environment.
      It runs the release its folder argument resolves to at the start (cd -P), so a
      release switch never changes the code under a running job (runtime/release.py).
+     `ulimit -c 0` first: no core dump, so a crash never writes its memory
+     (credentials, the Webull token) to disk.
      Rendered by `python -m tickr.runtime render-launchd`; see docs/operations.md. -->
 <plist version="1.0">
 <dict>
@@ -21,7 +23,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>{{CHART_FEED_CREDENTIALS}}cd -P "$0" || exit; exec "$PWD/$1" -m tickr.chartfeed --config "$PWD/$2"</string>
+    <string>ulimit -c 0 || exit; {{CHART_FEED_CREDENTIALS}}cd -P "$0" || exit; exec "$PWD/$1" -m tickr.chartfeed --config "$PWD/$2"</string>
     <string>{{RELEASE}}</string>
     <string>{{PYTHON}}</string>
     <string>{{CONFIG}}</string>

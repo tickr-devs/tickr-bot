@@ -47,9 +47,17 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 ## The API holds no Webull credential
 
 The API is the internet-facing container: it mounts no env file, holds no credential variable,
-and the active environment's Webull token folder (`[environments.*] token_dir` under the data
-folder, `TICKR_TOKEN_DIR` in `limits.env`) is covered in it by an empty read-only tmpfs. A
-process that took it over has nothing to sign a Webull request with.
+and every environment's Webull token folder (`[environments.*] token_dir` under the data folder:
+`TICKR_TOKEN_DIR`, the active one, and `TICKR_OTHER_TOKEN_DIR` in `limits.env`) is covered in it
+by an empty read-only tmpfs. `render-systemd` refuses a bot.toml whose environment count differs
+from the masks compose.yaml has, or whose token folders are not plain, distinct folder names.
+`deploy-server.sh` creates a missing token folder (mode 700, the image's user) before anything
+starts, because Docker would create a missing mount target itself, owned by root; a token folder
+that is a link or not a folder is refused. A process that took over the API has nothing to sign
+a Webull request with.
+
+No container writes a core dump (`ulimits: core: 0` for every service; `ulimit -c 0` first in
+every Mac job), so a crash never puts credentials or the token on disk.
 
 GET /chart's bars come from the compose service `chart-feed` (`tickr-chart-feed.service`,
 `python -m tickr.chartfeed`, always on): the one process with the chart's Webull client. It
@@ -60,6 +68,13 @@ aggregation and cache. From the env file its entrypoint exports only the names i
 when `[chart] webull_enabled`, none otherwise, never the account id (the same names as its Mac
 job). `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
 secrets fetch leaves the API serving and GET /chart answering 503.
+
+The feed sets the time of its `state.json` after every request and every pass; a `ready` state
+older than `[chart] feed_answer_timeout_seconds` means the feed stopped without removing it, and
+the API answers GET /chart 503 (`chart_client_failed`, FeedSilent) at once instead of waiting for
+each read's timeout. The feed reads, writes, lists and deletes in its folders only through
+folder handles opened without following a link, so the API (which writes there too) cannot
+steer it to another folder.
 
 ## Release flow (the server)
 
@@ -244,7 +259,7 @@ It writes:
   server (below, "Bot restart on the server").
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
-- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
+- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
   `TICKR_DATA_HOST` and `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.

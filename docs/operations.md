@@ -223,7 +223,9 @@ off. GET /chart's bars come from the chart feed job (`local.tickr.chart-feed`,
 `python -m tickr.chartfeed`), which listens on no port: the API writes one request file per bars
 read under `[chart] feed_dir` and waits up to `[chart] feed_answer_timeout_seconds` for the feed's
 answer; the API keeps the chart's aggregation and cache. A process that took over the API finds
-no app key or secret to sign a Webull request with.
+no app key or secret to sign a Webull request with. On the Mac the API runs as the same user
+as the other jobs, so this split covers its environment only: it could still read the data
+folder's token files. The server's API cannot (see docs/deploy-server.md).
 
 While `[chart] webull_enabled` is false the chart feed gets no credential either and states that
 the chart is off. While it is true it gets exactly the active environment's Webull app key and
