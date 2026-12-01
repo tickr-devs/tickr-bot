@@ -158,3 +158,15 @@ def test_a_missing_checkpoint_file_refuses_everyone_and_is_never_made_by_loading
     path.write_bytes(b"\xff")
     with pytest.raises(s.SnapshotError):
         s.load(path)
+
+
+def test_a_key_written_twice_is_refused_in_the_file_and_in_a_snapshot():
+    text = s.render(start())
+    doubled = text.replace('"revision": 5,', '"revision": 5, "revision": 6,', 1)
+    assert doubled != text
+    with pytest.raises(s.SnapshotError):
+        s.parse(doubled)
+    body = json.dumps(snap(5, dict([OWNER])))
+    with pytest.raises(s.SnapshotError):
+        s.loads(body.replace('"version": 1,', '"version": 1, "version": 2,', 1))
+    assert s.parse_snapshot(s.loads(body))[1] == 5
