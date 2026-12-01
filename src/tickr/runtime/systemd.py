@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from tickr.config import Config, ConfigError
+from tickr.config import PLAIN_FOLDER, Config, ConfigError
 from tickr.runtime import launchd, restartrequest
 
 SERVICE_SUFFIX = ".service.template"
@@ -57,10 +57,7 @@ COMPOSE_LOCK = "compose.lock"
 # Where tickr-bot-restart.service mounts the control folder, read-only, in the container that
 # checks the taken request's day (`restartrequest.check_today`).
 CHECK_MOUNT = PurePosixPath("/control")
-# The API's own env file folder: tickr-api.service's RuntimeDirectory (systemd creates it under
-# /run, tmpfs, owned by the unit's user, and removes it when the unit stops).
-API_RUNTIME_DIRECTORY = "tickr-api"
-API_ENV_DIR = PurePosixPath("/run") / API_RUNTIME_DIRECTORY
+
 # systemd weekday names, indexed by the launchd number (0 and 7 are both Sunday).
 _WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _WEEK_ORDER = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
@@ -86,6 +83,17 @@ class Paths:
     data: Path
     user: str
     image: str
+
+
+def _token_dir(config: Config) -> str:
+    """The active environment's token folder, hidden from the API container: one plain folder
+    name under the data folder, so the mask covers exactly it."""
+    name = config.environment.token_dir
+    if not PLAIN_FOLDER.match(name):
+        raise ConfigError(f"[environments.{config.environment_name}] token_dir must be one plain "
+                          f"folder name under [run] data_dir to be hidden from the API, not "
+                          f"{name!r}")
+    return name
 
 
 def _safe(name: str, value: str) -> str:
@@ -198,7 +206,6 @@ def values(config: Config, paths: Paths, zone: str, compose_text: str) -> dict[s
         "CHECK_TAKEN": str(CHECK_MOUNT / (Path(request).name + restartrequest.TAKEN_SUFFIX)),
         "START_REQUEST": start,
         "START_TAKEN": start + restartrequest.TAKEN_SUFFIX,
-        "API_RUNTIME_DIRECTORY": API_RUNTIME_DIRECTORY,
         "COMPOSE_LOCK": str(Path(request).parent / COMPOSE_LOCK),
         "BOT_STOP_GRACE": str(grace),
         "PREFLIGHT_CALENDAR": _calendar(sched.preflight, sched.weekdays, zone),
@@ -216,13 +223,15 @@ def ports_env(config: Config) -> str:
 
 def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]:
     """The values compose.yaml interpolates: from [runtime] (the bot's stop_grace_period is its
-    exit timeout; the API's memory limit and the env-file variable NAMES it may read, as on the
-    Mac; the nightly fetch's folders), the host data folder and the image."""
+    exit timeout; the API's memory limit; the env-file variable NAMES the chart feed may read,
+    as on the Mac; the token folder hidden from the API; the nightly fetch's folders), the host
+    data folder and the image."""
     runtime = config.runtime
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
-            "TICKR_API_ENV_VARIABLES": ",".join(launchd.api_credential_variables(config)),
-            "TICKR_API_ENV_DIR_HOST": str(API_ENV_DIR),
+            "TICKR_CHART_FEED_ENV_VARIABLES": ",".join(
+                launchd.chart_feed_credential_variables(config)),
+            "TICKR_TOKEN_DIR": _token_dir(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
             "TICKR_DATA_HOST": _safe("data", data_host),

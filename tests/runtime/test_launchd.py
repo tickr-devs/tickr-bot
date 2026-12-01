@@ -23,7 +23,7 @@ def _render(config_path: Path, repo: Path, out: Path) -> dict[str, dict]:
     cfg = config_module.load(config_path)
     written = launchd.render_all(repo / "ops" / "launchd", out,
                                  launchd.values(cfg.runtime, PATHS,
-                                                launchd.api_credential_variables(cfg)))
+                                                launchd.chart_feed_credential_variables(cfg)))
     return {p.name: plistlib.loads(p.read_bytes()) for p in written}
 
 
@@ -31,7 +31,8 @@ def test_templates_render_to_valid_plists(config_path, repo, tmp_path):
     jobs = _render(config_path, repo, tmp_path / "out")
     assert set(jobs) == {"local.tickr.preflight.plist", "local.tickr.bot.plist",
                          "local.tickr.api.plist", "local.tickr.watchdog.plist",
-                         "local.tickr.test-alert.plist", "local.tickr.nightly-fetch.plist"}
+                         "local.tickr.test-alert.plist", "local.tickr.nightly-fetch.plist",
+                         "local.tickr.chart-feed.plist"}
     for job in jobs.values():
         assert job["WorkingDirectory"] == str(PATHS.release)
         # Every job resolves the release link once at its start and runs the interpreter and
@@ -296,8 +297,9 @@ def _fake_env_file(folder: Path, cfg: config_module.Config) -> tuple[Path, set[s
     return env_file, names
 
 
-def _run_api_job(cfg: config_module.Config, repo: Path, tmp_path: Path) -> dict:
-    """Render the plists for `cfg`, then run the API job's command exactly as launchd would,
+def _run_job(cfg: config_module.Config, repo: Path, tmp_path: Path,
+             plist: str = "local.tickr.api.plist") -> dict:
+    """Render the plists for `cfg`, then run one job's command exactly as launchd would,
     from a minimal environment, with a fake interpreter that records which variable NAMES it
     was started with (and the values of the two chart variables only, all dummies)."""
     release = tmp_path / "release"
@@ -312,8 +314,9 @@ def _run_api_job(cfg: config_module.Config, repo: Path, tmp_path: Path) -> dict:
                           log_dir=tmp_path / "logs")
     out = tmp_path / "out"
     launchd.render_all(repo / "ops" / "launchd", out,
-                       launchd.values(cfg.runtime, paths, launchd.api_credential_variables(cfg)))
-    job = plistlib.loads((out / "local.tickr.api.plist").read_bytes())
+                       launchd.values(cfg.runtime, paths,
+                                      launchd.chart_feed_credential_variables(cfg)))
+    job = plistlib.loads((out / plist).read_bytes())
     launch_env = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}  # as launchd starts a job
     done = subprocess.run(job["ProgramArguments"], env=launch_env, cwd=tmp_path,
                           capture_output=True, text=True, timeout=30, check=False)
@@ -323,12 +326,15 @@ def _run_api_job(cfg: config_module.Config, repo: Path, tmp_path: Path) -> dict:
     return json.loads((release / "seen.json").read_text("utf-8"))
 
 
-def test_api_job_environment_with_charts_on_holds_exactly_the_key_and_secret(config_path, repo,
-                                                                            tmp_path):
+FEED = "local.tickr.chart-feed.plist"
+
+
+def test_feed_job_environment_with_charts_on_holds_exactly_the_key_and_secret(config_path, repo,
+                                                                             tmp_path):
     cfg = _with_charts(config_module.load(config_path), True)
     env = cfg.environment
-    on = _run_api_job(cfg, repo, tmp_path / "on")
-    off = _run_api_job(_with_charts(cfg, False), repo, tmp_path / "off")
+    on = _run_job(cfg, repo, tmp_path / "on", FEED)
+    off = _run_job(_with_charts(cfg, False), repo, tmp_path / "off", FEED)
     _, file_names = _fake_env_file(tmp_path, cfg)
     wanted = {env.app_key_variable, env.app_secret_variable}
     assert set(on["names"]) & file_names == wanted
@@ -337,27 +343,38 @@ def test_api_job_environment_with_charts_on_holds_exactly_the_key_and_secret(con
     assert on["values"] == {name: f"dummy-{name.lower()}" for name in wanted}
 
 
-def test_api_job_environment_with_charts_off_holds_no_env_file_variable(config_path, repo,
-                                                                       tmp_path):
-    cfg = _with_charts(config_module.load(config_path), False)
-    seen = _run_api_job(cfg, repo, tmp_path)
+@pytest.mark.parametrize("charts", [True, False])
+def test_api_job_environment_holds_no_env_file_variable(config_path, repo, tmp_path, charts):
+    # The network-facing API never gets a credential, charts on or off: the chart feed has them.
+    cfg = _with_charts(config_module.load(config_path), charts)
+    seen = _run_job(cfg, repo, tmp_path)
     _, file_names = _fake_env_file(tmp_path, cfg)
     assert not set(seen["names"]) & file_names
-    assert launchd.api_credential_variables(cfg) == ()
 
 
-def test_api_job_with_charts_off_never_reads_the_env_file(config_path, repo, tmp_path):
+def test_feed_job_environment_with_charts_off_holds_no_env_file_variable(config_path, repo,
+                                                                        tmp_path):
     cfg = _with_charts(config_module.load(config_path), False)
+    seen = _run_job(cfg, repo, tmp_path, FEED)
+    _, file_names = _fake_env_file(tmp_path, cfg)
+    assert not set(seen["names"]) & file_names
+    assert launchd.chart_feed_credential_variables(cfg) == ()
+
+
+@pytest.mark.parametrize("charts", [True, False])
+def test_api_job_never_reads_the_env_file(config_path, repo, tmp_path, charts):
+    cfg = _with_charts(config_module.load(config_path), charts)
     written = launchd.render_all(repo / "ops" / "launchd", tmp_path,
-                                 launchd.values(cfg.runtime, PATHS, ()))
+                                 launchd.values(cfg.runtime, PATHS,
+                                                launchd.chart_feed_credential_variables(cfg)))
     api = next(p for p in written if p.name == "local.tickr.api.plist")
     assert str(PATHS.env_file).split()[0] not in api.read_text("utf-8")
 
 
-def test_api_credential_variables_are_the_active_key_and_secret_only(config_path):
+def test_chart_feed_credential_variables_are_the_active_key_and_secret_only(config_path):
     cfg = _with_charts(config_module.load(config_path), True)
     env = cfg.environment
-    names = launchd.api_credential_variables(cfg)
+    names = launchd.chart_feed_credential_variables(cfg)
     assert names == (env.app_key_variable, env.app_secret_variable)
     others = config_module.credential_variables(cfg) - set(names)
     assert env.account_variable in others and not others & set(names)
@@ -369,7 +386,8 @@ def test_api_credential_variables_are_the_active_key_and_secret_only(config_path
     ("app_secret_variable", "", "shell variable name"),
     ("app_key_variable", "ACCOUNT_SAME", "three different names"),
 ])
-def test_api_credential_variables_refuse_unsafe_or_shared_names(config_path, key, value, match):
+def test_chart_feed_credential_variables_refuse_unsafe_or_shared_names(config_path, key, value,
+                                                                       match):
     from dataclasses import replace
 
     cfg = _with_charts(config_module.load(config_path), True)
@@ -380,7 +398,7 @@ def test_api_credential_variables_refuse_unsafe_or_shared_names(config_path, key
     bad = replace(cfg, environments={**cfg.environments,
                                      cfg.environment_name: replace(env, **changed)})
     with pytest.raises(config_module.ConfigError, match=match):
-        launchd.api_credential_variables(bad)
+        launchd.chart_feed_credential_variables(bad)
 
 
 def test_bot_job_sources_its_own_env_file(config_path, repo, tmp_path):

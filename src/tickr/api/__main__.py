@@ -9,17 +9,14 @@ are the bot's own names and refused). `devices` lists the paired devices and
 `revoke --name <device>` revokes one and drops its push tokens. Only SHA-256 digests are kept;
 nothing secret is printed.
 
-With `[chart] webull_enabled`, and once the chart probe C1 is recorded as passed for the
-environment (`python -m tickr.probes chart-client`), `serve` builds the chart's own Webull
-market-data client in a background thread once serving has begun (app key and secret from the
-environment, never the
-account id; it may wait for a token confirmation like the bot). Status and commands (stop,
-emergency) never wait for it: until it is ready GET /chart answers 503 "starting", and if the
-build fails it answers 503 with the cause.
+With `[chart] webull_enabled` GET /chart reads its bars through the chart feed process
+(`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Webull client: this
+process, the one that faces the network, holds no Webull credential and builds no Webull client.
+While the feed has not started GET /chart answers 503 "starting"; while it is off, 503 with its
+cause.
 
 At its start `serve` checks which credential variables it holds (names only): any beyond what its
-launchd job is meant to give it (`runtime.launchd.api_credential_variables`: none with the chart
-off, the active environment's app key and secret with it on) raise the
+launchd job is meant to give it (none) raise the
 `api-credentials-unexpected` alert (the alerts feed file) and a line in api.log naming them; the API
 still serves. Its plist is then stale or edited: render and reinstall it (docs/operations.md).
 """
@@ -48,8 +45,7 @@ from tickr.api.server import (
     settings_from_config,
     unpair_simulator,
 )
-from tickr.broker.base import BrokerError
-from tickr.data.base import MarketData
+from tickr.chartfeed import FEED_NOT_READY, FeedSource
 from tickr.runtime.alerts import (
     FEED,
     Alerter,
@@ -60,78 +56,32 @@ from tickr.runtime.alerts import (
     Notifier,
     feed_path,
 )
-from tickr.runtime.launchd import api_credential_variables
 from tickr.runtime.push_tokens import StoreError
 
 SECONDS_PER_MINUTE = 60
 # Alert title prefix, the same as the runtime commands' (runtime/__main__.py TITLE).
 ALERT_TITLE = "Tickr"
-CHART_STARTING = "chart market data is starting: its Webull client is still being built"
+# The cause while the chart feed has not written its state yet (tickr.chartfeed).
+CHART_STARTING = FEED_NOT_READY
 
 
-def _webull_chart_source(cfg: config_module.Config) -> MarketData:
-    from tickr.broker.webull import chart_market_data_from_config
-
-    return chart_market_data_from_config(cfg)
-
-
-def _chart_gate(cfg: config_module.Config) -> str | None:
-    from tickr.probes import chart_client_gate
-
-    return chart_client_gate(cfg)
-
-
-def attach_chart_source(
-    server: ApiServer, cfg: config_module.Config,
-    build: Callable[[config_module.Config], MarketData] = _webull_chart_source,
-    gate: Callable[[config_module.Config], str | None] = _chart_gate,
-) -> threading.Thread | None:
-    """Give GET /chart its Webull source when `[chart] webull_enabled`; else leave it off. The
-    client is built in a daemon thread (returned) so nothing else the API serves waits for it;
-    GET /chart answers 503 while it builds and, if the build fails, 503 with the cause.
-
-    No client is built until the chart probe C1 is recorded as passed for this environment
-    (`gate`): this process would be a second Webull client next to the bot, which is what C1
-    tests. Until then GET /chart answers 503 with that cause; checked once, at start."""
+def attach_chart_source(server: ApiServer, cfg: config_module.Config) -> FeedSource | None:
+    """Give GET /chart its source when `[chart] webull_enabled`: the chart feed process
+    (tickr.chartfeed), which alone holds the chart's Webull client. This process builds no
+    Webull client and holds no Webull credential or token. While the feed is off or starting,
+    GET /chart answers 503 with the cause the feed states."""
     if not cfg.chart.webull_enabled:
         return None
-    try:
-        refused = gate(cfg)
-    except Exception as exc:  # noqa: BLE001 - the chart never takes the API down at start
-        refused = f"the chart probe C1 gate failed ({type(exc).__name__})"
-    if refused is not None:
-        cause = f"chart market data is off: {refused}"
-        server.chart.use(None, cause)
-        print(f"tickr api: GET /chart is off: {cause}", file=sys.stderr)
-        return None
-    server.chart.use(None, CHART_STARTING)
-
-    def build_source() -> None:
-        try:
-            source = build(cfg)
-        except (BrokerError, config_module.ConfigError) as exc:  # our own texts: no secrets
-            cause = f"chart market data unavailable: {type(exc).__name__}: {exc}"
-            server.chart.use(None, cause)
-            print(f"tickr api: GET /chart is off: {cause}", file=sys.stderr)
-            return
-        except Exception as exc:  # noqa: BLE001 - SDK text may carry a key or token: type only
-            cause = f"chart market data unavailable: client build failed ({type(exc).__name__})"
-            server.chart.use(None, cause)
-            print(f"tickr api: GET /chart is off: {cause}", file=sys.stderr)
-            return
-        server.chart.use(source)
-        print("tickr api: GET /chart is served from Webull market data", file=sys.stderr)
-
-    thread = threading.Thread(target=build_source, name="chart-source", daemon=True)
-    thread.start()
-    return thread
+    source = FeedSource.from_config(cfg)
+    server.chart.use(source)
+    return source
 
 
 def unexpected_credentials(cfg: config_module.Config,
                            environ: Mapping[str, str]) -> tuple[str, ...]:
-    """NAMES of the credential variables set in `environ` that the API job must not have."""
-    allowed = set(api_credential_variables(cfg))
-    return tuple(sorted(name for name in config_module.credential_variables(cfg) - allowed
+    """NAMES of the credential variables set in `environ`: the API job is given none (the
+    chart's Webull client lives in the chart feed, tickr.chartfeed)."""
+    return tuple(sorted(name for name in config_module.credential_variables(cfg)
                         if environ.get(name)))
 
 
@@ -286,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=revoker.serve_forever, daemon=True).start()
         print(f"tickr api revoke listener on http://{settings.host}:{revoker.server_port}/ "
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
-    attach_chart_source(server, cfg)  # in the background: serving does not wait for it
+    attach_chart_source(server, cfg)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

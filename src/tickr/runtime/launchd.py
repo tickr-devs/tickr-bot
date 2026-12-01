@@ -10,11 +10,12 @@ start (`cd -P`) and runs the interpreter and config inside the folder it resolve
 paths relative to it (`{{PYTHON}}`, `{{CONFIG}}`): a switch of the link never changes the code
 under a process that already runs.
 
-The API job is the one network-facing job: it gets no credential at all unless `[chart]
-webull_enabled` is true, and then ONLY the active environment's Webull app key and app secret
-(`api_credential_variables`). Its shell reads each of the two from the env file in a subshell of
-its own (`credentials_prefix`) and exports just that value, so neither the API process nor its
-shell ever holds the account id or any other line of the env file.
+The API job is the one network-facing job: it gets no credential at all. The chart's Webull
+client runs in the chart feed job (tickr.chartfeed), which listens on no port: it gets no
+credential unless `[chart] webull_enabled` is true, and then ONLY the active environment's Webull
+app key and app secret (`chart_feed_credential_variables`). Its shell reads each of the two from
+the env file in a subshell of its own (`credentials_prefix`) and exports just that value, so the
+feed never holds the account id or any other line of the env file.
 """
 
 from __future__ import annotations
@@ -291,8 +292,8 @@ def _inside(name: str, path: Path) -> str:
 _SHELL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-def api_credential_variables(config: Config) -> tuple[str, ...]:
-    """The NAMES of the env-file variables the API job receives: none unless `[chart]
+def chart_feed_credential_variables(config: Config) -> tuple[str, ...]:
+    """The NAMES of the env-file variables the chart feed job receives: none unless `[chart]
     webull_enabled`; then the active environment's app key and app secret only, which the chart
     client needs (broker/webull.py chart_market_data_from_config reads no account id). Never the
     account id, never another environment's, never any other credential."""
@@ -323,8 +324,9 @@ def credentials_prefix(names: tuple[str, ...], env_file: Path) -> str:
 
 
 def values(runtime: RuntimeConfig, paths: Paths,
-           api_variables: tuple[str, ...]) -> dict[str, str]:
-    """Placeholder values, already XML-safe. `api_variables`: `api_credential_variables`."""
+           feed_variables: tuple[str, ...]) -> dict[str, str]:
+    """Placeholder values, already XML-safe. `feed_variables`:
+    `chart_feed_credential_variables`."""
     sched = schedule(runtime)
     for name in ("release", "env_file", "log_dir"):
         if not Path(getattr(paths, name)).is_absolute():
@@ -335,7 +337,7 @@ def values(runtime: RuntimeConfig, paths: Paths,
         "CONFIG": _inside("config", paths.config),
         "ENV_FILE": escape(str(paths.env_file)),
         "LOG_DIR": escape(str(paths.log_dir)),
-        "API_CREDENTIALS": escape(credentials_prefix(api_variables, paths.env_file)),
+        "CHART_FEED_CREDENTIALS": escape(credentials_prefix(feed_variables, paths.env_file)),
         "PREFLIGHT_CALENDAR": _calendar_xml(sched.preflight, sched.weekdays),
         "BOT_CALENDAR": _calendar_xml(sched.bot, sched.weekdays),
         "WATCHDOG_CALENDAR": _calendar_xml(sched.watchdog, sched.weekdays),

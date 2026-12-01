@@ -133,7 +133,7 @@ def test_bot_bars_slice_is_unchanged_while_charts_are_off():
 def test_chart_client_builds_a_market_data_only_transport(monkeypatch):
     """The API's chart client is built with `market_data_only`, so it never reads the account id
     variable (tests/broker/test_webull_sdk.py): the launchd API job is given only the app key and
-    secret (runtime/launchd.py api_credential_variables), never the account id."""
+    secret (runtime/launchd.py chart_feed_credential_variables), never the account id."""
     built: list[dict[str, Any]] = []
 
     def fake_transport(settings, *args, **kwargs):
@@ -177,11 +177,12 @@ def test_naive_end_is_refused():
 
 def test_only_the_api_chart_reads_chart_bars():
     """The trading loop, discovery and history never call history_bars: chart reads cannot
-    take the bot's budget or its source. The owner's chart probes (`tickr.probes`) are the
-    one other caller: a process of their own, with their own client and budget."""
+    take the bot's budget or its source. The chart feed (`tickr.chartfeed`) reads them for the
+    API's chart; the owner's chart probes (`tickr.probes`) are the one other caller: a process
+    of their own, with their own client and budget."""
     callers = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.py")
                      if ".history_bars(" in p.read_text("utf-8"))
-    assert callers == ["src/tickr/api/chart.py", "src/tickr/probes.py"]
+    assert callers == ["src/tickr/api/chart.py", "src/tickr/chartfeed.py", "src/tickr/probes.py"]
 
 
 # New York times around Friday 2026-11-13 (a full session: pre-market 04:00, extended close 20:00),

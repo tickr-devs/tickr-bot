@@ -1516,30 +1516,31 @@ start_alert_title = "Tickr"
 start_alert_body = "Trading day started"
 
 [chart]
-# Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the API
-# process build its own Webull client in the background (it then needs the app key and secret, never the account id,
-# and uses the environment's token folder next to the bot; until it is built GET /chart answers 503), and only once the
-# newest `python -m tickr.probes chart-client` run recorded for the environment has passed (C1). Gate, per
+# Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the chart
+# feed process (python -m tickr.chartfeed, no port; the internet-facing API holds no Webull credential) build its own
+# Webull client (it then needs the app key and secret, never the account id, and uses the environment's token folder
+# next to the bot; until it is built GET /chart answers 503), and only once the newest `python -m tickr.probes
+# chart-client` run recorded for the environment has passed (C1). Gate, per
 # docs/webull-facts.md section C: C1 and C2 must pass first, and C1 in the environment being enabled (a Sandbox pass
 # does not prove Production); C3 must pass before daily ranges (1m/3m/1y) are trusted, C4 before the newest minute and
 # half days are; C5 is optional. false = GET /chart answers 503 unavailable (the demo serves its simulated world
-# instead); read by the api server and the request budget.
+# instead); read by the chart feed, the api server and the request budget.
 webull_enabled = true
-# Webull bars requests the API may send per 60 s for charts, count: the chart's own request budget, never the bot's;
+# Webull bars requests the chart feed may send per 60 s for charts, count: the chart's own request budget, never the bot's;
 # exhausted = GET /chart answers 429 rate_limited, nothing is queued or retried. With webull_enabled the bot's budget for
 # the bars route is lowered by this many, so the two processes together stay within one route limit (in case Webull
 # counts per App Key); with webull_enabled it must be below the bars route limit of every environment, which must be
-# counted per 60 s (checked when the config is loaded); read by the request budget and the api server.
+# counted per 60 s (checked when the config is loaded); read by the chart feed's request budget.
 requests_per_minute = 4
-# Webull bars requests the API may send per 60 s for charts while no session runs (from a minute after the extended close
+# Webull bars requests the chart feed may send per 60 s for charts while no session runs (from a minute after the extended close
 # to a minute before the next pre-market open, and all of weekends and holidays, by the session calendar), count: the
 # chart's larger slice then, so a cold chart rarely waits. The bot-side processes (the bot, the
 # nightly fetch) lose this many bars requests per 60 s from the moment the session ends to the moment the next one
 # starts, so together they stay within one route limit (C2: Webull counts it per App Key); at least requests_per_minute
-# and below the bars route limit of every environment; read by the request budget and the api server.
+# and below the bars route limit of every environment; read by the chart feed's request budget.
 quiet_requests_per_minute = 12
 # Most bars asked per chart bars request, count (SDK maximum 1200; one day with pre- and post-market is at most 960
-# minutes, so one request covers a day); read by the api server.
+# minutes, so one request covers a day); read by the api server and the chart feed.
 bars_per_request = 1200
 # Seconds the M1 bars of a day still in progress, and the daily series while a session day is not over, are served from
 # memory before Webull is read again; closed days are kept on disk; read by the api server.
@@ -1559,6 +1560,21 @@ cache_max_age_days = 30
 # Most calendar days walked back to find the sessions of a 1d or 5d chart range (weekends and holidays are skipped);
 # read by the api server.
 session_lookback_days = 14
+# Folder of the chart feed's handoff, relative to [run] data_dir (one plain folder name): the API writes one request
+# file per bars read under <feed_dir>/requests, the chart feed (python -m tickr.chartfeed, the one process with the
+# chart's Webull client; the internet-facing API holds no Webull credential or token) answers under <feed_dir>/answers
+# and states whether it serves in <feed_dir>/state.json; read by the api server and the chart feed.
+feed_dir = "chart-feed"
+# Seconds between two looks for a new request (the chart feed) or for its answer (the api server): the most a chart
+# read waits for the handoff itself, on top of the Webull read; a look is one folder listing or one file open; read by
+# the chart feed and the api server.
+feed_poll_seconds = 0.25
+# Seconds the api server waits for the chart feed's answer to one bars read before that read fails as unavailable
+# (GET /chart 503, nothing retried); also the age past which the chart feed drops a request unread and deletes an
+# answer nobody fetched. Must be above one Webull read of every environment (http_connect_timeout_seconds +
+# http_read_timeout_seconds = 15 s) plus feed_poll_seconds, checked when the config is loaded; read by the api server
+# and the chart feed.
+feed_answer_timeout_seconds = 20
 
 [parity]
 # The replay parity harness (python -m tickr.model.parity) runs on the owner's Mac beside the live bot; these keys keep

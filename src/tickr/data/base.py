@@ -105,6 +105,15 @@ class MarketDataError(Exception):
     """Base class for typed market-data failures."""
 
 
+class SourceRefused(MarketDataError):
+    """A chart source that reads through another process (tickr.chartfeed) refused the read
+    with a cause already worded for GET /chart; it is answered as given, never re-wrapped."""
+
+    def __init__(self, cause: str) -> None:
+        super().__init__(cause)
+        self.cause = cause
+
+
 class DelayedData(MarketDataError):
     """The provider marked the data as delayed. Delayed data never feeds a decision."""
 

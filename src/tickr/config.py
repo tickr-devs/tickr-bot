@@ -407,6 +407,9 @@ class ChartConfig:
     cache_dir: str
     cache_max_age_days: int
     session_lookback_days: int
+    feed_dir: str
+    feed_poll_seconds: Decimal
+    feed_answer_timeout_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1108,6 +1111,18 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not PLAIN_FOLDER.match(chart.cache_dir):
         raise ConfigError("[chart] cache_dir must be one plain folder name under [run] data_dir "
                           f"(letters, digits, '_' and '-'), not {chart.cache_dir!r}")
+    if not PLAIN_FOLDER.match(chart.feed_dir) or chart.feed_dir == chart.cache_dir:
+        raise ConfigError("[chart] feed_dir must be one plain folder name under [run] data_dir, "
+                          f"other than cache_dir, not {chart.feed_dir!r}")
+    if chart.feed_poll_seconds <= 0:
+        raise ConfigError("[chart] feed_poll_seconds must be above 0")
+    for env_name, env_config in environments.items():
+        one_read = (env_config.http_connect_timeout_seconds
+                    + env_config.http_read_timeout_seconds + chart.feed_poll_seconds)
+        if chart.feed_answer_timeout_seconds <= one_read:
+            raise ConfigError("[chart] feed_answer_timeout_seconds must be above one bars read "
+                              f"of [environments.{env_name}] (connect + read timeout + "
+                              "feed_poll_seconds)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Webull)")

@@ -22,7 +22,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 | SQLite | `data/` in the repo; `fullfsync` on macOS (`store.py`). | `synchronous=FULL` and `fsync` are durable on a local Linux disk. WAL and the bot's `flock` lock need a local filesystem: never NFS/SMB. | Data folder is a host folder (`TICKR_DATA_HOST`, the data disk at `/srv/tickr/data`) bind-mounted at `/app/data` in every job, so host units see the same files. |
 | Lock and watchdog | The watchdog checks the pid in the bot's lock file. | Separate containers have separate pid namespaces, so the watchdog would always see "no live pid" and alert `bot-down-with-open-trade`. | `pid: host` on the bot and watchdog services (see "Before real money"). |
 | API binding | `[api] host` = 127.0.0.1, enforced by the API (refuses a non-loopback host). | With Docker's bridge network a 127.0.0.1 bind inside the container is unreachable from the host, and publishing a port would need a 0.0.0.0 bind, which the API refuses. | `network_mode: host`: the API is on the server's own loopback only; Docker publishes no ports. Phone access works as on the Mac (`tailscale serve` on the host to `[api] remote_port`). |
-| Env file | Sourced by `/bin/sh` (`set -a; . file`) in the plist; Tickr never reads it. | Compose `env_file:` would put the values into `docker inspect`. | Bind-mounted read-only; the entrypoint sources it the same way. Only its path is in the container environment. A set-but-unreadable file refuses the start (exit 2). The internet-facing API never gets this file: it mounts its own `/run/tickr-api/env`, written before each start with only the names in `TICKR_API_ENV_VARIABLES` (`limits.env`; the active environment's app key and secret when `[chart] webull_enabled`, none otherwise, never the account id; the same names as its Mac job). See "The API's env file". |
+| Env file | Sourced by `/bin/sh` (`set -a; . file`) in the plist; Tickr never reads it. | Compose `env_file:` would put the values into `docker inspect`. | Bind-mounted read-only; the entrypoint sources it the same way. Only its path is in the container environment. A set-but-unreadable file refuses the start (exit 2). The internet-facing API never gets this file, and the active environment's token folder is hidden from it; the chart feed gets only the names in `TICKR_CHART_FEED_ENV_VARIABLES`. See "The API holds no Webull credential". |
 | Stopping | `launchctl kill TERM`; launchd `ExitTimeOut` = `bot_exit_timeout_seconds`. | `docker compose stop bot` sends SIGTERM; `stop_grace_period` is the SIGKILL delay. `init: true` (tini) forwards the signal to the supervisor. | `stop_grace_period: ${TICKR_BOT_EXIT_TIMEOUT}s`, from `[runtime] bot_exit_timeout_seconds` through the rendered `limits.env`. |
 | Token approval | `token-needs-confirmation` alert, approve in the Webull app. | Same; the alert reaches you on Telegram. | Nothing. |
 
@@ -35,7 +35,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
   (`/app/ops/docker/compose.yaml`). `.dockerignore` is an allowlist: no data, env file, token or authorization file
   can enter the image.
 - `ops/docker/entrypoint.sh`: sources the env file when `TICKR_ENV_FILE` is set, then `exec`.
-  With `TICKR_ENV_ONLY` (the API and `api-env`) it exports only the comma-separated names listed
+  With `TICKR_ENV_ONLY` (the chart feed) it exports only the comma-separated names listed
   there, each read in a subshell that prints that one variable, never the whole file.
 - `ops/docker/compose.yaml`: project `tickr` (top-level `name:`, so containers are `tickr-bot-1`
   and so on whatever folder compose runs from), `api` (always on, `restart: unless-stopped`) and,
@@ -44,22 +44,22 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
   mount of the host folder `TICKR_DATA_HOST`. Every service runs the image `TICKR_IMAGE` names
   (no default, `pull_policy: never`, no `build:`): compose never builds or pulls.
 
-## The API's env file
+## The API holds no Webull credential
 
-The API is the internet-facing container, so the bot's env file (`/run/tickr/env`: the account
-id and every credential) is never mounted into it. `tickr-api.service` has the runtime folder
-`/run/tickr-api` (tmpfs, mode 700, owned by the service user, removed when the unit stops). Before
-each start (`ExecStartPre`) it runs the compose service `api-env` once: no network, the bot's
-env file mounted read-only, the entrypoint exporting only the names in `TICKR_API_ENV_VARIABLES`,
-and `python -m tickr.runtime.apienv` writing those names, and nothing else, to
-`/run/tickr-api/env` (mode 600). A name with no value is left out (the chart route then names it
-as missing); a value with a single quote or a newline is refused. The API mounts only that file,
-and its entrypoint loads only the same names again.
+The API is the internet-facing container: it mounts no env file, holds no credential variable,
+and the active environment's Webull token folder (`[environments.*] token_dir` under the data
+folder, `TICKR_TOKEN_DIR` in `limits.env`) is covered in it by an empty read-only tmpfs. A
+process that took it over has nothing to sign a Webull request with.
 
-The names are `[chart]`'s: the active environment's app key and secret when `webull_enabled`,
-none otherwise, never the account id (the Mac's API job gets the same two). The unit requires
-`tickr-secrets.service`: the API does not start while the secrets fetch fails, and a restart of
-`tickr-secrets` restarts the API with the fresh keys.
+GET /chart's bars come from the compose service `chart-feed` (`tickr-chart-feed.service`,
+`python -m tickr.chartfeed`, always on): the one process with the chart's Webull client. It
+listens on no port; the API writes one request file per bars read under `[chart] feed_dir` and
+waits up to `[chart] feed_answer_timeout_seconds` for the answer, and keeps the chart's
+aggregation and cache. From the env file its entrypoint exports only the names in
+`TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the active environment's app key and secret
+when `[chart] webull_enabled`, none otherwise, never the account id (the same names as its Mac
+job). `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
+secrets fetch leaves the API serving and GET /chart answering 503.
 
 ## Release flow (the server)
 
@@ -229,20 +229,22 @@ docker run --rm --pull never --network none --entrypoint python \
 
 It writes:
 
-- `tickr-api.service` (always on; `docker compose up -d api`) and `tickr-{preflight,bot,watchdog,nightly-fetch}`
+- `tickr-api.service` (always on; `docker compose up -d api`), `tickr-chart-feed.service` (always on;
+  `docker compose up -d chart-feed`) and `tickr-{preflight,bot,watchdog,nightly-fetch}`
   `.service` + `.timer` (the compose jobs, `--profile jobs`). Timer times and weekdays are
   `[runtime]` `preflight_start_local`, `bot_start_local`, `watchdog_start_local`, `nightly_fetch_start_local` and
   `launch_weekdays`, in `[session] timezone` (America/New_York; `--timezone` overrides it, the deploy passes none, and GET /status `schedule` reads the same zone); a start missed while the server was
   down is not caught up.
-- Every job unit and `tickr-api.service` have `Requires=` and `After=tickr-secrets.service`, the oneshot unit that writes
+- Every job unit and `tickr-chart-feed.service` have `Requires=` and `After=tickr-secrets.service`, the oneshot unit that writes
   the env file at `/run/tickr/env`. That unit comes from the server bootstrap; this command does
   not render it. Units name the env file by path (`TICKR_ENV_FILE_HOST`), never a value; compose
-  mounts it read-only and the entrypoint sources it. The API never mounts it ("The API's env file").
+  mounts it read-only and the entrypoint sources it. The API never mounts it ("The API holds no
+  Webull credential").
 - `tickr-bot-restart.path` and `tickr-bot-restart.service`: the watchdog's bot restart on the
   server (below, "Bot restart on the server").
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
-- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_API_ENV_VARIABLES`, `TICKR_API_ENV_DIR_HOST`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
+- `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
   `TICKR_DATA_HOST` and `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.

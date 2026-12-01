@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
+
 from tickr import config
 from tickr.api.__main__ import check_credentials, unexpected_credentials
 from tickr.runtime.alerts import AlertKind
@@ -33,12 +35,21 @@ def _check(cfg: config.Config, environ: dict[str, str]) -> Recorder:
     return recorder
 
 
-def test_charts_on_with_exactly_the_key_and_secret_is_quiet(capsys):
+def test_without_any_credential_is_quiet(capsys):
     cfg = _cfg(True)
-    env = cfg.environment
-    environ = {env.app_key_variable: "dummy", env.app_secret_variable: "dummy", "PATH": "/bin"}
+    environ = {"PATH": "/bin"}
     assert unexpected_credentials(cfg, environ) == ()
     assert _check(cfg, environ).shown == [] and capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("charts", [True, False])
+def test_the_chart_key_and_secret_alert_charts_on_or_off(charts):
+    # The chart's Webull client lives in the chart feed: the API holds no credential at all.
+    cfg = _cfg(charts)
+    env = cfg.environment
+    environ = {env.app_key_variable: "dummy", env.app_secret_variable: "dummy"}
+    assert unexpected_credentials(cfg, environ) == tuple(sorted(environ))
+    assert len(_check(cfg, environ).shown) == 1
 
 
 def test_charts_off_with_the_key_alerts_with_names_only(capsys):
@@ -55,14 +66,10 @@ def test_charts_off_with_the_key_alerts_with_names_only(capsys):
     assert AlertKind.API_CREDENTIALS_UNEXPECTED.value in err and "dummy-value" not in err
 
 
-def test_charts_on_with_the_account_or_another_credential_alerts():
+def test_the_account_or_another_credential_alerts():
     cfg = _cfg(True)
-    env = cfg.environment
-    other = sorted(config.credential_variables(cfg)
-                   - {env.app_key_variable, env.app_secret_variable})
-    assert env.account_variable in other
+    other = sorted(config.credential_variables(cfg))
     environ = {name: "dummy" for name in other}
-    environ[env.app_key_variable] = "dummy"
     assert unexpected_credentials(cfg, environ) == tuple(other)
     assert len(_check(cfg, environ).shown) == 1
 
