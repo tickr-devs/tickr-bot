@@ -629,7 +629,7 @@ class History:
         try:
             return self.bars_index.symbols(day, path, lambda: self._index_build(day, today))
         except PastDayBuildFailed as exc:
-            raise HistoryUnavailable(str(exc)) from exc
+            raise HistoryUnavailable(safe_cause(exc)) from exc
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 
@@ -641,7 +641,7 @@ class History:
         try:
             return self.bars_index.bars(day, path, lambda: self._index_build(day, today), symbol)
         except PastDayBuildFailed as exc:
-            raise HistoryUnavailable(str(exc)) from exc
+            raise HistoryUnavailable(safe_cause(exc)) from exc
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 
