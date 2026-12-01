@@ -67,8 +67,8 @@ names. The first response of each kind and every failed one are kept in `<out>/r
 
 `python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
-(`[api] lab_replay_data_dir` is its `current/`). launchd runs it after the close
-(`local.tickr.nightly-fetch`, `[runtime] nightly_fetch_*`, docs/operations.md). A full fetch of
+(`[api] lab_replay_data_dir` is its `current/`). Its timer runs it after the close
+(`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A full fetch of
 that many sessions takes many hours under Webull's limits, so a night adds only what the newest
 completed sessions bring:
 

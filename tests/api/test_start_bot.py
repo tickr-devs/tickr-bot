@@ -253,10 +253,9 @@ def test_get_is_not_allowed_and_bad_key_refused(api):
 
 
 def test_the_start_command_never_gets_a_credential_variable(api, settings, monkeypatch):
-    # While [chart] webull_enabled the API holds the Webull app key and secret
-    # (runtime/launchd.py); the kickstart needs none and gets none. Safe: the bot job never takes
-    # its environment from the caller, its shell sources the env file itself
-    # (tests/runtime/test_launchd.py, test_bot_job_sources_its_own_env_file).
+    # The API should hold no credential; whatever it holds, the start command gets none. Safe:
+    # the bot container never takes its environment from the caller (compose gives it the env
+    # file).
     server, _ = api
     cfg = config.load(ROOT / "config" / "bot.toml")
     names = config.credential_variables(cfg)

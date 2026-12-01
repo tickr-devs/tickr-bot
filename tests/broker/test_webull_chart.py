@@ -132,8 +132,8 @@ def test_bot_bars_slice_is_unchanged_while_charts_are_off():
 
 def test_chart_client_builds_a_market_data_only_transport(monkeypatch):
     """The API's chart client is built with `market_data_only`, so it never reads the account id
-    variable (tests/broker/test_webull_sdk.py): the launchd API job is given only the app key and
-    secret (runtime/launchd.py chart_feed_credential_variables), never the account id."""
+    variable (tests/broker/test_webull_sdk.py): the chart feed is given only the app key and
+    secret (runtime/jobtimes.py chart_feed_credential_variables), never the account id."""
     built: list[dict[str, Any]] = []
 
     def fake_transport(settings, *args, **kwargs):

@@ -1,4 +1,4 @@
-"""Watchdog (spec 11): a separate launchd job that outlives a crashed bot.
+"""Watchdog (spec 11): a separate job that outlives a crashed bot.
 
 The protective stop is a DAY order. If the bot dies and is (deliberately) not restarted, nothing
 flattens at the flatten time and the position goes overnight without a broker-side stop; the
@@ -23,11 +23,11 @@ On an open market day (half days too: a position after the flatten time is wrong
 - from `watchdog_restart_before_flatten_seconds` before the flatten time (15:40 ET on a normal
   day; config refuses a time inside the entry window), a bot that is not running while the
   database shows an open trade is started ONCE a day: the watchdog runs
-  `watchdog_restart_command` (launchd's kickstart of the bot job: the same preflight and
-  supervised bot as the scheduled start, never a second instance; on the server a restart
-  request that recreates the bot container, so there a bot that is alive but judged down is
-  stopped and started again, docs/deploy-server.md). The bot then recovers,
-  reconciles, and its own `flatten_due` closes the trade; the watchdog still sends nothing.
+  `watchdog_restart_command` (a restart request that recreates the bot container: the
+  same preflight and supervised bot as the scheduled start, never a second instance; a bot
+  that is alive but judged down is stopped and started again, docs/deploy-server.md). The bot
+  then recovers, reconciles, and its own `flatten_due` closes the trade; the watchdog still
+  sends nothing.
   The attempt is recorded in `<data_dir>/<watchdog_restart_file>` (the New York date) BEFORE
   the command runs, so a day never gets a second one, also across a watchdog restart. Alerts
   `watchdog-restarted-bot`. Refused, with `watchdog-restart-refused`, while the operator's stop
@@ -48,11 +48,11 @@ On an open market day (half days too: a position after the flatten time is wrong
   still never opens a trade on its own. After an early restart, a later not-flat check alerts
   `watchdog-not-flat` (the "after a restart" rule above reads the flatten restart record only).
 At every hour, every day (the `Sentinel`, every `watchdog_bot_check_seconds`; the job runs
-continuously: launchd starts it at load, at `watchdog_start_local` and again whenever it ends):
+continuously: its timer starts it at `watchdog_start_local`):
 - the bot stopped without a clean stop: not running (as above) while its last status is not
   `stopped` (a crash, a kill, a reboot or a hang leaves `starting`/`running`, or `stopping` older
   than `bot_exit_timeout_seconds`) alerts `bot-down` once per such status, when two checks in a
-  row see it. A clean stop (a release, the operator, launchd's SIGTERM) writes `stopped` and
+  row see it. A clean stop (a deploy, the operator, a SIGTERM) writes `stopped` and
   stays quiet; a data folder where the bot never wrote a status stays quiet; an unreadable
   status file alerts. A live bot process whose status is `starting` or older than the process
   is starting, quiet for `watchdog_start_grace_seconds` after it took its lock, then hung.
@@ -351,9 +351,9 @@ class Sentinel:
     """The checks that run at every hour, also on days without a session: did the bot stop
     without a clean stop (or hang), is the data disk running low. Each finding alerts once
     while it lasts. What was alerted is kept in `<data_dir>/<watchdog_state_file>`, so a
-    relaunched watchdog (launchd `KeepAlive`) never alerts the same finding again; when that
-    file cannot be written the finding is still alerted and the process keeps running, so
-    only a relaunch (at most once per `watchdog_relaunch_seconds`) could repeat it."""
+    relaunched watchdog never alerts the same finding again; when that file cannot be written
+    the finding is still alerted and the process keeps running, so only a relaunch could repeat
+    it."""
 
     def __init__(self, config: Config, *, alerter: Alerter, journal: Journal,
                  lock_path: Path, status_path: Path, data_dir: Path,
@@ -477,7 +477,7 @@ class Sentinel:
             key = f"unreadable {type(exc).__name__}"
         else:
             if status.bot_state is contract.BotState.STOPPED:
-                return None  # a clean stop (release, operator, launchd): nothing to say
+                return None  # a clean stop (deploy, operator, SIGTERM): nothing to say
             if (status.bot_state is contract.BotState.STOPPING
                     and contract.seconds_between(status.written_at, now)
                     <= runtime.bot_exit_timeout_seconds):
@@ -499,7 +499,7 @@ class Sentinel:
             return (f"hung {started.isoformat()} {key}",
                     f"the bot process is alive but {what}: {last}. It is hung: nothing trades "
                     "and nothing watches the stops. Read bot.log, then stop the bot job "
-                    "(launchctl kill TERM) and start it again when it is safe")
+                    "(`docker compose stop bot`) and start it again when it is safe")
         return (key, f"the bot is not running ({why}) and did not stop cleanly: {last}. "
                      "Nothing trades and nothing watches the stops until it runs again. Read "
                      "bot.log for the cause, then start the bot job when it is safe")

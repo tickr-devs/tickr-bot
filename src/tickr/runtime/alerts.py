@@ -116,9 +116,8 @@ class AlertKind(StrEnum):
     FEES_UNKNOWN = "fees-unknown"
     # The account's cash activity proved an order's recorded fees wrong; they were replaced.
     FEES_CORRECTED = "fees-corrected"
-    # Raised by the API at its start: it holds a credential variable its launchd job must not
-    # give it (any, while [chart] webull_enabled is false; any but the active environment's app
-    # key and secret while it is true): its plist is stale or hand-edited (runtime/launchd.py).
+    # Raised by the API at its start: it holds a credential variable (it must hold none; the
+    # chart feed holds the chart's keys): its compose service is stale or hand-edited.
     API_CREDENTIALS_UNEXPECTED = "api-credentials-unexpected"
     # A change of config/bot.toml the running bot did not adopt: invalid or unreadable, looser
     # protection, or a setting outside live protection (runtime/liveprotection.py).

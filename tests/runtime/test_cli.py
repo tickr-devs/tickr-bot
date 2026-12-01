@@ -1,10 +1,7 @@
 from __future__ import annotations
 
 import json
-import plistlib
 import sys
-
-import pytest
 
 from tickr import config as config_module
 from tickr.runtime import __main__ as runtime_main
@@ -12,7 +9,6 @@ from tickr.runtime.__main__ import main
 from tickr.runtime.preflight import (
     Check,
     CheckName,
-    ExitCode,
     PreflightCause,
     PreflightResult,
     record_path,
@@ -101,44 +97,6 @@ def test_alert_command(config_path, capsys):
     assert main(["--config", str(config_path), "alert", "bot-crashed", "test"]) == 1
     record = _records(capsys.readouterr().out)[0]
     assert record["kind"] == "bot-crashed" and record["text"] == "test"
-
-
-def _env_file(tmp_path, mode):
-    env = tmp_path / "env"
-    env.touch()
-    env.chmod(mode)
-    return env
-
-
-def _render(config_path, env, out):
-    return main(["--config", str(config_path), "render-launchd", "--release", "/x/live",
-                 "--env-file", str(env), "--log-dir", "/x/logs", "--out", str(out)])
-
-
-def test_render_launchd(config_path, repo, tmp_path, capsys):
-    out = tmp_path / "plists"
-    assert _render(config_path, _env_file(tmp_path, 0o600), out) == 0
-    assert len(list(out.glob("*.plist"))) == 7  # the seven jobs
-    bot = plistlib.loads((out / "local.tickr.bot.plist").read_bytes())
-    # The link is written as given (the job resolves it), the config relative to it.
-    assert bot["ProgramArguments"][4:] == ["/x/live", ".venv/bin/python", "config/bot.toml"]
-
-
-@pytest.mark.parametrize("mode", [0o640, 0o604, 0o644])
-def test_render_launchd_refuses_an_env_file_others_can_read(config_path, repo, tmp_path, capsys,
-                                                             mode):
-    out = tmp_path / "plists"
-    env = _env_file(tmp_path, mode)
-    assert _render(config_path, env, out) == ExitCode.CONFIG_INVALID
-    assert f"chmod 600 {env}" in capsys.readouterr().err
-    assert not out.exists()
-
-
-def test_render_launchd_refuses_a_missing_env_file(config_path, repo, tmp_path, capsys):
-    out = tmp_path / "plists"
-    assert _render(config_path, tmp_path / "absent", out) == ExitCode.CONFIG_INVALID
-    assert "chmod 600" in capsys.readouterr().err
-    assert not out.exists()
 
 
 def test_token_probe_alerts_when_the_token_waits_for_the_owner(config_path, monkeypatch, capsys):

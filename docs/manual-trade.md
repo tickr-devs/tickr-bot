@@ -1,5 +1,11 @@
 # Manual protected trade (stage 3)
 
+> **Historical runbook.** It was written for the local Mac mode, which is gone: the bot, its
+> keys and its token live only on the server now (docs/deploy-server.md). Its `launchctl`
+> steps no longer apply; on the server, keep the bot from starting with
+> `systemctl stop tickr-bot.timer` (start it again with `systemctl start tickr-bot.timer`)
+> and run `tickr` commands in the release image (`docker compose run --rm bot tickr ...`).
+
 Run on the owner's Mac, in market hours, in Sandbox (`[run] environment` in `config/bot.toml`).
 Credentials are read from the environment variables named in the active `[environments.*]` table.
 For the Monday 2026-11-16 probe day, follow "Probe day" below from top to bottom.

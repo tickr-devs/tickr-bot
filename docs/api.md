@@ -347,7 +347,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/flatten` | Body `{}` (everything) or `{"symbol": "<TICKER>"}` (only that position). `202` `command-accepted-v1`. |
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
 | POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
-| POST | `/commands/start-bot` | Body `{}`. Starts the bot job through launchd on a Mac, through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
+| POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
 
 Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_codes": [...]}`
 (`cause_codes`, added after version 1 shipped, as under "Reason codes" below):
@@ -2236,13 +2236,12 @@ preconditions to every command.
   positions, is `GET /account` `positions` as of its `read_at`, with `matches_records`.
   Neither is refreshed while the bot is stopped: show their time, never a guess.
 
-  The launchd bot job has `KeepAlive` false, so launchd does not restart it today, but its
+  Nothing restarts the bot job today, but its
   calendar start (`[runtime] bot_start_local` on `launch_weekdays`) would start it the next
   trading day. The marker stops that: while it exists preflight fails with cause
   `stopped-by-operator` (the bot job alerts `bot-did-not-start`, the morning preflight job
   `preflight-failed`), `tickr run` refuses (exit 3) and `tickr status` says so. To trade
-  again: `tickr clear-stop`, then wait for the next scheduled start or
-  `launchctl kickstart gui/$(id -u)/local.tickr.bot`. `tickr resume` and `tickr exit`
+  again: `tickr clear-stop`, then wait for the next scheduled start, or press Start in the apps. `tickr resume` and `tickr exit`
   still work while the marker exists.
 - **emergency**: the apps' "Close all" (the positions header, backlog V4). Three steps in this
   order, each the existing handler and each journaled as a
@@ -2264,9 +2263,7 @@ preconditions to every command.
 The API runs `[api] start_bot_command` and answers `202 bot-start-v1`
 (`requested_at`, `stop_marker_cleared`) when it exits 0:
 
-- on a Mac: `launchctl kickstart gui/<uid>/local.tickr.bot`, without `-k`, so a job that
-  already runs is never restarted;
-- shipped (the server, since the cutover): `python -m tickr.runtime --config
+- `python -m tickr.runtime --config
   /app/config/bot.toml request-start --cause start-bot`, which only writes the start request
   file `[runtime] server_start_request_file` under the data folder. The host's
   `tickr-bot-start.service` then runs `docker compose up -d --no-recreate` for the bot: a running
@@ -2280,22 +2277,22 @@ API process, and nothing talks to the broker.
 
 - Refused `409 conflict` (nothing changed) while a fresh status says the bot is `starting`,
   `running` or `stopping`. A stale or missing status proves nothing, so the start goes ahead;
-  for a job that does run, the kickstart does nothing.
+  for a bot that does run, the start request does nothing.
 - Refused `409 conflict` (nothing changed) while a live process is recorded in the bot's lock
   file (`tickr.lock` under `data_dir`): a fresh `stopped` is written before the process has
-  ended, and `tickr trade` holds the same lock. The kickstart would do nothing, or the job
+  ended, and `tickr trade` holds the same lock. The start would do nothing, or the job
   would end on `AlreadyRunning`, with the owner's stop already gone. On the server the API's
   container does not share the bot's pid namespace, so this check cannot see the bot's pid
   there; the start request is still safe because its host unit never touches a running bot
   container.
-  A crashed bot leaves its pid in the file; should macOS reuse that pid for another process,
+  A crashed bot leaves its pid in the file; should the system reuse that pid for another process,
   Start answers `409` until that process ends. A lock file that cannot be read is `503`.
 - The operator stop marker left by stop-bot is removed first (pressing Start is the decision
   to trade again, as `tickr clear-stop`), because preflight refuses while it exists. If the
   command then fails (`503`, cause with the exit code, the exception or the timeout
   `[api] start_bot_timeout_seconds`), the marker stays removed and the cause says so: the next
   scheduled start runs. A marker that cannot be removed is `503` with that cause, and nothing
-  runs. Removing it is written to the API log (`api.log` under launchd) with the time.
+  runs. Removing it is written to the API log with the time.
 - Starts run one at a time across both listeners, under their own lock, so a slow start
   command never holds back a queued command such as emergency or flatten.
 - `503 unavailable` without running anything when `start_bot_command` is empty (the demo,
@@ -2304,7 +2301,7 @@ API process, and nothing talks to the broker.
 - An `Idempotency-Key` is checked for its form only: a repeat is harmless.
 
 Stopping stays `POST /commands/stop-bot`: the bot drains itself and is refused while any trade
-is not closed, which a launchd SIGTERM would not check.
+is not closed, which a SIGTERM would not check.
 
 #### Idempotency-Key
 

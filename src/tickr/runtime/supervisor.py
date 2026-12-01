@@ -1,12 +1,13 @@
-"""Run the bot as a child of the launchd job and report how it ended.
+"""Run the bot as a child of the bot job and report how it ended.
 
-launchd stops a job with SIGTERM to the job's process. The supervisor's handler only records the
+Docker stops the job with SIGTERM to the job's process. The supervisor's handler only records the
 request (see signals.py); the supervision loop then forwards one SIGTERM to the bot and waits for
 it to finish its own clean shutdown. If the bot is still alive `stop_alert_after_seconds` after
 the forwarded SIGTERM, `on_stop_overdue` is called once (the caller alerts "bot did not stop")
-and the supervisor keeps waiting: launchd's SIGKILL at ExitTimeOut hits the supervisor first,
-so this is the last moment anyone can still tell the owner. The supervisor never restarts the
-bot: a non-zero exit is reported as a crash (spec section 11: no automatic relaunch after a crash).
+and the supervisor keeps waiting: Docker's SIGKILL at the stop grace period hits the
+supervisor first, so this is the last moment anyone can still tell the owner. The supervisor
+never restarts the bot: a non-zero exit is reported as a crash (spec section 11: no automatic
+relaunch after a crash).
 """
 
 from __future__ import annotations

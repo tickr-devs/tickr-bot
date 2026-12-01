@@ -254,7 +254,7 @@ def test_unknown_zone_is_refused(config_path, repo):
         systemd.values(_pinned(config_path), PATHS, "Mars/Base", _compose_text(config_path))
 
 
-def test_a_bad_schedule_is_refused_like_launchd(config_path, repo):
+def test_a_bad_schedule_is_refused(config_path, repo):
     _pinned(config_path)
     text = config_path.read_text("utf-8").replace('bot_start_local = "04:00"',
                                                   'bot_start_local = "25:00"')

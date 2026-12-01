@@ -560,7 +560,6 @@ class RuntimeConfig:
     watchdog_journal_file: str
     watchdog_state_file: str
     watchdog_start_grace_seconds: int
-    watchdog_relaunch_seconds: int
     watchdog_restart_before_flatten_seconds: int
     watchdog_restart_command: tuple[str, ...]
     watchdog_restart_timeout_seconds: int
@@ -574,9 +573,6 @@ class RuntimeConfig:
     stop_marker_file: str
     preflight_result_file: str
     run_facts_file: str
-    release_step_timeout_seconds: int
-    release_stop_wait_seconds: int
-    release_poll_seconds: Decimal
 
 
 @dataclass(frozen=True)

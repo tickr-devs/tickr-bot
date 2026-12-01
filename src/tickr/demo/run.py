@@ -173,7 +173,7 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
                      + "]")
     text = _set_line(text, "max_open_positions", str(scenario.max_open_positions))
     text = _set_line(text, "data_dir", f'"{DEMO_DATA_DIR}"')
-    text = _set_line(text, "start_bot_command", "[]")  # never the real bot's launchd job
+    text = _set_line(text, "start_bot_command", "[]")  # never the real bot's job
     renamed = table.split("\n", 1)
     text += f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n{renamed[1]}"
     path.write_text(_unreachable(text), "utf-8")
@@ -281,7 +281,7 @@ def _stop_self() -> None:
 
 def _stop_at(world: World, when: datetime) -> Callable[[], bool]:
     """Stop the bot at `when`; the returned check says whether it was this stop that ended the
-    run. A stop from outside (SIGTERM from launchd or the demo ending its build, Ctrl-C) ends
+    run. A stop from outside (SIGTERM, or the demo ending its build, Ctrl-C) ends
     the bot's run the same clean way, but earlier: that day is cut short."""
     reached: list[bool] = []
 
@@ -568,7 +568,7 @@ def find_fixture(repo: Path, scenario: Scenario,
 
 def _build_in_background(repo: Path) -> Builder:
     """`tickr demo --build-fixture` as a child process: its log lines go to the demo's log, and
-    it ends with the demo (same process group: launchd and Ctrl-C stop both)."""
+    it ends with the demo (same process group: a SIGTERM to the group and Ctrl-C stop both)."""
     return subprocess.Popen([sys.executable, "-m", "tickr.cli", "--config",
                              str(repo / "config" / "bot.toml"), "demo", "--build-fixture"],
                             cwd=repo)
@@ -653,8 +653,8 @@ def _start_live(repo: Path, scenario: Scenario, today: date, log: Callable[[str]
 
 def _swap_when_built(builder: Builder, world: World, ending: threading.Event,
                     log: Callable[[str], None]) -> None:
-    """When the background build lands, stop the demo cleanly (exit 0): the launchd job starts
-    a fresh one at once, which serves the new fixture within seconds."""
+    """When the background build lands, stop the demo cleanly (exit 0): run `tickr demo` again
+    and it serves the new fixture within seconds."""
     code = builder.wait()
     if ending.is_set():  # the demo ended first and stopped the build
         return
@@ -670,7 +670,7 @@ def _swap_when_built(builder: Builder, world: World, ending: threading.Event,
 def main(repo: Path, scenario_path: Path, *, build: bool = False, record: bool = False) -> int:
     from tickr.demo.scenario import ScenarioError, load
 
-    # Flushed at once: under launchd stdout is a file, and a buffered line would show up only
+    # Flushed at once: when stdout is a file, and a buffered line would show up only
     # when the process ends (or in the next demo's log), never while it runs.
     def log(line: str) -> None:
         print(line, flush=True)

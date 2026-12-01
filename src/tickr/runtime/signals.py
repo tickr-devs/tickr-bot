@@ -12,7 +12,7 @@ import signal
 from collections.abc import Callable, Iterable
 from types import FrameType
 
-# Signals that ask the bot to stop: launchd sends SIGTERM; SIGINT is Ctrl-C in a terminal.
+# Signals that ask the bot to stop: Docker sends SIGTERM; SIGINT is Ctrl-C in a terminal.
 STOP_SIGNALS: tuple[signal.Signals, ...] = (signal.SIGTERM, signal.SIGINT)
 
 Handler = Callable[[int, FrameType | None], object] | int | signal.Handlers | None

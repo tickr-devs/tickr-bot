@@ -95,7 +95,7 @@ So `tickr demo` builds it when needed:
 
 A build never leaves a fixture a start would take but should not:
 
-- **Stopped from outside** (SIGTERM from launchd or from the demo ending its background build,
+- **Stopped from outside** (SIGTERM, or the demo ending its background build,
   Ctrl-C): the bot stops cleanly, as at the build's own stop, only earlier. The build checks that
   every session ran to its own stop (`past_stop`, then `clock`), so a cut-short day is never
   stored; nothing is recorded, and the next start builds again. The archive is written as
@@ -111,7 +111,7 @@ A build never leaves a fixture a start would take but should not:
   scratch folder). Nothing is stored, the previous build is kept, and the cause is recorded in
   `demo-fixture/<digest>.refused`. A start then serves the previous build and says so once,
   without building again (no build-and-restart loop); with no previous build it is refused (exit
-  2, which launchd does not retry). An explicit `tickr demo --build-fixture` tries again and
+  2, which nothing retries). An explicit `tickr demo --build-fixture` tries again and
   clears the record when it succeeds; a change of the inputs gives a new digest anyway.
 
 CI builds the real fixture on every Python change (job `demo-fixture`), so a change that breaks the

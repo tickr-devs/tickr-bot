@@ -15,10 +15,10 @@ process, the one that faces the network, holds no Webull credential and builds n
 While the feed has not started GET /chart answers 503 "starting"; while it is off, 503 with its
 cause.
 
-At its start `serve` checks which credential variables it holds (names only): any beyond what its
-launchd job is meant to give it (none) raise the
-`api-credentials-unexpected` alert (the alerts feed file) and a line in api.log naming them; the API
-still serves. Its plist is then stale or edited: render and reinstall it (docs/operations.md).
+At its start `serve` checks which credential variables it holds (names only): any at all (its
+container gets none) raise the `api-credentials-unexpected` alert (the alerts feed file) and a
+line in its log naming them; the API still serves. Its compose service is then stale or edited:
+deploy the release's compose.yaml again (docs/deploy-server.md).
 """
 
 from __future__ import annotations
@@ -131,8 +131,9 @@ def check_credentials(cfg: config_module.Config, environ: Mapping[str, str] = os
     names = unexpected_credentials(cfg, environ)
     if not names:
         return None
-    text = (f"the API holds {', '.join(names)}, which its launchd job must not give it: render "
-            "and reinstall the API plist (docs/operations.md, The API job and the Webull keys)")
+    text = (f"the API holds {', '.join(names)}, which its container must not get: deploy the "
+            "release's compose.yaml again (docs/deploy-server.md, The API holds no Webull "
+            "credential)")
     print(f"tickr api: {AlertKind.API_CREDENTIALS_UNEXPECTED.value}: {text}", file=sys.stderr)
     alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}", notifier(cfg))
 

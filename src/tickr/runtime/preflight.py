@@ -2,7 +2,7 @@
 
 Checks, all reported, the first failure is the single cause:
 1. config valid (loads, every key commented, active strategy file present and commented,
-   launchd schedule valid);
+   job schedule valid);
 1b. the running code version is known (tickr/version.py: the git commit, or the image's
    `TICKR_CODE_VERSION` without `.git`); without it the bot refuses to start, because every
    run and trade is tagged with it;
@@ -63,7 +63,7 @@ from tickr.runtime.alerts import (
     telegram_missing,
     telegram_on,
 )
-from tickr.runtime.launchd import PRIVATE_MODE_MASK, check_timings
+from tickr.runtime.jobtimes import PRIVATE_MODE_MASK, check_timings
 from tickr.store import (
     DATABASE_FILE,
     MIGRATIONS,
@@ -166,8 +166,7 @@ class PreflightResult:
 
     def journal_body(self) -> dict[str, object]:
         """Also names the config it used (resolved path and full digest) and the data folder
-        it checked (resolved): under a release (runtime/release.py) that is the release's own
-        config and the one shared data folder its link names."""
+        it checked (resolved)."""
         cfg = self.config
         return {
             "exit_code": int(self.exit_code),
@@ -196,7 +195,7 @@ OUTCOMES = {ExitCode.READY: "ready", ExitCode.FAILED: "failed",
 
 
 class PreflightJob(StrEnum):
-    """Which launchd job ran the preflight: the morning preflight job, or the bot job's own
+    """Which job ran the preflight: the morning preflight job, or the bot job's own
     before it starts the bot."""
 
     PREFLIGHT = "preflight"
@@ -297,9 +296,8 @@ def _check_calendar(cfg: config_module.Config, now: datetime) -> tuple[Check, bo
                  f"{today} regular {day.regular_open:%H:%M}-{day.regular_close:%H:%M} ET"), True
 
 
-ENV_FILE_HINT = ("add one NAME='value' line per missing name to the env file the launchd jobs load "
-                 "(the --env-file given to render-launchd, e.g. ~/.config/tickr/env; create it "
-                 "with chmod 600, see docs/operations.md, One-time setup, step 2)")
+ENV_FILE_HINT = ("add each missing name to the server's secrets, which tickr-secrets.service "
+                 "writes into the env file the jobs load (docs/deploy-server.md)")
 
 
 def _check_credentials(cfg: config_module.Config, environ: Mapping[str, str]) -> Check:

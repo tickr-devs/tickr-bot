@@ -1,4 +1,4 @@
-"""The API's start check: a credential variable its launchd job must not give it is alerted
+"""The API's start check: a credential variable its container must not be given is alerted
 (api-credentials-unexpected), names only, and the API still serves."""
 
 from __future__ import annotations

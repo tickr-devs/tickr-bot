@@ -77,7 +77,7 @@ buying_power_max_age_seconds = 15
 # losses are reserved against it). At most [market_data] stream_reserved_symbols (each position keeps a stream slot),
 # and the session flatten (one stop at a time, up to [orders] max_stops_per_trade each, two [orders]
 # detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
-# runtime.launchd.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
+# runtime.jobtimes.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
 # max_working_entries below, not by the slots. 20 since 2026-11-27 (as many as Webull's limits allow;
 # 20 is the cap our own [market_data] stream_reserved_symbols and [session] flatten_grace_seconds set): the daily loss
 # reserve is 20 x planned_loss_usd = 1000 USD of max_daily_loss_usd, and the most open orders the bot can
@@ -87,7 +87,7 @@ max_open_positions = 20
 # Most of our entries working at once, count (a working entry also takes a slot, so max_open_positions caps it too): only working entries can fill in the same
 # poll, and every one of them must get its verified stops within [orders] max_unprotected_seconds less a poll
 # ((entries + 1 + [orders] stop_listing_polls) x [orders] detail_poll_seconds: one Detail read per fill, then the
-# open-orders reads verifying the new stops; 6 at 3 s, 2 polls and 30 s; checked by runtime.launchd.check_timings).
+# open-orders reads verifying the new stops; 6 at 3 s, 2 polls and 30 s; checked by runtime.jobtimes.check_timings).
 # An entry beyond it is refused (WORKING_ENTRY_LIMIT_REACHED); read by admission and the start-time checks.
 max_working_entries = 6
 # Maximum quote age for any decision, seconds, end to end from provider time; read by safety and strategy input.
@@ -165,7 +165,7 @@ flatten_minutes_before_close = 15
 # Seconds after the flatten time before broker reads must show nothing of ours left (alert not-flat-after-flatten,
 # day-end record); must cover the flatten of every slot ([risk] max_open_positions x [orders] max_stops_per_trade x 2 x
 # detail_poll_seconds, 480 s at 20 slots) plus [orders] reconcile_interval_seconds (start-time check,
-# runtime.launchd.check_timings); 500 s = 15:53:20 ET on a normal day, sized for 20 slots; read by runtime.dayend.
+# runtime.jobtimes.check_timings); 500 s = 15:53:20 ET on a normal day, sized for 20 slots; read by runtime.dayend.
 flatten_grace_seconds = 500
 # Seconds before the regular close (the calendar's early close on a half day) from which no closing MARKET order is sent
 # until the next regular open: the trade keeps its broker stop, the engine sets the market-closed fence and the owner gets
@@ -295,12 +295,12 @@ max_unprotected_seconds = 30
 # Most broker stops one trade holds (each fill observation adds up to 2: its own and a split at the scale-out
 # boundary). With [risk] max_open_positions above 1 only, an entry still working when its trade
 # holds this many minus 2 is cancelled, so the last observation still fits; the session flatten cancels one stop at a
-# time (checked by runtime.launchd.check_timings, at least 3); read by the engine and the start-time checks.
+# time (checked by runtime.jobtimes.check_timings, at least 3); read by the engine and the start-time checks.
 max_stops_per_trade = 4
 # Open-orders reads (one per [orders] detail_poll_seconds) a new stop may be missing from after it was placed: Webull
 # lists a stop 3.1-3.8 s after its place answer (probe T L1/L2, 2026-11-17, docs/webull-facts.md), longer than one
 # poll, so a read right after the place and the next one may both miss it: 2; the list is read every poll while a new
-# stop is unverified, and the start-time checks add this to the fills-together bound; read by runtime.launchd.check_timings.
+# stop is unverified, and the start-time checks add this to the fills-together bound; read by runtime.jobtimes.check_timings.
 stop_listing_polls = 2
 # Share of a trade's stop distance (entry average fill less stop) from which one price tick counts as large: a new
 # stop piece identical to a live one (same quantity and price, which Webull refuses as a duplicate) is then placed as
@@ -326,7 +326,7 @@ detail_unreadable_seconds = 30
 # exit-not-filled operator fence and alert (nothing is resent); read by the engine.
 max_exit_seconds = 30
 # Seconds a SIGTERM shutdown may spend cancelling entries and protecting fills before it gives
-# up with an alert (below the supervisor's 90 s alert and launchd's 120 s cap); read by the engine loop.
+# up with an alert (below the supervisor's 90 s alert and the 120 s bot_exit_timeout_seconds); read by the engine loop.
 shutdown_deadline_seconds = 60
 # Seconds between reconciliation passes (positions + open orders); read by runtime. Also the
 # least spacing of the engine's own open-orders reads while a stop is held after an unresolved
@@ -747,10 +747,9 @@ settings_history_file = "settings-history.json"
 observer_trades_max_rows = 100
 # Latest journal rows GET /journal returns (oldest first; `last_seq` is the newest row's number); read by the api server.
 journal_rows = 40
-# Command POST /commands/start-bot runs to start the bot job ("{uid}" = this user's id); on a Mac launchd's
-# `launchctl kickstart gui/{uid}/local.tickr.bot` (without -k it never restarts a job that is already running).
+# Command POST /commands/start-bot runs to start the bot job ("{uid}" = this user's id).
 # Empty = start-bot answers 503 (no start path: the demo); read by the api server.
-# Server (2026-11-26 cutover): `request-start` inside the API's container writes [runtime] server_start_request_file and
+# On the server: `request-start` inside the API's container writes [runtime] server_start_request_file and
 # the host unit tickr-bot-start runs `docker compose up -d --no-recreate` for the bot (docs/deploy-server.md, "Bot start
 # on the server"): a running bot container is never touched, so Start is safe although the API container (no host pid
 # namespace) cannot see the bot's live pid in its lock file; the cause word "start-bot" is logged by that unit.
@@ -1292,9 +1291,10 @@ disk_clear_free_mb = 3072
 # below min_free_disk_mb) at any hour, long before a full disk stops the bot (2026-11-19 it crashed at 0 bytes free);
 # must be above min_free_disk_mb; read by runtime.watchdog.
 disk_warn_free_mb = 10240
-# Seconds between checks of the bot child process and the stop flag by the launchd supervisor; read by runtime.supervisor.
+# Seconds between checks of the bot child process and the stop flag by the supervisor; read by runtime.supervisor.
 supervisor_poll_seconds = 0.5
-# Seconds launchd waits after SIGTERM before SIGKILL of the bot job (time to cancel entries and close); read by runtime.launchd.
+# Seconds Docker waits after SIGTERM before SIGKILL of the bot container (compose stop_grace_period: time to cancel
+# entries and close); read by runtime.jobtimes, runtime.systemd (render-systemd) and runtime.watchdog.
 bot_exit_timeout_seconds = 120
 # MB of memory the API container may use on the server (compose `mem_limit` of `api`, through limits.env), so an API
 # that outgrows it is killed and restarted alone, never the bot or the host. Sized on the 1905 MB bot server: 1413 MB
@@ -1304,29 +1304,31 @@ bot_exit_timeout_seconds = 120
 api_memory_limit_mb = 1024
 # Seconds after a forwarded SIGTERM before the supervisor alerts "bot did not stop" (must be below bot_exit_timeout_seconds); read by runtime.supervisor.
 stop_alert_after_seconds = 90
-# Preflight job start, Mac local time HH:MM, before bot_start_local, weekdays below; read by runtime.launchd when rendering plists.
+# Preflight job start, server local time HH:MM, before bot_start_local, weekdays below; read by runtime.jobtimes when
+# rendering the systemd timers.
 preflight_start_local = "03:30"
-# Bot job start, Mac local time HH:MM, weekdays below: at the 04:00 ET pre-market open, so the screener lists are recorded
+# Bot job start, server local time HH:MM, weekdays below: at the 04:00 ET pre-market open, so the screener lists are recorded
 # from then on (runtime/screeners.py); before the regular open it only reads, it never enters (admission refuses outside
-# the regular session); read by runtime.launchd.
+# the regular session); read by runtime.jobtimes.
 bot_start_local = "04:00"
-# launchd weekdays for the preflight and bot jobs (1 = Monday ... 5 = Friday); the calendar still decides; read by runtime.launchd.
+# Weekdays of the preflight, bot, watchdog and nightly timers (1 = Monday ... 5 = Friday); the calendar still decides;
+# read by runtime.jobtimes.
 launch_weekdays = [1, 2, 3, 4, 5]
-# Watchdog job start, Mac local time HH:MM, same weekdays, at or before bot_start_local. It then runs at every hour, also
-# nights and weekends (launchd starts it at load and again if it ends), and waits for its calendar-derived broker checks;
-# read by runtime.launchd.
+# Watchdog job start, server local time HH:MM, same weekdays, at or before bot_start_local. It then runs at every hour, also
+# nights and weekends (its systemd unit restarts it if it ends), and waits for its calendar-derived broker checks;
+# read by runtime.jobtimes.
 watchdog_start_local = "03:30"
-# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), Mac local time HH:MM, same weekdays: after the
+# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: after the
 # close. Until 20:00 ET it overlaps the bot's post-market screener recording: the screener routes are the bot's alone, but
 # both use the instrument-profile route (the bot only for instruments new that day; a read refused there is a
 # screener-skipped event, never a resend); it stops itself before the next open
-# (config/backtest.toml); read by runtime.launchd.
+# (config/backtest.toml); read by runtime.jobtimes.
 nightly_fetch_start_local = "19:00"
 # Rolling folder the nightly job keeps (current/ is what the Lab replays: [api] lab_replay_data_dir must point at it),
-# relative to the repo root; read by runtime.launchd.
+# relative to the repo root (/app in the image); read by runtime.systemd (compose values) and runtime.jobtimes.
 nightly_fetch_out = "data/nightly"
 # A fetch-all folder the nightly job starts from while its folder has no current/ yet, relative to the repo root;
-# read by runtime.launchd.
+# read by runtime.systemd (compose values).
 nightly_fetch_seed = "data/backtest"
 # First watchdog broker check this many seconds after the flatten time (15:54 ET on a normal day); must be above
 # [session] flatten_grace_seconds so the bot's own day-end check comes first; read by runtime.watchdog.
@@ -1350,21 +1352,16 @@ watchdog_state_file = "watchdog-state.json"
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
 # environment, which it must be above) and the startup reconcile; read by runtime.watchdog.
 watchdog_start_grace_seconds = 600
-# Least seconds between two launchd starts of the watchdog job (ThrottleInterval): a watchdog that keeps failing
-# restarts at most this often; read by runtime.launchd when rendering plists.
-watchdog_relaunch_seconds = 300
 # From this many seconds before the flatten time (15:40 ET on a normal day) the watchdog starts the bot job once a day
 # when the bot is not running and its database shows an open trade, so the bot's own flatten closes it; must be positive
 # and below the last-entry-to-flatten time so the restarted bot can never open a trade (the earlier restart for a resting entry starts a run fenced
 # by watchdog-started, so it cannot either); read by runtime.watchdog.
 watchdog_restart_before_flatten_seconds = 300
 # Command the watchdog runs to start the bot job (the same job the schedule starts: preflight, then the supervised bot);
-# "{uid}" is replaced by the user id; read by runtime.watchdog. On a Mac launchd's
-# `launchctl kickstart gui/{uid}/local.tickr.bot` (without -k it never touches a running job). Server (2026-11-26
-# cutover): `request-restart` inside the watchdog's container writes server_restart_request_file and the host unit
-# tickr-bot-restart restarts the bot container once (docs/deploy-server.md, "Bot restart on the server"); the cause
-# word "watchdog" is logged by that unit. On the server the restart is stronger than the Mac's: it recreates the
-# container, so a bot that is alive but judged down (status file stale, unreadable or future-dated) is stopped within
+# "{uid}" is replaced by the user id; read by runtime.watchdog. `request-restart` inside the watchdog's container writes
+# server_restart_request_file and the host unit tickr-bot-restart restarts the bot container once
+# (docs/deploy-server.md, "Bot restart on the server"); the cause word "watchdog" is logged by that unit. The restart
+# recreates the container, so a bot that is alive but judged down (status file stale, unreadable or future-dated) is stopped within
 # its exit timeout and started again (docs/decisions.md, 2026-11-28).
 watchdog_restart_command = ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml", "request-restart", "--cause", "watchdog"]
 # Seconds the watchdog waits for the restart command to return before calling the attempt failed; read by runtime.watchdog.
@@ -1418,15 +1415,6 @@ preflight_result_file = "preflight.json"
 # loop; the API shows the facts only beside a status of the same run id; read by runtime.service (writer) and the api
 # server (GET /status).
 run_facts_file = "run-facts.json"
-# Seconds one outside step of `python -m tickr.runtime release` may take (git fetch and worktree, `uv sync`, the new
-# release's preflight, which may wait [environments.*] token_check_duration_seconds for the token); must be above that
-# wait; read by runtime.release.
-release_step_timeout_seconds = 900
-# Seconds `release` waits for a stopped job (bot, watchdog, api) to end before it reports the restart failed; must be
-# above bot_exit_timeout_seconds, when launchd kills the bot job; read by runtime.release.
-release_stop_wait_seconds = 150
-# Seconds between `release` checks that a stopped job has ended; read by runtime.release.
-release_poll_seconds = 1
 
 [alerts]
 # Same alert (kind + text) repeated within this many seconds is not shown again (still returned for the journal); read by runtime.alerts.

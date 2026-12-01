@@ -814,7 +814,7 @@ def test_demo_starts_from_its_fixture_and_answers_within_seconds(tmp_path, first
     replayed) and runs the real bot live from the clock. Before it serves, nothing holds the
     port: a client is refused at once, never reset or left hanging. Here the inputs changed
     since the build (a `git pull`): the start serves that previous build all the same, builds
-    the new one beside it, and exits 0 once it lands (launchd starts a fresh demo on it)
+    the new one beside it, and exits 0 once it lands (a fresh demo starts on it)
     instead of serving the old one until live_until. A start from a current build is the same
     without the build (`first_start`, after its build)."""
     root, port, previous = _with_fixture(tmp_path, first_start)
@@ -901,7 +901,7 @@ def _stale_repo(tmp_path: Path, first_start) -> tuple[Path, Path]:
 
 
 def test_a_build_stopped_from_outside_stores_nothing(tmp_path, monkeypatch, first_start):
-    """SIGTERM (launchd, the demo ending its background build, Ctrl-C) stops the bot the same
+    """SIGTERM (Docker, the demo ending its background build, Ctrl-C) stops the bot the same
     clean way as the build's own stop, only earlier: the cut-short day is never stored, the
     previous build stays the one served, and nothing is recorded as refused (the next start
     builds again). A partial archive a killed writer left is never read and is cleaned up."""

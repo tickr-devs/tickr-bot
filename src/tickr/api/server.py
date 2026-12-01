@@ -272,7 +272,7 @@ class ApiSettings:
     readiness: ReadinessSettings  # GET /readiness: the readiness view
     alerts: AlertsSettings  # GET /alerts and PUT /alerts/routing: the notification settings
     lab: LabReplaySettings  # GET and POST /lab/replay: the Lab's simulated replay
-    start: StartSettings  # POST /commands/start-bot: launchd's start of the bot job
+    start: StartSettings  # POST /commands/start-bot: the start of the bot job
     trade_whatif: trade_whatif.TradeWhatIfSettings  # GET /trades/whatif
     config_file: Path | None  # the bot.toml this API loaded, shown at GET /config
     config_root: Path  # GET /config shows the file's path relative to this
@@ -1111,7 +1111,7 @@ PAGE_HEADERS = {
     "Referrer-Policy": "no-referrer",
 }
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
-START_BOT = "/commands/start-bot"  # POST only; runs launchd's start, outside the command inbox
+START_BOT = "/commands/start-bot"  # POST only; runs the start command, outside the command inbox
 TRADE_WHATIF = "/trades/whatif"  # GET: another version on one trade's day, simulated
 # A strategy folder name: one path segment, never "." or "..".
 FOLDER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")

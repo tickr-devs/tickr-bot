@@ -1,7 +1,7 @@
 """Render the systemd units for a Linux server from `ops/systemd/*.template`.
 
-The counterpart of `launchd.py`: the same jobs, the same `[runtime]` times and weekdays, the same
-validation (`launchd.schedule`, `launchd.check_timings`). The units run `docker compose` with the
+The jobs, their `[runtime]` times and weekdays, and their
+validation (`jobtimes.schedule`, `jobtimes.check_timings`). The units run `docker compose` with the
 services and profiles of the server's copy of `ops/docker/compose.yaml`, a host file named by its
 absolute path (`/srv/tickr/etc/compose.yaml`, docs/deploy-server.md; the server has no clone):
 the API always on; preflight, bot, watchdog and nightly fetch as scheduled jobs. Nothing is
@@ -41,7 +41,7 @@ from pathlib import Path, PurePosixPath
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from tickr.config import PLAIN_FOLDER, Config, ConfigError
-from tickr.runtime import launchd, restartrequest
+from tickr.runtime import jobtimes, restartrequest
 
 SERVICE_SUFFIX = ".service.template"
 TIMER_SUFFIX = ".timer.template"
@@ -58,7 +58,7 @@ COMPOSE_LOCK = "compose.lock"
 # checks the taken request's day (`restartrequest.check_today`).
 CHECK_MOUNT = PurePosixPath("/control")
 
-# systemd weekday names, indexed by the launchd number (0 and 7 are both Sunday).
+# systemd weekday names, indexed by the [runtime] launch_weekdays number (0 and 7 are both Sunday).
 _WEEKDAYS = ("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 _WEEK_ORDER = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 # A value written into a unit unquoted: no whitespace, quote, backslash, `$` or `%` (systemd
@@ -122,7 +122,7 @@ def _safe(name: str, value: str) -> str:
     return value
 
 
-def _calendar(at: launchd.LocalTime, weekdays: tuple[int, ...], zone: str) -> str:
+def _calendar(at: jobtimes.LocalTime, weekdays: tuple[int, ...], zone: str) -> str:
     days = {_WEEKDAYS[day] for day in weekdays}
     names = ",".join(day for day in _WEEK_ORDER if day in days)
     return f"{names} *-*-* {at.hour:02d}:{at.minute:02d}:00 {zone}"
@@ -196,7 +196,7 @@ def values(config: Config, paths: Paths, zone: str, compose_text: str) -> dict[s
     """Placeholder values for the templates. `compose_text` is the text of `paths.compose` (the
     caller reads it): the source of the bot's stop grace."""
     runtime = config.runtime
-    sched = launchd.schedule(runtime)
+    sched = jobtimes.schedule(runtime)
     for name in ("compose", "config_host", "env_file", "data"):
         if not Path(getattr(paths, name)).is_absolute():
             raise ConfigError(f"systemd path {name} must be absolute, got {getattr(paths, name)}")
@@ -249,7 +249,7 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
             "TICKR_CHART_FEED_ENV_VARIABLES": ",".join(
-                launchd.chart_feed_credential_variables(config)),
+                jobtimes.chart_feed_credential_variables(config)),
             **_token_dirs(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
@@ -275,7 +275,7 @@ def render_all(config: Config, template_dir: Path, out_dir: Path,
     written = []
     for template in templates:
         target = out_dir / template.name.removesuffix(".template")
-        target.write_text(launchd.render_text(template.read_text("utf-8"), filled), "utf-8")
+        target.write_text(jobtimes.render_text(template.read_text("utf-8"), filled), "utf-8")
         written.append(target)
     ports = out_dir / PORTS_ENV
     ports.write_text(ports_env(config), "utf-8")
