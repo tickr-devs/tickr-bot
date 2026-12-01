@@ -15,7 +15,8 @@ renders the job files, reads them, and loads them. Manual trades and the Sandbox
 The bot job has one starter besides its schedule: near the flatten time the watchdog may start it once a day (see "Watchdog", `watchdog-restarted-bot`).
 | test-alert | `local.tickr.test-alert` | only on `launchctl kickstart` (grants the Messages permission, see below) | never |
 | nightly-fetch | `local.tickr.nightly-fetch` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (after the close); stops itself before the next open | never |
-| api | `local.tickr.api` | at login, always on, loopback only; with `[chart] webull_enabled` it holds the app key and secret only (see "The API job and the Webull keys") | launchd keeps it alive |
+| api | `local.tickr.api` | at login, always on, loopback only; holds no credential (see "The API job and the Webull keys") | launchd keeps it alive |
+| chart-feed | `local.tickr.chart-feed` | at login, always on, listens on no port; reads GET /chart's bars from Webull; with `[chart] webull_enabled` it holds the app key and secret only | launchd keeps it alive |
 
 Times in `[runtime]` are the **Mac's local time**. The calendar decides whether there is a
 session: on weekends, market closures and half days (unless `half_days_enabled`) preflight reports
@@ -217,28 +218,33 @@ permission bit: `chmod 600` it first.
 ### The API job and the Webull keys
 
 The API is the one job that listens on the network (loopback, and the remote listener when
-configured), so it gets as little as possible. While `[chart] webull_enabled` is false it gets no
-credential: its plist never names the env file. While it is true, the chart client in the API
-(GET /chart) needs the active environment's Webull app key and app secret, and the API job gets
-exactly those two variables, named by `[environments.<env>] app_key_variable` and
-`app_secret_variable` of `[run] environment`, and nothing else: never `account_variable` (the
-chart client reads no account id), never another environment's keys, never the alert recipient,
-the advisor key or any other line of the env file. Its shell reads each of the two in a
-subshell that sources the env file and prints only that one value (the file's own output is
-discarded), then exports it; the API process itself never reads the env file. No process the
-API starts gets any credential variable: the Lab replay child, the start-bot command
+configured), so it holds no credential at all: its plist never names the env file, charts on or
+off. GET /chart's bars come from the chart feed job (`local.tickr.chart-feed`,
+`python -m tickr.chartfeed`), which listens on no port: the API writes one request file per bars
+read under `[chart] feed_dir` and waits up to `[chart] feed_answer_timeout_seconds` for the feed's
+answer; the API keeps the chart's aggregation and cache. A process that took over the API finds
+no app key or secret to sign a Webull request with.
+
+While `[chart] webull_enabled` is false the chart feed gets no credential either and states that
+the chart is off. While it is true it gets exactly the active environment's Webull app key and
+app secret, named by `[environments.<env>] app_key_variable` and `app_secret_variable` of
+`[run] environment`, and nothing else: never `account_variable` (the chart client reads no
+account id), never another environment's keys, the alert recipient, the advisor key or any other
+line of the env file. Its shell reads each of the two in a subshell that sources the env file
+and prints only that one value (the file's own output is discarded), then exports it. No process
+the API starts gets any credential variable: the Lab replay child, the start-bot command
 (`launchctl kickstart`; the bot job sources the env file itself, launchd never hands it the
 caller's environment) and the alert's send.
 
-At its start the API checks the credential variables it holds (names only). Any beyond those
-above (any at all with the chart off; the account id, another environment's keys or any other
-credential with it on) raise the `api-credentials-unexpected` alert and a line in api.log
-naming them; the API still serves. Its plist is then stale or edited: render and reinstall it as
-below. The API writes this alert to the alerts feed file only: it has no Telegram variables
-(they are credential variables it must not hold).
+At its start the API checks the credential variables it holds (names only). Any at all raise the
+`api-credentials-unexpected` alert and a line in api.log naming them; the API still serves. Its
+plist is then stale or edited: render and reinstall it as below. The API writes this alert to the
+alerts feed file only: it has no Telegram variables (they are credential variables it must not
+hold).
 
-The variable names are fixed when the plist is rendered: after changing `[chart]
-webull_enabled` or `[run] environment`, render again and reinstall the API job only:
+The feed's variable names are fixed when the plist is rendered: after changing `[chart]
+webull_enabled` or `[run] environment`, and once after this split of the chart feed from the API,
+render again and reinstall the API and chart feed jobs:
 
 ```sh
 cd ~/Development/Tickr
@@ -247,13 +253,15 @@ cd ~/Development/Tickr
     --env-file ~/.config/tickr/env \
     --log-dir ~/Library/Logs/Tickr \
     --out data/launchd
-# Read data/launchd/local.tickr.api.plist (it names the two variables, never a value), then:
-launchctl bootout gui/$(id -u)/local.tickr.api
-cp data/launchd/local.tickr.api.plist ~/Library/LaunchAgents/
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.tickr.api.plist
+# Read data/launchd/local.tickr.chart-feed.plist (it names the two variables, never a value), then:
+for job in api chart-feed; do
+  launchctl bootout gui/$(id -u)/local.tickr.$job 2>/dev/null
+  cp data/launchd/local.tickr.$job.plist ~/Library/LaunchAgents/
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.tickr.$job.plist
+done
 ```
 
-`bootstrap` starts the API at once (`RunAtLoad`); the bot and the other jobs are not touched.
+`bootstrap` starts both at once (`RunAtLoad`); the bot and the other jobs are not touched.
 
 The nightly fetch is loaded on its own, and only when no other history fetch is running on the
 Mac: both draw on the same Webull request budget. Its first run seeds `nightly/current/` from a

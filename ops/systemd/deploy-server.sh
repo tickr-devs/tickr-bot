@@ -341,8 +341,8 @@ fi
 exec 9<&-  # release the compose lock
 "$systemctl" daemon-reload
 "$systemctl" enable tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
-  tickr-bot-restart.path tickr-bot-start.path tickr-api.service
+  tickr-bot-restart.path tickr-bot-start.path tickr-api.service tickr-chart-feed.service
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
-"$systemctl" restart tickr-api.service
+"$systemctl" restart tickr-api.service tickr-chart-feed.service
 echo "deployed: release image of $commit; units installed in $units_dir, ports.env and limits.env in $etc"

@@ -4,6 +4,7 @@ chart's own budget, validation, the demo world and the HTTP contract (fake sourc
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as wall
@@ -12,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tickr import config
+from tickr import chartfeed, config
 from tickr.api.__main__ import CHART_STARTING, attach_chart_source
 from tickr.api.chart import (
     Chart,
@@ -26,7 +27,6 @@ from tickr.api.chart import (
 )
 from tickr.api.contract import ChartInterval, ChartPendingV1, ChartRange
 from tickr.api.server import make_server, settings_from_config
-from tickr.broker.base import BrokerError
 from tickr.broker.budget import BudgetExhausted, RequestBudget, RouteLimit
 from tickr.broker.webull import Route, WebullMarketData, WireResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
@@ -633,19 +633,19 @@ def chart_on(tmp_path: Path) -> config.Config:
     return replace(cfg, chart=replace(cfg.chart, webull_enabled=True))
 
 
-def test_status_and_commands_answer_while_the_chart_client_builds(served, tmp_path):
-    """The chart's client (which may wait for a token confirmation) is built in the background:
-    status and the stop and emergency commands never wait for it; /chart is 503 until ready."""
-    fake, _ = a_day(tmp_path)
-    entered, release = threading.Event(), threading.Event()
+def _feed(cfg: config.Config) -> chartfeed.FeedPaths:
+    paths = chartfeed.FeedPaths.from_config(cfg)
+    for folder in (paths.requests, paths.answers):
+        folder.mkdir(parents=True, exist_ok=True)
+    return paths
 
-    def slow_build(cfg: config.Config) -> FakeMarketData:
-        entered.set()
-        assert release.wait(5)
-        return fake
 
-    builder = attach_chart_source(served, chart_on(tmp_path), slow_build, gate=lambda cfg: None)
-    assert builder is not None and entered.wait(5)
+def test_status_and_commands_answer_while_the_chart_feed_starts(served, tmp_path):
+    """The API builds no Webull client: until the chart feed states it serves, /chart is 503
+    "starting", and status and the stop and emergency commands answer as always."""
+    cfg = chart_on(tmp_path)
+    source = attach_chart_source(served, cfg)
+    assert isinstance(source, chartfeed.FeedSource)
     resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
     assert resp.status == 503 and doc(payload)["cause"] == CHART_STARTING
     resp, payload = request(served, "GET", "/status")
@@ -653,79 +653,61 @@ def test_status_and_commands_answer_while_the_chart_client_builds(served, tmp_pa
     for path in ("/commands/stop-bot", "/commands/emergency"):
         resp, _ = request(served, "POST", path, {})
         assert resp.status == 202
-    assert builder.is_alive()  # all of the above answered while the build was still waiting
-    release.set()
-    builder.join(5)
-    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
-    assert resp.status == 200 and doc(payload)["source"] == "fake"
 
 
-@pytest.mark.parametrize("error, shown, hidden", [
-    (BrokerError("token not confirmed in time"), "BrokerError: token not confirmed in time", None),
-    (RuntimeError("secret-ish"), "client build failed (RuntimeError)", "secret-ish"),
-])
-def test_a_failed_chart_client_build_is_503_with_its_cause(served, tmp_path, capsys, error,
-                                                           shown, hidden):
-    """Our own errors show their text; anything else (SDK text could carry a key or a token)
-    shows only its type, in the answer and on stderr."""
-    def failing_build(cfg: config.Config) -> FakeMarketData:
-        raise error
+def test_a_chart_read_through_the_feed_is_served(served, tmp_path):
+    """The feed process (here a thread on the same folder) reads the bars; the API aggregates."""
+    cfg = chart_on(tmp_path)
+    fake, _ = a_day(tmp_path)
+    paths = _feed(cfg)
+    attach_chart_source(served, cfg)
+    stop = threading.Event()
+    feeder = threading.Thread(target=chartfeed.serve, args=(
+        paths, fake, cfg.chart.bars_per_request, 0.01, 5.0, stop, lambda line: None))
+    feeder.start()
+    try:
+        for _ in range(500):  # the feed states it serves before it takes a request
+            if paths.state.exists():
+                break
+            time.sleep(0.01)
+        resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
+    finally:
+        stop.set()
+        feeder.join(5)
+    assert resp.status == 200, doc(payload)
+    assert doc(payload)["source"] == "fake"
+    assert doc(payload)["bars"]
+    assert not list(paths.requests.iterdir()) and not list(paths.answers.iterdir())
 
-    builder = attach_chart_source(served, chart_on(tmp_path), failing_build,
-                                  gate=lambda cfg: None)
-    assert builder is not None
-    builder.join(5)
-    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
-    assert resp.status == 503 and doc(payload)["error"] == "unavailable"
-    assert shown in doc(payload)["cause"]
-    if hidden is not None:
-        assert hidden not in payload.decode() and hidden not in capsys.readouterr().err
-    resp, _ = request(served, "POST", "/commands/stop-bot", {})
-    assert resp.status == 202
 
-
-def test_no_chart_client_is_built_until_probe_c1_is_recorded_as_passed(served, tmp_path,
-                                                                        capsys):
-    """With the chart on, the API would be a second Webull client next to the bot. It builds
-    none until `probes chart-client` has passed in this environment (the real gate, on an
-    empty data folder), and says so at GET /chart."""
-    def never(cfg: config.Config) -> FakeMarketData:
-        raise AssertionError("built before the chart probe C1 passed")
-
-    assert attach_chart_source(served, chart_on(tmp_path), never) is None
+def test_the_feeds_off_cause_is_the_charts_cause(served, tmp_path):
+    cfg = chart_on(tmp_path)
+    paths = _feed(cfg)
+    chartfeed.write_state(paths, chartfeed.OFF, "chart market data is off: the chart probe C1 "
+                                                "gate failed (RecursionError)")
+    attach_chart_source(served, cfg)
     resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
     assert resp.status == 503 and doc(payload)["error"] == "unavailable"
-    assert "chart probe C1 is not recorded for sandbox" in doc(payload)["cause"]
-    assert "tickr.probes chart-client" in doc(payload)["cause"]
-    assert "GET /chart is off" in capsys.readouterr().err
-    resp, _ = request(served, "POST", "/commands/stop-bot", {})
-    assert resp.status == 202
-
-
-def test_a_chart_gate_that_raises_refuses_the_chart_and_the_api_still_serves(served, tmp_path):
-    """The gate runs before the API serves: an error nobody listed must become a refusal, or
-    launchd would restart an API that never answers stop or emergency."""
-    def broken_gate(cfg: config.Config) -> str | None:
-        raise RecursionError("secret-ish")
-
-    def never(cfg: config.Config) -> FakeMarketData:
-        raise AssertionError("built although the gate failed")
-
-    assert attach_chart_source(served, chart_on(tmp_path), never, gate=broken_gate) is None
-    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
-    assert resp.status == 503
-    assert "the chart probe C1 gate failed (RecursionError)" in doc(payload)["cause"]
-    assert "secret-ish" not in payload.decode()
+    assert doc(payload)["cause"] == ("chart market data is off: the chart probe C1 gate failed "
+                                     "(RecursionError)")
     resp, _ = request(served, "POST", "/commands/emergency", {})
     assert resp.status == 202
 
 
-def test_chart_off_builds_nothing(served, tmp_path):
-    def never(cfg: config.Config) -> FakeMarketData:
-        raise AssertionError("built while [chart] webull_enabled is false")
+def test_a_feed_that_does_not_answer_is_503_and_its_request_is_withdrawn(served, tmp_path):
+    cfg = chart_on(tmp_path)
+    paths = _feed(cfg)
+    chartfeed.write_state(paths, chartfeed.READY, "webull")
+    served.chart.use(chartfeed.FeedSource(paths, 0.01, 0.05))
+    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=5m&range=1d")
+    assert resp.status == 503 and "no answer within" in doc(payload)["cause"]
+    assert not list(paths.requests.iterdir())
 
+
+def test_chart_off_attaches_nothing(served, tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    assert attach_chart_source(served, cfg, never) is None
+    cfg = replace(cfg, chart=replace(cfg.chart, webull_enabled=False))
+    assert attach_chart_source(served, cfg) is None
 
 
 # ---------------------------------------------------------------- demo

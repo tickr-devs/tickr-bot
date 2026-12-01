@@ -96,18 +96,16 @@ def test_templates_hold_no_clock_time(repo):
 def test_every_job_requires_the_secrets_unit_and_holds_no_value(config_path, repo, tmp_path):
     out = tmp_path / "out"
     _render(config_path, out)
-    for job in ("api", "preflight", "bot", "watchdog", "nightly-fetch"):
+    for job in ("chart-feed", "preflight", "bot", "watchdog", "nightly-fetch"):
         text = (out / f"tickr-{job}.service").read_text("utf-8")
         assert "Requires=docker.service tickr-secrets.service\n" in text
         assert "After=docker.service tickr-secrets.service\n" in text
         assert "Environment=TICKR_ENV_FILE_HOST=/run/tickr/env\n" in text
-
-
-def _api_block(repo: Path) -> str:
-    text = (repo / "ops" / "docker" / "compose.yaml").read_text("utf-8")
-    api = re.search(r"(?ms)^  api:\n(.*?)(?=^  [a-z][a-z-]*:\n|\Z)", text)
-    assert api is not None
-    return api.group(1)
+    api = (out / "tickr-api.service").read_text("utf-8")
+    # The API holds no credential: it does not wait for the secrets unit. It still names the env
+    # file's path: compose interpolates the whole file.
+    assert "tickr-secrets.service" not in api
+    assert "Environment=TICKR_ENV_FILE_HOST=/run/tickr/env\n" in api
 
 
 def _service_block(repo: Path, name: str) -> str:
@@ -117,49 +115,50 @@ def _service_block(repo: Path, name: str) -> str:
     return block.group(1)
 
 
-def test_compose_never_mounts_the_bots_env_file_into_the_api(repo):
-    # The API is internet-facing: a file-read bug there must not reach the account id or any
-    # other credential. It mounts only its own file, written by api-env with the listed names.
+def test_the_api_gets_no_env_file_and_cannot_see_the_token_folder(repo):
+    # The API is internet-facing: a process that took it over must find no Webull credential and
+    # no token to sign a request with. The chart feed holds both and listens on no port.
     api = _service_block(repo, "api")
     assert "with-env" not in api and "/run/tickr/env" not in api
-    assert "TICKR_ENV_FILE_HOST" not in api
-    assert "source: ${TICKR_API_ENV_DIR_HOST:?run render-systemd and load its limits.env}/env\n" \
-        in api
-    assert "TICKR_ENV_FILE: /run/tickr-api/env\n" in api
-    only = "TICKR_ENV_ONLY: ${TICKR_API_ENV_VARIABLES?run render-systemd and load its limits.env}\n"
-    assert only in api
-    writer = _service_block(repo, "api-env")
-    assert only in writer and "network_mode: none\n" in writer
-    assert '"tickr.runtime.apienv", "--out", "/run/tickr-api/env"' in writer
+    assert "TICKR_ENV_FILE" not in api and "TICKR_ENV_ONLY" not in api
+    assert ("      - type: tmpfs\n"
+            "        target: /app/data/${TICKR_TOKEN_DIR:?run render-systemd and load its "
+            "limits.env}\n"
+            "        read_only: true\n") in api
+    feed = _service_block(repo, "chart-feed")
+    assert '"tickr.chartfeed"' in feed and "ports:" not in feed
+    assert ("TICKR_ENV_ONLY: ${TICKR_CHART_FEED_ENV_VARIABLES?run render-systemd and load its "
+            "limits.env}\n") in feed
+    assert "TICKR_ENV_FILE: /run/tickr/env\n" in feed
 
 
-def test_the_api_unit_writes_its_env_file_before_it_starts(config_path, repo, tmp_path):
-    out = tmp_path / "out"
-    _render(config_path, out)
-    api = (out / "tickr-api.service").read_text("utf-8")
-    assert "RuntimeDirectory=tickr-api\nRuntimeDirectoryMode=0700\n" in api
-    pre = "ExecStartPre=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs " \
-          "run --rm api-env\n"
-    assert api.index(pre) < api.index("ExecStart=/usr/bin/docker compose")
-    limits = (out / "limits.env").read_text("utf-8")
-    assert f"TICKR_API_ENV_DIR_HOST={systemd.API_ENV_DIR}\n" in limits
-    assert systemd.API_ENV_DIR.name == systemd.API_RUNTIME_DIRECTORY
-
-
-def test_the_api_reads_the_chart_keys_only_when_charts_are_on(config_path, repo, tmp_path):
+def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
+                                                                     tmp_path):
     cfg = _pinned(config_path)
     env = cfg.environment
     values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
     assert cfg.chart.webull_enabled
-    assert values["TICKR_API_ENV_VARIABLES"] == (
+    assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == (
         f"{env.app_key_variable},{env.app_secret_variable}")
-    assert env.account_variable not in values["TICKR_API_ENV_VARIABLES"]
+    assert env.account_variable not in values["TICKR_CHART_FEED_ENV_VARIABLES"]
+    assert values["TICKR_TOKEN_DIR"] == env.token_dir
     text = config_path.read_text("utf-8")
     text, count = re.subn(r"(?m)^webull_enabled = true", "webull_enabled = false", text)
     assert count == 1
     config_path.write_text(text, "utf-8")
     off = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
-    assert off["TICKR_API_ENV_VARIABLES"] == ""
+    assert off["TICKR_CHART_FEED_ENV_VARIABLES"] == ""
+
+
+@pytest.mark.parametrize("token_dir", ["../outside", "a/b", "."])
+def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, token_dir):
+    cfg = _pinned(config_path)
+    text = config_path.read_text("utf-8")
+    old = f'token_dir = "{cfg.environment.token_dir}"'
+    assert old in text
+    config_path.write_text(text.replace(old, f'token_dir = "{token_dir}"'), "utf-8")
+    with pytest.raises(config_module.ConfigError, match="token_dir"):
+        systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
 
 
 ENTRYPOINT = ROOT / "ops" / "docker" / "entrypoint.sh"
@@ -755,9 +754,9 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     rendered = (out / "limits.env").read_text("utf-8")
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
-                        f"TICKR_API_ENV_VARIABLES={cfg.environment.app_key_variable},"
+                        f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.environment.app_key_variable},"
                         f"{cfg.environment.app_secret_variable}\n"
-                        "TICKR_API_ENV_DIR_HOST=/run/tickr-api\n"
+                        f"TICKR_TOKEN_DIR={cfg.environment.token_dir}\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
@@ -899,10 +898,10 @@ def test_the_compose_project_name_is_tickr_and_data_is_the_host_folder():
     assert re.findall(r"(?m)^name: (.*)$", compose) == ["tickr"]
     # No Docker named volume: the host units see the containers' data folder.
     assert not re.search(r"(?m)^volumes:", compose)
-    # Three volume lists hold it (x-tickr, x-with-env, api): a merged list is replaced, never
-    # extended.
-    assert compose.count("source: ${TICKR_DATA_HOST:?") == 3
-    assert compose.count("target: /app/data\n") == 3
+    # Four volume lists hold it (x-tickr, x-with-env, api, chart-feed): a merged list is
+    # replaced, never extended.
+    assert compose.count("source: ${TICKR_DATA_HOST:?") == 4
+    assert compose.count("target: /app/data\n") == 4
 
 
 COMPOSE_BOT = """name: tickr
@@ -1131,8 +1130,8 @@ def test_compose_runs_only_the_image_it_is_given():
 
 COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_ENV_FILE_HOST": "/run/tickr/env", "TICKR_BOT_EXIT_TIMEOUT": "1",
-                  "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_API_ENV_VARIABLES": "K,S",
-                  "TICKR_API_ENV_DIR_HOST": "/run/tickr-api",
+                  "TICKR_API_MEMORY_LIMIT_MB": "1024", "TICKR_CHART_FEED_ENV_VARIABLES": "K,S",
+                  "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
                   "TICKR_DATA_HOST": "/srv/tickr/data"}
 

@@ -1,0 +1,394 @@
+"""The chart feed: the one process that reads chart bars from Webull for GET /chart.
+
+The API is the internet-facing process, so it holds no Webull credential and no token: a process
+that took it over could otherwise sign any request of the account. The chart's Webull client
+lives here instead, in a process that listens on no port. The API's chart (api/chart.py) keeps
+its whole logic (sessions, aggregation, cache, pending) and reads raw bars through `FeedSource`,
+which hands each `history_bars` read to this process through files in `[chart] feed_dir` under
+the data folder:
+
+- The API writes `requests/<id>.json` {symbol, span, end, count} (id: 32 hex digits) and waits
+  up to `[chart] feed_answer_timeout_seconds` for `answers/<id>.json`, polling every
+  `[chart] feed_poll_seconds`. No answer in time: the read fails as unavailable, nothing is
+  retried; its request file is deleted.
+- The feed takes requests oldest first, one at a time, checks every field strictly (a request it
+  cannot read is answered `refused`, never guessed), reads Webull once through its own chart
+  request budget, and writes the answer: bars, `rate_limited` with the budget's wait, or
+  `unavailable` with a cause free of secrets. A request older than the answer timeout is dropped
+  unread: the API has stopped waiting, so reading it would spend budget for nobody.
+- `state.json` says whether the feed serves (`ready` with its provider) or not (`off` with the
+  cause); the API answers 503 with that cause while it is not ready.
+
+    python -m tickr.chartfeed --config config/bot.toml
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import signal
+import sys
+import threading
+import time
+import uuid
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from tickr import config as config_module
+from tickr.api import contract
+from tickr.api.causes import safe_cause
+from tickr.broker.base import BrokerError, RateLimited
+from tickr.data.base import (
+    BarSpan,
+    DelayedData,
+    MarketData,
+    MarketDataError,
+    SessionBar,
+    SourceRefused,
+)
+from tickr.types import Bar
+
+REQUESTS = "requests"
+ANSWERS = "answers"
+STATE_FILE = "state.json"
+REQUEST_NAME = re.compile(r"^([0-9a-f]{32})\.json$")
+# Ticker letters and digits, one optional "." or "-" class suffix (BRK.B), as api/chart.py.
+SYMBOL = re.compile(r"^[A-Z0-9]+([.-][A-Z0-9]+)?$")
+REQUEST_KEYS = {"symbol", "span", "end", "count"}
+READY, OFF = "ready", "off"
+# The chart's `source` while the feed does not state its provider (never sent with bars).
+PROVIDER_UNKNOWN = "chart-feed"
+RATE_LIMITED, UNAVAILABLE, REFUSED = "rate_limited", "unavailable", "refused"
+# While the feed has written no state yet (it starts, or builds its client): the API's long-
+# standing wording, which the apps know (api/reasons.py chart_starting).
+FEED_NOT_READY = "chart market data is starting: its Webull client is still being built"
+
+
+class FeedRateLimited(RateLimited):
+    """The feed's chart budget refused the read; `retry_after_seconds` as the budget said."""
+
+    def __init__(self, cause: str, retry_after_seconds: float | None) -> None:
+        super().__init__(cause)
+        self.retry_after_seconds = retry_after_seconds
+
+
+class FeedUnavailable(MarketDataError):
+    """The feed did not answer in time, or its answer could not be read."""
+
+
+@dataclass(frozen=True)
+class FeedPaths:
+    root: Path
+
+    @classmethod
+    def from_config(cls, cfg: config_module.Config) -> FeedPaths:
+        return cls(cfg.root / cfg.run.data_dir / cfg.chart.feed_dir)
+
+    @property
+    def requests(self) -> Path:
+        return self.root / REQUESTS
+
+    @property
+    def answers(self) -> Path:
+        return self.root / ANSWERS
+
+    @property
+    def state(self) -> Path:
+        return self.root / STATE_FILE
+
+
+def _bar_json(row: SessionBar) -> dict[str, Any]:
+    return {"start": contract.format_time(row.bar.start), "open": str(row.bar.open),
+            "high": str(row.bar.high), "low": str(row.bar.low), "close": str(row.bar.close),
+            "volume": str(row.bar.volume), "session": row.session}
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    contract.write_atomic(path, json.dumps(value, separators=(",", ":")) + "\n")
+
+
+def _age_seconds(path: Path) -> float:
+    return time.time() - path.stat().st_mtime
+
+
+# ---------------------------------------------------------------- the API's side
+
+
+class FeedSource:
+    """`MarketData.history_bars` for api/chart.py, answered by the chart feed process. Only
+    `history_bars` and `provider` are used by the chart; nothing else of MarketData exists."""
+
+    def __init__(self, paths: FeedPaths, poll_seconds: float, timeout_seconds: float,
+                 sleep: Callable[[float], None] = time.sleep,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.paths = paths
+        self.poll_seconds = poll_seconds
+        self.timeout_seconds = timeout_seconds
+        self._sleep = sleep
+        self._clock = clock
+
+    @classmethod
+    def from_config(cls, cfg: config_module.Config) -> FeedSource:
+        return cls(FeedPaths.from_config(cfg), float(cfg.chart.feed_poll_seconds),
+                   float(cfg.chart.feed_answer_timeout_seconds))
+
+    def state(self) -> tuple[str, str]:
+        """(READY, provider) or (OFF, cause); a state file that cannot be read is
+        FeedUnavailable."""
+        try:
+            raw = json.loads(self.paths.state.read_text("utf-8"))
+            state, detail = raw["state"], raw["detail"]
+        except FileNotFoundError:
+            return OFF, FEED_NOT_READY
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise FeedUnavailable(f"chart feed: state not readable ({type(exc).__name__})") \
+                from None
+        if state not in (READY, OFF) or not isinstance(detail, str):
+            raise FeedUnavailable("chart feed: state not one it writes")
+        return state, detail
+
+    @property
+    def provider(self) -> str:
+        try:
+            state, detail = self.state()
+        except FeedUnavailable:
+            return PROVIDER_UNKNOWN
+        return detail if state == READY else PROVIDER_UNKNOWN
+
+    def history_bars(self, symbol: str, span: BarSpan, end: datetime,
+                     count: int) -> list[SessionBar]:
+        state, detail = self.state()
+        if state != READY:
+            raise SourceRefused(detail)
+        name = f"{uuid.uuid4().hex}.json"
+        request = self.paths.requests / name
+        answer = self.paths.answers / name
+        _write_json(request, {"symbol": symbol, "span": span.value,
+                              "end": contract.format_time(end), "count": count})
+        deadline = self._clock() + self.timeout_seconds
+        while True:
+            try:
+                text = answer.read_text("utf-8")
+            except FileNotFoundError:
+                if self._clock() >= deadline:
+                    request.unlink(missing_ok=True)
+                    raise FeedUnavailable(f"chart feed: no answer within "
+                                          f"{self.timeout_seconds:g} s") from None
+                self._sleep(self.poll_seconds)
+                continue
+            answer.unlink(missing_ok=True)
+            return read_answer(text, symbol)
+
+
+def read_answer(text: str, symbol: str) -> list[SessionBar]:
+    """The bars of an answer, or the typed failure it carries."""
+    try:
+        raw = json.loads(text)
+        kind = raw["kind"]
+        if kind == "bars":
+            return [SessionBar(Bar(symbol, contract.parse_time(b["start"]), Decimal(b["open"]),
+                                   Decimal(b["high"]), Decimal(b["low"]), Decimal(b["close"]),
+                                   Decimal(b["volume"])), b["session"]) for b in raw["bars"]]
+        cause = raw["cause"]
+        if not isinstance(cause, str):
+            raise TypeError("cause")
+    except (ValueError, KeyError, TypeError, ArithmeticError, contract.ContractError) as exc:
+        raise FeedUnavailable(f"chart feed: answer not readable ({type(exc).__name__})") from None
+    if kind == RATE_LIMITED:
+        wait = raw.get("retry_after_seconds")
+        seconds = float(wait) if isinstance(wait, (int, float)) else None
+        raise FeedRateLimited(cause, seconds)
+    if kind == UNAVAILABLE:  # worded as api/chart.py words its own reads
+        raise SourceRefused(cause)
+    raise FeedUnavailable(f"chart feed: {cause}")
+
+
+# ---------------------------------------------------------------- the feed's side
+
+
+class RequestRefused(Exception):
+    """A request file the feed does not read: one cause, answered as `refused`."""
+
+
+def parse_request(text: str, bars_per_request: int) -> tuple[str, BarSpan, datetime, int]:
+    """Every field checked; nothing defaulted."""
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        raise RequestRefused("not JSON") from None
+    if not isinstance(raw, dict) or set(raw) != REQUEST_KEYS:
+        raise RequestRefused("keys are not symbol, span, end, count")
+    symbol, span, end, count = raw["symbol"], raw["span"], raw["end"], raw["count"]
+    if not isinstance(symbol, str) or not SYMBOL.match(symbol):
+        raise RequestRefused("symbol is not a ticker")
+    if span not in {s.value for s in BarSpan}:
+        raise RequestRefused("span is not a bar size")
+    if not isinstance(end, str):
+        raise RequestRefused("end is not a time")
+    try:
+        when = contract.parse_time(end)
+    except contract.ContractError:
+        raise RequestRefused("end is not a time") from None
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= bars_per_request:
+        raise RequestRefused("count is not 1 to [chart] bars_per_request")
+    return symbol, BarSpan(span), when, count
+
+
+def serve_one(paths: FeedPaths, name: str, source: MarketData, bars_per_request: int,
+              timeout_seconds: float) -> str:
+    """Answer one request file; returns what was done (for the log, never a value)."""
+    request = paths.requests / name
+    try:
+        text = request.read_text("utf-8")
+        age = _age_seconds(request)
+    except FileNotFoundError:
+        return "gone"
+    answer = paths.answers / name
+    if age > timeout_seconds:
+        request.unlink(missing_ok=True)
+        return "dropped: older than the answer timeout"
+    try:
+        symbol, span, end, count = parse_request(text, bars_per_request)
+    except RequestRefused as exc:
+        _write_json(answer, {"kind": REFUSED, "cause": f"request refused: {exc}"})
+        request.unlink(missing_ok=True)
+        return f"refused: {exc}"
+    try:
+        rows = source.history_bars(symbol, span, end, count)
+        body: dict[str, Any] = {"kind": "bars", "bars": [_bar_json(r) for r in rows
+                                                         if r.bar.symbol == symbol]}
+        done = f"{symbol} {span.value} {len(body['bars'])} bars"
+    # The causes as api/chart.py words them for a read of its own (api/reasons.py knows them);
+    # the API answers them as given.
+    except RateLimited as exc:
+        wait = getattr(exc, "retry_after_seconds", None)
+        body = {"kind": RATE_LIMITED, "cause": safe_cause(exc),
+                "retry_after_seconds": wait if isinstance(wait, (int, float)) else None}
+        done = f"{symbol} {span.value} rate limited"
+    except DelayedData as exc:
+        body = {"kind": UNAVAILABLE, "cause": f"market data is delayed: {safe_cause(exc)}"}
+        done = f"{symbol} {span.value} delayed"
+    except Exception as exc:  # noqa: BLE001 - one typed answer; safe_cause keeps SDK text out
+        body = {"kind": UNAVAILABLE, "cause": f"market data read failed: {type(exc).__name__}: "
+                                               f"{safe_cause(exc)}"}
+        done = f"{symbol} {span.value} failed: {type(exc).__name__}"
+    _write_json(answer, body)
+    request.unlink(missing_ok=True)
+    return done
+
+
+def sweep_answers(paths: FeedPaths, timeout_seconds: float) -> None:
+    """Delete answers nobody fetched (the API gave up before they were written)."""
+    for path in paths.answers.glob("*.json"):
+        try:
+            if _age_seconds(path) > timeout_seconds:
+                path.unlink(missing_ok=True)
+        except FileNotFoundError:
+            continue
+
+
+def pending_requests(paths: FeedPaths) -> list[str]:
+    """Request file names, oldest first; anything else in the folder is ignored."""
+    found = []
+    for path in paths.requests.iterdir():
+        if REQUEST_NAME.match(path.name):
+            try:
+                found.append((path.stat().st_mtime, path.name))
+            except FileNotFoundError:
+                continue
+    return [name for _, name in sorted(found)]
+
+
+def write_state(paths: FeedPaths, state: str, detail: str) -> None:
+    _write_json(paths.state, {"state": state, "detail": detail,
+                              "at": contract.format_time(datetime.now(UTC))})
+
+
+def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seconds: float,
+          timeout_seconds: float, stop: threading.Event,
+          log: Callable[[str], None] = print) -> None:
+    write_state(paths, READY, source.provider)
+    while not stop.is_set():
+        for name in pending_requests(paths):
+            if stop.is_set():
+                break
+            done = serve_one(paths, name, source, bars_per_request, timeout_seconds)
+            log(f"tickr chartfeed: {done}")
+        sweep_answers(paths, timeout_seconds)
+        stop.wait(poll_seconds)
+
+
+def _webull_source(cfg: config_module.Config) -> MarketData:
+    from tickr.broker.webull import chart_market_data_from_config
+
+    return chart_market_data_from_config(cfg)
+
+
+def _gate(cfg: config_module.Config) -> str | None:
+    from tickr.probes import chart_client_gate
+
+    return chart_client_gate(cfg)
+
+
+def run(cfg: config_module.Config, stop: threading.Event,
+        build: Callable[[config_module.Config], MarketData] = _webull_source,
+        gate: Callable[[config_module.Config], str | None] = _gate,
+        log: Callable[[str], None] = print) -> int:
+    """Serve until `stop`. Off (state written, exit 0, nothing read) unless `[chart]
+    webull_enabled` and the chart probe C1 has passed; a client that cannot be built is exit 1
+    with the cause in the state file."""
+    paths = FeedPaths.from_config(cfg)
+    for folder in (paths.requests, paths.answers):
+        folder.mkdir(parents=True, exist_ok=True)
+    if not cfg.chart.webull_enabled:
+        write_state(paths, OFF, "chart market data is off ([chart] webull_enabled = false)")
+        log("tickr chartfeed: off ([chart] webull_enabled = false)")
+        stop.wait()
+        return 0
+    try:
+        refused = gate(cfg)
+    except Exception as exc:  # noqa: BLE001 - a gate that fails is a gate not passed
+        refused = f"the chart probe C1 gate failed ({type(exc).__name__})"
+    if refused is not None:
+        write_state(paths, OFF, f"chart market data is off: {refused}")
+        log(f"tickr chartfeed: off: {refused}")
+        stop.wait()
+        return 0
+    try:
+        source = build(cfg)
+    except (BrokerError, config_module.ConfigError) as exc:  # our own texts: no secrets
+        cause = f"chart market data unavailable: {type(exc).__name__}: {exc}"
+        write_state(paths, OFF, cause)
+        log(f"tickr chartfeed: {cause}")
+        return 1
+    except Exception as exc:  # noqa: BLE001 - SDK text may carry a key or token: type only
+        cause = f"chart market data unavailable: client build failed ({type(exc).__name__})"
+        write_state(paths, OFF, cause)
+        log(f"tickr chartfeed: {cause}")
+        return 1
+    log("tickr chartfeed: serving chart bars from Webull market data")
+    serve(paths, source, cfg.chart.bars_per_request, float(cfg.chart.feed_poll_seconds),
+          float(cfg.chart.feed_answer_timeout_seconds), stop, log)
+    # Stopped (a restart or a deploy): no state, so the API answers "starting" until it is back.
+    paths.state.unlink(missing_ok=True)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m tickr.chartfeed")
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args(argv)
+    cfg = config_module.load(args.config)
+    stop = threading.Event()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, lambda *_: stop.set())
+    return run(cfg, stop, log=lambda line: print(line, file=sys.stderr, flush=True))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

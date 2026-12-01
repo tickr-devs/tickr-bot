@@ -77,7 +77,14 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.base import BarSpan, DelayedData, MarketData, MarketDataError, SessionBar
+from tickr.data.base import (
+    BarSpan,
+    DelayedData,
+    MarketData,
+    MarketDataError,
+    SessionBar,
+    SourceRefused,
+)
 from tickr.types import Bar
 
 # Ticker letters and digits, one optional "." or "-" class suffix (BRK.B); never a path part.
@@ -308,6 +315,8 @@ class Chart:
             except RateLimited as exc:
                 raise ChartRefused("rate_limited", f"chart read budget: {safe_cause(exc)}",
                                    getattr(exc, "retry_after_seconds", None)) from None
+            except SourceRefused as exc:
+                raise ChartRefused("unavailable", exc.cause) from None
             except DelayedData as exc:
                 raise ChartRefused("unavailable",
                                    f"market data is delayed: {safe_cause(exc)}") from None
