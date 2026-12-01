@@ -201,6 +201,13 @@
   "exit_refused_stop_again": [
    []
   ],
+  "extended_exit_ended": [
+   [
+    "quantity",
+    "seconds",
+    "symbol"
+   ]
+  ],
   "extended_exit_slow": [
    [
     "attempts",

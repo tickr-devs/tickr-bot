@@ -47,6 +47,7 @@ class WatchLimits:
     confirm_checks: int
     max_gap_seconds: Decimal
     blind_seconds: Decimal
+    alive_book_max_age_seconds: Decimal
 
 
 def watch_limits(kind: WindowKind, config: Config) -> WatchLimits:
@@ -61,7 +62,8 @@ def watch_limits(kind: WindowKind, config: Config) -> WatchLimits:
         raise ValueError(f"no bot-watched stop in the {kind} window: it has a broker stop")
     return WatchLimits(age, config.risk.max_clock_skew_seconds, spread,
                        session.extended_stop_confirm_checks,
-                       session.extended_watch_max_gap_seconds, session.extended_blind_seconds)
+                       session.extended_watch_max_gap_seconds, session.extended_blind_seconds,
+                       session.extended_alive_book_max_age_seconds)
 
 
 @dataclass(frozen=True)
@@ -95,7 +97,8 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
                  feed_alive: bool) -> str | None:
     """Why `quote` is not a usable book, or None. Usable: both sides present and not crossed,
     spread within the window's ceiling, and fresh by provider time unless the feed is proven
-    alive (then an old quote is an unchanged book, not a dead one)."""
+    alive (then an old quote is an unchanged book, not a dead one, up to
+    `alive_book_max_age_seconds`)."""
     if quote is None:
         return "no quote"
     if quote.bid <= 0 or quote.ask <= 0:
@@ -110,6 +113,8 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
         return f"provider time {-age} s ahead of our clock > {lim.max_clock_skew_seconds} s"
     if age > lim.max_quote_age_seconds and not feed_alive:
         return f"quote {age} s old > {lim.max_quote_age_seconds} s and the feed is not alive"
+    if age > lim.alive_book_max_age_seconds:
+        return f"quote {age} s old > {lim.alive_book_max_age_seconds} s though the symbol trades"
     return None
 
 

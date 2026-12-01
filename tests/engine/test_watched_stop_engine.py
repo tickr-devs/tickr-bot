@@ -432,7 +432,9 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
     rig.broker.orders[sell.client_order_id] = dataclasses.replace(
         order, state=OrderState.EXPIRED, raw_status="EXPIRED")
     rig.run(2)
-    assert f"{Fence.EXTENDED_EXIT_SLOW}:{t}" in rig.engine.fences()
+    name = f"{Fence.EXTENDED_EXIT_SLOW}:{t}"
+    assert name in rig.engine.fences()
+    assert "ended by Webull without a fill" in rig.engine.fences()[name]
 
 
 def test_every_step_refreshes_the_watched_books_the_drain_too(

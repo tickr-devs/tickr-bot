@@ -122,7 +122,10 @@ _FENCE = {
     "extended-exit-slow": _shapes(
         ("extended_exit_slow", r"exit of (?P<quantity>" + _NUM + r") (?P<symbol>\S+) not "
          r"filled after (?P<attempts>[0-9]+) attempts; offered again every (?P<seconds>"
-         + _NUM + r") s until flat")),
+         + _NUM + r") s until flat"),
+        ("extended_exit_ended", r"exit of (?P<quantity>" + _NUM + r") (?P<symbol>\S+) refused "
+         r"or ended by Webull without a fill; offered again every (?P<seconds>" + _NUM
+         + r") s until flat")),
     "unprotected": _shapes(
         ("stop_covers_part", r"verified stop covers (?P<verified>" + _NUM + r") of (?P<expected>"
          + _NUM + r")")),

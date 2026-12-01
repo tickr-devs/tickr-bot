@@ -129,7 +129,7 @@ def test_after_an_outage_a_usable_book_above_the_stop_holds() -> None:
 def test_a_frozen_book_above_the_stop_breaches_on_a_live_trade_under_it() -> None:
     state, verdicts = WatchState(started=0.0), []
     for i in range(LIM.confirm_checks):
-        result = watch(STOP, q("9.90", "9.91", age=10_800), NOW, i + 1.0, state, LIM,
+        result = watch(STOP, q("9.90", "9.91", age=60), NOW, i + 1.0, state, LIM,
                        feed_alive=True, last_trade=D("9.70"))
         state = result.state
         verdicts.append(result.verdict)
@@ -141,3 +141,18 @@ def test_a_live_trade_above_the_stop_holds() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
                    feed_alive=True, last_trade=D("9.85"))
     assert result.verdict is Watch.HOLD
+
+
+def test_a_book_too_old_for_its_live_trades_is_blind_in_its_time() -> None:
+    old = float(LIM.alive_book_max_age_seconds) + 1
+    assert "though the symbol trades" in str(book_refusal(q("9.90", "9.91", age=old), NOW, LIM,
+                                                          feed_alive=True))
+    step = float(LIM.max_gap_seconds) / 2
+    checks = int(LIM.blind_seconds / D(str(step))) + 2
+    state, verdicts = WatchState(started=0.0), []
+    for i in range(checks):
+        result = watch(STOP, q("9.90", "9.91", age=old + i * step), NOW, (i + 1) * step, state,
+                       LIM, feed_alive=True, last_trade=D("9.85"))
+        state = result.state
+        verdicts.append(result.verdict)
+    assert verdicts[-1] is Watch.BLIND and Watch.BREACH not in verdicts

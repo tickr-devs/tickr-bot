@@ -2013,8 +2013,11 @@ class Engine:
         waits = bool(exits) and self._exit_waits(exits[-1], mono)
         slow = len(attempts) >= session.extended_exit_slow_after_attempts
         if waits or slow:
+            # The cause is fixed at the first set: say why the exits slowed down.
+            why = (f"not filled after {len(attempts)} attempts" if slow
+                   else "refused or ended by Webull without a fill")
             self._set_fence(Fence.EXTENDED_EXIT_SLOW, tid, (
-                f"exit of {expected} {trade.symbol} not filled after {len(attempts)} attempts; "
+                f"exit of {expected} {trade.symbol} {why}; "
                 f"offered again every {session.extended_exit_slow_seconds} s until flat"))
         if waits:
             return
