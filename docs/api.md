@@ -167,16 +167,23 @@ account; they keep working until the first revoke, which ends all of them. A pai
 
 `POST /internal/revoke` on the third loopback port `[api] revoke_port` (0, the default, keeps it
 closed; never behind a proxy) is tickr-auth's only route here. Bearer: the token whose SHA-256 is
-in `[api] revoke_token_hash_file` (missing = every revoke refused). Body exactly
+in `[api] revoke_token_hash_file` (missing = every revoke refused). That file holds only the hex
+digest. It is written on the server by root from tickr-auth's own env file (the token is read
+from that file inside one pipeline, never passed as an argument, typed, printed or logged), then
+handed to the bot's account with mode 0600; the bot never holds the token and tickr-auth never
+reads the file. A new token means a new secret value, the file written again, and both services
+restarted. Body exactly
 `{"event_id": "<letters, digits, dash, up to 64>", "account": "<one of remote_signin_accounts>",
 "security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>"}`. Under the
 pairing locks the account's floor rises to the version (written first), every sign-in below it and
 every unbound one is removed from the device list in one write, their open challenges are voided,
 their push tokens dropped and push tokens of any device no longer listed are swept; then `204`
-and a `device-session` alert naming the ended devices. A repeated or older event leaves the floor
+and a `device-session` alert naming the ended devices. A sign-in at `POST /session` or `POST
+/web/session` that sweeps sign-ins a raised floor ended (cleanup a crash left undone) names them
+in its own `device-session` alert. A repeated or older event leaves the floor
 as it is and only finishes cleanup a crash left undone, so retries are safe and never end a later
 sign-in. `401` (token), `403` (not loopback, or a Host other than this listener's), `400` (body),
-`409 unknown_account`, `413`, `415`, `503` (a file it needs is unreadable), `404` for any other
+`409 unknown_account`, `411` (no Content-Length), `413`, `415`, `503` (a file it needs is unreadable), `404` for any other
 route or method.
 
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]

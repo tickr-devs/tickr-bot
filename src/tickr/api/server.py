@@ -2072,10 +2072,12 @@ class Handler(BaseHTTPRequestHandler):
         _write_private(settings.devices_path,
                        devices.render(devices.with_device(kept, device)))
         left = drop_push_tokens(settings, name)
-        for other in ended + lapsed:  # sign-ins a raised floor or a lapse ended, swept here
-            if other != name:
-                self.server.challenges.void(other)
-                left += drop_push_tokens(settings, other)
+        swept = tuple(other for other in ended + lapsed if other != name)
+        for other in swept:  # sign-ins a raised floor or a lapse ended, swept here
+            self.server.challenges.void(other)
+            left += drop_push_tokens(settings, other)
+        if swept:  # the owner learns of every sign-in this one removed, not only its own
+            left += f"; ended the sign-in of {', '.join(repr(o) for o in swept)}"
         return issued, checked.account, checked.client, left, name
 
     def _web_sign_in(self, web: websession.WebRules) -> None:
