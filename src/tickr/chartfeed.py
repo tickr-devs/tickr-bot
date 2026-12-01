@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
 import signal
+import stat
 import sys
 import threading
 import time
@@ -56,7 +59,9 @@ from tickr.types import Bar
 REQUESTS = "requests"
 ANSWERS = "answers"
 STATE_FILE = "state.json"
-REQUEST_NAME = re.compile(r"^([0-9a-f]{32})\.json$")
+REQUEST_NAME = re.compile(r"([0-9a-f]{32})\.json")
+# Largest request file read, bytes: a request is four short fields (about 100 bytes).
+MAX_REQUEST_BYTES = 4096
 # Ticker letters and digits, one optional "." or "-" class suffix (BRK.B), as api/chart.py.
 SYMBOL = re.compile(r"^[A-Z0-9]+([.-][A-Z0-9]+)?$")
 REQUEST_KEYS = {"symbol", "span", "end", "count"}
@@ -110,10 +115,6 @@ def _bar_json(row: SessionBar) -> dict[str, Any]:
 
 def _write_json(path: Path, value: dict[str, Any]) -> None:
     contract.write_atomic(path, json.dumps(value, separators=(",", ":")) + "\n")
-
-
-def _age_seconds(path: Path) -> float:
-    return time.time() - path.stat().st_mtime
 
 
 # ---------------------------------------------------------------- the API's side
@@ -224,7 +225,7 @@ def parse_request(text: str, bars_per_request: int) -> tuple[str, BarSpan, datet
     if not isinstance(raw, dict) or set(raw) != REQUEST_KEYS:
         raise RequestRefused("keys are not symbol, span, end, count")
     symbol, span, end, count = raw["symbol"], raw["span"], raw["end"], raw["count"]
-    if not isinstance(symbol, str) or not SYMBOL.match(symbol):
+    if not isinstance(symbol, str) or not SYMBOL.fullmatch(symbol):
         raise RequestRefused("symbol is not a ticker")
     if span not in {s.value for s in BarSpan}:
         raise RequestRefused("span is not a bar size")
@@ -239,19 +240,64 @@ def parse_request(text: str, bars_per_request: int) -> tuple[str, BarSpan, datet
     return symbol, BarSpan(span), when, count
 
 
+def read_request(path: Path) -> str:
+    """The request's text: a regular file opened without following a link, UTF-8, at most
+    MAX_REQUEST_BYTES; anything else raises (OSError, UnicodeDecodeError, RequestRefused)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise RequestRefused("not a regular file")
+        data = os.read(fd, MAX_REQUEST_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_REQUEST_BYTES:
+        raise RequestRefused("too long")
+    return data.decode("utf-8")
+
+
+def _remove(path: Path) -> None:
+    """Remove one entry of the handoff folder without following it: a link is unlinked, a
+    folder removed with what is in it (links inside are not followed)."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        pass  # the next pass finds it again; the loop never ends on the handoff folder
+
+
+def _discard(request: Path, answer: Path, cause: str) -> str:
+    """A request the feed does not read: removed, answered `refused` so the API stops waiting."""
+    _remove(request)
+    try:
+        _write_json(answer, {"kind": REFUSED, "cause": f"request refused: {cause}"})
+    except OSError:
+        pass
+    return f"refused: {cause}"
+
+
 def serve_one(paths: FeedPaths, name: str, source: MarketData, bars_per_request: int,
               timeout_seconds: float) -> str:
     """Answer one request file; returns what was done (for the log, never a value)."""
     request = paths.requests / name
+    answer = paths.answers / name
     try:
-        text = request.read_text("utf-8")
-        age = _age_seconds(request)
+        age = time.time() - request.lstat().st_mtime
     except FileNotFoundError:
         return "gone"
-    answer = paths.answers / name
+    except OSError as exc:
+        return _discard(request, answer, f"request not readable ({type(exc).__name__})")
     if age > timeout_seconds:
-        request.unlink(missing_ok=True)
+        _remove(request)
         return "dropped: older than the answer timeout"
+    try:
+        text = read_request(request)
+    except FileNotFoundError:
+        return "gone"
+    except (OSError, RequestRefused, UnicodeDecodeError) as exc:
+        cause = str(exc) if isinstance(exc, RequestRefused) else type(exc).__name__
+        return _discard(request, answer, f"request not readable ({cause})")
     try:
         symbol, span, end, count = parse_request(text, bars_per_request)
     except RequestRefused as exc:
@@ -283,25 +329,47 @@ def serve_one(paths: FeedPaths, name: str, source: MarketData, bars_per_request:
 
 
 def sweep_answers(paths: FeedPaths, timeout_seconds: float) -> None:
-    """Delete answers nobody fetched (the API gave up before they were written)."""
-    for path in paths.answers.glob("*.json"):
+    """Delete answers nobody fetched (the API gave up before they were written). Entries are
+    never followed (lstat; a link is removed as a link)."""
+    try:
+        entries = list(paths.answers.iterdir())
+    except OSError:
+        return
+    for path in entries:
         try:
-            if _age_seconds(path) > timeout_seconds:
-                path.unlink(missing_ok=True)
-        except FileNotFoundError:
+            if time.time() - path.lstat().st_mtime > timeout_seconds:
+                _remove(path)
+        except OSError:
             continue
 
 
 def pending_requests(paths: FeedPaths) -> list[str]:
-    """Request file names, oldest first; anything else in the folder is ignored."""
+    """Request file names, oldest first; anything else in the folder is ignored, and a folder
+    that cannot be listed gives none."""
     found = []
-    for path in paths.requests.iterdir():
-        if REQUEST_NAME.match(path.name):
+    try:
+        entries = list(paths.requests.iterdir())
+    except OSError:
+        return []
+    for path in entries:
+        if REQUEST_NAME.fullmatch(path.name):
             try:
-                found.append((path.stat().st_mtime, path.name))
-            except FileNotFoundError:
+                found.append((path.lstat().st_mtime, path.name))
+            except OSError:
                 continue
     return [name for _, name in sorted(found)]
+
+
+def folder_problem(paths: FeedPaths) -> str | None:
+    """Why the handoff folders cannot be served (a link or not a folder), or None. The API,
+    which can write in them, must not steer the feed's reads, writes or deletes elsewhere."""
+    for label, folder in (("feed_dir", paths.root), (REQUESTS, paths.requests),
+                          (ANSWERS, paths.answers)):
+        if folder.is_symlink():
+            return f"the chart feed's {label} folder is a link"
+        if not folder.is_dir():
+            return f"the chart feed's {label} folder is missing or not a folder"
+    return None
 
 
 def write_state(paths: FeedPaths, state: str, detail: str) -> None:
@@ -309,11 +377,27 @@ def write_state(paths: FeedPaths, state: str, detail: str) -> None:
                               "at": contract.format_time(datetime.now(UTC))})
 
 
+def refuse_folders(paths: FeedPaths, problem: str, log: Callable[[str], None]) -> None:
+    """Stop serving on a handoff folder the feed must not use: the state says why when the
+    feed's own folder is a real folder (never written through a link)."""
+    cause = f"chart market data is off: {problem}"
+    if not paths.root.is_symlink() and paths.root.is_dir():
+        try:
+            write_state(paths, OFF, cause)
+        except OSError:
+            pass
+    log(f"tickr chartfeed: {cause}")
+
+
 def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seconds: float,
           timeout_seconds: float, stop: threading.Event,
           log: Callable[[str], None] = print) -> None:
-    write_state(paths, READY, source.provider)
-    while not stop.is_set():
+    """Serve until `stop`. A handoff folder that is a link or not a folder ends serving: the
+    state says why and nothing more is read, written or deleted until a restart."""
+    problem = folder_problem(paths)
+    if problem is None:
+        write_state(paths, READY, source.provider)
+    while problem is None and not stop.is_set():
         for name in pending_requests(paths):
             if stop.is_set():
                 break
@@ -321,6 +405,10 @@ def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seco
             log(f"tickr chartfeed: {done}")
         sweep_answers(paths, timeout_seconds)
         stop.wait(poll_seconds)
+        problem = folder_problem(paths)
+    if problem is not None:
+        refuse_folders(paths, problem, log)
+        stop.wait()
 
 
 def _webull_source(cfg: config_module.Config) -> MarketData:
@@ -343,8 +431,22 @@ def run(cfg: config_module.Config, stop: threading.Event,
     webull_enabled` and the chart probe C1 has passed; a client that cannot be built is exit 1
     with the cause in the state file."""
     paths = FeedPaths.from_config(cfg)
-    for folder in (paths.requests, paths.answers):
-        folder.mkdir(parents=True, exist_ok=True)
+    try:
+        paths.root.parent.mkdir(parents=True, exist_ok=True)  # the data folder
+    except OSError:
+        pass  # folder_problem below names it
+    for folder in (paths.root, paths.requests, paths.answers):  # never created through a link
+        if folder.is_symlink():
+            break
+        try:
+            folder.mkdir(exist_ok=True)
+        except OSError:
+            break  # folder_problem below names it
+    problem = folder_problem(paths)
+    if problem is not None:
+        refuse_folders(paths, problem, log)
+        stop.wait()
+        return 0
     if not cfg.chart.webull_enabled:
         write_state(paths, OFF, "chart market data is off ([chart] webull_enabled = false)")
         log("tickr chartfeed: off ([chart] webull_enabled = false)")

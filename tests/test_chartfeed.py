@@ -199,3 +199,75 @@ def test_a_stopped_feed_leaves_no_state(tmp_path):
     code, state = _run(_cfg(tmp_path, True), build=lambda cfg: FakeMarketData("fake"),
                        gate=lambda cfg: None)
     assert code == 0 and state == {}
+
+
+@pytest.mark.parametrize("make", [
+    lambda path: path.write_bytes(b"\xff\xfe not utf-8"),
+    lambda path: path.mkdir(),
+    lambda path: path.write_text("x" * (chartfeed.MAX_REQUEST_BYTES + 1), "utf-8"),
+])
+def test_a_request_the_feed_cannot_read_is_removed_and_refused_never_raised(tmp_path, make):
+    paths = _paths(tmp_path)
+    fake = FakeMarketData("fake")
+    name = f"{'d' * 32}.json"
+    make(paths.requests / name)
+    assert chartfeed.serve_one(paths, name, fake, 1200, 20).startswith("refused")
+    assert not (paths.requests / name).exists() and fake.calls == []
+    with pytest.raises(chartfeed.FeedUnavailable, match="request refused"):
+        chartfeed.read_answer((paths.answers / name).read_text("utf-8"), "ABCD")
+
+
+def test_a_linked_request_is_not_followed(tmp_path):
+    paths = _paths(tmp_path)
+    secret = tmp_path / "token.txt"
+    secret.write_text(json.dumps(GOOD), "utf-8")  # readable JSON: a followed link would serve it
+    name = f"{'e' * 32}.json"
+    (paths.requests / name).symlink_to(secret)
+    fake = FakeMarketData("fake")
+    assert chartfeed.serve_one(paths, name, fake, 1200, 20).startswith("refused")
+    assert fake.calls == [] and secret.exists() and not (paths.requests / name).is_symlink()
+
+
+def test_a_symbol_with_a_trailing_newline_is_refused(tmp_path):
+    with pytest.raises(chartfeed.RequestRefused, match="symbol"):
+        chartfeed.parse_request(json.dumps({**GOOD, "symbol": "ABCD\n"}), 1200)
+
+
+@pytest.mark.parametrize("linked", ["answers", "requests"])
+def test_a_linked_handoff_folder_stops_the_feed_and_touches_nothing_there(tmp_path, linked):
+    paths = _paths(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    kept = elsewhere / f"{'f' * 32}.json"
+    kept.write_text(json.dumps(GOOD), "utf-8")
+    old = time.time() - 60
+    os.utime(kept, (old, old))
+    folder = getattr(paths, linked)
+    folder.rmdir()
+    folder.symlink_to(elsewhere)
+    fake = FakeMarketData("fake")
+    stop = threading.Event()
+    stop.set()  # a refusing feed idles until its stop; set, it returns at once
+    lines: list[str] = []
+    chartfeed.serve(paths, fake, 1200, 0.01, 20.0, stop, lines.append)
+    assert kept.exists() and fake.calls == []
+    state = json.loads(paths.state.read_text("utf-8"))
+    assert state["state"] == "off" and f"{linked} folder is a link" in state["detail"]
+
+
+def test_a_linked_feed_folder_is_refused_before_any_client_is_built(tmp_path):
+    cfg = _cfg(tmp_path, True)
+    paths = chartfeed.FeedPaths.from_config(cfg)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    paths.root.parent.mkdir(parents=True, exist_ok=True)
+    paths.root.symlink_to(elsewhere)
+    code, _ = _run(cfg, build=never, gate=lambda cfg: None)
+    assert code == 0 and not list(elsewhere.iterdir())  # nothing written through the link
+
+
+def test_a_missing_requests_folder_never_ends_the_loop(tmp_path):
+    paths = _paths(tmp_path)
+    paths.requests.rmdir()
+    assert chartfeed.pending_requests(paths) == []
+    assert chartfeed.folder_problem(paths) is not None
