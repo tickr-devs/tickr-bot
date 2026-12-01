@@ -197,13 +197,34 @@ def render(checkpoint: Checkpoint) -> str:
     }, indent=1) + "\n"
 
 
+def loads(text: str | bytes) -> Any:
+    """JSON text as a document, refusing a key written twice in any object (the last one would
+    otherwise win silently) and NaN or Infinity; SnapshotError when it is not one JSON
+    document. Used for the checkpoint file and for every snapshot body before
+    `parse_snapshot`."""
+    try:
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+    except SnapshotError:
+        raise  # its own cause (a key written twice, NaN or Infinity), not renamed
+    except ValueError:
+        raise SnapshotError("not one JSON document") from None
+
+
+def _no_constant(name: str) -> Any:
+    raise SnapshotError(f"{name} is not a number here")
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    document = dict(pairs)
+    if len(document) != len(pairs):
+        raise SnapshotError("a key written twice")
+    return document
+
+
 def parse(text: str) -> Checkpoint:
     """A checkpoint file's content, or SnapshotError (never completed by guessing): read as
     strictly as `parse_snapshot` reads a snapshot."""
-    try:
-        document = json.loads(text)
-    except ValueError:
-        raise SnapshotError("checkpoint not JSON") from None
+    document = loads(text)
     if not isinstance(document, dict) \
             or set(document) != {"generation", "revision", "accounts", "pending",
                                  "distrusted"}:
