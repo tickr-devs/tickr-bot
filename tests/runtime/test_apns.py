@@ -746,9 +746,21 @@ def test_only_the_current_holder_of_a_name_is_pushed_to(store, environ, tmp_path
     notifier(bound, environ, wire, Clock()).notify_kind(NORMAL.value, "T", "x")
     assert sorted(path for _, path, _, _ in wire.calls) == sorted(
         APNS_PATH + t for t in (IOS_TOKEN, MAC_TOKEN, "e5" * 32))
-    # The device list unreadable: no sign-in can be confirmed, the unbound tokens still go.
-    listed.write_text("{", "ascii")
+    # A device a revoke took off the list: its token goes, unbound (schema 3) or not.
+    listed.write_text(json.dumps({"devices": [
+        {"name": "tablet", "session": {"family": held}}]}), "ascii")
     wire = Wire()
     notifier(bound, environ, wire, Clock()).notify_kind(NORMAL.value, "T", "x")
     assert sorted(path for _, path, _, _ in wire.calls) == sorted(
-        APNS_PATH + t for t in (IOS_TOKEN, MAC_TOKEN))
+        APNS_PATH + t for t in (MAC_TOKEN, "e5" * 32))
+    # The device list unreadable: no holder can be confirmed but the local app's.
+    listed.write_text("{", "ascii")
+    wire = Wire()
+    notifier(bound, environ, wire, Clock()).notify_kind(NORMAL.value, "T", "x")
+    assert [path for _, path, _, _ in wire.calls] == [APNS_PATH + MAC_TOKEN]
+
+
+def test_the_unlisted_holders_are_the_apis_names():
+    from tickr.api import devices
+    from tickr.runtime.push_tokens import UNLISTED_HOLDERS
+    assert {devices.LOCAL, devices.SIMULATOR} == UNLISTED_HOLDERS

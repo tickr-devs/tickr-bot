@@ -49,6 +49,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import threading
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass, replace
@@ -64,6 +65,9 @@ SCHEMA_VERSION = 4
 # A sign-in id as api/devices.FAMILY writes it (16 random bytes, hex); not imported from there,
 # which needs the crypto libraries the alert sender runs without.
 FAMILY = re.compile(r"^[0-9a-f]{32}$")
+# Names that hold their tokens without being in the device list, as api/devices.LOCAL and
+# api/devices.SIMULATOR write them (not imported, for the same reason as FAMILY).
+UNLISTED_HOLDERS = frozenset({"local", "simulator"})
 UNBOUND_SCHEMA = 3  # read as written: its entries carry no `family` (see above)
 # Refused, never migrated: what each older schema lacks cannot be filled in without a guess.
 OLD_SCHEMAS = {
@@ -233,7 +237,7 @@ class PushTokenStore:
         self._lock = threading.Lock()
         # The API's device list (`[api] remote_devices_file`): who holds each name now, read at
         # every send so a recipient whose sign-in ended is never pushed to, even while its
-        # tokens could not yet be dropped. None only where no sign-in can exist (tests).
+        # tokens could not yet be dropped. None only where no API runs, so no sign-in exists.
         self.devices_path = devices_path
 
     @contextlib.contextmanager
@@ -275,14 +279,24 @@ class PushTokenStore:
         return out
 
     def current(self, tokens: dict[Key, PushToken]) -> dict[Key, PushToken]:
-        """The tokens whose name is held by the sign-in that registered them (an unbound one:
-        by no sign-in), by the device list as it is now. While the list cannot be read, no
-        sign-in can be confirmed, so only the tokens registered without one are kept."""
+        """The tokens whose name is held now by the sign-in that registered them, and the
+        unbound ones whose name is listed without a sign-in (a paired device) or is the local
+        app's or the Simulator's. A name a revoke took off the list keeps none, bound or not.
+        While the list cannot be read, only the local app's and the Simulator's are kept.
+        Without a list (`devices_path` None: no API, so no sign-in or pairing) all are kept."""
+        if self.devices_path is None:
+            return dict(tokens)
         try:
             holders = self.holders()
-        except StoreError:
-            return {k: t for k, t in tokens.items() if t.family is None}
-        return {k: t for k, t in tokens.items() if t.family == holders.get(k[0])}
+        except StoreError as exc:
+            sys.stderr.write(f"push: device list unreadable ({exc}); pushing to the local app "
+                             "and the Simulator only\n")
+            return {k: t for k, t in tokens.items()
+                    if t.family is None and k[0] in UNLISTED_HOLDERS}
+        return {k: t for k, t in tokens.items()
+                if (t.family is not None and holders.get(k[0]) == t.family)
+                or (t.family is None and (k[0] in UNLISTED_HOLDERS
+                                          or (k[0] in holders and holders[k[0]] is None)))}
 
     def read(self) -> dict[Key, PushToken]:
         """Every (device, kind)'s token; empty when the file is missing; StoreError when
