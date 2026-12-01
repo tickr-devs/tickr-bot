@@ -45,6 +45,7 @@ from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
 from tickr.risk.admission import Admission, AdmissionLimits, session_refusal
 from tickr.risk.causes import AdmissionCause
+from tickr.risk.timers import WindowKind
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
     AccountReads,
@@ -54,6 +55,7 @@ from tickr.runtime.account import (
 )
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.dayend import DayEnd
+from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
@@ -225,8 +227,12 @@ class Service:
                  account_reads: AccountReads | None = None,
                  quote_file: QuoteFile | None = None,
                  disk_free: DiskFree = disk_free,
-                 protection: LiveProtection | None = None) -> None:
+                 protection: LiveProtection | None = None,
+                 watch_feed: ExtendedWatchFeed | None = None) -> None:
         self.engine = engine
+        # The books extended-hours trades are watched against, read once per pass before the
+        # engine step (runtime.extended_watch); None: no such read (an extended watch is blind).
+        self.watch_feed = watch_feed
         self._disk_free = disk_free
         self.market = market
         self.evaluator = evaluator
@@ -1264,6 +1270,9 @@ class Service:
     # --- loop ------------------------------------------------------------------------------
 
     def _observe(self, reconcile: bool) -> None:
+        if self.watch_feed is not None:
+            self.watch_feed.refresh([t.symbol for t in self.engine.trades()
+                                     if t.trading_window is not WindowKind.REGULAR])
         ok = self.engine.reconcile() if reconcile else True
         if not reconcile:
             self.engine.step()

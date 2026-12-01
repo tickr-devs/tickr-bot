@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from tickr import config as config_module
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
-from tickr.data.base import MarketData
+from tickr.data.base import ExtendedQuotes, MarketData
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -38,6 +38,7 @@ from tickr.lock import (
     recorded_holder,
 )
 from tickr.runtime import stopmarker
+from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
@@ -993,10 +994,14 @@ def _run(path: Path) -> int:
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
+            watch_feed = (ExtendedWatchFeed(cfg, adapters.market, store, run_id, NOW, MONOTONIC)
+                          if isinstance(adapters.market, ExtendedQuotes) else None)
             engine = Engine(store, adapters.broker, cfg, run_id,
                             lambda: config_module.trading_gate(cfg),
                             clock=lambda: NOW().timestamp(),
-                            close_refusal=lambda: close_refusal(cfg, calendar, NOW()))
+                            close_refusal=lambda: close_refusal(cfg, calendar, NOW()),
+                            watch_quote=(lambda _s: None) if watch_feed is None
+                            else watch_feed.quote, monotonic=MONOTONIC)
             capture = CaptureWriter.from_config(cfg, adapters.market.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
@@ -1050,7 +1055,8 @@ def _run(path: Path) -> int:
                                   observers=observers, watch=watch,
                                   account_reads=account_reads, quote_file=quote_file,
                                   disk_free=DISK_FREE,
-                                  protection=LiveProtection(cfg, Path(path)))
+                                  protection=LiveProtection(cfg, Path(path)),
+                                  watch_feed=watch_feed)
             market.bind()
             adapters.start_stream()
             quote_file.start()
