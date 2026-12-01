@@ -104,6 +104,10 @@ JOURNAL_FAILED = "watchdog-journal-failed"
 CHANNEL_REFUSED = "watchdog-alert-channel-refused"
 DISK = "watchdog-disk"
 STATE_FAILED = "watchdog-state-failed"
+UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
+STOPPED = "watchdog-stopped"  # this run ended on a stop signal
+RUN_MARKER_FAILED = "watchdog-run-marker-failed"
+UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
 BYTES_PER_MB = 1024 * 1024  # unit factor
 # Calendar answers that mean "no session today" (exit without an alert, like preflight).
 CLOSED_CAUSES = frozenset({CalendarCause.WEEKEND, CalendarCause.HOLIDAY})
@@ -336,6 +340,47 @@ def _relayed_text(raw: bytes) -> str | None:
         return None
     # The API's time keeps two same-text sign-ins apart (the alerter drops a repeat of a text).
     return f"{text} (at {at})" if isinstance(at, str) else text
+
+
+def mark_running(path: Path, now: datetime, journal: Journal, sentinel: Sentinel) -> None:
+    """Write the run marker. A marker already there means the previous run ended without a stop
+    signal (a crash, an out-of-memory kill): nothing watched between its end and this start, so
+    that is journaled at every such start and alerted once a New York day (a crash loop is one
+    alert, every start is in the journal). A marker that cannot be written is journaled and
+    alerted once a day too, since the next unclean end would then go unnoticed."""
+    try:
+        previous: str | None = path.read_text("utf-8")
+    except FileNotFoundError:
+        previous = None
+    except OSError as exc:
+        previous = f"unreadable ({_cause(exc)})"
+    if previous is not None:
+        started = _marker_start(previous)
+        journal.write(UNCLEAN_END, {"previous_start": started, "at": now.isoformat()})
+        sentinel.alert_once(UNCLEAN_END_FIELD, ny_day(now).isoformat(),
+                            AlertKind.WATCHDOG_CANNOT_CHECK,
+                            f"{_ny(now)}: the watchdog ended without a clean stop (that run "
+                            f"started {started}) and was started again; nothing checked the "
+                            "bot, the broker or the disk in between. Read watchdog.jsonl and "
+                            "the watchdog container's log for the cause")
+    try:
+        contract.write_atomic(path, json.dumps({"started": now.isoformat()}))
+    except OSError as exc:
+        journal.write(RUN_MARKER_FAILED, {"cause": _cause(exc)})
+        sentinel.alert_once(RUN_MARKER_FAILED, ny_day(now).isoformat(),
+                            AlertKind.WATCHDOG_CANNOT_CHECK,
+                            f"{_ny(now)}: the watchdog cannot write its run marker "
+                            f"({_cause(exc)}), so an unclean end of this run will not be "
+                            "alerted. Check the data disk")
+
+
+def _marker_start(text: str) -> str:
+    """The start time a run marker records, or why it has none."""
+    try:
+        started = json.loads(text).get("started")
+    except (ValueError, AttributeError):
+        return "unknown: unreadable marker"
+    return started if isinstance(started, str) else "unknown: no start time"
 
 
 def _ny(instant: datetime) -> str:

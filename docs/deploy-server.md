@@ -22,7 +22,9 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
   there, each read in a subshell that prints that one variable, never the whole file.
 - `ops/docker/compose.yaml`: project `tickr` (top-level `name:`, so containers are `tickr-bot-1`
   and so on whatever folder compose runs from), `api` (always on, `restart: unless-stopped`) and,
-  under the `jobs` profile, `preflight`, `bot` and `watchdog` (`restart: "no"`). Config and env file are read-only bind mounts; the data folder is a read-write bind
+  under the `jobs` profile, `preflight` and `bot` (`restart: "no"`) and `watchdog`
+  (`restart: unless-stopped`: Docker restarts it after a crash; `tickr-watchdog.service` also starts it
+  at boot). Config and env file are read-only bind mounts; the data folder is a read-write bind
   mount of the host folder `TICKR_DATA_HOST`. Every service runs the image `TICKR_IMAGE` names
   (no default, `pull_policy: never`, no `build:`): compose never builds or pulls.
 

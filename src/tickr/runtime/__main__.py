@@ -34,6 +34,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
 import sqlite3
 import sys
 import time
@@ -42,6 +43,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import FrameType
 
 from tickr import config as config_module
 from tickr.api import contract
@@ -71,7 +73,12 @@ from tickr.runtime.preflight import (
     record_text,
     run_preflight,
 )
-from tickr.runtime.signals import StopRequest, install_stop_handler, restore_handlers
+from tickr.runtime.signals import (
+    STOP_SIGNALS,
+    StopRequest,
+    install_stop_handler,
+    restore_handlers,
+)
 from tickr.runtime.supervisor import supervise
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 
@@ -319,6 +326,18 @@ WATCHDOG_HOLD: Callable[[Callable[[], None]], None] = _hold_daily
 WATCHDOG_DAYS: int | None = None
 
 
+class WatchdogStopped(BaseException):
+    """A stop signal reached the watchdog (raised in its main thread by `_watchdog_stop`)."""
+
+    def __init__(self, signal_name: str) -> None:
+        super().__init__(signal_name)
+        self.signal_name = signal_name
+
+
+def _watchdog_stop(signum: int, frame: FrameType | None) -> None:
+    raise WatchdogStopped(signal.Signals(signum).name)
+
+
 def _watchdog(config_path: Path) -> int:
     from tickr.cli import data_paths
 
@@ -359,12 +378,28 @@ def _watchdog(config_path: Path) -> int:
     sentinel = watchdog.Sentinel(cfg, alerter=alerter, journal=journal, lock_path=lock_path,
                                  status_path=status_path, data_dir=cfg.root / cfg.run.data_dir,
                                  free=WATCHDOG_DISK_FREE)
+    running = cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_running_file
+    watchdog.mark_running(running, WATCHDOG_NOW(), journal, sentinel)
+    # A stop signal (Docker's SIGTERM on stop, recreate or host shutdown) ends the watchdog at
+    # once, even inside a sleep, and removes the run marker; any other end leaves the marker, so
+    # the next start reports it.
+    previous = {sig: signal.signal(sig, _watchdog_stop) for sig in STOP_SIGNALS}
     code = int(ExitCode.READY)
     days = 0
-    while WATCHDOG_DAYS is None or days < WATCHDOG_DAYS:
-        days += 1
-        code = _watchdog_day(cfg, sentinel, alerter, journal, database, lock_path,
-                             status_path, token_pending)
+    try:
+        while WATCHDOG_DAYS is None or days < WATCHDOG_DAYS:
+            days += 1
+            code = _watchdog_day(cfg, sentinel, alerter, journal, database, lock_path,
+                                 status_path, token_pending)
+    except WatchdogStopped as stop:
+        # The marker goes first: Docker kills a container that is still running after its stop
+        # grace, and pending alert sends are not waited for.
+        running.unlink(missing_ok=True)
+        journal.write(watchdog.STOPPED, {"signal": stop.signal_name})
+        code = int(ExitCode.READY)
+    finally:
+        restore_handlers(previous)
+    running.unlink(missing_ok=True)
     if notifier is None and code == ExitCode.READY:
         return int(ExitCode.FAILED)
     return code

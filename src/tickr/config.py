@@ -559,6 +559,7 @@ class RuntimeConfig:
     watchdog_status_stale_seconds: int
     watchdog_journal_file: str
     watchdog_state_file: str
+    watchdog_running_file: str
     watchdog_start_grace_seconds: int
     watchdog_restart_before_flatten_seconds: int
     watchdog_restart_command: tuple[str, ...]

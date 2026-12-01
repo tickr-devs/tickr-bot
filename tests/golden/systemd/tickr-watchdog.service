@@ -1,5 +1,6 @@
 # Tickr watchdog job: separate from the bot, read-only broker checks (compose service
-# `watchdog`, profile jobs, restart: "no"). Started by its timer at the configured time.
+# `watchdog`, profile jobs, restart: unless-stopped, so Docker restarts it after a crash).
+# Started at boot (after the env file exists) and by its timer at the configured time.
 # The env file is the path /run/tickr/env on the host, written by tickr-secrets.service; only its
 # path is named here, never a value.
 # Rendered by `python -m tickr.runtime render-systemd`; see docs/deploy-server.md.
@@ -16,3 +17,6 @@ EnvironmentFile=/srv/tickr/etc/limits.env
 Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
 Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
 ExecStart=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs up -d watchdog
+
+[Install]
+WantedBy=multi-user.target
