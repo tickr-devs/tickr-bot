@@ -17,6 +17,8 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.api import devices, revocation, signin
 from tickr.api.revoke import RevokeServer, apply, make_revoke_server
+from tickr.api.server import LOCAL_DEVICE, SIMULATOR_DEVICE
+from tickr.runtime.push_tokens import parse_registration
 
 from .test_remote import _serve, remote
 from .test_server import Clock, doc, request
@@ -267,3 +269,40 @@ def test_without_a_token_file_every_revoke_is_refused(settings, revoker):
 def test_the_listener_is_off_at_port_0(settings, serve):
     server = serve(settings)
     assert make_revoke_server(server) is None
+
+
+def test_a_sign_in_that_sweeps_others_names_them_in_its_alert(settings, serve, provider,
+                                                              alerts):  # noqa: F811
+    server = serve(settings)
+    assert sign_in(server, grant(provider, sv=1), name="Old iPad")[0].status == 200
+    # The floor rose and the process died before the cleanup: the next sign-in sweeps it.
+    settings.revocation_path.write_text(revocation.render(
+        revocation.raised(floors(settings), ACCOUNT, 2)), "ascii")
+    assert sign_in(server, grant(provider, sv=2))[0].status == 200
+    assert "Old iPad" not in stored(settings)
+    text = alerts.shown[-1][1]
+    assert f"'{NAME}' signed in" in text and "ended the sign-in of 'Old iPad'" in text
+
+
+def test_a_revoke_keeps_every_legitimate_push_token(settings, serve, provider):
+    server = serve(settings)
+    first = doc(sign_in(server, grant(provider, sv=1), name="Old iPad")[1])
+    assert remote(server, "POST", "/push-token", token=first["access_token"],
+                  body=push_body(token="b1" * 32))[0].status == 200
+    assert apply(server, ACCOUNT, 2) == ("Old iPad",)
+    later = doc(sign_in(server, grant(provider, sv=2))[1])
+    assert remote(server, "POST", "/push-token", token=later["access_token"],
+                  body=push_body(token="b2" * 32))[0].status == 200
+    paired = devices.Device("Old phone", devices.digest("paired-token"), ISSUED, None)
+    settings.devices_path.write_text(
+        devices.render((*stored(settings).values(), paired)), "ascii")
+    assert remote(server, "POST", "/push-token", token="paired-token",
+                  body=push_body(token="b3" * 32))[0].status == 200
+    store = settings.alerts.push_tokens
+    for name, token in ((LOCAL_DEVICE, "b4"), (SIMULATOR_DEVICE, "b5"), ("Gone", "b6")):
+        store.register(name, parse_registration(
+            push_body(token=token * 32), settings.alerts.apns_topics,
+            settings.alerts.apns_environments, ISSUED, expires_at=None))
+    # A repeated event sweeps tokens without a device ("Gone"), and only those.
+    assert apply(server, ACCOUNT, 2) == ()
+    assert set(push_tokens(settings)) == {NAME, "Old phone", LOCAL_DEVICE, SIMULATOR_DEVICE}

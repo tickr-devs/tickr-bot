@@ -282,3 +282,19 @@ def test_challenge_bytes_outside_16_to_255_is_refused(tmp_path, size):
     raw["passkey"]["challenge_bytes"] = size
     with pytest.raises(auth_config.ConfigError, match="challenge_bytes"):
         auth_config.parse(raw, tmp_path)
+
+
+def test_the_revoke_url_reaches_the_bots_revoke_listener():
+    """One source per value: tickr-auth posts revoke events to the bot's [api] host on its own
+    revoke_port, never to another of the bot's ports, and both sides are switched on together
+    (deliveries to a closed port would block every grant)."""
+    import tomllib
+    from urllib.parse import urlsplit
+    api = tomllib.loads((ROOT / "config" / "bot.toml").read_text("utf-8"))["api"]
+    rules = config.load(CONFIG).revoke
+    url = urlsplit(rules.url)
+    assert url.scheme == "http" and url.hostname == api["host"]
+    assert url.port not in (api["port"], api["remote_port"], api["demo_port"])
+    assert rules.enabled == (api["revoke_port"] != 0)
+    if api["revoke_port"]:
+        assert url.port == api["revoke_port"]
