@@ -236,6 +236,25 @@ extended_watch_max_gap_seconds = 10
 # proven alive) and without a confirmed breach, after which the watch is blind. Proposal awaiting the owner; read by
 # risk.watched_stop.
 extended_blind_seconds = 30
+# Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
+# percent under the base (the current usable bid, else the last usable bid seen); percent. Proposal awaiting the owner;
+# read by risk.extended_exit.
+extended_exit_offset_percent = 0.5
+# Exit of an extended-hours trade: each further attempt is priced this many percent further under its base, so an exit
+# that does not fill follows the market down; percent. Proposal awaiting the owner; read by risk.extended_exit.
+extended_exit_offset_step_percent = 0.5
+# Exit of an extended-hours trade: the largest offset under the base any attempt uses, so no attempt is priced far under
+# a usable bid (a stub quote); percent. Proposal awaiting the owner; read by risk.extended_exit.
+extended_exit_max_offset_percent = 3
+# Exit of an extended-hours trade: seconds an unfilled attempt works before it is cancelled (a Detail read confirms the
+# cancel) and the rest is offered again at a new price. Proposal awaiting the owner; read by risk.extended_exit.
+extended_exit_reprice_seconds = 20
+# Exit of an extended-hours trade: from this many attempts on, the spacing grows to extended_exit_slow_seconds (a halt
+# or no buyers: keep trying without a tight loop); count. Proposal awaiting the owner; read by risk.extended_exit.
+extended_exit_slow_after_attempts = 3
+# Exit of an extended-hours trade: seconds between attempts once extended_exit_slow_after_attempts were made, and the
+# wait after an attempt the broker refused. Proposal awaiting the owner; read by risk.extended_exit.
+extended_exit_slow_seconds = 60
 
 [orders]
 # Prefix of bot client order ids; read by orders and reconciliation to recognise own orders.

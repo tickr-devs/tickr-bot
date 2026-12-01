@@ -143,6 +143,12 @@ class SessionConfig:
     extended_stop_confirm_checks: int
     extended_watch_max_gap_seconds: Decimal
     extended_blind_seconds: Decimal
+    extended_exit_offset_percent: Decimal
+    extended_exit_offset_step_percent: Decimal
+    extended_exit_max_offset_percent: Decimal
+    extended_exit_reprice_seconds: Decimal
+    extended_exit_slow_after_attempts: int
+    extended_exit_slow_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -817,6 +823,17 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if not 0 < session.extended_watch_max_gap_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] needs 0 < extended_watch_max_gap_seconds < "
                           "extended_blind_seconds")
+    if not (0 < session.extended_exit_offset_percent <= session.extended_exit_max_offset_percent
+            < 100):
+        raise ConfigError("[session] needs 0 < extended_exit_offset_percent <= "
+                          "extended_exit_max_offset_percent < 100")
+    if session.extended_exit_offset_step_percent < 0:
+        raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
+    if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
+        raise ConfigError("[session] needs 0 < extended_exit_reprice_seconds <= "
+                          "extended_exit_slow_seconds")
+    if session.extended_exit_slow_after_attempts < 1:
+        raise ConfigError("[session] extended_exit_slow_after_attempts must be at least 1")
 
 
 def load(path: Path | str, root: Path | str | None = None) -> Config:

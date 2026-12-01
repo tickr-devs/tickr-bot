@@ -67,7 +67,9 @@ class WatchState:
     `last_usable_time`, the provider time of the last usable book. `last_safe` is the last
     check that saw a usable book with the bid above the stop (None: none yet, count from
     `started`); `breach_checks` counts usable books at or under the stop since then (a broken
-    book in between neither counts nor clears them)."""
+    book in between neither counts nor clears them). `after_outage`: the first check after the
+    process started with this trade open; nothing was watched meanwhile, so that check holds
+    only on a usable book above the stop and is BLIND otherwise."""
 
     started: float
     last_check: float | None = None
@@ -76,6 +78,7 @@ class WatchState:
     last_usable_bid: Decimal | None = None
     last_usable_time: datetime | None = None
     breach_checks: int = 0
+    after_outage: bool = False
 
 
 @dataclass(frozen=True)
@@ -114,14 +117,19 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     BREACH: `confirm_checks` usable books with the bid at or under the stop since the last
     usable book above it. BLIND: a watch gap, or no usable book above the stop for
     `blind_seconds` without a confirmed breach (a book that flaps between broken and under the
-    stop ends here). Otherwise HOLD."""
+    stop ends here), or the first check after a start without a usable book above the stop.
+    Otherwise HOLD."""
     gap = None if state.last_check is None else mono - state.last_check
-    state = replace(state, last_check=mono)
+    outage = state.after_outage
+    state = replace(state, last_check=mono, after_outage=False)
     refusal = book_refusal(quote, now, lim, feed_alive)
     if refusal is None:
         assert quote is not None
         state = replace(state, last_usable=mono, last_usable_bid=quote.bid,
                         last_usable_time=quote.provider_time)
+    if outage and (refusal is not None or quote is None or quote.bid <= stop_price):
+        cause = refusal or f"bid {quote.bid if quote else None} <= stop {stop_price}"
+        return WatchResult(Watch.BLIND, f"first check after a start: {cause}", state)
     if gap is not None and gap > lim.max_gap_seconds:
         return WatchResult(Watch.BLIND, f"watch gap {gap:.1f} s > {lim.max_gap_seconds} s",
                            state)
