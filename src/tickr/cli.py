@@ -37,6 +37,7 @@ from tickr.lock import (
     SingleInstanceLock,
     recorded_holder,
 )
+from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
@@ -1003,7 +1004,8 @@ def _run(path: Path) -> int:
                             watch_quote=(lambda _s: None) if watch_feed is None
                             else watch_feed.quote,
                             watch_refresh=(lambda _s: None) if watch_feed is None
-                            else watch_feed.refresh, monotonic=MONOTONIC)
+                            else watch_feed.refresh, monotonic=MONOTONIC,
+                            window_now=lambda: current_window(calendar, cfg.session, NOW()))
             capture = CaptureWriter.from_config(cfg, adapters.market.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.

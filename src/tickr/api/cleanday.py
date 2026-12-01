@@ -47,7 +47,8 @@ MISMATCH = frozenset({Fence.FOREIGN_POSITION, Fence.FOREIGN_ORDER, Fence.QUANTIT
 UNKNOWN_OUTCOME = frozenset({Fence.UNKNOWN_ORDER, Fence.STATUS_UNKNOWN, Fence.CANCEL_UNKNOWN,
                              Fence.REPLACE_UNRESOLVED, Fence.DETAIL_UNREADABLE,
                              Fence.ORDER_CONFLICT})
-UNPROTECTED = frozenset({Fence.UNPROTECTED_TIMEOUT, Fence.STOP_REJECTED, Fence.WATCH_BLIND})
+UNPROTECTED = frozenset({Fence.UNPROTECTED_TIMEOUT, Fence.STOP_REJECTED, Fence.WATCH_BLIND,
+                         Fence.HELD_OUTSIDE_SESSIONS})
 UNPROTECTED_ALERT = "unprotected-position"  # runtime.alerts.AlertKind.UNPROTECTED_POSITION
 # Exit causes the engine and runtime give when a safety fault forces the close
 # (engine.core: stop-rejected, unprotected-too-long, watched-stop-blind;

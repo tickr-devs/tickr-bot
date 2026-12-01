@@ -122,6 +122,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
 | `order-conflict` | A broker row disagrees with the order as the bot sent it. | If it never ends, see operations (same section as `order-missing`). |
 | `watch-blind` | Outside the regular session the bot could not see a usable price above a position's stop, so it is selling that position (Webull holds no stop then). | Nothing; it clears when the position is closed. Look in the Webull app if it lasts. |
+| `held-outside-sessions` | A position bought outside the regular session is still held while no trading session is open, so Webull takes no order and nothing protects it. | Look in the Webull app; the bot sells it when the next session opens. |
 | `extended-exit-slow` | Outside the regular session a sale is still not filled after several tries, or Webull refused or ended one; the bot keeps offering it lower until flat. | Look in the Webull app (halt? no buyers?); sell by hand if you want it gone now. |
 
 ### Calendar: `tickr.calendar.CalendarCause`

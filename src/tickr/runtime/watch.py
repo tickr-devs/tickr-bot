@@ -57,12 +57,13 @@ FENCE_ALERTS: dict[str, AlertKind] = {
     Fence.ORDER_CONFLICT: AlertKind.UNKNOWN_ORDER_STATUS,
     Fence.WATCH_BLIND: AlertKind.UNPROTECTED_POSITION,
     Fence.EXTENDED_EXIT_SLOW: AlertKind.EXIT_NOT_FILLED,
+    Fence.HELD_OUTSIDE_SESSIONS: AlertKind.UNPROTECTED_POSITION,
     Fence.DISK_LOW: AlertKind.DISK_LOW,
 }
 # Fences that alert at once although they clear themselves: the engine sets them only after
 # their own wait (`[orders] detail_unreadable_seconds`), and a stop may be gone meanwhile.
 ALERT_AT_ONCE = OPERATOR_FENCES | {Fence.DETAIL_UNREADABLE, Fence.WATCH_BLIND,
-                                   Fence.EXTENDED_EXIT_SLOW}
+                                   Fence.EXTENDED_EXIT_SLOW, Fence.HELD_OUTSIDE_SESSIONS}
 STREAM_LOST_CAUSE = "stream-lost"
 
 

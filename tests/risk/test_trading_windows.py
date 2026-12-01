@@ -11,7 +11,7 @@ import pytest
 from baseline import load_baseline
 
 from tickr.calendar import NEW_YORK, CalendarRefused, SessionCalendar
-from tickr.risk.timers import WindowKind, trading_windows, window_at
+from tickr.risk.timers import WindowKind, current_window, trading_windows, window_at
 from tickr.types import TradingSession
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -101,3 +101,17 @@ def test_windows_never_overlap_and_flatten_before_they_close() -> None:
     assert windows[-1].flatten is not None
     assert all(w.opens.tzinfo is not None for w in windows)
     assert windows[0].opens.astimezone(UTC).date() == date(2026, 11, 16)
+
+
+@pytest.mark.parametrize(("hh", "mm", "kind"), [
+    (3, 59, None), (4, 0, WindowKind.PRE), (9, 30, WindowKind.REGULAR),
+    (16, 0, WindowKind.POST), (20, 0, None)])
+def test_current_window_is_the_kind_open_now(hh: int, mm: int, kind: WindowKind | None) -> None:
+    assert current_window(CALENDAR, BOTH, ny(MONDAY.ny_date, hh, mm)) is kind
+
+
+def test_no_current_window_without_a_calendar_answer() -> None:
+    assert current_window(None, BOTH, ny(MONDAY.ny_date, 10, 0)) is None
+    assert current_window(CALENDAR, BOTH, ny(date(2026, 11, 15), 10, 0)) is None  # a Sunday
+    far = datetime(2099, 6, 1, 15, 0, tzinfo=UTC)
+    assert current_window(CALENDAR, BOTH, far) is None
