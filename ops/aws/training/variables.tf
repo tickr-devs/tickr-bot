@@ -81,27 +81,30 @@ variable "jobs" {
     # held in memory. Four fits at 10% rows on a 512 GB r-type left about 19% of memory free
     # (about 415 GB used), so only the 512 GB types (r-type .16xlarge); the job script refuses a
     # machine under its memory floor, which on a 256 GB m-type would make a start depend on which
-    # pool AWS picks. r5a is left out: it costs 1.5-2.4 times more per row than the other types.
+    # pool AWS picks. r5a is left out: on the label build it gave the fewest rows per spot dollar.
     train = {
       script         = "scripts/l1boot.sh"
       disk_gb        = 500
       disk_mbps      = 500
       instance_types = ["r7a.16xlarge", "r6a.16xlarge", "r6i.16xlarge", "r7i.16xlarge", "r5.16xlarge"]
     }
-    # Label tables. The label build peaks near 7 GB per day built with 16 processes (heaviest
-    # day measured), so 4 days at a time fit the 256 GB m-types of 64 vCPU as well as the r-types
-    # (512 GB), and the extra pools widen spot capacity. The tick content check (one process per
-    # core, about 6 GB each, about 384 GB) does not fit an m-type: before that check runs in this
-    # group again, this list goes back to the r-types only, since a job script refusing a smaller
-    # machine would make its start depend on the pool AWS picks. 4 x 64 vCPU = the 256 vCPU spot
-    # quota, so it runs only while tickr-download and tickr-train are at 0; the job script shares
-    # the days between the machines (create-only claims in the bucket).
+    # Label tables. The label build peaks near 25 GB with 4 days at a time x 16 processes
+    # (measured on the full build), so the 256 GB m-types of 64 vCPU fit. Only m-types: on the
+    # full build the r-types labelled 1.5 to 2.4 times fewer rows per spot dollar (rows per
+    # machine-second / spot $ per hour: m6a 6,156 / 0.99, m7i 5,141 / 0.79, r5 4,824 / 1.16,
+    # r5a 3,517 / 1.37), and capacity-optimized picks a pool by spare capacity, not price.
+    # The tick content check (one process per core, about 6 GB each, about 384 GB) does not fit
+    # an m-type: before that check runs in this group again, this list goes back to the r-types
+    # only, since a job script refusing a smaller machine would make its start depend on the pool
+    # AWS picks. 4 x 64 vCPU = the 256 vCPU spot quota, so it runs only while tickr-download and
+    # tickr-train are at 0; the job script shares the days between the machines (create-only
+    # claims in the bucket).
     labels = {
       script         = "scripts/labelboot.sh"
       disk_gb        = 500
       disk_mbps      = 500
       machines       = 4
-      instance_types = ["r7a.16xlarge", "r6a.16xlarge", "r6i.16xlarge", "r7i.16xlarge", "r5a.16xlarge", "r5.16xlarge", "m7a.16xlarge", "m7i.16xlarge", "m6a.16xlarge", "m6i.16xlarge"]
+      instance_types = ["m6a.16xlarge", "m7i.16xlarge", "m7a.16xlarge", "m6i.16xlarge"]
     }
   }
 
