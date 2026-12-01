@@ -21,6 +21,7 @@ from tickr.config import GateResult
 from tickr.engine import core
 from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
+    HANDED_WATCH_ENDED,
     OUTSIDE_WINDOW,
     WATCH_VERDICT,
     WINDOW_HANDED_OVER,
@@ -484,18 +485,6 @@ def test_no_window_open_sends_nothing_and_fences_once(
     assert exit_sells(rig)
 
 
-def test_a_trade_in_another_window_waits_for_its_hand_over(
-        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    t = rig.open(monkeypatch, WindowKind.POST)
-    guard(rig, WindowKind.PRE)  # the next-day hand-over to the pre-market comes later
-    rig.engine.request_exit(t, "test")
-    rig.run(5)
-    assert not exit_sells(rig)
-    assert not any(n.startswith(Fence.HELD_OUTSIDE_SESSIONS) for n in rig.engine.fences())
-    [row] = rig.store.journal(OUTSIDE_WINDOW, t)
-    assert "not handed over" in row.body["cause"]
-
-
 def test_a_regular_trade_is_never_held_back(rig: Rig) -> None:
     guard(rig, None)
     rig.engine.recover()
@@ -578,6 +567,21 @@ def test_the_watch_ends_once_the_broker_stop_is_verified(
     rig.run(CONFIRM + 2)
     assert rig.verdicts(t) == []  # the broker stop protects it now
     assert t not in rig.engine._watches
+    assert len(rig.store.journal(HANDED_WATCH_ENDED, t)) == 1  # ended once, for good
+    rig.engine.recover()  # a restart does not start it again
+    assert t not in rig.engine._watched_until_stop
+
+
+def test_a_restart_before_the_broker_stop_keeps_the_handed_over_trade_watched(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")
+    rig.run()
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    rig.engine._watched_until_stop.clear()  # as a new process
+    rig.engine.recover()
+    assert t in rig.engine._watched_until_stop
 
 
 def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
@@ -593,3 +597,99 @@ def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
     market = [o for o in rig.engine.orders(t) if o.leg is Leg.EXIT
               and o.order_type is OrderType.MARKET]
     assert market and rig.broker.sent[-1].session is TradingSession.CORE
+
+
+def open_regular(rig: Rig) -> str:
+    rig.engine.recover()
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(2), D(10))
+    rig.run(3)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    return t
+
+
+def test_at_1600_a_regular_trade_drops_its_stop_and_is_watched_in_the_post_market(
+        rig: Rig) -> None:
+    t = open_regular(rig)
+    guard(rig, WindowKind.POST)
+    rig.run(3)
+    assert all(not s.live for s in stops(rig, t))
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
+    [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
+    assert (row.body["from"], row.body["to"]) == (WindowKind.REGULAR, WindowKind.POST)
+    rig.bid = D("9.70")
+    rig.run(CONFIRM + 3)
+    assert rig.verdicts(t)[-1]["verdict"] == "breach"
+    sell = exit_sells(rig)[-1]  # after the broker stop (a SELL STOP_LOSS, cancelled)
+    assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.ALL
+
+
+def test_at_1600_the_first_check_needs_a_usable_book_above_the_stop(rig: Rig) -> None:
+    t = open_regular(rig)
+    guard(rig, WindowKind.POST)
+    rig.bid = None  # no book at the change: as after an outage, blind at once
+    rig.run()
+    assert rig.verdicts(t)[0]["verdict"] == "blind"
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+
+
+def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    box = guard(rig, None)
+    rig.bid = D("9.70")
+    rig.run(CONFIRM + 2)  # breach seen overnight, nothing sent
+    assert D(str(rig.verdicts(t)[-1]["last_usable_bid"])) == D("9.70")
+    assert f"{Fence.HELD_OUTSIDE_SESSIONS}:{t}" in rig.engine.fences()
+    rig.bid = None  # no book yet at 04:00: yesterday's bid is no price
+    box[0] = WindowKind.PRE
+    rig.run(3)
+    assert rig.engine.trade(t).trading_window is WindowKind.PRE
+    assert f"{Fence.HELD_OUTSIDE_SESSIONS}:{t}" not in rig.engine.fences()
+    assert not exit_sells(rig)
+    rig.bid = D("9.00")
+    rig.run(2)
+    [sell] = exit_sells(rig)
+    assert sell.limit_price == (D("9.00") * D("0.995")).quantize(D("0.01"), ROUND_DOWN)
+
+
+def test_at_0930_a_partly_filled_pre_market_entry_is_cancelled_and_the_rest_protected(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
+    rig.engine.recover()
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(1), D(10))
+    rig.run()
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert rig.engine.order(entry.client_order_id).broker_state is OrderState.CANCELLED
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    [stop] = [s for s in stops(rig, t) if s.live]
+    assert stop.quantity == D(1)
+
+
+def test_a_cancel_webull_refuses_keeps_the_trade_in_its_window_and_alerts(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from tickr.broker.base import Refused
+
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.engine.request_exit(t, "test")
+    rig.run(2)
+    [limit] = exit_sells(rig)
+
+    def refuse(_cid: str) -> None:
+        raise Refused("NO", "cannot cancel")
+
+    monkeypatch.setattr(rig.broker, "cancel", refuse)
+    guard(rig, WindowKind.REGULAR)
+    rig.run(int((CFG.orders.cancel_retry_attempts + 2) * 3) + 6)
+    # The LIMIT (session ALL) still works as the exit at the broker; the trade keeps its
+    # window, so no stop or MARKET order is added beside it, and the operator is alerted.
+    assert rig.engine.trade(t).trading_window is WindowKind.PRE
+    assert rig.engine.order(limit.client_order_id).live
+    assert any(n.startswith((Fence.CANCEL_FAILED, Fence.CANCEL_UNKNOWN))
+               for n in rig.engine.fences())
+    assert len(exit_sells(rig)) == 1
