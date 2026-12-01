@@ -23,6 +23,7 @@ from enum import StrEnum
 from typing import Any
 
 from tickr.broker.base import Broker, BrokerError, OrderNotFound, RateLimited, Refused
+from tickr.calendar import CalendarRefused
 from tickr.config import Config, GateResult
 from tickr.engine import chase
 from tickr.risk import extended_exit, watched_stop
@@ -54,6 +55,9 @@ RATE_LIMITED = "rate-limited"
 # window is not the one open now (no window open, or a hand-over not done yet).
 OUTSIDE_WINDOW = "outside-window"
 NO_WINDOW_OPEN = "no trading window open"  # its cause when no enabled window is open
+# Journal row: an extended trade became a trade of the window open now (design v2.1 section 6),
+# {from, to, held, stop_price}.
+WINDOW_HANDED_OVER = "window-handed-over"
 # One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
 # from, journaled with the order's intent.
 EXTENDED_EXIT_PRICE = "extended-exit-price"
@@ -1540,7 +1544,8 @@ class Engine:
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
         self.watch_refresh([t.symbol for t in self.trades()
-                            if t.trading_window is not WindowKind.REGULAR])
+                            if t.trading_window is not WindowKind.REGULAR
+                            or t.trade_id in self._watches])
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1904,6 +1909,9 @@ class Engine:
             self._protect(trade, stops, expected)
             self._cap_stops(trade, entry)
         trade = self.trade(trade.trade_id)
+        self._watched_until_protected(
+            trade, [o for o in self.orders(trade.trade_id) if o.leg is Leg.STOP], expected)
+        trade = self.trade(trade.trade_id)
         self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits))
 
     # --- bot-watched stop (extended hours, design v2.1 section 3) ----------------------------
@@ -1915,6 +1923,9 @@ class Engine:
         itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
         market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
         (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
+        if self._hand_over_due(trade):
+            self._hand_over_to_regular(trade, entry, exits, expected)
+            return
         if self._outside_window(trade, expected):
             if trade.state is not TradeState.EXITING:
                 self._watch_stop(trade, expected)  # a breach is still seen and requested
@@ -1928,12 +1939,66 @@ class Engine:
             return
         self._watched_exit(trade, exits, held, expected)
 
+    def _hand_over_due(self, trade: TradeRow) -> bool:
+        """Whether a pre-market trade is now in the regular session (09:30)."""
+        if self.window_now is None or trade.trading_window is not WindowKind.PRE:
+            return False
+        try:
+            return self.window_now() is WindowKind.REGULAR
+        except CalendarRefused:
+            return False
+
+    def _hand_over_to_regular(self, trade: TradeRow, entry: OrderRow, exits: list[OrderRow],
+                              expected: Decimal) -> None:
+        """09:30: a pre-market trade becomes a regular one. Its working entry and exit (LIMIT,
+        session ALL) are cancelled first, once each, and only when Detail shows them ended
+        does the trade change window, in one transaction with its journal row. From then on
+        the regular path protects it with a broker STOP (CORE) or closes it with a MARKET
+        order; until a broker stop of it is verified, its bot-watched stop keeps running
+        (`_advance`), with the pre-market's limits. Nothing else is sent meanwhile."""
+        tid = trade.trade_id
+        if trade.state is not TradeState.EXITING:
+            self._watch_stop(trade, expected)  # still watched while its orders end
+            trade = self.trade(tid)
+        live = [o for o in (entry, *exits) if o.live]
+        for row in live:
+            if not row.cancelling and row.verified:
+                self._cancel(row)
+        if live:
+            return  # a cancel or an unknown send waits for a broker read
+        with self.store.transaction():
+            self.store.execute("UPDATE trades SET trading_window = ? WHERE trade_id = ?",
+                               (WindowKind.REGULAR, tid))
+            self.store.append(WINDOW_HANDED_OVER, {
+                "from": trade.trading_window, "to": WindowKind.REGULAR, "held": expected,
+                "stop_price": trade.stop_price}, key=tid, run_id=self.run_id)
+        self._outside_noted.pop(tid, None)
+        self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
+
+    def _watched_until_protected(self, trade: TradeRow, stops: list[OrderRow],
+                                 expected: Decimal) -> None:
+        """A regular trade handed over from the pre-market keeps its bot-watched stop, with
+        the pre-market's limits, until a broker stop of it is verified; a BREACH or BLIND
+        then asks for its exit, which is the regular close. Ends for good once protected."""
+        tid = trade.trade_id
+        if tid not in self._watches and not self.store.journal(WINDOW_HANDED_OVER, tid):
+            return
+        if any(self.protects(s) for s in stops) or trade.state is TradeState.EXITING:
+            self._watches.pop(tid, None)
+            return
+        self._watch_stop(trade, expected, window=WindowKind.PRE)
+
     def _window_refusal(self, trade: TradeRow) -> str | None:
         """Why nothing may be sent for an extended trade now, or None. Only PRE and POST
         trades are guarded: a regular trade's stop and close are never held back here."""
         if self.window_now is None or trade.trading_window is WindowKind.REGULAR:
             return None
-        now = self.window_now()
+        try:
+            now = self.window_now()
+        except CalendarRefused:
+            # The day is not known to be closed: holding a held position's exit back would be
+            # the unsafe side, so nothing is held back; Webull refuses what it cannot take.
+            return None
         if now is None:
             return NO_WINDOW_OPEN
         if now is not trade.trading_window:
@@ -1962,7 +2027,8 @@ class Engine:
                 f"order now"))
         return True
 
-    def _watch_stop(self, trade: TradeRow, expected: Decimal) -> None:
+    def _watch_stop(self, trade: TradeRow, expected: Decimal,
+                    window: WindowKind | None = None) -> None:
         """One check of an extended trade's stop (risk.watched_stop.watch) once it holds
         shares. Gaps and the blind clock run on the monotonic clock, the quote's age on the
         wall clock. A BREACH or BLIND verdict is journaled only with the exit request it caused,
@@ -1977,7 +2043,7 @@ class Engine:
         state = self._watches.get(tid) or watched_stop.WatchState(
             started=mono, after_outage=tid in self._open_at_start)
         self._open_at_start.discard(tid)  # only its first check here counts the outage
-        lim = watched_stop.watch_limits(trade.trading_window, self.config)
+        lim = watched_stop.watch_limits(window or trade.trading_window, self.config)
         seen = self.watch_quote(trade.symbol)
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
