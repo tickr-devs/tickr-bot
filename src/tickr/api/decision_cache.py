@@ -22,11 +22,13 @@ asked for is kept. Requests for it that come while it is being parsed wait for t
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import threading
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from tickr.archive import existing, lines_from, open_text
@@ -36,6 +38,25 @@ from tickr.research.records import DecisionRecord, record_from_mapping
 from tickr.strategy.base import Role
 
 BadLine = tuple[int, str, str]  # line number, text and cause of a malformed line
+Values = dict[tuple[type, str], object]  # (type, text) -> the one kept value
+
+
+def _shared(value: object, values: Values) -> object:
+    """`value` built from values already kept, when equal ones were read before: a day's
+    records repeat their strategy, version, symbol, rule names, operators, notes and
+    thresholds, and one object per field of each record held today's records at about 3.4 KB
+    each (80,000 on a busy day). A value is the same when its type and text are, so an equal
+    Decimal written another way ("1.5", "1.50") stays its own and every record keeps exactly
+    what was recorded. Dataclasses and tuples are rebuilt from their shared fields; anything
+    else (an enum, a bool, an int, None) is kept as it is."""
+    if isinstance(value, (str, Decimal, datetime)):
+        return values.setdefault((type(value), str(value)), value)
+    if isinstance(value, tuple):
+        return tuple(_shared(item, values) for item in value)
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return type(value)(**{f.name: _shared(getattr(value, f.name), values)
+                              for f in dataclasses.fields(value) if f.init})
+    return value
 
 
 @dataclass(frozen=True)
@@ -70,6 +91,7 @@ class DecisionCache:
         self._lines = 0  # lines parsed so far, for the line number of a malformed record
         self._records: list[DecisionRecord] = []
         self._bad: list[BadLine] = []
+        self._values: Values = {}  # today's file's kept values (`_shared`)
         self._head = b""  # the file's first line as read; a different one means another file
         self._past_lock = threading.Lock()  # one parse of a past day at a time; today never waits
         self._past: _PastDay | None = None
@@ -112,12 +134,13 @@ class DecisionCache:
             return self._past
         records: list[DecisionRecord] = []
         bad: list[BadLine] = []
+        values: Values = {}
         with open_text(path) as handle:
             for number, text in enumerate(handle, start=1):
                 if not text.endswith("\n") or not text.strip():
                     continue
                 try:
-                    records.append(record_from_mapping(json.loads(text)))
+                    records.append(_shared(record_from_mapping(json.loads(text)), values))
                 except ValueError as exc:  # JSONDecodeError is a ValueError
                     bad.append((number, text, str(exc)))
         self._past = _PastDay(file, tuple(records), tuple(bad))
@@ -131,7 +154,7 @@ class DecisionCache:
         if (file != self._file or stat.st_size < self._offset
                 or head != self._head):  # a recreated file can reuse the inode
             self._file, self._offset, self._lines, self._head = file, 0, 0, b""
-            self._records, self._bad = [], []
+            self._records, self._bad, self._values = [], [], {}
         number = self._lines
         offset = self._offset
         first = b""
@@ -149,7 +172,8 @@ class DecisionCache:
             if not text.strip():  # str.strip, as DecisionLog.records
                 continue
             try:
-                records.append(record_from_mapping(json.loads(line.decode("utf-8"))))
+                records.append(_shared(record_from_mapping(json.loads(line.decode("utf-8"))),
+                                       self._values))
             except ValueError as exc:  # JSONDecodeError and UnicodeDecodeError are ValueErrors
                 bad.append((number, text, str(exc)))
         # Only a fully read chunk is kept: anything else raised leaves the cache as it was.
