@@ -59,7 +59,13 @@ from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
 from tickr.runtime.protection import LatencyLog, busy
-from tickr.runtime.watchdog import BYTES_PER_MB, DiskFree, disk_free, entry_restart_file
+from tickr.runtime.watchdog import (
+    BYTES_PER_MB,
+    DiskFree,
+    disk_free,
+    entry_restart_file,
+    extended_restart_file,
+)
 from tickr.settings_version import CONFLICT, SettingsVersion, SettingsVersionRefused
 from tickr.store import SettingsVersionConflict
 
@@ -167,6 +173,8 @@ class ServicePaths:
     data: Path | None = None
     # The run facts file (contract.RunFactsV1); None: never written (tools, some tests).
     run_facts: Path | None = None
+    # The watchdog's record of restarts for positions without a broker stop; None: never read.
+    watchdog_extended_restart: Path | None = None
 
     @classmethod
     def from_config(cls, config: Config) -> ServicePaths:
@@ -174,7 +182,8 @@ class ServicePaths:
         commands = data / config.api.commands_dir
         return cls(data / config.api.status_file, commands / api.INBOX,
                    commands / api.PROCESSED, data / config.api.account_file,
-                   entry_restart_file(config), data, data / config.runtime.run_facts_file)
+                   entry_restart_file(config), data, data / config.runtime.run_facts_file,
+                   extended_restart_file(config))
 
 
 def _no_quote(symbol: str) -> Quote | None:  # noqa: ARG001 - no market: no quote for any
@@ -1302,22 +1311,29 @@ class Service:
         return any(n.split(":", 1)[0] == Fence.BROKER_READ for n in self.engine.fences())
 
     def _fence_after_early_watchdog_start(self) -> None:
-        """A run the watchdog started early for a resting entry (its record says today)
-        protects, cancels and flattens but takes no new entry: the `watchdog-started` fence,
-        which only the operator clears (rule: a bot started unattended never opens a
-        trade on its own). An unreadable record sets it too. Set once per record, so a later
-        start the same day, after the operator cleared it, is not fenced again."""
-        path = self.paths.watchdog_entry_restart
-        if path is None:
-            return
+        """A run the watchdog started early, for a resting entry or for a position Webull
+        holds no stop for (its record says today), protects, watches, cancels and flattens
+        but takes no new entry: the `watchdog-started` fence, which only the operator clears
+        (rule: a bot started unattended never opens a trade on its own). An unreadable record
+        sets it too. Set once per record, so a later start the same day, after the operator
+        cleared it, is not fenced again."""
+        for path, record, why in (
+                (self.paths.watchdog_entry_restart, "early", "a resting entry"),
+                (self.paths.watchdog_extended_restart, "extended",
+                 "a position without a broker stop")):
+            if path is not None:
+                self._fence_after_watchdog_record(path, record, why)
+
+    def _fence_after_watchdog_record(self, path: Path, record_name: str, why: str) -> None:
         try:
             record = json.loads(path.read_text("utf-8"))
-            day, at = date.fromisoformat(record["ny_date"]), str(record["at"])
+            day = date.fromisoformat(record["ny_date"])
+            at = str(record["at"] if "at" in record else record["attempts"][-1])
         except FileNotFoundError:
             return
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            cause = (f"the watchdog's early restart record is unreadable ({type(exc).__name__})"
-                     f": {WATCHDOG_FENCE_TAIL}")
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:
+            cause = (f"the watchdog's {record_name} restart record is unreadable "
+                     f"({type(exc).__name__}): {WATCHDOG_FENCE_TAIL}")
         else:
             if day != ny_date_of(self.now()):
                 return
@@ -1325,8 +1341,7 @@ class Service:
                 started = datetime.fromisoformat(at).astimezone(NEW_YORK).strftime("%H:%M")
             except (ValueError, TypeError):
                 started = "an unreadable time"
-            cause = (f"the watchdog started the bot at {started} for a resting entry: "
-                     f"{WATCHDOG_FENCE_TAIL}")
+            cause = f"the watchdog started the bot at {started} for {why}: {WATCHDOG_FENCE_TAIL}"
         name = str(Fence.WATCHDOG_STARTED)
         if any(row.body.get("cause") == cause
                for row in self.engine.store.journal(FENCE_SET, key=name)):

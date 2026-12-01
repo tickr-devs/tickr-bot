@@ -186,6 +186,12 @@ _FENCE = {
          r"clear-fence watchdog-started\)"),
         ("watchdog_record_unreadable", r"the watchdog's early restart record is unreadable "
          r"\((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
+         r"clear-fence watchdog-started\)"),
+        ("watchdog_started_unprotected", r"the watchdog started the bot at (?P<time>[0-9]{2}:"
+         r"[0-9]{2}) for a position without a broker stop: no new entry until the operator "
+         r"clears this \(tickr clear-fence watchdog-started\)"),
+        ("watchdog_extended_record_unreadable", r"the watchdog's extended restart record is "
+         r"unreadable \((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
          r"clear-fence watchdog-started\)")),
     "disk-low": _shapes(
         ("disk_low", r"less than (?P<mb>[0-9]+) MB free on the data disk: no new entry until "

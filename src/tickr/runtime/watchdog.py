@@ -86,8 +86,9 @@ from tickr.api import contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
-from tickr.engine.core import Leg, SendState, TradeState
+from tickr.engine.core import HANDED_WATCH_ENDED, WINDOW_HANDED_OVER, Leg, SendState, TradeState
 from tickr.lock import recorded_holder
+from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.alerts import Alerter, AlertKind, AlertOutcome, feed_path
 from tickr.store import Store
@@ -148,6 +149,10 @@ def entry_restart_file(config: Config) -> Path:
     return config.root / config.run.data_dir / config.runtime.watchdog_entry_restart_file
 
 
+def extended_restart_file(config: Config) -> Path:
+    return config.root / config.run.data_dir / config.runtime.watchdog_extended_restart_file
+
+
 def restarted_on(path: Path) -> date | None:
     """New York date of the last recorded restart, None when there never was one. An
     unreadable record raises (OSError, ValueError, KeyError, TypeError): never guessed."""
@@ -185,16 +190,18 @@ def market_day(config: Config, now: datetime) -> MarketDay:
 
 
 def check_times(config: Config, day: MarketDay) -> tuple[datetime, datetime]:
-    """The two broker checks of `day` (UTC): after the flatten time, and before the close."""
-    flatten = day.before_close(config.session.flatten_minutes_before_close).astimezone(UTC)
-    close = day.regular_close.astimezone(UTC)
+    """The two broker checks of `day` (UTC): after the flatten time of the day's last enabled
+    window (the regular session as shipped), and before its close."""
+    last = trading_windows(day, config.session)[-1]
+    assert last.flatten is not None  # the day's last window always flattens
+    flatten, close = last.flatten.astimezone(UTC), last.closes.astimezone(UTC)
     first = flatten + timedelta(seconds=config.runtime.watchdog_after_flatten_seconds)
-    last = close - timedelta(seconds=config.runtime.watchdog_before_close_seconds)
-    if not flatten < first < last < close:
+    last_check = close - timedelta(seconds=config.runtime.watchdog_before_close_seconds)
+    if not flatten < first < last_check < close:
         raise CalendarRefused(CalendarCause.INVALID_OFFSET,
-                              f"watchdog checks {first.isoformat()} and {last.isoformat()} are "
+                              f"watchdog checks {first.isoformat()}, {last_check.isoformat()} "
                               f"not between flatten {flatten.isoformat()} and the close")
-    return first, last
+    return first, last_check
 
 
 def open_trades(database: Path) -> int:
@@ -208,6 +215,35 @@ def open_trades(database: Path) -> int:
     finally:
         store.close()
     return int(rows[0]["n"])
+
+
+def open_trade_windows(database: Path) -> list[tuple[WindowKind, bool]]:
+    """Each open trade's window, and whether it is a regular trade handed over from an
+    extended window whose bot-watched stop has not ended (no verified broker stop yet); read
+    only; empty when the database was never created."""
+    if not database.exists():
+        return []
+    store = Store.open_readonly(database)
+    try:
+        found = []
+        for row in store.query("SELECT trade_id, trading_window FROM trades WHERE state != ?",
+                               (TradeState.CLOSED.value,)):
+            handed = store.journal(WINDOW_HANDED_OVER, row["trade_id"])
+            ended = store.journal(HANDED_WATCH_ENDED, row["trade_id"])
+            watched = bool(handed and handed[-1].body.get("from") != WindowKind.REGULAR
+                           and not (ended and ended[-1].seq > handed[-1].seq))
+            found.append((WindowKind(row["trading_window"]), watched))
+    finally:
+        store.close()
+    return found
+
+
+def without_broker_stop(trades: list[tuple[WindowKind, bool]], now: WindowKind) -> int:
+    """Open trades Webull holds no working stop for in window `now`: a pre- or post-market
+    trade, a regular trade outside the regular session (its DAY stop has ended or not yet
+    begun), and a handed-over regular trade still bot-watched."""
+    return sum(1 for window, watched in trades
+               if window is not WindowKind.REGULAR or now is not WindowKind.REGULAR or watched)
 
 
 # An entry that may still work at the broker: sent (or maybe sent) and not shown ended.
@@ -532,13 +568,18 @@ class Watchdog:
         self.sentinel = sentinel
         self.day = day
         self.times = check_times(config, day)
-        flatten = day.before_close(config.session.flatten_minutes_before_close).astimezone(UTC)
-        self.restart_at = flatten - timedelta(
+        self.windows = trading_windows(day, config.session)
+        last = self.windows[-1]
+        assert last.flatten is not None  # the day's last window always flattens
+        self.restart_at = last.flatten.astimezone(UTC) - timedelta(
             seconds=config.runtime.watchdog_restart_before_flatten_seconds)
         self._restart_file = restart_file(config)
         self._entry_restart_file = entry_restart_file(config)
+        self._extended_restart_file = extended_restart_file(config)
+        self._extended_failed: set[str] = set()  # windows whose restarts all failed, alerted
         self._runner = runner
         self.interval = float(config.runtime.watchdog_bot_check_seconds)
+        self.db_checks = self._db_check_times(self.windows)
         self._status_path = status_path
         self._connect = connect
         self._reads: Reads | None = None
@@ -554,6 +595,52 @@ class Watchdog:
         self.alerted = True
         self.journal.write(ALERT, self._alerter.alert(kind, text).journal_body())
 
+    def _db_check_times(self, windows: tuple[TradingWindow, ...]
+                        ) -> list[tuple[datetime, str, WindowKind | None]]:
+        """Database checks of the day (UTC, in time order): a bot check interval after each
+        window boundary, every open trade must be of the window open now (a hand-over that
+        did not finish); after a window's own flatten (no carry), none of its trades may be
+        open; a bot check interval after the day's last close, no trade at all (held
+        overnight). None with the regular session alone (as shipped): its broker checks cover
+        it, as before."""
+        if len(windows) == 1:
+            return []
+        after = timedelta(seconds=self.interval)
+        checks: list[tuple[datetime, str, WindowKind | None]] = [
+            (w.opens.astimezone(UTC) + after, "boundary", w.kind) for w in windows[1:]]
+        checks += [(w.flatten.astimezone(UTC) + timedelta(
+                        seconds=self.config.runtime.watchdog_after_flatten_seconds),
+                    "window-flatten", w.kind)
+                   for w in windows[:-1] if w.flatten is not None]
+        checks.append((windows[-1].closes.astimezone(UTC) + after, "overnight", None))
+        return sorted(checks, key=lambda c: c[0])
+
+    def db_check(self, now: datetime, kind: str, window: WindowKind | None) -> None:
+        """One database check (`_db_check_times`); never reads or sends to the broker."""
+        try:
+            trades = open_trade_windows(self._database)
+        except sqlite3.Error as exc:
+            self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
+                       f"{_ny(now)}: the bot's database is unreadable ({type(exc).__name__}); "
+                       "check the Webull app yourself")
+            return
+        if kind == "boundary":
+            left = [w for w, _ in trades if w is not window]
+            text = (f"{len(left)} trade(s) not handed over to the {window} at its open "
+                    f"({', '.join(sorted(left))}): they may have no protection that works now")
+        elif kind == "window-flatten":
+            left = [w for w, _ in trades if w is window]
+            text = f"{len(left)} {window} trade(s) still open after that window's flatten time"
+        else:
+            left = [w for w, _ in trades]
+            text = (f"HELD OVERNIGHT: {len(left)} trade(s) still open after "
+                    f"{_ny(self.windows[-1].closes)}; no order works until the next session")
+        self.journal.write(CHECK, {"at": now.isoformat(), "database": kind,
+                                   "window": window, "left": len(left)})
+        if left:
+            self.alert(AlertKind.WATCHDOG_NOT_FLAT,
+                       f"{_ny(now)}: {text}. Open the Webull app and check the position")
+
     def _background_outcomes(self, flush: bool = False) -> None:
         """Journal finished background sends (Telegram); at exit wait for them first."""
         for outcome in self._alerter.flush() if flush else self._alerter.completed():
@@ -565,6 +652,7 @@ class Watchdog:
         self.journal.write(START, {"day": self.day.ny_date.isoformat(),
                                    "checks": [t.isoformat() for t in self.times]})
         pending = list(self.times)
+        db_pending = list(self.db_checks)
         while True:
             self._background_outcomes()
             now = self._clock()
@@ -572,15 +660,22 @@ class Watchdog:
                 pending = [t for t in pending if t > now]
                 self.broker_check(now)
                 continue
-            if pending:
-                wake = pending[0]
+            if db_pending and now >= db_pending[0][0]:
+                due = [c for c in db_pending if c[0] <= now]
+                db_pending = [c for c in db_pending if c[0] > now]
+                for _at, kind, window in due:
+                    self.db_check(now, kind, window)
+                continue
+            wakes = pending[:1] + [c[0] for c in db_pending[:1]]
+            if wakes:
+                wake = min(wakes)
             elif until is not None and now < until:
                 wake = until
             else:
                 break
             if self.sentinel is not None:
                 self.sentinel.check(now)
-            if self.day.in_regular_session(now):
+            if window_at(self.windows, now) is not None:
                 self.bot_check(now)
             self._sleep(min(self.interval, (wake - now).total_seconds()))
         self._background_outcomes(flush=True)
@@ -638,6 +733,14 @@ class Watchdog:
         why, count = down
         self.journal.write(BOT_DOWN, {"at": now.isoformat(), "open_trades": count,
                                       "why": why})
+        window = window_at(self.windows, now)
+        if window is not None:
+            try:
+                bare = without_broker_stop(open_trade_windows(self._database), window.kind)
+            except Exception:  # noqa: BLE001 - whatever fails, the plain bot-down alert fires
+                bare = 0  # unknown count: the alerts below still run
+            if bare and self.extended_restart(now, why, bare, window):
+                return
         if now >= self.restart_at and self.restart(now, why, count):
             return
         if now < self.restart_at and self._resting(now) and self.restart(
@@ -669,12 +772,20 @@ class Watchdog:
         except (OSError, ValueError, KeyError, TypeError):
             return False  # unknown: the plain alerts apply (the refusal was alerted)
 
-    def _refuse(self, now: datetime, cause: str) -> bool:
+    def _refuse(self, now: datetime, cause: str, *,
+                bare: tuple[int, TradingWindow] | None = None) -> bool:
+        """Alert a refused start. `bare`: the count of positions Webull holds no stop for and
+        the window they are in (the extended restart); otherwise the regular DAY-stop text."""
         self.journal.write(RESTART, {"at": now.isoformat(), "started": False, "cause": cause})
+        if bare is None:
+            act = (f"close the position by hand before {_ny(self.day.regular_close)}; "
+                   "the stop is DAY")
+        else:
+            act = (f"Webull holds no stop for {bare[0]} position(s); sell by hand before "
+                   f"{_ny(bare[1].closes)}")
         self.alert(AlertKind.WATCHDOG_RESTART_REFUSED,
                    "the bot is not running with an open trade and the watchdog will not start "
-                   f"it: {cause}. Open the Webull app: close the position by hand before "
-                   f"{_ny(self.day.regular_close)}; the stop is DAY")
+                   f"it: {cause}. Open the Webull app: {act}")
         return True
 
     def restart(self, now: datetime, why: str, count: int, *, record: Path | None = None,
@@ -730,6 +841,74 @@ class Watchdog:
                        f"the bot was not running ({why}) with {count} open trade(s): the "
                        f"watchdog started the bot job once: {purpose}. Watch for a quiet "
                        "check after the flatten time")
+        return True
+
+    def extended_restart(self, now: datetime, why: str, count: int,
+                         trading_window: TradingWindow) -> bool:
+        """The bot is down while `count` trades hold shares Webull keeps no working stop for
+        in `window`: start it at once, a second time only after
+        `watchdog_start_grace_seconds`, never a third; then one critical alert for the window.
+        Each attempt is recorded before its command runs. False when nothing was done (the
+        caller alerts bot-down as usual), True otherwise."""
+        path = self._extended_restart_file
+        window = trading_window.kind
+        bare = (count, trading_window)
+        if now.astimezone(NEW_YORK).date() != self.day.ny_date:
+            return self._refuse(now, "the clock's New York date is not the calendar day "
+                                     f"{self.day.ny_date.isoformat()}", bare=bare)
+        try:
+            record = json.loads(path.read_text("utf-8")) if path.exists() else {}
+            same = (record.get("ny_date") == self.day.ny_date.isoformat()
+                    and record.get("window") == window.value)
+            attempts = [datetime.fromisoformat(a) for a in record["attempts"]] if same else []
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            return self._refuse(now, f"restart record {path.name} unreadable "
+                                     f"({type(exc).__name__})", bare=bare)
+        grace = float(self.config.runtime.watchdog_start_grace_seconds)
+        if len(attempts) >= 2:
+            if window.value not in self._extended_failed:
+                self._extended_failed.add(window.value)
+                self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
+                           f"URGENT: the bot is still not running ({why}) after two starts in "
+                           f"the {window}, and Webull holds no stop for {count} position(s). "
+                           "Open the Webull app now and sell by hand")
+            return True
+        if attempts and (now - attempts[-1]).total_seconds() < grace:
+            return True  # the first start is still within its grace
+        marker = stopmarker.describe(self.config)
+        if marker is not None:
+            return self._refuse(now, f"{marker}; the watchdog never starts a bot the operator "
+                                     "stopped", bare=bare)
+        try:  # durable before the command: never more than two attempts in a window
+            contract.write_atomic(path, json.dumps(
+                {"ny_date": self.day.ny_date.isoformat(), "window": window.value,
+                 "attempts": [a.isoformat() for a in attempts] + [now.isoformat()]}) + "\n")
+        except OSError as exc:
+            return self._refuse(now, f"restart record cannot be written ({type(exc).__name__})",
+                                bare=bare)
+        runtime = self.config.runtime
+        try:
+            code = self._runner(restart_command(self.config),
+                                float(runtime.watchdog_restart_timeout_seconds))
+            failure = None if code == 0 else f"restart command exited {code}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            failure = f"restart command failed ({type(exc).__name__})"
+        self.journal.write(RESTART, {"at": now.isoformat(), "started": failure is None,
+                                     "why": why, "open_trades": count, "cause": failure,
+                                     "window": window, "attempt": len(attempts) + 1,
+                                     "command": list(runtime.watchdog_restart_command)})
+        if failure is not None:
+            self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
+                       f"URGENT: the bot is not running ({why}) and Webull holds no stop for "
+                       f"{count} position(s) in the {window}; the watchdog could not start "
+                       f"it: {failure}. Open the Webull app now and sell by hand")
+        else:
+            self.alert(AlertKind.WATCHDOG_RESTARTED_BOT,
+                       f"the bot was not running ({why}) and Webull holds no stop for {count} "
+                       f"position(s) in the {window}: the watchdog started the bot job "
+                       f"(attempt {len(attempts) + 1} of 2). It watches and exits them; new "
+                       "entries stay blocked (fence watchdog-started) until you run: tickr "
+                       "clear-fence watchdog-started")
         return True
 
     def _after_restart(self, now: datetime, left: list[str]) -> None:

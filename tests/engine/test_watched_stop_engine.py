@@ -693,3 +693,28 @@ def test_a_cancel_webull_refuses_keeps_the_trade_in_its_window_and_alerts(
     assert any(n.startswith((Fence.CANCEL_FAILED, Fence.CANCEL_UNKNOWN))
                for n in rig.engine.fences())
     assert len(exit_sells(rig)) == 1
+
+
+def test_a_bot_the_watchdog_started_still_watches_exits_and_hands_over(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watchdog-started fence blocks new entries only: an extended trade is still watched,
+    exited with LIMIT orders, and handed over (cancels, then a CORE stop after 09:30)."""
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    other = rig.engine.open_trade("XYZ", D(1), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                                  reserved_usd=D(10))
+    rig.engine.cancel_entry(other, "test")
+    rig.run(2)
+    rig.engine.watchdog_started_fence("the watchdog started the bot")
+    with pytest.raises(EntryRefused):
+        rig.engine.open_trade("QQQ", D(1), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(10))
+    rig.bid = D("9.70")
+    rig.run(CONFIRM + 2)
+    assert rig.verdicts(t)[-1]["verdict"] == "breach"
+    [limit] = [s for s in exit_sells(rig) if s.symbol == "ABC"]
+    assert limit.order_type is OrderType.LIMIT
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert rig.engine.order(limit.client_order_id).broker_state is OrderState.CANCELLED
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    assert rig.broker.sent[-1].session is TradingSession.CORE
