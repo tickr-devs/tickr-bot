@@ -108,3 +108,17 @@ def trading_windows(day: MarketDay, session: SessionConfig) -> tuple[TradingWind
 def window_at(windows: tuple[TradingWindow, ...], instant: datetime) -> TradingWindow | None:
     """The enabled window `instant` falls in, or None (outside every enabled session)."""
     return next((w for w in windows if w.contains(instant)), None)
+
+
+def current_window(calendar: SessionCalendar | None, session: SessionConfig,
+                   instant: datetime) -> WindowKind | None:
+    """The kind of the enabled window `instant` falls in, or None: outside every enabled
+    window, no calendar, or a day the calendar does not answer for (unknown, closed, invalid
+    offsets)."""
+    if calendar is None:
+        return None
+    try:
+        window = window_at(trading_windows(calendar.day_at(instant), session), instant)
+    except CalendarRefused:
+        return None
+    return None if window is None else window.kind

@@ -126,6 +126,9 @@ _FENCE = {
         ("extended_exit_ended", r"exit of (?P<quantity>" + _NUM + r") (?P<symbol>\S+) refused "
          r"or ended by Webull without a fill; offered again every (?P<seconds>" + _NUM
          + r") s until flat")),
+    "held-outside-sessions": _shapes(
+        ("held_outside_sessions", r"(?P<quantity>" + _NUM + r") (?P<symbol>\S+) held with no "
+         r"session open; Webull takes no order now")),
     "unprotected": _shapes(
         ("stop_covers_part", r"verified stop covers (?P<verified>" + _NUM + r") of (?P<expected>"
          + _NUM + r")")),

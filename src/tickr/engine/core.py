@@ -50,6 +50,9 @@ PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
 WATCH_VERDICT = "watched-stop-verdict"
 # The refusal code of a send our own request budget refused: nothing reached the broker.
 RATE_LIMITED = "rate-limited"
+# Journal row and send refusal: an extended trade's order held back because its own trading
+# window is not the one open now (no window open, or a hand-over not done yet).
+OUTSIDE_WINDOW = "outside-window"
 # One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
 # from, journaled with the order's intent.
 EXTENDED_EXIT_PRICE = "extended-exit-price"
@@ -152,6 +155,11 @@ class Fence(StrEnum):
     # broker (a halt, the session's end): it is offered again every slow spacing until flat.
     # Clears when the trade is closed.
     EXTENDED_EXIT_SLOW = "extended-exit-slow"
+    # An extended-hours trade holds shares while no enabled trading window is open (after the
+    # day's last window closed, before the next one opens): Webull takes no order then, so
+    # nothing is sent for it and its exit resumes when a window opens. Clears then, or when
+    # the trade is closed.
+    HELD_OUTSIDE_SESSIONS = "held-outside-sessions"
 
 
 # Fences that need the operator to look before entries resume; all others clear themselves
@@ -436,6 +444,7 @@ class Engine:
                      lambda _symbol: None),
                  watch_refresh: Callable[[list[str]], None] = lambda _symbols: None,
                  monotonic: Callable[[], float] = time.monotonic,
+                 window_now: Callable[[], WindowKind | None] | None = None,
                  ) -> None:
         self.store = store
         self.broker = broker
@@ -455,6 +464,10 @@ class Engine:
         # Reads the books `watch_quote` serves for the given symbols; called at the start of
         # every step (the loop's and the drain's), for the extended trades' symbols.
         self.watch_refresh = watch_refresh
+        # The enabled trading window open now (risk.timers.current_window), None outside all
+        # of them. Not given: no window guard (tests that do not model the day).
+        self.window_now = window_now
+        self._outside_noted: dict[str, str] = {}  # trade id -> cause journaled for it
         # Per extended trade: what its watch remembers between checks (risk.watched_stop).
         # Memory only: after a restart the first check counts the outage (`_open_at_start`).
         self._watches: dict[str, watched_stop.WatchState] = {}
@@ -1002,9 +1015,19 @@ class Engine:
 
     def _send(self, cid: str) -> None:
         row = self.order(cid)
+        trade = self.trade(row.trade_id)
+        outside = self._window_refusal(trade)
+        if outside is not None:
+            # The last line behind `_outside_window`: nothing reaches Webull for an extended
+            # trade outside its own window. Not a broker rejection; it counts nothing.
+            with self.store.transaction():
+                self._set_send_state(cid, SendState.REFUSED, {"code": OUTSIDE_WINDOW,
+                                                              "cause": outside},
+                                     refusal=OUTSIDE_WINDOW)
+            return
         # The regular session's orders stay CORE; an extended trade's orders work in every
         # session (Webull `ALL`), as admission's window decided (risk.timers.TradingWindow).
-        regular = self.trade(row.trade_id).trading_window is WindowKind.REGULAR
+        regular = trade.trading_window is WindowKind.REGULAR
         request = OrderRequest(
             client_order_id=cid, symbol=row.symbol, side=row.side, order_type=row.order_type,
             quantity=row.quantity, time_in_force=TimeInForce.DAY,
@@ -1891,6 +1914,10 @@ class Engine:
         itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
         market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
         (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
+        if self._outside_window(trade, expected):
+            if trade.state is not TradeState.EXITING:
+                self._watch_stop(trade, expected)  # a breach is still seen and requested
+            return
         if trade.state is not TradeState.EXITING:
             self._watch_stop(trade, expected)
             return
@@ -1899,6 +1926,40 @@ class Engine:
             self._cancel(entry)
             return
         self._watched_exit(trade, exits, held, expected)
+
+    def _window_refusal(self, trade: TradeRow) -> str | None:
+        """Why nothing may be sent for an extended trade now, or None. Only PRE and POST
+        trades are guarded: a regular trade's stop and close are never held back here."""
+        if self.window_now is None or trade.trading_window is WindowKind.REGULAR:
+            return None
+        now = self.window_now()
+        if now is None:
+            return "no trading window open"
+        if now is not trade.trading_window:
+            return f"{trade.trading_window} trade in the {now} window: not handed over"
+        return None
+
+    def _outside_window(self, trade: TradeRow, expected: Decimal) -> bool:
+        """Whether this pass sends nothing for an extended trade because its window is not the
+        one open now. Journaled once per trade and cause; with shares held and no window
+        open at all, the `held-outside-sessions` fence is set (cleared once a window is)."""
+        tid = trade.trade_id
+        cause = self._window_refusal(trade)
+        if cause is None:
+            self._outside_noted.pop(tid, None)
+            if self._has_fence(Fence.HELD_OUTSIDE_SESSIONS, tid):  # also one set before a start
+                self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
+            return False
+        if self._outside_noted.get(tid) != cause:
+            self._outside_noted[tid] = cause
+            with self.store.transaction():
+                self.store.append(OUTSIDE_WINDOW, {"cause": cause}, key=tid,
+                                  run_id=self.run_id)
+        if expected > 0 and self.window_now is not None and self.window_now() is None:
+            self._set_fence(Fence.HELD_OUTSIDE_SESSIONS, tid, (
+                f"{expected} {trade.symbol} held with no session open; Webull takes no "
+                f"order now"))
+        return True
 
     def _watch_stop(self, trade: TradeRow, expected: Decimal) -> None:
         """One check of an extended trade's stop (risk.watched_stop.watch) once it holds
@@ -2622,7 +2683,8 @@ class Engine:
         self.store.append("trade-closed", {"cause": cause}, key=trade.trade_id,
                           run_id=self.run_id)
         for fence in (Fence.UNPROTECTED, Fence.QUANTITY_MISMATCH, Fence.OVER_PROTECTED,
-                      Fence.STOP_HELD, Fence.WATCH_BLIND, Fence.EXTENDED_EXIT_SLOW):
+                      Fence.STOP_HELD, Fence.WATCH_BLIND, Fence.EXTENDED_EXIT_SLOW,
+                      Fence.HELD_OUTSIDE_SESSIONS):
             self._unfence_row(fence, trade.trade_id)
 
     # --- stop replace (probe F5) --------------------------------------------------------------

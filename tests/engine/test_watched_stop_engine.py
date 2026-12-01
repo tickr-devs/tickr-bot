@@ -21,6 +21,7 @@ from tickr.config import GateResult
 from tickr.engine import core
 from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
+    OUTSIDE_WINDOW,
     WATCH_VERDICT,
     Engine,
     EntryRefused,
@@ -455,3 +456,66 @@ def test_a_frozen_book_with_a_live_trade_under_the_stop_is_exited(
     rig.last = (D("9.70"), 1.0)  # the book stays at 10.00 while the symbol trades at 9.70
     rig.run(CONFIRM + 1)
     assert rig.engine.trade(t).exit_requested == "watched-stop-breach"
+
+
+def guard(rig: Rig, window: WindowKind | None) -> list[WindowKind | None]:
+    """Give the engine a window clock the test moves: `box[0]` is the window open now."""
+    box = [window]
+    rig.engine.window_now = lambda: box[0]
+    return box
+
+
+def test_no_window_open_sends_nothing_and_fences_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    box = guard(rig, None)
+    sent = len(rig.broker.sent)
+    rig.bid = D("9.70")
+    rig.run(CONFIRM + 5)
+    assert rig.verdicts(t)[0]["verdict"] == "breach"  # still watched, the exit is asked
+    assert len(rig.broker.sent) == sent  # but nothing reaches Webull
+    name = f"{Fence.HELD_OUTSIDE_SESSIONS}:{t}"
+    assert "2 ABC held with no session open" in rig.engine.fences()[name]
+    assert len(rig.store.journal(OUTSIDE_WINDOW, t)) == 1
+    box[0] = WindowKind.POST
+    rig.run(2)
+    assert name not in rig.engine.fences()
+    assert exit_sells(rig)
+
+
+def test_a_trade_in_another_window_waits_for_its_hand_over(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.engine.request_exit(t, "test")
+    rig.run(5)
+    assert not exit_sells(rig)
+    assert not any(n.startswith(Fence.HELD_OUTSIDE_SESSIONS) for n in rig.engine.fences())
+    [row] = rig.store.journal(OUTSIDE_WINDOW, t)
+    assert "not handed over" in row.body["cause"]
+
+
+def test_a_regular_trade_is_never_held_back(rig: Rig) -> None:
+    guard(rig, None)
+    rig.engine.recover()
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(2), D(10))
+    rig.run(3)
+    assert [o.order_type for o in rig.engine.orders(t) if o.leg is Leg.STOP] == [
+        OrderType.STOP_LOSS]
+    assert rig.store.journal(OUTSIDE_WINDOW, t) == []
+
+
+def test_send_is_the_last_line_outside_the_window(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    guard(rig, None)
+    sent = len(rig.broker.sent)
+    with rig.store.transaction():
+        cid = rig.engine._write_intent(t, Leg.EXIT, "ABC", Side.SELL, OrderType.LIMIT, D(2),
+                                       limit_price=D("9.5"))
+    rig.engine._send(cid)
+    assert len(rig.broker.sent) == sent
+    row = rig.engine.order(cid)
+    assert row.send_state is SendState.REFUSED

@@ -108,6 +108,7 @@
   "extended_exit_slow",
   "foreign_order",
   "foreign_position",
+  "held_outside_sessions",
   "market_closed",
   "order_conflict",
   "order_missing",
@@ -227,6 +228,12 @@
   ],
   "held_after_replace": [
    []
+  ],
+  "held_outside_sessions": [
+   [
+    "quantity",
+    "symbol"
+   ]
   ],
   "held_untracked_sell": [
    [
