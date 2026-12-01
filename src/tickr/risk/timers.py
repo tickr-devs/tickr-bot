@@ -113,14 +113,17 @@ def window_at(windows: tuple[TradingWindow, ...], instant: datetime) -> TradingW
 def current_window(calendar: SessionCalendar | None, session: SessionConfig,
                    instant: datetime) -> WindowKind | None:
     """The kind of the enabled window `instant` falls in, or None: outside every enabled
-    window, no calendar, or a day the calendar does not answer for (unknown, closed, invalid
-    offsets)."""
+    window, or on a weekend or holiday (a day known to be closed). Raises CalendarRefused when
+    the day is not known (no calendar, outside its coverage, invalid): callers must not take
+    that for "closed"."""
     if calendar is None:
-        return None
+        raise CalendarRefused(CalendarCause.CALENDAR_INVALID, "no calendar loaded")
     try:
         window = window_at(trading_windows(calendar.day_at(instant), session), instant)
-    except CalendarRefused:
-        return None
+    except CalendarRefused as exc:
+        if exc.cause in (CalendarCause.WEEKEND, CalendarCause.HOLIDAY):
+            return None
+        raise
     return None if window is None else window.kind
 
 

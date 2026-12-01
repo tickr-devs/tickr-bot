@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-SCHEMA_VERSION = 8  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 10  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -164,6 +164,66 @@ CREATE TABLE recovery_requests (
   opened_at TEXT NOT NULL
 );
 """
+# Added in version 9: the store's identity and authority revision, for the trading API's
+# reconciliation (tickr.auth.sync). `generation` is random, written once when the store gets
+# this version; `revision` rises by one in the same transaction as every write that changes who
+# may sign in or with what (accounts, factors, recovery codes and approvals, revoke events),
+# through the triggers below, so no code path can change authority without it; each account
+# keeps the revision of its own last such change. A sign count, a last-used time or a TOTP step
+# is not authority and does not move it.
+def _revision_trigger(name: str, event: str, table: str, account: str) -> str:
+    """One authority trigger: the store revision rises by one, and the account the row
+    belongs to records it as its last change."""
+    return (f"CREATE TRIGGER revision_{name} AFTER {event} ON {table} BEGIN "
+            "UPDATE authority SET revision = revision + 1; "
+            "UPDATE accounts SET changed_revision = (SELECT revision FROM authority) "
+            f"WHERE id = {account}; END;")
+
+
+# (name, event, table, the account the row belongs to), as version 9 created them
+REVISION_TRIGGERS = (
+    ("accounts_insert", "INSERT", "accounts", "NEW.id"),
+    ("accounts_update", "UPDATE OF role, active, security_version, user_handle", "accounts",
+     "NEW.id"),
+    ("passkeys_insert", "INSERT", "passkeys", "NEW.account_id"),
+    ("passkeys_delete", "DELETE", "passkeys", "OLD.account_id"),
+    ("passwords_insert", "INSERT", "passwords", "NEW.account_id"),
+    ("passwords_update", "UPDATE OF hash", "passwords", "NEW.account_id"),
+    ("passwords_delete", "DELETE", "passwords", "OLD.account_id"),
+    ("totp_insert", "INSERT", "totp", "NEW.account_id"),
+    ("totp_update", "UPDATE OF secret", "totp", "NEW.account_id"),
+    ("totp_delete", "DELETE", "totp", "OLD.account_id"),
+    ("recovery_codes_insert", "INSERT", "recovery_codes", "NEW.account_id"),
+    ("recovery_codes_update", "UPDATE OF state", "recovery_codes", "NEW.account_id"),
+    ("recovery_codes_delete", "DELETE", "recovery_codes", "OLD.account_id"),
+    ("recovery_approvals_insert", "INSERT", "recovery_approvals", "NEW.account_id"),
+    ("recovery_approvals_update", "UPDATE OF state", "recovery_approvals", "NEW.account_id"),
+    ("recovery_approvals_delete", "DELETE", "recovery_approvals", "OLD.account_id"),
+    ("outbox_insert", "INSERT", "outbox", "NEW.account_id"),
+)
+SCHEMA_9 = """
+CREATE TABLE authority (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  generation TEXT NOT NULL,
+  revision INTEGER NOT NULL CHECK (revision >= 0)
+);
+INSERT INTO authority VALUES (1, lower(hex(randomblob(16))), 0);
+ALTER TABLE accounts ADD COLUMN changed_revision INTEGER NOT NULL DEFAULT 0;
+""" + "\n".join(_revision_trigger(*row) for row in REVISION_TRIGGERS) + "\n"
+# Added in version 10: an account's email counts as authority (the emailed code and the
+# recovery mail go to it), and so does a passkey row changed in place. Left out on purpose, as
+# use rather than authority: challenges, half-finished ceremonies, the journal, the mail outbox
+# and its request log, recovery requests (they change nothing), and emailed sign-in codes
+# (single use, minutes long, bound to the security version they were issued at, so a version
+# change voids them). A data-key rotation re-seals each TOTP secret and so moves the revision
+# with no authority change: a higher revision says "look again", never "access changed".
+SCHEMA_10 = """
+DROP TRIGGER revision_accounts_update;
+""" + _revision_trigger("accounts_update",
+                        "UPDATE OF email, role, active, security_version, user_handle",
+                        "accounts", "NEW.id") + "\n" + _revision_trigger(
+    "passkeys_update", "UPDATE OF credential_id, account_id, user_handle, public_key",
+    "passkeys", "NEW.account_id") + "\n"
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -174,7 +234,9 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               4: "ALTER TABLE challenges ADD COLUMN binding TEXT NOT NULL DEFAULT '';",
               5: SCHEMA_6,
               6: SCHEMA_7,
-              7: SCHEMA_8}
+              7: SCHEMA_8,
+              8: SCHEMA_9,
+              9: SCHEMA_10}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -359,6 +421,22 @@ class Ceremony:
         return [tuple(r) for r in self.db.execute(
             "SELECT event_id, account_id, version, cause FROM outbox WHERE delivered_at IS NULL "
             "ORDER BY created_at, version")]
+
+    def authority(self) -> tuple[str, int]:
+        """The store's (generation, revision): who it is and how far its authority moved."""
+        row = self.db.execute("SELECT generation, revision FROM authority").fetchone()
+        if row is None:
+            raise StoreError("the store has no authority row")
+        return str(row[0]), int(row[1])
+
+    def account_states(self) -> list[tuple[str, str, bool, int, int, str | None]]:
+        """Every account, never-evented ones too: (id, role, active, security version, revision
+        of its last authority change, creation time of its oldest undelivered revoke event or
+        None), ordered by id."""
+        return [(r[0], r[1], bool(r[2]), int(r[3]), int(r[4]), r[5]) for r in self.db.execute(
+            "SELECT a.id, a.role, a.active, a.security_version, a.changed_revision, "
+            "(SELECT MIN(created_at) FROM outbox o WHERE o.account_id = a.id "
+            "AND o.delivered_at IS NULL) FROM accounts a ORDER BY a.id")]
 
     def newest_events(self) -> list[tuple[str, str, int, str]]:
         """Each account's newest event, delivered or not (sent again at every start, so a

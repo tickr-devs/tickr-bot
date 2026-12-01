@@ -110,8 +110,9 @@ def test_current_window_is_the_kind_open_now(hh: int, mm: int, kind: WindowKind 
     assert current_window(CALENDAR, BOTH, ny(MONDAY.ny_date, hh, mm)) is kind
 
 
-def test_no_current_window_without_a_calendar_answer() -> None:
-    assert current_window(None, BOTH, ny(MONDAY.ny_date, 10, 0)) is None
+def test_a_closed_day_has_no_window_and_an_unknown_day_is_refused() -> None:
     assert current_window(CALENDAR, BOTH, ny(date(2026, 11, 15), 10, 0)) is None  # a Sunday
-    far = datetime(2099, 6, 1, 15, 0, tzinfo=UTC)
-    assert current_window(CALENDAR, BOTH, far) is None
+    with pytest.raises(CalendarRefused):
+        current_window(None, BOTH, ny(MONDAY.ny_date, 10, 0))
+    with pytest.raises(CalendarRefused):
+        current_window(CALENDAR, BOTH, datetime(2099, 6, 1, 15, 0, tzinfo=UTC))
