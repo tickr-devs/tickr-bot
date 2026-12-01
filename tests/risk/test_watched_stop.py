@@ -179,3 +179,16 @@ def test_a_live_trade_under_the_stop_breaches_whatever_the_book_age() -> None:
     old = float(LIM.alive_book_max_age_seconds) + 1
     times = [float(LIM.confirm_checks - i) for i in range(LIM.confirm_checks)]
     assert checks_with_trade(old, times)[-1] is Watch.BREACH
+
+
+def test_one_print_under_a_usable_book_above_the_stop_holds_past_the_blind_time() -> None:
+    step = float(LIM.max_gap_seconds) / 2
+    checks = int(LIM.blind_seconds / D(str(step))) + 3
+    state, verdicts = WatchState(started=0.0), []
+    for i in range(checks):
+        result = watch(STOP, q("9.90", "9.91"), NOW, (i + 1) * step, state, LIM,
+                       feed_alive=True, last_trade=D("9.70"),
+                       last_trade_time=NOW - timedelta(seconds=1))
+        state = result.state
+        verdicts.append(result.verdict)
+    assert set(verdicts) == {Watch.HOLD}

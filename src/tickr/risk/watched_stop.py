@@ -178,7 +178,11 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
         cause = f"{under} <= stop {stop_price}, {count} of {lim.confirm_checks} checks"
     elif trade_under:
         cause = f"newest trade {last_trade} <= stop {stop_price} already counted"
-        if refusal is not None:
+        if refusal is None:
+            # A usable book above the stop and no new print under it: safe for the blind
+            # clock (one print must not exit a healthy book as BLIND either).
+            state = replace(state, last_safe=mono)
+        else:
             cause = f"{refusal}; {cause}"
     else:
         cause = str(refusal)
