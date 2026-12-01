@@ -807,8 +807,8 @@ def _clear_stop(path: Path) -> int:
     if not stopmarker.clear(cfg):
         print("no stop marker: starts were not refused")
         return 1
-    print("stop marker removed: the bot may start again (the next scheduled launchd start, or "
-          "launchctl kickstart)")
+    print("stop marker removed: the bot may start again (the next scheduled start, or Start "
+          "in the apps)")
     return 0
 
 
@@ -927,7 +927,7 @@ def _closer(observers: ObserverSet, cfg: config_module.Config) -> Callable[[], N
 
 
 def _run(path: Path) -> int:
-    """The launchd bot job (via `tickr.runtime run-bot`): run until SIGTERM, then drain.
+    """The bot job (via `tickr.runtime run-bot`): run until SIGTERM, then drain.
     Exit 0 after a clean drain (SIGTERM or a stop-bot command), 3 refused while the operator's
     stop marker exists, 5 when the drain hit its deadline."""
     from tickr.api.settingsapply import promote_at_start
@@ -1112,7 +1112,7 @@ def _check_config(path: Path) -> int:
     print(f"environment: {cfg.environment_name}")
     print(f"config digest: {cfg.digest}")
     print(f"active strategy: {cfg.strategy.active}")
-    from tickr.runtime.launchd import check_lab_folder
+    from tickr.runtime.jobtimes import check_lab_folder
     try:
         check_lab_folder(cfg)
     except config_module.ConfigError as exc:
@@ -1166,7 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
                               "stopped, account flat: does Webull's trailing stop work as "
                               "the broker stop")
     trailing.add_argument("symbol")
-    sub.add_parser("run", help="the bot service (launchd): protect, obey commands, drain on "
+    sub.add_parser("run", help="the bot service: protect, obey commands, drain on "
                    "SIGTERM")
     sub.add_parser("resume", help="recover after a crash and keep protecting open trades")
     sub.add_parser("exit", help="close every open trade through the normal exit path")

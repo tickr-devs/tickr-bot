@@ -33,6 +33,6 @@ a new or changed schema's Swift model is pushed to that same branch, so both lan
 - Trading-critical code (orders, stops, risk, reconciliation, storage, startup/recovery) needs an independent review before merge.
 - No evidence packets, receipts, trackers or design tables. The PR description says what changed, how it was tested, and what is left.
 - Never weaken a test, raise a timeout or add a retry to make CI pass.
-- Code that talks to a real broker is verified by the owner on his Mac; cloud agents test against `broker/fake.py` and recorded responses in `tests/fixtures/`.
+- Code that talks to a real broker is verified against the Sandbox on the server (the bot runs nowhere else); cloud agents test against `broker/fake.py` and recorded responses in `tests/fixtures/`.
 - Size is a warning sign: keep product code lean and every PR small. There is no line ceiling (it is no stop-and-ask point), so measure growth and say in the PR when a change adds a lot.
 - Write code, comments, commits and docs in English. The owner reads Russian in chat.

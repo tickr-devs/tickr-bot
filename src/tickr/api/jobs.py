@@ -2,7 +2,7 @@
 
 Sources, none of them written here: the bot's status file (state, run, last broker read), the
 database opened read-only (the run's start, the last `backup` and `backup-failed` journal rows),
-`[runtime]` (the launchd schedule, validated by runtime.launchd), `[orders]
+`[runtime]` (the job schedule, validated by runtime.jobtimes), `[orders]
 reconcile_interval_seconds`, and the session calendar with `[session]` cutoffs. The trading path
 is not involved: the bot neither reads nor writes anything for this endpoint.
 """
@@ -20,7 +20,7 @@ from tickr.api import contract as api
 from tickr.api.causes import safe_cause
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.runtime.launchd import NIGHTLY_OUTCOME_FILE, LocalTime, schedule
+from tickr.runtime.jobtimes import NIGHTLY_OUTCOME_FILE, LocalTime, schedule
 from tickr.runtime.watch import BACKUP, BACKUP_FAILED
 from tickr.store import DATABASE_FILE, Store
 

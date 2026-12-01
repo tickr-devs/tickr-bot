@@ -1,35 +1,21 @@
-"""Render the launchd job files from `ops/launchd/*.plist.template` for the owner to install.
+"""The jobs' schedule and start-time checks, shared by the server units (runtime/systemd.py),
+preflight, GET /jobs and GET /schedule.
 
-Nothing is installed by this code: it writes plists into an output folder; the owner copies them
-to ~/Library/LaunchAgents and loads them (docs/operations.md). Templates use `{{NAME}}`
-placeholders; every value is XML-escaped; an unknown or unfilled placeholder is refused.
-
-Every job runs from one folder, `{{RELEASE}}`: on the Mac the stable link `<releases>/live` that
-`python -m tickr.runtime release` switches (runtime/release.py). A job resolves it once at its
-start (`cd -P`) and runs the interpreter and config inside the folder it resolved to, by their
-paths relative to it (`{{PYTHON}}`, `{{CONFIG}}`): a switch of the link never changes the code
-under a process that already runs.
-
-The API job is the one network-facing job: it gets no credential at all. The chart's Webull
-client runs in the chart feed job (tickr.chartfeed), which listens on no port: it gets no
-credential unless `[chart] webull_enabled` is true, and then ONLY the active environment's Webull
-app key and app secret (`chart_feed_credential_variables`). Its shell reads each of the two from
-the env file in a subshell of its own (`credentials_prefix`) and exports just that value, so the
-feed never holds the account id or any other line of the env file.
+`schedule` validates the [runtime] start times and weekdays; `check_timings` refuses a config whose
+drain, alert and kill times do not nest; `chart_feed_credential_variables` names the only env-file
+variables the chart feed may receive. `render_text` fills `{{NAME}}` placeholders of a unit
+template, refusing an unknown one.
 """
 
 from __future__ import annotations
 
 import re
-import shlex
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from xml.sax.saxutils import escape
 
 from tickr.config import Config, ConfigError, RuntimeConfig
 
-TEMPLATE_SUFFIX = ".plist.template"
 # The nightly fetch writes its outcome here, in [runtime] nightly_fetch_out (backtest/nightly.py);
 # GET /jobs reads it.
 NIGHTLY_OUTCOME_FILE = "nightly.json"
@@ -37,8 +23,8 @@ NIGHTLY_OUTCOME_FILE = "nightly.json"
 NIGHTLY_CURRENT = "current"
 _PLACEHOLDER = re.compile(r"\{\{([A-Z_]+)\}\}")
 _HHMM = re.compile(r"^(\d{2}):(\d{2})$")
-# launchd calendar units (protocol constants): hours 0-23, minutes 0-59, weekdays 0-7 where
-# both 0 and 7 are Sunday.
+# Calendar units (protocol constants): hours 0-23, minutes 0-59, weekdays 0-7 where both 0
+# and 7 are Sunday ([runtime] launch_weekdays).
 _HOURS = 24
 _MINUTES = 60
 _WEEKDAY_MAX = 7
@@ -71,7 +57,7 @@ def _local_time(key: str, value: str) -> LocalTime:
 
 
 def schedule(runtime: RuntimeConfig) -> Schedule:
-    """Validated launchd schedule from [runtime]; refuses bad times, weekdays and timeouts."""
+    """Validated job schedule from [runtime]; refuses bad times, weekdays and timeouts."""
     preflight = _local_time("preflight_start_local", runtime.preflight_start_local)
     bot = _local_time("bot_start_local", runtime.bot_start_local)
     watchdog = _local_time("watchdog_start_local", runtime.watchdog_start_local)
@@ -97,8 +83,6 @@ def schedule(runtime: RuntimeConfig) -> Schedule:
         raise ConfigError("[runtime] disk_warn_free_mb must be above min_free_disk_mb")
     if runtime.disk_clear_free_mb <= runtime.min_free_disk_mb:
         raise ConfigError("[runtime] disk_clear_free_mb must be above min_free_disk_mb")
-    if runtime.watchdog_relaunch_seconds <= 0:
-        raise ConfigError("[runtime] watchdog_relaunch_seconds must be positive")
     if runtime.watchdog_bot_check_seconds <= 0:
         raise ConfigError("[runtime] watchdog_bot_check_seconds must be positive")
     for key in ("nightly_fetch_out", "nightly_fetch_seed"):
@@ -110,7 +94,7 @@ def schedule(runtime: RuntimeConfig) -> Schedule:
 
 def check_lab_folder(config: Config) -> None:
     """Refuse unless the Lab replays the nightly job's current/ folder, so its data is refreshed.
-    Only render-launchd and check-config call this: a Lab setting never stops the bot's preflight.
+    Only check-config and the Lab call this: a Lab setting never stops the bot's preflight.
     """
     lab = (config.root / config.run.data_dir / config.api.lab_replay_data_dir).resolve()
     nightly = (config.root / config.runtime.nightly_fetch_out / NIGHTLY_CURRENT).resolve()
@@ -234,61 +218,12 @@ def check_timings(config: Config) -> None:
                           "watchdog_restart_timeout_seconds positive")
 
 
-def _calendar_xml(at: LocalTime, weekdays: tuple[int, ...]) -> str:
-    entries = "".join(
-        "<dict>"
-        f"<key>Weekday</key><integer>{day}</integer>"
-        f"<key>Hour</key><integer>{at.hour}</integer>"
-        f"<key>Minute</key><integer>{at.minute}</integer>"
-        "</dict>"
-        for day in weekdays
-    )
-    return f"<array>{entries}</array>"
-
-
 # Permission bits of the group and others: a file or folder holding secrets has none of them.
 PRIVATE_MODE_MASK = stat.S_IRWXG | stat.S_IRWXO
 
 
-def check_env_file(path: Path) -> None:
-    """The credentials file the jobs source must exist and be readable by its owner only. Only
-    its metadata is looked at, never its contents."""
-    try:
-        info = path.stat()
-    except OSError as exc:
-        raise ConfigError(f"env file {path} not usable ({type(exc).__name__}); create it with "
-                          "chmod 600 (docs/operations.md, One-time setup, step 2)") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise ConfigError(f"env file {path} is not a regular file")
-    if stat.S_IMODE(info.st_mode) & PRIVATE_MODE_MASK:
-        raise ConfigError(f"env file {path} is readable by other accounts (run: chmod 600 {path})")
-
-
-# The interpreter of a release (or checkout), relative to its root: the environment `uv sync`
-# creates there (runtime/release.py) or the one-time setup's venv (docs/operations.md).
-VENV_PYTHON = Path(".venv") / "bin" / "python"
-
-
-@dataclass(frozen=True)
-class Paths:
-    """Owner machine paths that go into the plists: `release`, `env_file` and `log_dir` are
-    absolute; `config` is relative to the release folder (the config of the code that runs)."""
-
-    release: Path
-    config: Path
-    env_file: Path
-    log_dir: Path
-
-
-def _inside(name: str, path: Path) -> str:
-    if path.is_absolute() or ".." in path.parts or not path.parts:
-        raise ConfigError(f"launchd path {name} must be relative to the release folder, "
-                          f"got {path}")
-    return escape(path.as_posix())
-
-
-# A POSIX shell variable name: the only form a name taken from config may have before it is
-# written into the API job's shell command (protocol constant of sh).
+# A POSIX shell variable name: the only form a name taken from config may have before the
+# chart feed's entrypoint exports it (protocol constant of sh).
 _SHELL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -311,61 +246,9 @@ def chart_feed_credential_variables(config: Config) -> tuple[str, ...]:
     return names
 
 
-def credentials_prefix(names: tuple[str, ...], env_file: Path) -> str:
-    """Shell text (not yet XML-escaped) that sets and exports each of `names` from `env_file`,
-    and nothing else. Each value is read in a subshell that sources the file and prints only that
-    one variable; the file's own output and errors are discarded (they could carry a value). An
-    unset or empty value is not exported, so the reader names it as missing. Empty for no names:
-    the job then never reads the file."""
-    source = shlex.quote(str(env_file))
-    reads = [f"{name}=$(. {source} >/dev/null 2>&1 </dev/null; printf '%s' \"${{{name}-}}\"); "
-             f'[ -n "${name}" ] && export {name}; ' for name in names]
-    return "".join(reads)
-
-
-def values(runtime: RuntimeConfig, paths: Paths,
-           feed_variables: tuple[str, ...]) -> dict[str, str]:
-    """Placeholder values, already XML-safe. `feed_variables`:
-    `chart_feed_credential_variables`."""
-    sched = schedule(runtime)
-    for name in ("release", "env_file", "log_dir"):
-        if not Path(getattr(paths, name)).is_absolute():
-            raise ConfigError(f"launchd path {name} must be absolute, got {getattr(paths, name)}")
-    return {
-        "RELEASE": escape(str(paths.release)),
-        "PYTHON": _inside("python", VENV_PYTHON),
-        "CONFIG": _inside("config", paths.config),
-        "ENV_FILE": escape(str(paths.env_file)),
-        "LOG_DIR": escape(str(paths.log_dir)),
-        "CHART_FEED_CREDENTIALS": escape(credentials_prefix(feed_variables, paths.env_file)),
-        "PREFLIGHT_CALENDAR": _calendar_xml(sched.preflight, sched.weekdays),
-        "BOT_CALENDAR": _calendar_xml(sched.bot, sched.weekdays),
-        "WATCHDOG_CALENDAR": _calendar_xml(sched.watchdog, sched.weekdays),
-        "NIGHTLY_CALENDAR": _calendar_xml(sched.nightly, sched.weekdays),
-        "NIGHTLY_OUT": escape(runtime.nightly_fetch_out),
-        "NIGHTLY_SEED": escape(runtime.nightly_fetch_seed),
-        "BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
-        "WATCHDOG_THROTTLE": str(runtime.watchdog_relaunch_seconds),
-    }
-
-
 def render_text(template: str, filled: dict[str, str]) -> str:
     names = set(_PLACEHOLDER.findall(template))
     unknown = sorted(names - set(filled))
     if unknown:
         raise ConfigError(f"template has unknown placeholders: {', '.join(unknown)}")
     return _PLACEHOLDER.sub(lambda m: filled[m.group(1)], template)
-
-
-def render_all(template_dir: Path, out_dir: Path, filled: dict[str, str]) -> list[Path]:
-    """Render every template in `template_dir` into `out_dir` (created if missing)."""
-    templates = sorted(template_dir.glob(f"*{TEMPLATE_SUFFIX}"))
-    if not templates:
-        raise ConfigError(f"no {TEMPLATE_SUFFIX} files in {template_dir}")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    written = []
-    for template in templates:
-        target = out_dir / template.name.removesuffix(".template")
-        target.write_text(render_text(template.read_text("utf-8"), filled), "utf-8")
-        written.append(target)
-    return written

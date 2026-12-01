@@ -136,8 +136,8 @@ def test_idle_get_and_refusals_answer_409_with_one_cause(cfg):
 
 
 def test_the_replay_child_never_gets_a_credential_variable(cfg, spawner, monkeypatch):
-    # The API holds the Webull app key and secret while [chart] webull_enabled
-    # (runtime/launchd.py); the replay child runs strategy code and gets none of them.
+    # Whatever credential the API might hold, the replay child runs strategy code and gets
+    # none of them.
     names = config.credential_variables(cfg)
     env = cfg.environment
     assert {env.app_key_variable, env.app_secret_variable, env.account_variable} <= names

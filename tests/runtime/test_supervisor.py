@@ -66,7 +66,7 @@ def test_real_sigterm_to_supervisor_reaches_child():
     def spawn(command):
         child = subprocess.Popen(command, stdout=subprocess.PIPE)
         assert child.stdout.readline() == b"ready\n"
-        os.kill(os.getpid(), signal.SIGTERM)  # what launchd does to the job process
+        os.kill(os.getpid(), signal.SIGTERM)  # what Docker does on `compose stop`
         return child
 
     try:

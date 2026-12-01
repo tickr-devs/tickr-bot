@@ -6,10 +6,9 @@ the bot should run and does not; they never work the schedule out themselves. So
 the bot's own start reads, none of them written here:
 
 - the timer: `[runtime] bot_start_local` on `[runtime] launch_weekdays` (validated by
-  runtime.launchd), read as wall-clock time in `[session] timezone`. On the server that is the
+  runtime.jobtimes), read as wall-clock time in `[session] timezone`. On the server that is the
   zone `render-systemd` writes into the timers (its `--timezone` defaults to it, and the deploy
-  passes none). On a Mac, launchd fires in the Mac's own zone, so this holds there only while the
-  Mac is on New York time;
+  passes none);
 - the session calendar: a run is a day the calendar opens (no weekend, no closure) and, on a half
   day, only with `[session] half_days_enabled`, as preflight decides; it lasts from the start to
   that day's extended close (the bot runs through the post-market, docs/operations.md).
@@ -36,9 +35,9 @@ from tickr.api.causes import safe_cause
 from tickr.calendar import CalendarCause, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
 from tickr.runtime import stopmarker
-from tickr.runtime.launchd import schedule
+from tickr.runtime.jobtimes import schedule
 
-# launchd numbers Sunday both 0 and 7 (runtime/launchd.py); ISO numbers it 7.
+# [runtime] launch_weekdays numbers Sunday both 0 and 7 (runtime/jobtimes.py); ISO numbers it 7.
 _LAUNCHD_SUNDAY = 0
 _ISO_SUNDAY = 7
 OPERATOR_STOPPED = ("stopped by an operator stop-bot command: no scheduled start runs until "

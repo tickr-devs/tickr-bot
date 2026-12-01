@@ -102,7 +102,7 @@ def test_missing_credentials_name_the_variables(config_path):
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.CREDENTIALS_MISSING
     assert name in result.summary()
-    assert "~/.config/tickr/env" in result.summary()  # says where to add it
+    assert "tickr-secrets.service" in result.summary()  # says where to add it
 
 
 def test_no_alert_channel_refuses_with_its_own_cause(config_path):
@@ -361,7 +361,7 @@ def test_an_empty_database_file_passes_and_a_newer_schema_blocks(config_path):
 
 def test_old_config_key_name_is_reported_in_the_journal(config_path):
     """An old key name loads (config.RENAMED_KEYS) and preflight's journal row names it, so the
-    owner sees it under launchd too, not only as a Python warning on stderr."""
+    owner sees it in the job's log too, not only as a Python warning on stderr."""
     environ = _ready(config_path)
     text = re.sub(r"(?m)^check_decimal_places = ", "watching_check_decimal_places = ",
                   config_path.read_text("utf-8"))

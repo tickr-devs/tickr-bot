@@ -1,5 +1,11 @@
 # Monday 2026-11-16: the first Sandbox day with the bot
 
+> **Historical runbook.** It was written for the local Mac mode, which is gone: the bot, its
+> keys and its token live only on the server now (docs/deploy-server.md). Its `launchctl`
+> steps no longer apply; on the server, keep the bot from starting with
+> `systemctl stop tickr-bot.timer` (start it again with `systemctl start tickr-bot.timer`)
+> and run `tickr` commands in the release image (`docker compose run --rm bot tickr ...`).
+
 A checklist for the owner at the Mac. Details are in [operations.md](operations.md),
 [manual-trade.md](manual-trade.md) and [webull-facts.md](webull-facts.md); this page only gives
 the order. Times are New York (ET) unless marked "Mac time". Nothing here touches Production.

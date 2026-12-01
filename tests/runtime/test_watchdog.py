@@ -11,7 +11,6 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from baseline import mac_text
 
 from tickr import config as config_module
 from tickr.api import contract
@@ -338,7 +337,7 @@ FLATTEN = datetime(2026, 11, 16, 20, 45, tzinfo=UTC)  # 15:45 ET
 
 @pytest.fixture(autouse=True)
 def no_real_restart(monkeypatch):
-    """No test ever runs launchctl: the CLI's runner fails the test if it is called."""
+    """No test ever runs the restart command: the CLI's runner fails the test if it is called."""
     def refuse(command, timeout):
         raise AssertionError(f"a test ran the restart command {command}")
 
@@ -485,7 +484,7 @@ def test_after_a_restart_a_flat_broker_and_running_bot_are_quiet(cfg, tmp_path):
     clock = Clock(datetime(2026, 11, 16, 20, 45, tzinfo=UTC))
     lock = SingleInstanceLock(lock_path)
 
-    def bot_comes_up(command, timeout):  # "launchd starts the bot": lock taken, status fresh
+    def bot_comes_up(command, timeout):  # "the host starts the bot": lock taken, status fresh
         lock.__enter__()
         clock.on_sleep = lambda now: write_status(cfg, now)
         write_status(cfg, clock.now)
@@ -499,17 +498,6 @@ def test_after_a_restart_a_flat_broker_and_running_bot_are_quiet(cfg, tmp_path):
         lock.__exit__(None, None, None)
     assert "watchdog-restarted-bot" in kinds(recorder)
     assert not {"watchdog-restart-failed", "watchdog-not-flat"} & set(kinds(recorder))
-
-
-def test_restart_command_names_the_bot_job_label(config_path):
-    """On the Mac: launchd's kickstart of the bot job, with this user's id."""
-    config_path.write_text(mac_text(config_path.read_text("utf-8")), "utf-8")
-    cfg = config_module.load(config_path)
-    assert watchdog.restart_command(cfg)[2] == f"gui/{os.getuid()}/local.tickr.bot"
-    template = (cfg.root / "ops" / "launchd" / "local.tickr.bot.plist.template").read_text()
-    label = cfg.runtime.watchdog_restart_command[-1].rsplit("/", 1)[1]
-    assert f"<key>Label</key>\n  <string>{label}</string>" in template
-    assert "-k" not in cfg.runtime.watchdog_restart_command  # never kills a running job
 
 
 def _resting_trade(database: Path, *, entry_state: str | None = "ACCEPTED",
@@ -625,7 +613,7 @@ def test_crash_at_any_hour_alerts_bot_down_once_per_crash(cfg, tmp_path):
 def test_same_finding_new_process_no_second_alert(cfg, tmp_path):
     write_state(cfg, SATURDAY_NIGHT - timedelta(minutes=5), contract.BotState.RUNNING)
     shown = []
-    for relaunch in range(3):  # launchd relaunches a watchdog that ended
+    for relaunch in range(3):  # systemd restarts a watchdog that ended
         guard, recorder = sentinel(cfg, Clock(SATURDAY_NIGHT), tmp_path, free_mb=5000)
         at = SATURDAY_NIGHT + timedelta(minutes=relaunch)
         guard.check(at)
@@ -677,7 +665,7 @@ def test_running_bot_clean_stop_and_no_bot_ever_stay_quiet(cfg, tmp_path):
     assert recorder.shown == []
 
 
-def test_stopping_is_quiet_until_launchd_would_have_killed_it(cfg, tmp_path):
+def test_stopping_is_quiet_until_docker_would_have_killed_it(cfg, tmp_path):
     write_state(cfg, AT, contract.BotState.STOPPING)
     guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
     limit = timedelta(seconds=cfg.runtime.bot_exit_timeout_seconds)

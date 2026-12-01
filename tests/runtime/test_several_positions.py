@@ -19,7 +19,7 @@ from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
 from tickr.engine.core import Engine, EntryRefused, Fence, Leg, TradeState
 from tickr.observers.log import DecisionLog
-from tickr.runtime import launchd
+from tickr.runtime import jobtimes
 from tickr.runtime.entries import EntryDesk, slots_in_use
 from tickr.store import Store
 from tickr.types import OrderState, OrderType, Quote, Side
@@ -551,7 +551,7 @@ def test_config_refuses_a_poll_too_slow_for_the_flatten_of_every_slot(tmp_path):
     path = tmp_path / "config" / "bot.toml"
     path.write_text(text, "utf-8")
     with pytest.raises(config.ConfigError, match="close_order_cutoff_seconds"):
-        launchd.check_timings(config.load(path, ROOT))
+        jobtimes.check_timings(config.load(path, ROOT))
 
 
 def test_config_refuses_more_working_entries_than_fills_it_can_protect_in_time(tmp_path):
@@ -565,9 +565,9 @@ def test_config_refuses_more_working_entries_than_fills_it_can_protect_in_time(t
         path.write_text(changed, "utf-8")
         if refused:
             with pytest.raises(config.ConfigError, match="max_unprotected_seconds"):
-                launchd.check_timings(config.load(path, ROOT))
+                jobtimes.check_timings(config.load(path, ROOT))
         else:
-            launchd.check_timings(config.load(path, ROOT))
+            jobtimes.check_timings(config.load(path, ROOT))
 
 
 def test_working_entries_beyond_the_slot_count_are_bounded_by_the_slots(tmp_path):
@@ -579,7 +579,7 @@ def test_working_entries_beyond_the_slot_count_are_bounded_by_the_slots(tmp_path
     (tmp_path / "config").mkdir()
     path = tmp_path / "config" / "bot.toml"
     path.write_text(text, "utf-8")
-    launchd.check_timings(config.load(path, ROOT))
+    jobtimes.check_timings(config.load(path, ROOT))
 
 
 def test_entries_beyond_max_working_entries_are_refused_while_slots_are_free(tmp_path):

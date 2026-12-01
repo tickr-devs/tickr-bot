@@ -1,32 +1,29 @@
 """POST /commands/start-bot: start the bot job, never inside the API process.
 
-The API runs `[api] start_bot_command`: on a Mac launchd's kickstart of the bot job (without -k,
-so a job that already runs is never restarted); on the server `request-start`, whose host unit
-runs `docker compose up -d --no-recreate` for the bot and so never touches a running bot
+The API runs `[api] start_bot_command`: on the server `request-start`, whose host unit runs
+`docker compose up -d --no-recreate` for the bot and so never touches a running bot
 container (runtime/restartrequest.py). The job then runs the same preflight and supervisor as a
 scheduled start: preflight may still refuse (no session, token, disk ...), and GET /status shows
 what happened. Nothing here talks to the broker.
 
-The command runs without any credential variable (`config.credential_variables`): while
-`[chart] webull_enabled` the API holds the Webull app key and secret (runtime/launchd.py), and
-the kickstart needs none of them. The bot job never takes its environment from the caller:
-launchd starts it with the job's own environment, and its shell sources the env file itself
-(ops/launchd/local.tickr.bot.plist.template).
+The command runs without any credential variable (`config.credential_variables`): it needs
+none, and the bot container never takes its environment from the caller (compose gives it the
+env file).
 
 Checks, each a typed refusal with one cause and nothing changed:
 - no start command configured (Docker, the demo): `unavailable`;
 - the bot's fresh status says it is starting, running or stopping: `conflict` (a stale or
-  missing status proves nothing, and the kickstart is harmless for a running job);
+  missing status proves nothing, and the start request never touches a running container);
 - a live process is recorded in the bot's single-instance lock file: `conflict`. A fresh
   `stopped` status does not prove the process has ended (it still closes its stream, observers
-  and alerts after writing it), and `tickr trade` holds the same lock; a kickstart then would
+  and alerts after writing it), and `tickr trade` holds the same lock; a start then would
   be a no-op or end in `AlreadyRunning`, and the owner's stop would be gone for nothing.
 
 Then the operator's stop marker (runtime/stopmarker.py) is removed: pressing Start is the
 decision to trade again, the same as `tickr clear-stop`. It is removed before the
 command runs, because preflight refuses while it exists; if the command then fails, the marker
 stays removed and the next scheduled start runs as usual (the answer says so). Removing it is
-written to the API's log (stderr, api.log under launchd) with the time, the only trace of why the
+written to the API's log (stderr) with the time, the only trace of why the
 bot started again later.
 """
 

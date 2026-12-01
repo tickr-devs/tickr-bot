@@ -1,7 +1,6 @@
 #!/bin/sh
-# Tickr container entrypoint. Loads the owner's env file the same way the launchd jobs do
-# (`set -a; . file`), so neither Tickr code nor the image holds the values: the file is
-# mounted read-only at run time and only its path is in the container's environment.
+# Tickr container entrypoint. Loads the owner's env file with `set -a; . file`, so neither Tickr
+# code nor the image holds the values: the file is mounted read-only at run time and only its path is in the container's environment.
 # TICKR_ENV_FILE unset: nothing is loaded.
 # TICKR_ENV_ONLY set (the chart feed): only the comma-separated variable NAMES it lists are taken from
 # the file, each read in a subshell that sources the file and prints that one variable (the

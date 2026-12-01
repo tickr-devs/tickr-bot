@@ -17,9 +17,9 @@
 # and written into limits.env by deploy-server.sh. Anywhere else, build an image yourself and
 # name it in TICKR_IMAGE (docs/deploy-server.md, "An image built by hand").
 #
-# Jobs, matching the launchd jobs on the Mac (docs/operations.md, "Jobs"):
-#   api        always on, restarted by Docker (launchd KeepAlive)      -> `up -d api`
-#   chart-feed always on, restarted by Docker (launchd KeepAlive)      -> `up -d chart-feed`
+# Jobs (docs/deploy-server.md):
+#   api        always on, restarted by Docker                           -> `up -d api`
+#   chart-feed always on, restarted by Docker                           -> `up -d chart-feed`
 #   preflight  scheduled by the host, never restarted                   -> `run --rm preflight`
 #   bot        scheduled by the host, never restarted (crash = alert)   -> `up -d bot`
 #   watchdog   scheduled by the host, separate from the bot, never restarted -> `up -d watchdog`
@@ -124,7 +124,7 @@ services:
   # hands it each bars read through files under [chart] feed_dir. From the env file the
   # entrypoint exports only the names in TICKR_CHART_FEED_ENV_VARIABLES: the active
   # environment's app key and secret when [chart] webull_enabled, none otherwise, never the
-  # account id (launchd.chart_feed_credential_variables, the same names as its Mac job).
+  # account id (jobtimes.chart_feed_credential_variables).
   chart-feed:
     <<: *tickr
     command: ["python", "-m", "tickr.chartfeed", "--config", "/app/config/bot.toml"]
@@ -158,10 +158,10 @@ services:
     command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
               "run-bot", "--", "python", "-m", "tickr.cli", "--config",
               "/app/config/bot.toml", "run"]
-    # Never relaunched automatically (launchd KeepAlive false): a crash alerts instead.
+    # Never relaunched automatically: a crash alerts instead.
     restart: "no"
     # Seconds between SIGTERM and SIGKILL on `docker compose stop bot` = [runtime]
-    # bot_exit_timeout_seconds in bot.toml (launchd ExitTimeOut on the Mac). Never typed here:
+    # bot_exit_timeout_seconds in bot.toml. Never typed here:
     # `render-systemd` writes TICKR_BOT_EXIT_TIMEOUT into limits.env (units read it; for a
     # hand-run compose command: set -a; . /srv/tickr/etc/limits.env; set +a).
     stop_grace_period: ${TICKR_BOT_EXIT_TIMEOUT:?run render-systemd and load its limits.env}s

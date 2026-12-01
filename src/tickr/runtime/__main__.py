@@ -1,4 +1,4 @@
-"""`python -m tickr.runtime <command>`: the commands the launchd jobs run.
+"""`python -m tickr.runtime <command>`: the commands the server's jobs run (ops/systemd).
 
 - `preflight`: run the checks, print the result as one JSON line, alert on failure. The last
   check makes the Webull token usable and alerts token-needs-confirmation while it waits.
@@ -8,17 +8,14 @@
   after the flatten time, "bot down with an open trade" during the session, and near the
   flatten time one start a day of a down bot job so the bot flattens (it never sends orders).
   Exit 0 all clear, 1 something alerted, 2 config invalid, 3 no session today.
-- `broker-flat`: one read-only broker read of positions and open orders (JSON), the proof
-  `release` and `rollback` require just before they switch.
-- `require-flat`: `broker-flat` plus the database's open trades; exit 0 only when flat (the
-  server deploy's gate, ops/systemd/deploy-server.sh).
+- `require-flat`: one read-only broker read of positions and open orders plus the database's
+  open trades; exit 0 only when flat (the server deploy's gate, ops/systemd/deploy-server.sh).
 - `migrate-database`: under the bot's lock (refused while a bot runs), bring the database to
   this code's schema (Store.open: a verified `<name>.pre-v<N>.sqlite3` copy first), never
   creating one; the server deploy runs it while
   the bot container is down, so the API and every other reader of the new release read the
   days the previous release wrote (ops/systemd/deploy-server.sh).
 - `alert <kind> <text>`: show one alert (used to test notifications).
-- `render-launchd`: write filled-in plists from ops/launchd into a folder; installs nothing.
 - `render-systemd`: write the systemd units and timers from ops/systemd (Linux server); installs
   nothing.
 - `request-restart --cause <word>`: the server's watchdog restart command: write the restart
@@ -26,10 +23,8 @@
 - `request-start --cause <word>`: the server's Start (`[api] start_bot_command`): write the start
   request file the host's tickr-bot-start.path watches; the host starts a stopped or missing bot
   container and never touches a running one (runtime/restartrequest.py).
-- `release [--commit REF]` / `rollback`: switch what the launchd jobs run to a pinned release
-  (runtime/release.py); refused unless the bot is flat.
 
-Output lines are JSON objects with a "record" field; launchd writes them to the job's log file.
+Output lines are JSON objects with a "record" field; Docker keeps them in the job's log.
 The bot process itself journals its alerts in the database; these commands run outside the bot
 (single-writer rule), so their record is the log line.
 """
@@ -53,8 +48,7 @@ from tickr.api import contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused
 from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
-from tickr.runtime import launchd, restartrequest, systemd, watchdog
-from tickr.runtime import release as release_module
+from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
 from tickr.runtime.alerts import (
     TELEGRAM,
@@ -82,7 +76,6 @@ from tickr.runtime.supervisor import supervise
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 
 TITLE = "Tickr"
-TEMPLATE_DIR = Path("ops") / "launchd"
 SYSTEMD_TEMPLATE_DIR = Path("ops") / "systemd"
 # The server's file layout (docs/deploy-server.md): no clone; the folder of bot.toml,
 # compose.yaml and ports.env, and the env file the secrets unit writes (a path only, never read
@@ -271,7 +264,7 @@ def _run_bot(config_path: Path, command: list[str]) -> int:
         def overdue() -> None:
             _alert(config_path, result.environment, AlertKind.BOT_DID_NOT_STOP,
                    f"bot still running {runtime.stop_alert_after_seconds} s after SIGTERM; "
-                   f"launchd kills it at {runtime.bot_exit_timeout_seconds} s: check orders "
+                   f"Docker kills it at {runtime.bot_exit_timeout_seconds} s: check orders "
                    "and position")
 
         ended = supervise(command, poll_seconds=runtime.supervisor_poll_seconds, stop=stop,
@@ -330,7 +323,7 @@ def _watchdog(config_path: Path) -> int:
     from tickr.cli import data_paths
 
     cfg = config_module.load(config_path)
-    launchd.check_timings(cfg)
+    jobtimes.check_timings(cfg)
     database, lock_path = data_paths(cfg)
     journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file)
     notifier = default_notifier(cfg.alerts,
@@ -407,26 +400,10 @@ def _watchdog_day(cfg: config_module.Config, sentinel: watchdog.Sentinel, alerte
     return guard.run(until)
 
 
-def _render(args: argparse.Namespace) -> int:
-    cfg = config_module.load(args.config)
-    launchd.check_timings(cfg)
-    launchd.check_env_file(args.env_file)
-    launchd.check_lab_folder(cfg)
-    paths = launchd.Paths(  # the config's root is the folder above its own folder (config.load)
-        release=args.release, config=args.config.resolve().relative_to(cfg.root),
-        env_file=args.env_file, log_dir=args.log_dir)
-    written = launchd.render_all(cfg.root / TEMPLATE_DIR, args.out,
-                                 launchd.values(cfg.runtime, paths,
-                                               launchd.chart_feed_credential_variables(cfg)))
-    for path in written:
-        print(path)
-    return 0
-
-
 def _render_systemd(args: argparse.Namespace) -> int:
     cfg = config_module.load(args.config)
-    launchd.check_timings(cfg)
-    launchd.check_lab_folder(cfg)
+    jobtimes.check_timings(cfg)
+    jobtimes.check_lab_folder(cfg)
     paths = systemd.Paths(compose=args.compose, config_host=args.etc / SERVER_CONFIG,
                           env_file=args.env_file, data=args.data, user=args.user,
                           image=args.image)
@@ -481,13 +458,13 @@ def _request_start(config_path: Path, cause: str) -> int:
     return 0
 
 
-# Replaced in tests: the broker factory of `broker-flat`; it is only ever held through
+# Replaced in tests: the broker factory of `require-flat`; it is only ever held through
 # watchdog.ReadOnlyBroker (positions and open orders, nothing that sends).
 FLAT_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _webull_broker
 
 
 def _flat_read(cfg: config_module.Config) -> tuple[dict[str, object], int]:
-    """One read-only broker read: the body of the `broker-flat` record and its exit code."""
+    """One read-only broker read: the broker part of the `require-flat` record and its exit code."""
 
     def pending() -> None:
         _emit("token-pending", {"wait_seconds": cfg.environment.token_check_duration_seconds})
@@ -503,20 +480,12 @@ def _flat_read(cfg: config_module.Config) -> tuple[dict[str, object], int]:
     return {"error": None, "positions": positions, "open_orders": orders}, 0
 
 
-def _broker_flat(config_path: Path) -> int:
-    """One read-only broker read for `release`: the symbols of every position and open order,
-    or the cause the read failed. Exit 0 when read (flat or not), 1 when the read failed."""
-    body, code = _flat_read(config_module.load(config_path))
-    _emit(release_module.BROKER_FLAT, body)
-    return code
-
-
 REQUIRE_FLAT = "require-flat"
 
 
 def _require_flat(config_path: Path) -> int:
-    """The server deploy's gate: exit 0 only when a fresh broker read (the same read as
-    `broker-flat`) shows no position and no open order and the database has no open trade.
+    """The server deploy's gate: exit 0 only when a fresh read-only broker read shows no
+    position and no open order and the database has no open trade.
     Any failed read, any position, order or open trade: exit 1 with the one cause."""
     cfg = config_module.load(config_path)
     body, _ = _flat_read(cfg)
@@ -596,29 +565,6 @@ def _migrate_database(config_path: Path) -> int:
     return 0
 
 
-# Replaced in tests: the command runner of `release` and `rollback`.
-RELEASE_RUNNER: release_module.Runner = release_module.run_process
-
-
-def _release(args: argparse.Namespace) -> int:
-    cfg = config_module.load(args.config)
-    try:
-        ctx = release_module.context(cfg, args.config, args.releases, args.env_file,
-                                     RELEASE_RUNNER, os.environ,
-                                     lambda line: print(line, flush=True))
-        if args.command == "release":
-            release_module.release(ctx, args.commit)
-        else:
-            release_module.rollback(ctx)
-    except release_module.ReleaseRefused as exc:
-        print(f"refused: {exc}; the running release is unchanged", file=sys.stderr)
-        return int(ExitCode.FAILED)
-    except release_module.ReleaseFailed as exc:
-        print(f"failed after the switch: {exc}", file=sys.stderr)
-        return int(ExitCode.FAILED)
-    return 0
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.runtime")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -626,8 +572,6 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("preflight", help="may the bot start today?")
     sub.add_parser("watchdog", help="read-only end-of-day checks, separate from the bot")
-    sub.add_parser(release_module.BROKER_FLAT,
-                   help="read positions and open orders once (read-only), for release")
     sub.add_parser(REQUIRE_FLAT, help="exit 0 only when the broker and the database show flat")
     sub.add_parser(MIGRATE_DATABASE,
                    help="with the bot down: migrate the database to this code's schema")
@@ -639,14 +583,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(LIVE_ACTIVITY_TEST,
                    help="start a test Live Activity on the iPhone, push [live_activity] "
                         "test_updates priority 5 updates, then end it")
-    render = sub.add_parser("render-launchd", help="write plists for the owner to install")
-    render.add_argument("--release", type=Path, required=True,
-                        help="absolute folder the jobs run from: <releases>/live on the Mac "
-                             "(never resolved: the jobs resolve it when they start)")
-    render.add_argument("--env-file", type=Path, required=True,
-                        help="absolute path of the credentials file sourced by the jobs")
-    render.add_argument("--log-dir", type=Path, required=True, help="absolute log folder")
-    render.add_argument("--out", type=Path, required=True, help="output folder")
     units = sub.add_parser("render-systemd", help="write systemd units for a Linux server")
     units.add_argument("--out", type=Path, required=True,
                        help="output folder: the units, the timers and ports.env")
@@ -672,16 +608,6 @@ def main(argv: list[str] | None = None) -> int:
                            help="server: ask the host to start a stopped bot container "
                                 "(a running one is never touched)")
     start.add_argument("--cause", required=True, help="one word, logged by the host unit")
-    for name, text in (("release", "run a commit of origin/main from now on (flat only)"),
-                       ("rollback", "run the previous release again (flat only)")):
-        cmd = sub.add_parser(name, help=text)
-        cmd.add_argument("--releases", type=Path, required=True,
-                         help="absolute folder of the releases and the live link")
-        cmd.add_argument("--env-file", type=Path, required=True,
-                         help="absolute path of the credentials file the jobs source")
-        if name == "release":
-            cmd.add_argument("--commit", default=release_module.DEFAULT_COMMIT,
-                             help="commit or ref on origin/main (default: origin/main)")
     args = parser.parse_args(argv)
     try:
         if args.command == "preflight":
@@ -691,8 +617,6 @@ def main(argv: list[str] | None = None) -> int:
             return _run_bot(args.config, args.bot_command)
         if args.command == "watchdog":
             return _watchdog(args.config)
-        if args.command == release_module.BROKER_FLAT:
-            return _broker_flat(args.config)
         if args.command == REQUIRE_FLAT:
             return _require_flat(args.config)
         if args.command == MIGRATE_DATABASE:
@@ -703,16 +627,12 @@ def main(argv: list[str] | None = None) -> int:
             return int(ExitCode.READY) if shown else int(ExitCode.FAILED)
         if args.command == LIVE_ACTIVITY_TEST:
             return _live_activity_test(args.config)
-        if args.command == "render-launchd":
-            return _render(args)
         if args.command == "render-systemd":
             return _render_systemd(args)
         if args.command == REQUEST_RESTART:
             return _request_restart(args.config, args.cause)
         if args.command == REQUEST_START:
             return _request_start(args.config, args.cause)
-        if args.command in ("release", "rollback"):
-            return _release(args)
     except config_module.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         if args.command == "watchdog":
@@ -723,8 +643,8 @@ def main(argv: list[str] | None = None) -> int:
                 _alert(args.config, None, AlertKind.WATCHDOG_CANNOT_CHECK, text)
 
             again()
-            # launchd starts a watchdog that ends again (KeepAlive): wait instead, so a
-            # config that stays invalid alerts once a day, not on every relaunch.
+            # A watchdog that ends may be started again: wait instead, so a config
+            # that stays invalid alerts once a day, not on every start.
             WATCHDOG_HOLD(again)
         return int(ExitCode.CONFIG_INVALID)
     return int(ExitCode.CONFIG_INVALID)  # pragma: no cover

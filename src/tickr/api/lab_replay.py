@@ -78,8 +78,8 @@ class LabReplaySettings:
     observers: tuple[str, ...]  # [strategy] observers: folders under strategies/
     modules: tuple[str, ...]  # [observers] strategy_modules: name=module
     # NAMES of the credential variables (config.credential_variables) the child never gets: the
-    # API holds the Webull app key and secret while [chart] webull_enabled (runtime/launchd.py),
-    # and a replay runs strategy code that needs no credential.
+    # API should hold none (the chart feed holds the chart's keys), and a replay runs strategy
+    # code that needs no credential.
     scrub: frozenset[str]
 
     @classmethod

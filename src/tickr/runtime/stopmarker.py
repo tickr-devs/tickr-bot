@@ -1,9 +1,9 @@
 """The operator's stop marker: a file the bot writes when it obeys a stop-bot command.
 
-While it exists the bot does not start: preflight fails with its own cause (and the launchd bot
+While it exists the bot does not start: preflight fails with its own cause (and the bot
 job alerts "bot did not start"), and `tickr run` refuses. Nothing removes it but the
 operator, with `tickr clear-stop`. So a stop from the app sticks across the next scheduled
-launchd start until the owner decides to trade again.
+start until the owner decides to trade again.
 """
 
 from __future__ import annotations
