@@ -381,13 +381,16 @@ def _watchdog(config_path: Path) -> int:
     running = cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_running_file
     # A stop signal (Docker's SIGTERM on stop, recreate or host shutdown) ends the watchdog at
     # once, even inside a sleep, and removes the run marker; any other end leaves the marker, so
-    # the next start reports it. The handlers come first, so a stop while the marker is being
-    # written is a clean stop too.
+    # the next start reports it. The handlers come first; a stop before the marker work is done
+    # leaves the marker as it is, so an earlier unclean end not yet reported is reported at the
+    # next start (at worst one report of this run as unclean, never a lost one).
     previous = {sig: signal.signal(sig, _watchdog_stop) for sig in STOP_SIGNALS}
     code = int(ExitCode.READY)
     days = 0
+    marked = False
     try:
         watchdog.mark_running(running, WATCHDOG_NOW(), journal, sentinel)
+        marked = True
         while WATCHDOG_DAYS is None or days < WATCHDOG_DAYS:
             days += 1
             code = _watchdog_day(cfg, sentinel, alerter, journal, database, lock_path,
@@ -395,12 +398,14 @@ def _watchdog(config_path: Path) -> int:
     except WatchdogStopped as stop:
         # The marker goes first: Docker kills a container that is still running after its stop
         # grace, and pending alert sends are not waited for.
-        running.unlink(missing_ok=True)
+        if marked:
+            running.unlink(missing_ok=True)
         journal.write(watchdog.STOPPED, {"signal": stop.signal_name})
         code = int(ExitCode.READY)
     finally:
         restore_handlers(previous)
-    running.unlink(missing_ok=True)
+    if marked:
+        running.unlink(missing_ok=True)
     if notifier is None and code == ExitCode.READY:
         return int(ExitCode.FAILED)
     return code

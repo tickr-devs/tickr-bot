@@ -349,6 +349,21 @@ def test_a_stop_signal_ends_the_watchdog_at_once_and_clears_its_marker(config_pa
     assert [x for x in lines if x["record"] in (watchdog.UNCLEAN_END, "alert")] == []
 
 
+def test_a_stop_before_the_marker_work_is_done_keeps_an_unreported_unclean_end(
+        config_path, monkeypatch, capsys):
+    cfg = config_module.load(config_path)
+    marker = run_marker(cfg)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"started": "2026-11-14T08:00:00+00:00"}), "utf-8")
+
+    def stopped_while_marking(*args):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    monkeypatch.setattr(watchdog, "mark_running", stopped_while_marking)
+    run_weekend_watchdog(config_path, monkeypatch, capsys)
+    assert marker.exists()  # the next start still reports the crash before this run
+
+
 def test_a_crashed_watchdog_leaves_its_marker(config_path, monkeypatch, capsys):
     cfg = config_module.load(config_path)
 
