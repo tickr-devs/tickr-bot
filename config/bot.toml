@@ -226,7 +226,9 @@ postmarket_max_spread_ratio = 0.02
 # Bot-watched stop outside the regular session (design v2.1 section 3): a breach is the bid at or under the stop on this
 # many watch checks with a usable book since the last usable book above the stop. Counts checks, not distinct quotes:
 # one unchanged book seen on two passes is two checks (a fallen thin stock whose book stops changing is still exited).
-# A broken book neither counts nor clears them. Proposal awaiting the owner; read by risk.watched_stop.
+# A broken book neither counts nor clears them. The symbol's newest trade at or under the stop also counts, whatever the
+# book, but once per trade time: one print seen on several checks is one count. Proposal awaiting the owner; read by
+# risk.watched_stop.
 extended_stop_confirm_checks = 2
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
 # a stuck pass). Proposal awaiting the owner; read by risk.watched_stop.
