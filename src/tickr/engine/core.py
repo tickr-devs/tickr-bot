@@ -48,6 +48,8 @@ PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
+# The refusal code of a send our own request budget refused: nothing reached the broker.
+RATE_LIMITED = "rate-limited"
 # One exit attempt of an extended trade (`Engine._watched_exit`): its price and what it came
 # from, journaled with the order's intent.
 EXTENDED_EXIT_PRICE = "extended-exit-price"
@@ -452,6 +454,8 @@ class Engine:
         self._last_usable: dict[str, tuple[Decimal, datetime]] = {}
         # Per extended exit order: when it was sent, or first seen after a start (monotonic).
         self._exit_sent: dict[str, float] = {}
+        # Per extended exit order the broker ended: when the bot first saw it ended (monotonic).
+        self._exit_ended: dict[str, float] = {}
         self._positions: list[Position] | None = None  # this pass's positions read
         # The latest reconcile's reads; None after a failed read (or when a caller drops it).
         self.broker_view: BrokerView | None = None
@@ -1003,8 +1007,8 @@ class Engine:
             # OutcomeUnknown in the adapter). Not a broker rejection, so it
             # does not count against stop retries; the next step decides again.
             with self.store.transaction():
-                self._set_send_state(cid, SendState.REFUSED, {"code": "rate-limited"},
-                                     refusal="rate-limited")
+                self._set_send_state(cid, SendState.REFUSED, {"code": RATE_LIMITED},
+                                     refusal=RATE_LIMITED)
             return
         except Refused as exc:
             with self.store.transaction():
@@ -1937,6 +1941,21 @@ class Engine:
                 return Decimal(str(bid)), "verdict-bid", datetime.fromisoformat(str(at))
         return None
 
+    def _exit_waits(self, last: OrderRow, mono: float) -> bool:
+        """Whether the next exit attempt waits after `last` ended. Only a cancel the bot asked
+        for, confirmed by Detail, is re-offered at once, and a send our own request budget
+        refused (nothing reached Webull) goes again on the next pass. Anything else (refused by
+        the broker, or REJECTED, CANCELLED or EXPIRED by it: a halt, the session's end) waits
+        `[session] extended_exit_slow_seconds` from when the bot first saw it ended."""
+        if last.send_state is SendState.REFUSED and self.store.query(
+                "SELECT 1 FROM orders WHERE client_order_id = ? AND refusal = ?",
+                (last.client_order_id, RATE_LIMITED)):
+            return False
+        if (last.cancel_state is not None and last.broker_state is OrderState.CANCELLED):
+            return False
+        ended = self._exit_ended.setdefault(last.client_order_id, mono)
+        return mono - ended < float(self.config.session.extended_exit_slow_seconds)
+
     def _watched_exit(self, trade: TradeRow, exits: list[OrderRow], held: Decimal | None,
                       expected: Decimal) -> None:
         """One SELL LIMIT (session ALL) at a time for what is held, priced by
@@ -1961,12 +1980,8 @@ class Engine:
             elif (mono - sent >= due and row.client_order_id in self._detail_answered_ids):
                 self._cancel(row)
             return
-        if exits and exits[-1].send_state is SendState.REFUSED:
-            last = self._exit_sent.get(exits[-1].client_order_id)
-            if last is None or mono - last < float(session.extended_exit_slow_seconds):
-                if last is None:
-                    self._exit_sent[exits[-1].client_order_id] = mono
-                return
+        if exits and self._exit_waits(exits[-1], mono):
+            return
         if not self._may_close(trade, held, expected):
             return  # never sell on positions and Detail that disagree; the fence is set
         base = self._exit_base(trade)

@@ -6,6 +6,7 @@ market, re-priced until flat. `open_trade` still refuses extended windows
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN
@@ -31,7 +32,7 @@ from tickr.engine.core import (
 from tickr.risk.timers import WindowKind
 from tickr.risk.watched_stop import WatchQuote
 from tickr.store import Store
-from tickr.types import OrderType, Quote, Side, TradingSession
+from tickr.types import OrderState, OrderType, Quote, Side, TradingSession
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -328,3 +329,29 @@ def test_a_stop_of_the_bot_exits_an_extended_position_first(
     rig.broker.fill(sell.client_order_id, D(2), sell.limit_price)
     rig.run(2)
     assert rig.engine.shutdown_pending() == []
+
+
+@pytest.mark.parametrize("state", [OrderState.REJECTED, OrderState.CANCELLED,
+                                   OrderState.EXPIRED])
+def test_an_attempt_the_broker_ended_waits_the_slow_spacing(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch, state: OrderState) -> None:
+    breach(rig, monkeypatch)
+    [sell] = exit_sells(rig)
+    order = rig.broker.orders[sell.client_order_id]
+    rig.broker.orders[sell.client_order_id] = dataclasses.replace(
+        order, state=state, raw_status=state.value)
+    rig.run(int(SLOW // POLL) - 1)
+    assert len(exit_sells(rig)) == 1
+    rig.run(2)
+    assert len(exit_sells(rig)) == 2
+
+
+def test_a_send_our_budget_refused_goes_again_on_the_next_pass(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.broker.script("rate-limited")
+    rig.bid = D("9.70")
+    rig.run(CONFIRM + 2)
+    states = [o.send_state for o in rig.engine.orders(t) if o.leg is Leg.EXIT]
+    assert states[0] is SendState.REFUSED
+    assert states[-1] is SendState.ACKNOWLEDGED
