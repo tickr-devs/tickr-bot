@@ -25,8 +25,9 @@ history, a seeded random walk that ends at the first minute day's open. The feed
 D charts; the bot never reads them (its history reads are minute bars, which they do not have).
 
 `textured` roughens a planned path for `tickr demo`, so its charts look like a real tape:
-bodies and wicks of different sizes and an uneven volume, the same on every run (seeded by
-symbol and minute). The rehearsals keep the plain planned bars.
+bodies and wicks of different sizes and an uneven volume, the same on every run and on every
+date (seeded by `Texture.seed`, symbol, New York wall time and the session's place before the
+demo day, never by the calendar date). The rehearsals keep the plain planned bars.
 """
 
 from __future__ import annotations
@@ -169,7 +170,8 @@ class Texture:
     price. move: extra spread of that step on a moving bar, of the bar's planned move, so a run-up
     has red bars and pullbacks. move_cap: the most that extra spread can be, of the price (a
     collapse stays a collapse). volume: largest change of a minute's volume either way, of that
-    volume (below 1)."""
+    volume (below 1). seed: the draw every symbol's texture starts from (with its symbol, wall
+    time and session), so the scenario is checked on exactly the bars every build replays."""
 
     drift: Decimal
     pull: Decimal
@@ -177,18 +179,24 @@ class Texture:
     move: Decimal
     move_cap: Decimal
     volume: Decimal
+    seed: int
 
 
-def textured(bars: Sequence[Bar], texture: Texture) -> list[Bar]:
+def textured(bars: Sequence[Bar], texture: Texture, sessions_before: int = 0) -> list[Bar]:
     """`bars` with the price wandering around their closes, each bar opening at the previous
     close, uneven wicks and volume. On a bar whose planned move is no bigger than its wick (the
     plan holds or drifts) the close never rises above the planned close and the high reaches it,
     so the noise never closes above the recent highs: a breakout happens only on a leg of the
-    plan. Deterministic: seeded by the first bar's symbol and minute."""
+    plan. Deterministic and the same on every date: seeded by `texture.seed`, the first bar's
+    symbol, its New York wall time and `sessions_before` (how many sessions before the demo day
+    these bars lie, 0 for the demo day), never by the calendar date, so a build replays the same
+    day whatever day it runs on."""
     if not bars:
         return []
     first = bars[0]
-    rng = random.Random(zlib.crc32(f"{first.symbol} {first.start.isoformat()}".encode()))
+    wall = first.start.astimezone(NEW_YORK).time().isoformat()
+    key = f"{texture.seed} {first.symbol} {wall} {sessions_before}"
+    rng = random.Random(zlib.crc32(key.encode()))
     drift, pull = float(texture.drift), float(texture.pull)
     move, move_cap = float(texture.move), float(texture.move_cap)
     wick, volume = float(texture.wick), float(texture.volume)

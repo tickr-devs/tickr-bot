@@ -34,7 +34,9 @@ What it does:
   them.
 - Draws each symbol's minute bars from its planned legs, then roughens them (`[market] texture_*`):
   the price wanders around the plan, run-ups get red bars and pullbacks, wicks and volume vary.
-  The noise is seeded by symbol and day, so every run draws the same tape. Where the plan holds
+  The noise is seeded by `[market] texture_seed`, symbol, New York wall time and the session's
+  place before the demo day, never by the calendar date, so every run on every date draws the
+  same tape. Where the plan holds
   or drifts, a close never sits above its planned close and every high reaches it, so noise
   alone never closes above the recent highs: the breakouts, stop-outs and refusals stay where
   the legs put them.
@@ -139,8 +141,10 @@ nothing else changes, the bot is the real one. One cycle, in minutes from its st
 All the time: quotes tick, minute bars close, discovery runs every minute (screener chips move),
 reconciliation every 10 s (account and reconcile ages), the observer decides on every bar.
 
-The bot holds one position, and the cycle is written for who gets that one place, so it plays the
-same whatever the textured tape does (the noise is seeded by symbol and day). The rules are in
+The bot holds one position, and the cycle is written for who gets that one place. It plays the
+same on every run and every date: the noise is fixed by `[market] texture_seed`. Whether the
+cycle works still depends on that draw (another seed can let a "cooldown" symbol take the place
+of "loss"), so the live-loop test and the CI fixture build check the seed in use. The rules are in
 the comment above `[live] roles` in `config/demo.toml`: only the symbol meant to be bought rises
 while the place is free; it rises at the pace the strategy's entry window takes; no leg is so fast
 that the textured price lags it; every rise ends in a fall, never in a hold. The cycle starts and ends

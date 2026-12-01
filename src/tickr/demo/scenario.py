@@ -390,7 +390,8 @@ def load(path: Path) -> Scenario:
     market = _keys("[market]", top["market"], {
         "half_spread_usd", "buying_power_usd", "quote_size_shares", "wick_usd", "history_volume",
         "texture_drift", "texture_pull", "texture_wick", "texture_move", "texture_move_cap",
-        "texture_volume", "chart_days", "chart_daily_move", "chart_daily_gap", "chart_daily_wick"})
+        "texture_volume", "texture_seed", "chart_days", "chart_daily_move", "chart_daily_gap",
+        "chart_daily_wick"})
     observers = demo["observers"]
     if not isinstance(observers, list) or not all(isinstance(o, str) for o in observers):
         raise ScenarioError("[demo] observers must be a list of strings")
@@ -426,7 +427,8 @@ def load(path: Path) -> Scenario:
             wick=_fraction("[market] texture_wick", market["texture_wick"], False),
             move=_fraction("[market] texture_move", market["texture_move"], False),
             move_cap=_fraction("[market] texture_move_cap", market["texture_move_cap"], False),
-            volume=_fraction("[market] texture_volume", market["texture_volume"], True)),
+            volume=_fraction("[market] texture_volume", market["texture_volume"], True),
+            seed=_count("[market] texture_seed", market["texture_seed"])),
         chart_days=_count("[market] chart_days", market["chart_days"]),
         chart_walk=DailyWalk(
             move=_fraction("[market] chart_daily_move", market["chart_daily_move"], True),
