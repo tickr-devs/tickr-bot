@@ -350,12 +350,22 @@
     "symbol"
    ]
   ],
+  "watchdog_extended_record_unreadable": [
+   [
+    "error"
+   ]
+  ],
   "watchdog_record_unreadable": [
    [
     "error"
    ]
   ],
   "watchdog_started": [
+   [
+    "time"
+   ]
+  ],
+  "watchdog_started_unprotected": [
    [
     "time"
    ]

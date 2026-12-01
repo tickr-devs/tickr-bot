@@ -930,3 +930,91 @@ def test_journal_writes_each_line_whole_under_its_lock(tmp_path, monkeypatch, ca
     lines = (tmp_path / "watchdog.jsonl").read_text("utf-8").splitlines()
     assert sorted((json.loads(line)["record"], json.loads(line)["n"]) for line in lines) == \
         sorted((name, n) for name in ("loop", "live") for n in range(50))
+
+
+# --- extended windows (pre-market, post-market) ------------------------------------------------
+
+def extended(cfg):
+    """The config with both extended windows enabled and trades carried across sessions."""
+    return dataclasses.replace(cfg, session=dataclasses.replace(
+        cfg.session, premarket_enabled=True, postmarket_enabled=True,
+        carry_across_sessions=True))
+
+
+def _trade_in(database: Path, window: str, trade_id: str = "t1") -> None:
+    database.parent.mkdir(parents=True, exist_ok=True)
+    store = Store.open(database, busy_timeout_seconds=Decimal(5))
+    store._db.execute(
+        "INSERT INTO trades (trade_id, run_id, symbol, state, entry_quantity, entry_limit_price,"
+        " stop_price, planned_loss_usd, opened_at, trading_window) VALUES (?, 'r1', 'ABCD',"
+        " 'open', '10', '10', '9.5', '5', '2026-11-16T15:00:00+00:00', ?)", (trade_id, window))
+    store.close()
+
+
+POST_EVENING = datetime(2026, 11, 16, 22, 0, tzinfo=UTC)  # 17:00 ET, in the post-market
+
+
+def test_check_times_follow_the_last_enabled_window(cfg):
+    first, last = watchdog.check_times(extended(cfg), watchdog.market_day(cfg, MONDAY_OPEN))
+    assert last.astimezone(NEW_YORK).strftime("%H:%M") == "19:59"
+    assert first.astimezone(NEW_YORK).strftime("%H:%M") > "19:00"
+
+
+def test_a_post_market_position_with_the_bot_down_restarts_it_twice_then_alerts(cfg, tmp_path):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "post-market")
+    runs = Runs()
+    guard, recorder = make(ext, Clock(POST_EVENING), None, tmp_path, runs)
+    grace = timedelta(seconds=ext.runtime.watchdog_start_grace_seconds)
+    guard.bot_check(POST_EVENING)
+    guard.bot_check(POST_EVENING + timedelta(seconds=60))  # within the grace: waits
+    assert len(runs.calls) == 1
+    guard.bot_check(POST_EVENING + grace)
+    assert len(runs.calls) == 2
+    for minutes in (1, 2):
+        guard.bot_check(POST_EVENING + 2 * grace + timedelta(minutes=minutes))
+    assert len(runs.calls) == 2  # never a third
+    assert kinds(recorder) == ["watchdog-restarted-bot", "watchdog-restarted-bot",
+                               "watchdog-restart-failed"]
+    record = json.loads(watchdog.extended_restart_file(ext).read_text("utf-8"))
+    assert record["window"] == "post-market" and len(record["attempts"]) == 2
+
+
+def test_a_regular_position_after_1600_counts_as_without_a_broker_stop(cfg, tmp_path):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "regular")
+    runs = Runs()
+    guard, recorder = make(ext, Clock(POST_EVENING), None, tmp_path, runs)
+    guard.bot_check(POST_EVENING)
+    assert len(runs.calls) == 1 and kinds(recorder) == ["watchdog-restarted-bot"]
+
+
+def test_a_regular_position_in_the_session_waits_for_the_usual_restart(cfg, tmp_path):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "regular")
+    runs = Runs()
+    guard, recorder = make(ext, Clock(AT), None, tmp_path, runs)
+    guard.bot_check(AT)
+    assert runs.calls == [] and kinds(recorder) == ["bot-down-with-open-trade"]
+
+
+def test_database_checks_at_the_boundaries_and_after_the_last_close(cfg, tmp_path):
+    ext = extended(cfg)
+    database, _ = data_paths(ext)
+    _trade_in(database, "regular")
+    guard, recorder = make(ext, Clock(MORNING), None, tmp_path)
+    by_kind = {kind: (at, window) for at, kind, window in guard.db_checks}
+    assert set(by_kind) == {"boundary", "overnight"}  # carried: no per-window flatten
+    at_1601 = [c for c in guard.db_checks if c[2] is watchdog.WindowKind.POST][0][0]
+    guard.db_check(at_1601, "boundary", watchdog.WindowKind.POST)
+    assert "not handed over to the post-market" in recorder.shown[-1]
+    guard.db_check(by_kind["overnight"][0], "overnight", None)
+    assert "HELD OVERNIGHT" in recorder.shown[-1]
+
+
+def test_the_regular_session_alone_has_no_database_checks(cfg, tmp_path):
+    guard, _ = make(cfg, Clock(MORNING), None, tmp_path)
+    assert guard.db_checks == []

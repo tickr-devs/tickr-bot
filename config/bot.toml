@@ -1371,6 +1371,12 @@ watchdog_restart_file = "watchdog-restart.json"
 # time above, so its startup cancels that entry and protects any fill; written before the command runs and never removed;
 # separate from watchdog_restart_file, so the flatten restart stays available; read by runtime.watchdog.
 watchdog_entry_restart_file = "watchdog-entry-restart.json"
+# Record of the watchdog's restarts for positions Webull holds no stop for (a pre-market or post-market trade, a regular
+# trade outside the regular session, a regular trade handed over with no verified stop yet), relative to data_dir:
+# {New York date, window, attempt times}. A bot down with such a trade is started at once, at most twice per window (the
+# second only after watchdog_start_grace_seconds), then a critical alert; written before each command runs; read by
+# runtime.watchdog.
+watchdog_extended_restart_file = "watchdog-extended-restart.json"
 # Server only (docs/deploy-server.md): the restart request file, relative to data_dir. On the server the watchdog's
 # restart command (`python -m tickr.runtime request-restart`, inside its container) writes it atomically with the request
 # time (UTC) and cause; the host unit tickr-bot-restart.path watches the same file under the server's data folder and
