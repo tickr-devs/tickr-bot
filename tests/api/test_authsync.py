@@ -170,3 +170,14 @@ def test_a_key_written_twice_is_refused_in_the_file_and_in_a_snapshot():
     with pytest.raises(s.SnapshotError):
         s.loads(body.replace('"version": 1,', '"version": 1, "version": 2,', 1))
     assert s.parse_snapshot(s.loads(body))[1] == 5
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_nan_and_infinity_are_refused_by_the_reader(constant):
+    with pytest.raises(s.SnapshotError, match="not a number"):
+        s.loads(f'{{"revision": {constant}}}')
+
+
+def test_a_key_written_twice_keeps_its_own_cause():
+    with pytest.raises(s.SnapshotError, match="twice"):
+        s.loads('{"a": 1, "a": 1}')
