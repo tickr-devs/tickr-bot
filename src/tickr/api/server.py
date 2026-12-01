@@ -1145,6 +1145,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _guard(self) -> bool:
         self.device_name = ""  # who the token belongs to; set once the request is authorized
+        # The SHA-256 of the authorizing token, for a device in the device list (None: the
+        # local app or the Simulator); set with the name.
+        self.device_sha: str | None = None
         # When that device is signed out unless it refreshes (None: its access does not expire);
         # set with the name.
         self.device_expires_at: datetime | None = None
@@ -1307,6 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
                         "/session/refresh", challenge)
             return False
         self.device_name = device.name
+        self.device_sha = device.sha256
         # `sessions.refresh` refuses from the earlier of the refresh token's end and the sign-in's
         # end; the refresh token's never passes the sign-in's, so it is the one.
         self.device_expires_at = (None if device.session is None
@@ -1383,6 +1387,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "the browser session has ended; sign in on the site")
             return False
         self.device_name = device.name
+        self.device_sha = device.sha256
         self.device_expires_at = device.session.access_expires_at if device.session else None
         self.device_family = device.session.family if device.session else None
         return True
@@ -1823,20 +1828,24 @@ class Handler(BaseHTTPRequestHandler):
     @contextlib.contextmanager
     def _holding_name(self) -> Iterator[bool]:
         """Under the pairing locks (the push store's lock is only ever taken inside them):
-        whether the caller's sign-in still holds its device name, so a registration or removal
-        that `_guard` let in never lands on a replacement sign-in a revoke or a new sign-in put
-        there meanwhile. The local app, the Simulator and a paired device hold it by their
-        token alone; a signed-in device only while its sign-in (family) is the name's holder.
-        Raises DeviceFileError or OSError when the device list cannot be read."""
+        whether the caller still holds its device name, so a registration or removal `_guard`
+        let in never lands on a holder a revoke, a sign-in or a pairing put there meanwhile.
+        A listed device holds it while the list still has its token (the same token digest)
+        and, for a sign-in, while the floors still allow it (a raised floor ends it before the
+        list drops it). The local app and the Simulator hold their names by their own routes.
+        Raises DeviceFileError, FloorFileError or OSError when a file cannot be read."""
         settings = self.server.settings
         with self.server.pair_lock, _pairing_lock(settings):
             name = self._push_device()
-            if self.device_family is None:
+            if self.device_sha is None:
                 yield True
                 return
             holder = next((d for d in load_devices(settings) if d.name == name), None)
-            yield holder is not None and holder.session is not None \
-                and holder.session.family == self.device_family
+            if holder is None or not hmac.compare_digest(holder.sha256, self.device_sha):
+                yield False
+                return
+            yield holder.session is None or revocation.refused(
+                holder.session, revocation.load(settings.revocation_path)) is None
 
     def _register_push_token(self) -> None:
         """POST /push-token with {"token", "environment", "bundle_id", "platform"} and an
@@ -1862,7 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("unauthorized", "this sign-in has ended")
                     return
                 settings.push_tokens.register(self._push_device(), token)
-        except (OSError, devices.DeviceFileError) as exc:
+        except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
             self._error("unavailable", safe_cause(exc))
             return
         except StoreError as exc:
@@ -1886,7 +1895,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._error("unauthorized", "this sign-in has ended")
                     return
                 self.server.settings.alerts.push_tokens.remove(self._push_device(), kind)
-        except (OSError, devices.DeviceFileError) as exc:
+        except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
             self._error("unavailable", safe_cause(exc))
             return
         except StoreError as exc:

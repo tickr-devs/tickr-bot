@@ -1363,11 +1363,14 @@ sender).
   unbound token only while a device without a sign-in holds the name), so a name a new sign-in
   reuses never keeps pushing to the earlier holder; an app whose token was dropped registers
   again at its next launch. The sender reads the device list (`[api] remote_devices_file`) at
-  every push and leaves out any token whose name is not held by the sign-in that registered it,
+  every push, with the revocation floors (`[api] remote_revocation_file`: a sign-in they end is
+  no holder even before the list drops it), and leaves out any token whose name is not held by
+  the sign-in that registered it,
   so a sign-in whose cleanup is still pending is never pushed to; each token left out is named
   by its short hash on stderr. At start the API binds every token stored before tokens carried
   their sign-in to the sign-in holding its name then, so no signed-in recipient is lost. Registration and removal run
-  under the pairing locks and answer `401` when the caller's sign-in no longer holds its name;
+  under the pairing locks and answer `401` when the caller no longer holds its name (the list
+  has another token under it, or the floors end its sign-in);
   a refresh extends only its own sign-in's tokens. A release older than schema 4 refuses this file (`503`, no pushes):
   after such a rollback delete it and the apps register again. A
   schema-1 file (keyed by bearer-token digest, which changes at every refresh) or schema-2 file

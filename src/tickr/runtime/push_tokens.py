@@ -68,6 +68,8 @@ FAMILY = re.compile(r"^[0-9a-f]{32}$")
 # Names that hold their tokens without being in the device list, as api/devices.LOCAL and
 # api/devices.SIMULATOR write them (not imported, for the same reason as FAMILY).
 UNLISTED_HOLDERS = frozenset({"local", "simulator"})
+# The holder of a name whose sign-in the floors end: matches no token's family.
+ENDED = ""
 UNBOUND_SCHEMA = 3  # read as written: its entries carry no `family` (see above)
 # Refused, never migrated: what each older schema lacks cannot be filled in without a guess.
 OLD_SCHEMAS = {
@@ -231,7 +233,8 @@ class PushTokenStore:
     sibling lock file (the store itself is replaced atomically, so it cannot carry the lock).
     An entry is removed only while it still holds that same token."""
 
-    def __init__(self, path: Path, devices_path: Path | None = None) -> None:
+    def __init__(self, path: Path, devices_path: Path | None = None,
+                 revocation_path: Path | None = None) -> None:
         self.path = path
         self.lock_path = path.with_name(f".{path.name}.lock")
         self._lock = threading.Lock()
@@ -239,6 +242,9 @@ class PushTokenStore:
         # every send so a recipient whose sign-in ended is never pushed to, even while its
         # tokens could not yet be dropped. None only where no API runs, so no sign-in exists.
         self.devices_path = devices_path
+        # The API's revocation floors (`[api] remote_revocation_file`): a sign-in they end is
+        # no holder, even before the device list drops it.
+        self.revocation_path = revocation_path
 
     @contextlib.contextmanager
     def _locked(self) -> Iterator[None]:
@@ -251,11 +257,32 @@ class PushTokenStore:
             finally:
                 os.close(fd)
 
+    def _floors(self) -> tuple[dict[str, int], bool]:
+        """The API's revocation floors (api/revocation.py `load`, read the same way here):
+        each account's floor and whether every unbound sign-in has ended. None recorded when
+        the file is missing; StoreError when it cannot be read."""
+        if self.revocation_path is None:
+            return {}, False
+        try:
+            document = json.loads(self.revocation_path.read_text("ascii"))
+        except FileNotFoundError:
+            return {}, False
+        except (OSError, UnicodeDecodeError, ValueError) as exc:
+            raise StoreError(f"floor file unreadable: {type(exc).__name__}") from None
+        if not isinstance(document, dict) or set(document) != {"accounts", "unbound_revoked"} \
+                or not isinstance(document["accounts"], dict) \
+                or not isinstance(document["unbound_revoked"], bool) \
+                or any(type(v) is not int for v in document["accounts"].values()):
+            raise StoreError("floor file out of shape")
+        return dict(document["accounts"]), document["unbound_revoked"]
+
     def holders(self) -> dict[str, str | None]:
         """Each listed device name and the sign-in (family) holding it, None for a device
-        without one; empty when the list is missing (nothing paired or signed in). StoreError
-        when it cannot be read. Read here without the API's parser, which needs libraries the
-        alert sender runs without; only the two fields used are checked."""
+        without one, ENDED for a sign-in the floors already end (its removal from the list
+        may still be pending: api/revocation.py `refused`, the same rule). Empty when the list
+        is missing (nothing paired or signed in). StoreError when the list or the floors
+        cannot be read. Read here without the API's parser, which needs libraries the alert
+        sender runs without; only the fields used are checked."""
         if self.devices_path is None:
             return {}
         try:
@@ -264,6 +291,7 @@ class PushTokenStore:
             return {}
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             raise StoreError(f"device list unreadable: {type(exc).__name__}") from None
+        floors, unbound_revoked = self._floors()
         out: dict[str, str | None] = {}
         rows = document.get("devices") if isinstance(document, dict) else None
         if not isinstance(rows, list):
@@ -275,6 +303,15 @@ class PushTokenStore:
                     or (session is not None and not (isinstance(family, str)
                                                      and FAMILY.match(family))):
                 raise StoreError("device list out of shape")
+            if session is not None:
+                account, version = session.get("account"), session.get("security_version")
+                if account is None:
+                    ended = unbound_revoked
+                else:
+                    floor = floors.get(account)
+                    ended = floor is None or not isinstance(version, int) or version < floor
+                if ended:
+                    family = ENDED
             out[row["name"]] = family
         return out
 

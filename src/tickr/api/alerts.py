@@ -48,7 +48,8 @@ class AlertsSettings:
         data = config.root / config.run.data_dir
         return cls(RoutingStore(routing_path(config)), record_path(config),
                    PushTokenStore(data / config.alerts.push_tokens_file,
-                                  data / config.api.remote_devices_file),
+                                  data / config.api.remote_devices_file,
+                                  data / config.api.remote_revocation_file),
                    config.alerts.apns_topics, frozenset(config.alerts.apns_hosts))
 
 
