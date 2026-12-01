@@ -825,10 +825,11 @@ settled_memory_days = 10
 # Past days whose built answers (and trades' bar index) the API keeps on disk under settled_cache_dir (the newest by
 # date; older day folders are deleted when a newer one is written), count; read by the api server (api/settled.py).
 settled_disk_days = 30
-# Seconds the API waits for the child process that builds a past day's answers and bars index (python -m tickr.api
-# build-day: the parse runs outside the serving process, so its memory goes back to the system when it ends); a hang
-# safety only (a busy day built in 10-15 s when measured); past it the child is killed and that day is built on its
-# first request; read by the api server (api/server.py).
+# Seconds the child process that builds a past day's answers and bars index (python -m tickr.api build-day: the parse
+# runs outside the serving process, so its memory goes back to the system when it ends) may run; a hang safety only (on
+# the bot server a busy day's warm took 163 s), and the longest a past-day request waits behind a hung child. The API
+# kills the child after it, and the child ends itself after it if the API stopped first; the day is then refused with
+# that cause until a later request builds it; read by the api server (api/server.py) and build-day (api/__main__.py).
 past_day_build_timeout_seconds = 600
 # Clean days (GET /days verdict `clean`) of the loaded environment that GET /production's readiness checklist asks for
 # before another environment is enabled (spec-v1 section 1: 5 clean Sandbox days), count; informs only, never a gate;

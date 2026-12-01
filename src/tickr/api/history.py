@@ -24,7 +24,7 @@ from tickr.api.after import AfterSettings, Closes, trade_after
 from tickr.api.causes import safe_cause
 from tickr.api.cleanday import JournalFold, clean_days
 from tickr.api.performance import performance
-from tickr.api.settled import DayBarsIndex
+from tickr.api.settled import DayBarsIndex, PastDayBuildFailed
 from tickr.archive import existing
 from tickr.calendar import (
     NEW_YORK,
@@ -628,6 +628,8 @@ class History:
             return tuple(sorted(self._bars_on(day, today)))
         try:
             return self.bars_index.symbols(day, path, lambda: self._index_build(day, today))
+        except PastDayBuildFailed as exc:
+            raise HistoryUnavailable(safe_cause(exc)) from exc
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 
@@ -638,6 +640,8 @@ class History:
                     for bar in self._bars_on(day, today).get(symbol, ())]
         try:
             return self.bars_index.bars(day, path, lambda: self._index_build(day, today), symbol)
+        except PastDayBuildFailed as exc:
+            raise HistoryUnavailable(safe_cause(exc)) from exc
         except (OSError, ValueError) as exc:
             raise HistoryUnavailable(f"bars index unreadable ({type(exc).__name__})") from exc
 

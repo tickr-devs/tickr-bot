@@ -185,6 +185,13 @@ class SettledAnswers:
 
 
 BuildBars = Callable[[], Mapping[str, Sequence[BarV1]]]  # every symbol's bars on the day
+BuildElsewhere = Callable[[date], None]  # builds a past day's answers and index in a child
+
+
+class PastDayBuildFailed(Exception):
+    """The child process that builds a past day (`python -m tickr.api build-day`) failed, was
+    killed or did not end in time, or kept nothing for what was asked; the message names the
+    exit code, the signal or the timeout only."""
 
 
 class DayBarsIndex:
@@ -200,6 +207,9 @@ class DayBarsIndex:
         self.folder = folder  # the same folder as SettledAnswers'
         self.code = code
         self.build_lock = build_lock or threading.RLock()  # SettledAnswers.build_lock
+        # Set by the serving API: a missing index is built by a child process, never parsed
+        # in this one (`ApiServer.build_past_day_in_child`). None: built here with `build`.
+        self.elsewhere: BuildElsewhere | None = None
 
     def symbols(self, day: date, bars_file: Path, build: BuildBars) -> tuple[str, ...]:
         """The symbols with bars on `day`, sorted. Raises what `build` and the disk raise."""
@@ -224,6 +234,12 @@ class DayBarsIndex:
             return index
         with self.build_lock:
             if (index / SYMBOLS_FILE).is_file():  # built while this request waited
+                return index
+            if self.elsewhere is not None:
+                self.elsewhere(day)
+                if not (index / SYMBOLS_FILE).is_file():
+                    raise PastDayBuildFailed(f"the past-day build kept no bars index for "
+                                             f"{day.isoformat()}")
                 return index
             by_symbol = build()
             index.mkdir(parents=True, exist_ok=True)

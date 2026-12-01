@@ -23,6 +23,8 @@ import time
 from collections.abc import Callable
 from datetime import date
 
+from tickr.api.causes import safe_cause
+
 Warm = Callable[[date, date], None]  # reads one past day (day, today) into the caches
 
 
@@ -61,5 +63,5 @@ class PastDayWarmer:
             seconds = time.monotonic() - started
             sys.stderr.write(f"api warmed past day {day.isoformat()} in {seconds:.1f} s\n")
         except self.errors as exc:
-            sys.stderr.write(f"api could not warm the latest past day: "
-                             f"{type(exc).__name__}\n")
+            # A refusal's own text (a child's exit code or signal), else the type name only.
+            sys.stderr.write(f"api could not warm the latest past day: {safe_cause(exc)}\n")

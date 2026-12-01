@@ -142,11 +142,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 BUILD_DAY = "build-day"  # python -m tickr.api command: build one past day's answers and end
 
 
-class PastDayBuildFailed(Exception):
-    """The child process that builds a past day (`python -m tickr.api build-day`) failed or
-    did not end in time; the message names its exit code or the timeout only."""
-
-
+PastDayBuildFailed = settled.PastDayBuildFailed
 # What a failed read of a past day's files raises while warming it (api/warm.py).
 WARM_ERRORS = (HistoryUnavailable, CaptureError, RecordFileError, ObserverError, OSError,
                PastDayBuildFailed)
@@ -588,6 +584,9 @@ class ApiServer(ThreadingHTTPServer):
         # Shared too, so one replay at a time whichever listener started it.
         self.lab = lab or LabReplay(settings.lab, clock)
         self.page = (STATIC_DIR / "status.html").read_bytes()
+        # True in the serving API (make_server(warm=True)): past days are built by a child
+        # process only; the phone's listener follows the local one.
+        self.past_days_elsewhere = shared.past_days_elsewhere if shared is not None else False
         if shared is not None:
             # The phone's listener reads through the local one's caches: one parse per file.
             self.captured_bars = shared.captured_bars
@@ -672,8 +671,11 @@ class ApiServer(ThreadingHTTPServer):
         with self.settled.build_lock:
             try:
                 for route in settled.ROUTES:
-                    with contextlib.suppress(*WARM_ERRORS):
+                    try:
                         self.settled_body(route, day, today)
+                    except WARM_ERRORS as exc:  # left to that route's own request
+                        sys.stderr.write(f"api past day {day.isoformat()} {route} not kept: "
+                                         f"{safe_cause(exc)}\n")
                 self.history.day(day, today)
             finally:
                 self.release_past_day()
@@ -699,8 +701,15 @@ class ApiServer(ThreadingHTTPServer):
             except subprocess.TimeoutExpired:
                 raise PastDayBuildFailed(f"build-day did not end within {timeout} s "
                                          "([api] past_day_build_timeout_seconds)") from None
+        if done.returncode < 0:  # killed: by the kernel for memory, or by its own alarm
+            raise PastDayBuildFailed(f"build-day was killed by signal {-done.returncode}")
         if done.returncode != 0:
             raise PastDayBuildFailed(f"build-day ended with exit code {done.returncode}")
+
+    def build_past_day_elsewhere(self, day: date) -> None:
+        """`build_past_day_in_child` for `day` as of this API's New York date now (the bars
+        index asks with the day only)."""
+        self.build_past_day_in_child(day, ny_date_of(self.clock()))
 
     def release_past_day(self) -> None:
         """Drop every reader's parse of a past day once its answers and bars index are built
@@ -870,6 +879,16 @@ class ApiServer(ThreadingHTTPServer):
         with self.settled.build_lock:
             found = self.settled.get(day, key, path)  # built while this request waited
             if found is not None:
+                return found
+            if self.past_days_elsewhere:
+                # Never parsed in the serving process (`build_past_day_in_child`): the child
+                # builds the whole day, and an answer it could not keep is refused here.
+                self.build_past_day_in_child(day, today)
+                found = self.settled.get(day, key, path)
+                if found is None:
+                    route = path  # a route of settled.ROUTES, never a file path
+                    raise PastDayBuildFailed(f"the past-day build kept no answer for {route} on "
+                                             f"{day.isoformat()} (its cause is in the API log)")
                 return found
             try:
                 return self._settle(path, day, today, key)
@@ -2657,7 +2676,7 @@ class Handler(BaseHTTPRequestHandler):
         except CaptureError as exc:
             self._error("unavailable", f"capture file unreadable: {safe_cause(exc)}")
             return
-        except HistoryUnavailable as exc:
+        except (HistoryUnavailable, PastDayBuildFailed) as exc:
             self._error("unavailable", safe_cause(exc))
             return
         except (RecordFileError, OSError) as exc:
@@ -2712,8 +2731,12 @@ def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
     `python -m tickr.api serve` turns it on."""
     server = ApiServer(settings, clock)
     if warm:
-        # The serving process never parses a past day for the warm: a child does it.
+        # The serving process never parses a past day, for the warm or for a request: a child
+        # builds it (`build_past_day_in_child`).
         server.warmer.warm = server.build_past_day_in_child
+        server.past_days_elsewhere = True
+        if server.history.bars_index is not None:
+            server.history.bars_index.elsewhere = server.build_past_day_elsewhere
     server.warmer.enabled = warm
     return server
 
