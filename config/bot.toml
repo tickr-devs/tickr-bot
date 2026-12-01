@@ -236,6 +236,11 @@ extended_watch_max_gap_seconds = 10
 # proven alive) and without a confirmed breach, after which the watch is blind. Proposal awaiting the owner; read by
 # risk.watched_stop.
 extended_blind_seconds = 30
+# Bot-watched stop: a symbol whose own newest pre-market or post-market trade is at most this many seconds old is proven
+# live, so its unchanged book is a thin book, not a dead feed; without that proof the book must be fresh by its own
+# provider time (premarket_/postmarket_max_quote_age_seconds). Proposal awaiting the owner and probe Q1 in the
+# pre-market; read by runtime.extended_watch.
+extended_liveness_seconds = 10
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
 # percent under the base (the current usable bid, else the last usable bid seen); percent. Proposal awaiting the owner;
 # read by risk.extended_exit.

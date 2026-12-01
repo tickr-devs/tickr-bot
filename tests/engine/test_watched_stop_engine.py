@@ -53,6 +53,8 @@ class Rig:
         self.mono = 500.0
         self.bid: D | None = D("10.00")
         self.alive = True
+        self.ask_gap = D("0.01")
+        self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
                                 now=self.now)
         self.engine = Engine(self.store, self.broker, replace(CFG, root=tmp_path), "watch001",
@@ -66,8 +68,11 @@ class Rig:
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
-        return WatchQuote(Quote(symbol, self.bid, self.bid + D("0.01"), D(100), D(100), at, at),
-                          self.alive)
+        book = Quote(symbol, self.bid, self.bid + self.ask_gap, D(100), D(100), at, at)
+        if self.last is None:
+            return WatchQuote(book, self.alive)
+        price, age = self.last
+        return WatchQuote(book, self.alive, price, self.now() - timedelta(seconds=age))
 
     def run(self, steps: int = 1, every: float = POLL) -> None:
         for _ in range(steps):
@@ -290,10 +295,9 @@ def test_no_book_at_exit_prices_from_the_last_usable_bid(
 def test_after_a_start_the_first_check_needs_a_usable_book_above_the_stop(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     t = rig.open(monkeypatch)
-    rig.engine.recover()  # a new process: the trade was open at its start
-    rig.engine._watches.clear()
+    rig.engine._watches.clear()  # a new process: the trade was open at its start
     rig.bid = None
-    rig.run()
+    rig.engine.recover()  # its reconcile makes the first check
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
     assert "first check after a start" in rig.verdicts(t)[0]["cause"]
 
@@ -355,3 +359,34 @@ def test_a_send_our_budget_refused_goes_again_on_the_next_pass(
     states = [o.send_state for o in rig.engine.orders(t) if o.leg is Leg.EXIT]
     assert states[0] is SendState.REFUSED
     assert states[-1] is SendState.ACKNOWLEDGED
+
+def test_a_broken_book_with_a_recent_trade_prices_from_the_trade(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid, rig.ask_gap = D("9.00"), D("2.00")  # spread far over the ceiling: not usable
+    rig.last = (D("8.80"), 1.0)
+    rig.run(int(BLIND // POLL) + 3)
+    [sell] = exit_sells(rig)
+    assert sell.limit_price == D("8.75")  # the trade at 8.80 less 0.5 %
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-trade"
+
+
+def test_an_old_trade_is_not_a_price(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid, rig.ask_gap = D("9.00"), D("2.00")
+    rig.last = (D("8.80"), 3600.0)
+    rig.run(int(BLIND // POLL) + 3)
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-usable-bid"
+
+
+def test_only_the_first_check_after_a_start_counts_the_outage(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.engine.recover()
+    rig.engine._watches.clear()
+    rig.run()
+    assert t not in rig.engine._open_at_start
+    rig.engine._watches.clear()
+    rig.bid = None
+    rig.run()
+    assert rig.engine.trade(t).exit_requested is None

@@ -29,11 +29,14 @@ class Watch(StrEnum):
 
 @dataclass(frozen=True)
 class WatchQuote:
-    """What the engine watches one symbol with: its latest book, and whether the feed that
-    delivered it is proven alive for this symbol (the caller's liveness rule, probe Q1)."""
+    """What the engine watches one symbol with: its latest book, whether the feed that
+    delivered it is proven alive for this symbol (the caller's liveness rule, probe Q1), and
+    its newest extended-session trade (an exit's price when the book is not usable)."""
 
     quote: Quote
     feed_alive: bool
+    last_price: Decimal | None = None  # the symbol's newest extended-session trade, if any
+    last_trade_time: datetime | None = None
 
 
 @dataclass(frozen=True)

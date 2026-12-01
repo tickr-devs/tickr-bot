@@ -1899,6 +1899,7 @@ class Engine:
         mono = self.monotonic()
         state = self._watches.get(tid) or watched_stop.WatchState(
             started=mono, after_outage=tid in self._open_at_start)
+        self._open_at_start.discard(tid)  # only its first check here counts the outage
         lim = watched_stop.watch_limits(trade.trading_window, self.config)
         seen = self.watch_quote(trade.symbol)
         now = datetime.fromtimestamp(self.clock(), UTC)
@@ -1922,16 +1923,26 @@ class Engine:
             self._last_usable[trade_id] = (state.last_usable_bid, state.last_usable_time)
 
     def _exit_base(self, trade: TradeRow) -> tuple[Decimal, str, datetime] | None:
-        """What an exit attempt is priced from: the current usable book's bid, else the last
-        usable bid this process saw for the trade, else the one its watch verdict recorded;
-        None when there is none (the exit holds and tries again on the next pass)."""
+        """What an exit attempt is priced from, newest evidence first: the current usable
+        book's bid; else the symbol's newest extended trade when it is at most
+        `[session] extended_liveness_seconds` old (the book is broken but the symbol trades);
+        else the last usable bid this process saw for the trade, else the one its watch verdict
+        recorded (their age is journaled with the attempt; one priced too high does not fill,
+        and the next attempt prices from whatever is newer). None when there is none: the exit
+        holds and tries again on the next pass."""
         seen = self.watch_quote(trade.symbol)
+        now = datetime.fromtimestamp(self.clock(), UTC)
         if seen is not None:
             lim = watched_stop.watch_limits(trade.trading_window, self.config)
-            now = datetime.fromtimestamp(self.clock(), UTC)
             if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is None:
                 self._last_usable[trade.trade_id] = (seen.quote.bid, seen.quote.provider_time)
                 return seen.quote.bid, "bid", seen.quote.provider_time
+            price, at = seen.last_price, seen.last_trade_time
+            if price is not None and at is not None and price > 0:
+                age = Decimal(str((now - at).total_seconds()))
+                if (-age <= self.config.risk.max_clock_skew_seconds
+                        and age <= self.config.session.extended_liveness_seconds):
+                    return price, "last-trade", at
         last = self._last_usable.get(trade.trade_id)
         if last is not None:
             return last[0], "last-usable-bid", last[1]

@@ -143,6 +143,7 @@ class SessionConfig:
     extended_stop_confirm_checks: int
     extended_watch_max_gap_seconds: Decimal
     extended_blind_seconds: Decimal
+    extended_liveness_seconds: Decimal
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
     extended_exit_max_offset_percent: Decimal
@@ -827,6 +828,8 @@ def check_extended_sessions(session: SessionConfig) -> None:
             < 100):
         raise ConfigError("[session] needs 0 < extended_exit_offset_percent <= "
                           "extended_exit_max_offset_percent < 100")
+    if session.extended_liveness_seconds <= 0:
+        raise ConfigError("[session] extended_liveness_seconds must be above 0")
     if session.extended_exit_offset_step_percent < 0:
         raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
     if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
