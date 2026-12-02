@@ -1,0 +1,172 @@
+"""The SES sender of the emailed code, offline: a real botocore client under its Stubber."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+
+import botocore.exceptions
+import pytest
+from botocore.stub import Stubber
+
+from tickr.auth import config, sesmail
+from tickr.auth.emailcode import MailBroken, MailRefused, MailUncertain
+
+TO = "owner@example.invalid"
+CODE = "123456"
+EXPIRES = datetime(2026, 12, 2, 21, 30, tzinfo=UTC).timestamp()
+
+
+@pytest.fixture
+def rules(cfg):
+    return cfg.email
+
+
+@pytest.fixture
+def stubbed(rules):
+    client = sesmail.make_client(rules, "AKIDEXAMPLE", "not-a-real-secret")
+    with Stubber(client) as stub:
+        yield sesmail.SesMailer(rules, client), stub
+
+
+def _expect(stub, rules, answer=None, error=None, status=400):
+    params = {"FromEmailAddress": rules.sender, "Destination": {"ToAddresses": [TO]},
+              "Content": {"Simple": {
+                  "Subject": {"Data": sesmail.SUBJECT},
+                  "Body": {"Text": {"Data": sesmail.BODY.format(code=CODE,
+                                                                expires="2026-12-02 21:30")}}}}}
+    if error is None:
+        stub.add_response("send_email", answer or {"MessageId": "m-1"}, params)
+    else:
+        stub.add_client_error("send_email", service_error_code=error, service_message="secret "
+                              "provider words", http_status_code=status, expected_params=params)
+
+
+def test_an_accepted_mail_carries_the_code_and_its_absolute_expiry(stubbed, rules):
+    mailer, stub = stubbed
+    _expect(stub, rules)
+    mailer.send(TO, CODE, EXPIRES, "row-1")
+    stub.assert_no_pending_responses()
+
+
+@pytest.mark.parametrize(("error", "status", "outcome"), [
+    ("MessageRejected", 400, MailRefused),
+    ("BadRequestException", 400, MailRefused),
+    ("TooManyRequestsException", 429, MailUncertain),
+    ("Throttling", 400, MailUncertain),
+    ("InternalFailure", 500, MailUncertain),
+    ("SomethingNew", 503, MailUncertain),
+    ("SendingPausedException", 400, MailBroken),
+    ("AccountSuspendedException", 400, MailBroken),
+    ("AccessDeniedException", 403, MailBroken),
+    ("UnrecognizedClientException", 403, MailBroken),
+    ("NotFoundException", 404, MailBroken),
+    ("SomethingNew", 400, MailBroken),
+])
+def test_each_answer_is_sorted_with_a_fixed_cause(stubbed, rules, error, status, outcome):
+    mailer, stub = stubbed
+    _expect(stub, rules, error=error, status=status)
+    with pytest.raises(outcome) as caught:
+        mailer.send(TO, CODE, EXPIRES, "row-1")
+    assert "provider words" not in str(caught.value) and TO not in str(caught.value)
+
+
+class _Raising:
+    def __init__(self, exc):
+        self.exc = exc
+
+    def send_email(self, **_):
+        raise self.exc
+
+
+@pytest.mark.parametrize(("exc", "outcome"), [
+    (botocore.exceptions.ReadTimeoutError(endpoint_url="x"), MailUncertain),
+    (botocore.exceptions.EndpointConnectionError(endpoint_url="x"), MailUncertain),
+    (botocore.exceptions.ConnectionClosedError(endpoint_url="x"), MailUncertain),
+    (botocore.exceptions.NoCredentialsError(), MailBroken),
+])
+def test_a_lost_answer_is_uncertain_and_a_local_fault_is_broken(rules, exc, outcome):
+    with pytest.raises(outcome):
+        sesmail.SesMailer(rules, _Raising(exc)).send(TO, CODE, EXPIRES, "row-1")
+
+
+def test_an_answer_without_a_message_id_is_not_taken_as_sent(rules):
+    class Empty:
+        def send_email(self, **_):
+            return {}
+
+    with pytest.raises(MailUncertain):
+        sesmail.SesMailer(rules, Empty()).send(TO, CODE, EXPIRES, "row-1")
+
+
+def test_the_client_reads_nothing_ambient(rules, monkeypatch):
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "https://attacker.invalid")
+    monkeypatch.setenv("AWS_ENDPOINT_URL_SESV2", "https://attacker.invalid")
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "5")
+    client = sesmail.make_client(rules, "AKIDEXAMPLE", "not-a-real-secret")
+    assert client.meta.endpoint_url == f"https://email.{rules.ses_region}.amazonaws.com"
+    assert client.meta.config.proxies == {}
+    assert client.meta.config.retries["total_max_attempts"] == 1
+    assert client.meta.config.connect_timeout == rules.ses_connect_timeout_seconds
+    assert client.meta.config.read_timeout == rules.ses_read_timeout_seconds
+    assert client._endpoint.http_session._proxy_config.proxy_url_for(  # noqa: SLF001
+        client.meta.endpoint_url) is None
+
+
+def test_credentials_are_read_by_name_and_a_missing_one_is_named_not_shown(rules):
+    names = {rules.ses_key_id_variable: "AKIDEXAMPLE", rules.ses_secret_variable: "s3cr3t"}
+    assert sesmail.credentials(rules, names) == ("AKIDEXAMPLE", "s3cr3t")
+    with pytest.raises(sesmail.SesCredentialsError, match=rules.ses_secret_variable) as caught:
+        sesmail.credentials(rules, {rules.ses_key_id_variable: "AKIDEXAMPLE"})
+    assert "AKIDEXAMPLE" not in str(caught.value)
+
+
+class _Outbox:
+    def __init__(self, results):
+        self.results = list(results)  # True/False, or an exception to raise
+
+    def send_one(self, mailer):
+        result = self.results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+def test_the_worker_drains_then_idles_and_waits_while_the_sender_is_broken(rules):
+    lines: list[str] = []
+    worker = sesmail.Worker(rules, _Outbox([True, True, False]), None, lines.append)
+    assert worker.step() == rules.idle_seconds and lines == []
+    worker.outbox = _Outbox([MailBroken("sender not usable"), MailBroken("sender not usable"),
+                             False])
+    assert worker.step() == rules.broken_wait_seconds
+    assert worker.step() == rules.broken_wait_seconds
+    assert len(lines) == 1 and "sender not usable" in lines[0]  # reported once, no address
+    assert worker.step() == rules.idle_seconds and "usable again" in lines[-1]
+    worker.outbox = _Outbox([RuntimeError(TO)])
+    assert worker.step() == rules.broken_wait_seconds and TO not in lines[-1]
+
+
+def test_the_worker_stops_cleanly(rules):
+    worker = sesmail.Worker(rules, _Outbox([False] * 1000), None, lambda _: None)
+    thread = worker.start()
+    worker.stop()
+    thread.join(timeout=rules.idle_seconds * 2)
+    assert not thread.is_alive()
+
+
+def test_one_attempt_must_end_inside_its_claim_and_names_are_distinct(cfg):
+    raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
+        "config", "auth.toml").read_text("utf-8"))
+    for key, value, cause in (("ses_read_timeout_seconds", raw["email"]["claim_seconds"],
+                               "claim_seconds"),
+                              ("ses_connect_timeout_seconds", 0, "above 0"),
+                              ("idle_seconds", 0, "above 0"),
+                              ("sender", "Sign In <signin@tickr.bot>", "sender"),
+                              ("ses_region", "us_east_1", "sender"),
+                              ("ses_secret_variable", raw["email"]["ses_key_id_variable"],
+                               "distinct")):
+        bad = {**raw, "email": {**raw["email"], key: value}}
+        with pytest.raises(config.ConfigError, match=cause):
+            config.parse(bad, cfg.root)
+    assert replace(cfg.email).sender == "signin@tickr.bot"

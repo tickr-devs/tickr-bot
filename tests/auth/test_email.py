@@ -13,7 +13,7 @@ from test_factors import _code, _enrolled
 from test_factors import factors as factors  # noqa: F401 - the fixture
 
 from tickr.auth import config, emailcode, flows, passkey, secretbox
-from tickr.auth.emailcode import MailRefused, MailUncertain
+from tickr.auth.emailcode import MailBroken, MailRefused, MailUncertain
 from tickr.auth.store import Account, Refusal
 
 ADDRESS = "203.0.113.7"
@@ -32,8 +32,10 @@ class Mailer:
     def __init__(self, fail=()):
         self.sent: list[tuple[str, str, str]] = []
         self.fail = list(fail)  # exceptions raised by the next sends, in order
+        self.expiries: list[float] = []  # the expiry passed with every attempt
 
-    def send(self, recipient, code, ceremony):
+    def send(self, recipient, code, expires_at, ceremony):
+        self.expiries.append(expires_at)
         if self.fail:
             raise self.fail.pop(0)
         self.sent.append((recipient, code, ceremony))
@@ -144,6 +146,8 @@ def test_an_unanswered_send_is_retried_with_the_same_code_and_then_given_up(mail
     later = now + timedelta(seconds=cfg.email.claim_seconds)
     assert outbox.send_one(mailer, now=later)
     (_, code, _), = mailer.sent
+    first, again = mailer.expiries  # the same absolute expiry on the retry
+    assert first == again == (now + timedelta(seconds=cfg.email.code_seconds)).timestamp()
     assert codes.sign_in(ceremony, code, now=later)
 
     codes.request(OWNER_EMAIL, "tickr-mac", ADDRESS, now=later)
@@ -245,9 +249,25 @@ def test_the_shipped_config_keeps_email_off_and_refuses_turning_it_on(cfg):
     raw = config.tomllib.loads(config.Path(config.__file__).parents[3].joinpath(
         "config", "auth.toml").read_text("utf-8"))
     raw["email"]["enabled"] = True
-    with pytest.raises(config.ConfigError, match="no mail sender"):
+    with pytest.raises(config.ConfigError, match="not activated yet"):
         config.parse(raw, cfg.root)
     raw["email"]["enabled"] = False
     raw["email"]["outbox_key_variable"] = raw["secrets"]["data_key_variable"]
     with pytest.raises(config.ConfigError, match="distinct"):
         config.parse(raw, cfg.root)
+
+
+def test_a_broken_sender_keeps_the_mail_queued_without_spending_an_attempt(mail):
+    codes, outbox, _, store, _, cfg, now = mail
+    codes.request(OWNER_EMAIL, "tickr-ios", ADDRESS, now=now)
+    broken = Mailer(fail=[MailBroken("sender refused")] * (cfg.email.max_sends + 1))
+    at = now
+    for _ in range(cfg.email.max_sends + 1):
+        with pytest.raises(MailBroken):
+            outbox.send_one(broken, now=at)
+        assert outbox.send_one(broken, now=at) is False  # the claim holds: no busy loop
+        at += timedelta(seconds=cfg.email.claim_seconds)
+    (sends,), = store.read().db.execute("SELECT sends FROM mail_outbox").fetchall()
+    assert sends == 0 and _rows(store, "mail_outbox", "state = 'queued'") != []
+    fixed = Mailer()
+    assert outbox.send_one(fixed, now=at) and len(fixed.sent) == 1

@@ -58,9 +58,16 @@ class MailRefused(Exception):
     """The provider definitely did not take the mail (a refusal it answered)."""
 
 
+class MailBroken(Exception):
+    """The sender cannot send any mail now (account paused, credentials refused, sender not
+    allowed): the mail is not counted as an attempt and stays queued; the text is a fixed cause,
+    never the provider's own words."""
+
+
 class Mailer(Protocol):
-    def send(self, recipient: str, code: str, ceremony: str) -> None:
-        """Hand one mail to the provider; `ceremony` is the outbox row id for its logs."""
+    def send(self, recipient: str, code: str, expires_at: float, ceremony: str) -> None:
+        """Hand one mail to the provider. `expires_at` is the code's own absolute expiry (POSIX
+        seconds, the same on every retry); `ceremony` is the outbox row id for its logs."""
 
 
 @dataclass(frozen=True)
@@ -194,13 +201,14 @@ class Outbox:
             db = work.db
             self._sweep(db, at)
             row = db.execute("SELECT o.id, o.code_digest, o.sealed, o.sends, c.account_id, "
-                             "c.version FROM mail_outbox o JOIN email_codes c ON c.digest = "
+                             "c.version, c.expires_at FROM mail_outbox o JOIN email_codes c ON "
+                             "c.digest = "
                              "o.code_digest WHERE o.state = 'queued' AND (o.claimed_until IS "
                              "NULL OR o.claimed_until <= ?) ORDER BY o.created_at LIMIT 1",
                              (at,)).fetchone()
             if row is None:
                 return False
-            row_id, ceremony, sealed, sends, account_id, version = row
+            row_id, ceremony, sealed, sends, account_id, version, expires_at = row
             spent = sends >= self.cfg.email.max_sends
             if spent or current(work, account_id, version) is None:
                 _drop(db, row_id)
@@ -214,7 +222,15 @@ class Outbox:
         except Unsealed:
             return self._finish(row_id, account_id, now, "dropped", "mail does not open")
         try:
-            mailer.send(mail["to"], mail["code"], row_id)
+            mailer.send(mail["to"], mail["code"], expires_at, row_id)
+        except MailBroken as exc:
+            # Not this mail's fault: the attempt is given back and the claim kept, so the queue
+            # is not drained while the sender is broken; the worker reports and waits.
+            with self.factors.store.ceremony() as work:
+                work.db.execute("UPDATE mail_outbox SET sends = sends - 1 WHERE id = ? AND "
+                                "state = 'queued'", (row_id,))
+                work.journal(now, "email_sender_broken", account_id, str(exc))
+            raise
         except MailUncertain:
             with self.factors.store.ceremony() as work:
                 work.journal(now, "email_mail_uncertain", account_id, "retried after the claim")
