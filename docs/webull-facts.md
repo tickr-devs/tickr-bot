@@ -233,9 +233,10 @@ How Tickr uses it now: only the manual `probe-replace-stop` command. No trading 
 
 The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped off) therefore re-prices by cancel-then-place: the working chase LIMIT SELL is cancelled, and the next one is placed only after a Detail read shows the cancel took (or the order finished). It starts only when the trade has no live stop and no other close working, because a closing SELL while a stop reserves the shares is unproven; otherwise it refuses (`stop-resting`, `close-working`) and the close is one MARKET as before. Probe that would lift this (regular session, Sandbox): with a STOP_LOSS SELL for N shares working on a position of N, place a SELL LIMIT for N (refused, and which code, or accepted); then on a position of N + M, with the stop on N, a SELL LIMIT for M. A proven replace of a LIMIT SELL (F5 above proved a STOP_LOSS only; a LIMIT order is still to probe) would let the chase re-price without the cancel gap.
 
-## F7 — stops outside the regular session (probed 2026-11-16 19:06 ET, Sandbox, post-market, `tickr probe-extended SOFI`)
+## F7 — stops outside the regular session (probed 2026-11-16 19:06 ET and 2026-12-02 16:46 ET, Sandbox, post-market, `tickr probe-extended SOFI`)
 
-- Every stop is refused outside the regular session, at PLACE, with HTTP 417 and nothing working afterwards (Detail read):
+- Every DAY stop and every session-ALL stop is refused outside the regular session, at PLACE, with HTTP 417 and nothing
+  working afterwards (Detail read); a GTC stop with session CORE is accepted (2026-12-02, below):
   - BUY STOP_LOSS, DAY, session ALL: `OPENAPI_GTX_NOT_SUPPORT_MARKET` (a stop becomes a market order; extended hours take none).
   - BUY STOP_LOSS_LIMIT, DAY, session ALL: `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`.
   - BUY STOP_LOSS, DAY, session CORE placed in the post-market: `OPENAPI_DAY_ORDER_NOT_ALLOWED_AFT_CORE_TIME_STOP_LIMIT` (no DAY stop can be placed after the regular close for later).
@@ -256,9 +257,10 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
 - Sandbox post-market fills are slow and uneven (2026-12-02, SOFI): the probe's closing SELL LIMIT, session ALL, 13.45
   against a bid near 13.7 stayed `SUBMITTED` with 0 filled for 30 s and was cancelled; the same order 4 minutes later
   filled at once at 13.76. A post-market exit cannot count on a fill within `[orders] max_exit_seconds`.
-- So outside the regular session no stop works there: protection is the bot's own (decisions.md 2026-11-16), and a
-  GTC CORE stop placed after the close is the only broker-side stop that can wait for the next regular session.
-  Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
+- So no broker-side stop works outside the regular session: protection there is the bot's own (decisions.md
+  2026-11-16). A GTC CORE stop is accepted after the close; whether it survives to the next regular session and
+  works there is UNPROVEN. Evidence: the Mac, `data/probes/2026-11-16/extended-000643/` (2026-11-16); the server,
+  `data/probes/2026-12-02/extended-214637/` (2026-12-02).
 
 ## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19; pre-market and the 09:30 open probed 2026-12-02)
 
