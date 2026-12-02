@@ -260,6 +260,7 @@ class ApiSettings:
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
     live_activity_path: Path
+    live_activity_on: bool  # [live_activity] enabled: GET /live-activity serves none while off
     simulation: SimulationPaths  # inputs of the observers' simulated day results
     observer_trades_max_rows: int  # most simulated trades per observer at GET /observers
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
@@ -454,6 +455,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
+        live_activity_on=cfg.live_activity.enabled,
         simulation=SimulationPaths.from_config(cfg),
         observer_trades_max_rows=api.observer_trades_max_rows,
         universe=DiscoverySettings.from_config(cfg),
@@ -813,7 +815,10 @@ class ApiServer(ThreadingHTTPServer):
 
     def live_activity_response(self) -> LiveActivityV1 | ErrorV1:
         """The Live Activity the watchdog last pushed; an `unavailable` error when its state
-        file is invalid or unreadable."""
+        file is invalid or unreadable. None while `[live_activity] enabled` is off: no publisher
+        runs then, so a file left live would never be updated or ended (as runtime.offsite)."""
+        if not self.settings.live_activity_on:
+            return LiveActivityV1(False, None)
         try:
             return contract.read_live_activity(self.settings.live_activity_path)
         except (ContractError, OSError) as exc:

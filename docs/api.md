@@ -1419,7 +1419,8 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
 content-state types are `LiveActivityContentV1` in the contract. `GET /live-activity` serves what
 the watchdog last pushed (`live-activity-v1`, read from `[live_activity] state_file`): the app
 starts the same card at once when it opens with none on the phone, and the watchdog's pushes then
-update it through the new activity's token. On
+update it through the new activity's token. While `enabled` is off it serves none, without
+reading the file, since no publisher runs to update or end it. On
 (`[live_activity] enabled = true`); config load refuses `enabled = true` while the
 `[alerts] apns_*_variable` name no variable or `app_bundle_id` is not one of `apns_topics`.
 
@@ -1472,7 +1473,7 @@ update it through the new activity's token. On
   The normal content follows at the next change, or once the bot has answered for
   `watchdog_status_stale_seconds` again. The last push is kept in `[live_activity] state_file`,
   written before the push.
-- content-state (agreed with the app, mockup v138; `ContentState` is the one place it lives):
+- content-state (agreed with the app, mockup v138; `contract.LiveActivityContentV1` is the one place it lives):
   `state` (`open`, `paused` = an entry block with `attention`, `alarm` = a position's stop not
   verified while the bot alerts `unprotected-position`, `flat`); `day_pnl_cents` (the day's
   result as the apps show it: today's closed trades, `result_today_net_usd` or gross while

@@ -761,6 +761,24 @@ def test_the_quiet_reads_refuse_while_apns_is_not_set_up(cfg, store):
         client.held(store.read())
 
 
+def test_what_the_publisher_writes_reads_back_as_the_content_it_pushed(world):
+    """GET /live-activity reads the publisher's own state file (`contract.read_live_activity`):
+    after a start and after the silent alarm, whose content is built as a plain mapping, it
+    reads back as the content-state just pushed."""
+    path = world.data / world.cfg.live_activity.state_file
+    _, calls = world.look(positions=(POSITION, OTHER))
+    read = contract.read_live_activity(path)
+    assert read.active and read.content is not None
+    assert read.content.jsonable() == _aps(calls[-1])["content-state"]
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    before = len(world.wire.calls)
+    assert world.publisher.step() is Event.UPDATE
+    read = contract.read_live_activity(path)
+    assert read.content is not None
+    assert read.content.jsonable() == _aps(world.wire.calls[before])["content-state"]
+    assert read.content.reason_code == live_activity.BOT_SILENT
+
+
 def test_a_negative_restart_wait_is_refused(tmp_path):
     text = re.sub(r"(?m)^restart_after_seconds = \d+$", "restart_after_seconds = -1",
                   BOT.read_text("utf-8"), count=1)

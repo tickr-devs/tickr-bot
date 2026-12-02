@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import threading
+from dataclasses import replace
 
 from tickr.api import contract
+from tickr.api.server import make_server
 
+from .samples import T0
 from .schema_check import errors
-from .test_server import api, doc, request, schema, settings  # noqa: F401
+from .test_server import Clock, api, doc, request, schema, settings  # noqa: F401
 
 CONTENT = {"state": "alarm", "day_pnl_cents": -120,
            "positions": [{"symbol": "SMMT", "last": "12.34", "stop": "11.90", "target": None,
@@ -53,13 +57,14 @@ def test_an_unknown_layout_is_unavailable_never_a_guess(api, settings):  # noqa:
         assert "live activity state file is invalid" in answer["cause"]
 
 
-def test_the_publishers_state_file_reads_back_as_its_content(tmp_path):
-    """The layout the publisher writes is the one the API reads (one field set, one version)."""
-    from tickr.runtime.live_activity import STATE_VERSION
-    assert STATE_VERSION == contract.LIVE_ACTIVITY_STATE_VERSION
-    path = tmp_path / "live-activity.json"
-    path.write_text(json.dumps({"version": STATE_VERSION, "active": True, "events": {},
-                                "content": CONTENT, "sent_at": 1, "started_at": None}), "utf-8")
-    read = contract.read_live_activity(path)
-    assert read.active and read.content is not None
-    assert read.content.jsonable() == CONTENT
+def test_none_is_served_while_the_feature_is_off(settings):  # noqa: F811
+    """No publisher runs while `[live_activity] enabled` is off: a file left live is never
+    updated or ended, so none is served and the file is not read."""
+    _state(settings)
+    server = make_server(replace(settings, live_activity_on=False), Clock(T0))
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    thread.start()
+    try:
+        assert _get(server) == (200, {"active": False, "content": None, "api_version": 1})
+    finally:
+        server.shutdown()
