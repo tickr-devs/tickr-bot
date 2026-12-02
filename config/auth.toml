@@ -176,7 +176,7 @@ proof_lifetime_seconds = 60
 
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a
-# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load while no mail sender exists; read by the server.
+# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load until mail activation (egress and IAM principal) lands; read by the server.
 enabled = false
 # Digits of one emailed code, 6 to 9 (NIST SP 800-63B-4 asks for at least 6); read by emailcode.
 code_digits = 6
@@ -204,6 +204,22 @@ max_sends = 3
 verifier_key_variable = "TICKR_AUTH_EMAIL_VERIFIER_KEY"
 # Environment variable holding the AES-256-GCM keys that seal queued mail (same format), apart from the data and verifier keys; never printed; read by emailcode.
 outbox_key_variable = "TICKR_AUTH_EMAIL_OUTBOX_KEY"
+# The From address of every sign-in mail; the SES principal may send from this exact address only; read by sesmail.
+sender = "signin@tickr.bot"
+# AWS region of the SES API the mail goes through (its endpoint is email.<region>.amazonaws.com); read by sesmail.
+ses_region = "us-east-1"
+# Seconds to open the HTTPS connection to SES before the attempt counts as unanswered; read by sesmail.
+ses_connect_timeout_seconds = 5
+# Seconds to wait for SES's answer before the attempt counts as unanswered (connect plus read stay below claim_seconds); read by sesmail.
+ses_read_timeout_seconds = 20
+# Environment variable holding the SES principal's access key id; never printed; read by sesmail (only while enabled).
+ses_key_id_variable = "TICKR_AUTH_SES_KEY_ID"
+# Environment variable holding the SES principal's secret access key; never printed; read by sesmail (only while enabled).
+ses_secret_variable = "TICKR_AUTH_SES_SECRET"
+# Seconds the mail worker waits when nothing is due before it looks again; read by sesmail.
+idle_seconds = 2
+# Seconds the mail worker waits after the sender proved unusable (account paused, credentials refused) before trying again; read by sesmail.
+broken_wait_seconds = 300
 
 [recovery]
 # Whether POST <prefix>/recovery/register/* answers (a replacement passkey after the operator's `recover` approval); false = 404.

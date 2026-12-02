@@ -4,6 +4,7 @@ extra or mistyped key is a ConfigError naming it (refuse, never guess)."""
 from __future__ import annotations
 
 import ipaddress
+import re
 import tomllib
 from dataclasses import dataclass, fields
 from pathlib import Path
@@ -154,6 +155,14 @@ class EmailConfig:
     max_sends: int
     verifier_key_variable: str
     outbox_key_variable: str
+    sender: str
+    ses_region: str
+    ses_connect_timeout_seconds: int
+    ses_read_timeout_seconds: int
+    ses_key_id_variable: str
+    ses_secret_variable: str
+    idle_seconds: int
+    broken_wait_seconds: int
 
 
 @dataclass(frozen=True)
@@ -210,6 +219,8 @@ MAX_CODE_DIGITS = 9  # a code fits the decimal length a person types
 MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 section 14.6.1)
 MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
+SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
+REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -323,10 +334,20 @@ def _check(cfg: AuthConfig) -> None:
             cfg.secrets.data_key_variable in (cfg.email.verifier_key_variable,
                                               cfg.email.outbox_key_variable):
         raise ConfigError("[email] verifier_key_variable: three distinct key variables")
+    if cfg.email.ses_connect_timeout_seconds + cfg.email.ses_read_timeout_seconds \
+            >= cfg.email.claim_seconds:
+        # One attempt must end inside its claim, or a second sender could take the same mail.
+        raise ConfigError("[email] ses_read_timeout_seconds: connect plus read below "
+                          "claim_seconds")
+    if not SENDER.fullmatch(cfg.email.sender):
+        raise ConfigError("[email] sender: one plain address")
+    if not REGION.fullmatch(cfg.email.ses_region):
+        raise ConfigError("[email] ses_region: an AWS region name")
     if cfg.email.enabled:
-        # No mail sender is built yet: the code path is complete and tested, the delivery is
-        # not, so the switch cannot be turned on by configuration alone.
-        raise ConfigError("[email] enabled: no mail sender is available yet")
+        # The sender (sesmail) is built and tested offline, but turning real sign-in mail on is
+        # its own reviewed change with working credentials and transport, so configuration
+        # alone cannot do it.
+        raise ConfigError("[email] enabled: not activated yet (activation is its own change)")
     if not MIN_HANDLE_BYTES <= cfg.recovery.handle_bytes <= MAX_HANDLE_BYTES:
         raise ConfigError(f"[recovery] handle_bytes: {MIN_HANDLE_BYTES} to {MAX_HANDLE_BYTES}")
     if cfg.recovery.code_bytes < MIN_CODE_BYTES:
@@ -335,6 +356,18 @@ def _check(cfg: AuthConfig) -> None:
                                            cfg.email.verifier_key_variable,
                                            cfg.email.outbox_key_variable):
         raise ConfigError("[recovery] codes_key_variable: its own key variable")
+    seen: dict[str, str] = {}
+    for key, name in (("[secrets] data_key_variable", cfg.secrets.data_key_variable),
+                      ("[email] verifier_key_variable", cfg.email.verifier_key_variable),
+                      ("[email] outbox_key_variable", cfg.email.outbox_key_variable),
+                      ("[recovery] codes_key_variable", cfg.recovery.codes_key_variable),
+                      ("[grant] key_variable", cfg.grant.key_variable),
+                      ("[revoke] token_variable", cfg.revoke.token_variable),
+                      ("[email] ses_key_id_variable", cfg.email.ses_key_id_variable),
+                      ("[email] ses_secret_variable", cfg.email.ses_secret_variable)):
+        if name in seen:
+            raise ConfigError(f"{key}: same variable as {seen[name]}")
+        seen[name] = key
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")

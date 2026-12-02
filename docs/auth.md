@@ -275,11 +275,17 @@ simultaneous redemptions give one.
 The outbox sender claims one mail for `[email] claim_seconds`, checks in the same transaction
 that its code is still open, unexpired and at the account's version, and sends outside it. An
 unanswered send is retried with the same sealed mail and code after the claim lapses, at most
-`[email] max_sends` times; a refusal from the provider drops it. A late mail of a superseded code
-carries a code that no longer works.
+`[email] max_sends` times; a refusal from the provider drops it. When no mail can be sent at all
+(account paused, credentials or sender refused) the attempt is given back, the mail stays queued
+and the worker waits `[email] broken_wait_seconds`. A late mail of a superseded code carries a
+code that no longer works.
 
-`[email] enabled` is refused at load until a mail sender exists (SES, behind its own IAM
-statement); the keys `[email] verifier_key_variable` and `outbox_key_variable` are read only then.
+The sender is `src/tickr/auth/sesmail.py`: Amazon SES API v2 through the pinned botocore, with
+the credentials from `[email] ses_key_id_variable` / `ses_secret_variable` only, the bundled trust
+store, no ambient proxy, endpoint or config file, one attempt per claim and timeouts inside
+`[email] claim_seconds`. `[email] enabled` is still refused at load: turning mail on is its own
+change, together with the server's egress to SES and the IAM principal; the keys
+`[email] verifier_key_variable` and `outbox_key_variable` are read only then.
 
 ## Recovery
 
@@ -336,6 +342,6 @@ running `recover`.
 
 ## Not yet here
 
-The mail sender and its worker, and the recovery handoff (codes and approvals stay off with it); the service's image,
+Mail activation (SES egress, IAM principal, the worker started by the service), and the recovery handoff (codes and approvals stay off with it); the service's image,
 OS user, secret delivery and proxy path (tickr-infra); the apps and the site calling it; the
 cutover (bot issuer and key switch to tickr-auth, allauth retired).
