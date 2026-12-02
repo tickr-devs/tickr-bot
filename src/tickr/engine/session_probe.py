@@ -118,7 +118,6 @@ ACCEPTANCE_CASES = (
     ("stop-core", OrderType.STOP_LOSS, TradingSession.CORE),
 )
 
-# Step 3 cases, SELL while holding: (name, order type, session).
 # Step 3 cases, SELL while holding: (name, order type, session, time in force). The GTC ones ask
 # whether a stop placed outside the regular session is accepted to rest for a later session
 # (the app offers GTC stops there).
@@ -279,8 +278,9 @@ class Probe:
         Detail). A refusal by our request budget or by the broker proves nothing was created."""
         self._log("intent", case=name, client_order_id=request.client_order_id,
                   side=request.side, type=request.order_type, session=request.session,
-                  quantity=request.quantity, limit_price=request.limit_price,
-                  stop_price=request.stop_price, trailing_stop_step=request.trailing_stop_step)
+                  time_in_force=request.time_in_force, quantity=request.quantity,
+                  limit_price=request.limit_price, stop_price=request.stop_price,
+                  trailing_stop_step=request.trailing_stop_step)
         try:
             ack = self.broker.place(request)
         except Refused as exc:

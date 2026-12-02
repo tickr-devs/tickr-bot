@@ -837,3 +837,13 @@ def test_only_the_trailing_probe_builds_trailing_stops():
                            and ast.unparse(n.value) == "OrderType"
                            for n in ast.walk(parsed(path)))})
     assert users == ["broker/webull.py", "engine/trailing_probe.py"]
+
+
+def test_only_the_f7_probe_sends_gtc_orders():
+    """Structural: TimeInForce.GTC is sent only by the extended-hours probe (far stops it
+    cancels at once); every order the engine builds is DAY, as its records assume."""
+    users = sorted({path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
+                    if any(isinstance(n, ast.Attribute) and n.attr == "GTC"
+                           and ast.unparse(n.value) == "TimeInForce"
+                           for n in ast.walk(parsed(path)))})
+    assert users == ["engine/session_probe.py"]

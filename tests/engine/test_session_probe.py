@@ -231,6 +231,13 @@ def test_order_body_and_row_of_a_stop_limit() -> None:
     with pytest.raises(Refused):
         build_order_body(replace(request, limit_price=None),
                          CFG.orders.client_order_id_max_length)
+    assert body["time_in_force"] == "DAY"
+    for order_type, limit in ((OrderType.STOP_LOSS, None),
+                              (OrderType.STOP_LOSS_LIMIT, Decimal("9.80"))):
+        gtc = replace(request, order_type=order_type, limit_price=limit,
+                      time_in_force=TimeInForce.GTC, session=TradingSession.CORE)
+        body = build_order_body(gtc, CFG.orders.client_order_id_max_length)
+        assert (body["time_in_force"], body["support_trading_session"]) == ("GTC", "CORE")
     row = read_order({"client_order_id": "probe-x1", "symbol": SYMBOL, "side": "SELL",
                       "order_type": "STOP_LOSS_LIMIT", "status": "SUBMITTED",
                       "total_quantity": "1", "filled_quantity": "0", "stop_price": "9.99",
@@ -398,5 +405,9 @@ def test_the_gtc_sell_stops_are_asked_far_under_the_bid_and_cancelled(tmp_path: 
         (OrderType.STOP_LOSS_LIMIT, TradingSession.CORE),
         (OrderType.STOP_LOSS_LIMIT, TradingSession.ALL)]
     assert all(r.stop_price == Decimal("8.00") for r in gtc)
+    assert [r.limit_price for r in gtc] == [None, Decimal("7.84"), Decimal("7.84")]
+    intents = {s["case"]: s["time_in_force"] for s in world.steps() if s.get("step") == "intent"
+               and s["case"].startswith("sell-")}
+    assert intents == {f"sell-{name}": tif for name, _, _, tif in sp.SELL_ACCEPTANCE_CASES}
     assert summary["sell-acceptance"]["stop-gtc-core"] == "accepted (SUBMITTED)"
     assert summary["broker_after"]["working_probe_orders"] == []  # none left resting
