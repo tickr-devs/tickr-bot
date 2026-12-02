@@ -1443,7 +1443,10 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   a stop price or a stop's confirmation changes, and, with `pnl_refresh_seconds` above 0, at
   most that often for prices alone; `end` when flat. A start with no `activity_start`
   token of the app is not sent: the activity stays not live, the journal names the cause once
-  (again only when it changes, or after a start was sent), and the next look tries again. A missing or stale status file pushes
+  (again only when it changes, or after a start was sent), and the next look tries again. While an activity is live, a push-to-start token registered after its start and after every
+  `activity_update` token (a fresh install of the app, whose reinstall ended the activity) gets one
+  `start` at priority `10` once it has stood `[live_activity] restart_after_seconds`; only that token
+  is sent to. A missing or stale status file pushes
   nothing, until the bot is silent: no fresh status for more than `[runtime]
   watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down) while an
   activity is live. Then one `update` at priority `10` sets `state` `alarm`, `reason_code`

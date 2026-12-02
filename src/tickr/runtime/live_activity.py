@@ -22,6 +22,11 @@ registered its token, or every token answered gone: 410 or BadDeviceToken) is no
 either: the next look pushes the change once a token is there, compared with what the phone last
 received. Any other failure keeps it marked sent, never pushed again.
 
+Reinstalling the app ends the activity it showed, while the state file still says one is live.
+The fresh install registers a new push-to-start token. Once that token has stood for
+`[live_activity] restart_after_seconds` with no activity_update token registered after it, the
+activity is started again, on that token only, once (`_restarts`).
+
 What it pushed is written to `[live_activity] state_file` before the push, so a restarted
 watchdog neither starts a second activity nor repeats an event. Each push is one attempt per
 device, never retried (`alerts.ApnsClient`); a 410 or BadDeviceToken drops that token. A status
@@ -262,6 +267,9 @@ class Sent:
     events: dict[str, Any]
     content: dict[str, Any]
     sent_at: int
+    # Unix seconds of the last start pushed; None in a state file written before it was kept
+    # (such an activity is never started again by `_restarts`).
+    started_at: int | None = None
 
 
 def _prices(content: dict[str, Any]) -> dict[str, Any]:
@@ -322,8 +330,9 @@ class Publisher:
             raw = json.loads(self._state_path.read_text("utf-8"))
             if raw.get("version") != STATE_VERSION:
                 raise ValueError("version")
+            started = raw.get("started_at")
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
-                        int(raw["sent_at"]))
+                        int(raw["sent_at"]), None if started is None else int(started))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -334,7 +343,8 @@ class Publisher:
     def _save(self, sent: Sent) -> None:
         contract.write_atomic(self._state_path, json.dumps(
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
-             "content": sent.content, "sent_at": sent.sent_at}, sort_keys=True))
+             "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at},
+            sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
         """The status file when fresh; a readable one also sets when the bot last wrote it."""
@@ -393,12 +403,15 @@ class Publisher:
         answering = None if sent is None else sent.events.get(ANSWERING)
         before = None if sent is None else {
             k: v for k, v in sent.events.items() if k != ANSWERING}
+        restart: list[PushToken] = []
         if not active:
             if content.state is ActivityState.FLAT:
                 return None
             event = Event.START
         elif content.state is ActivityState.FLAT:
             event = Event.END
+        elif restart := self._restarts(sent, unix):
+            event = Event.START
         elif sent.events.get(SILENT):
             event = Event.UPDATE
             if content.state is ActivityState.OPEN:
@@ -415,7 +428,7 @@ class Publisher:
             return self._keepalive(sent, unix)
         else:
             return None
-        devices, failures = self._recipients(event)
+        devices, failures = (restart, []) if restart else self._recipients(event)
         if event is Event.START and not devices:
             # Nothing can start an activity: it stays not live, and the next look tries again.
             cause = "; ".join(failures) or NO_START_TOKEN
@@ -437,7 +450,8 @@ class Publisher:
         if event is Event.START:
             self._no_start = None
         self._no_update = None
-        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix)
+        started = unix if event is Event.START else (None if sent is None else sent.started_at)
+        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix, started)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
@@ -495,7 +509,7 @@ class Publisher:
         self._no_silent = None
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
-        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix)
+        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix, sent.started_at)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
@@ -530,6 +544,23 @@ class Publisher:
         except CalendarRefused as refused:
             closed = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
             return False if refused.cause in closed else None
+
+    def _restarts(self, sent: Sent, unix: int) -> list[PushToken]:
+        """The push-to-start tokens to start the live activity again on: those registered after
+        the last start and after every activity_update token, and standing for `[live_activity]
+        restart_after_seconds`. Such a token comes from a fresh install of the app (its
+        sent-once memory went with the old install), and reinstalling ends the activity it
+        showed, so nothing shows the day there. A device still showing its activity registered
+        no new start token (and one that signs in again registers the activity's update token
+        right after it), so it is never started twice. Nothing while the state file has no
+        start time or the wait is 0."""
+        wait = self._live.restart_after_seconds
+        if sent.started_at is None or wait == 0:
+            return []
+        updates = [_unix(t.registered_at) for t in self._recipients(Event.UPDATE)[0]]
+        after = max([sent.started_at, *updates])
+        return [t for t in self._recipients(Event.START)[0]
+                if _unix(t.registered_at) > after and unix - _unix(t.registered_at) >= wait]
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live

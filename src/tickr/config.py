@@ -609,6 +609,7 @@ class LiveActivityConfig:
     keepalive_seconds: int
     stale_after_seconds: int
     end_linger_seconds: int
+    restart_after_seconds: int
     state_file: str
     test_seconds: int
     test_updates: int
@@ -1233,6 +1234,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if live.pnl_refresh_seconds < 0 or live.end_linger_seconds < 0:
         raise ConfigError("[live_activity] pnl_refresh_seconds and end_linger_seconds must be 0 "
                           "(off) or above")
+    if live.restart_after_seconds < 0:
+        raise ConfigError("[live_activity] restart_after_seconds must be 0 (off) or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
     if live.test_updates < 0:

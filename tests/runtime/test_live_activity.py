@@ -529,6 +529,86 @@ def test_a_restarted_publisher_neither_starts_again_nor_repeats(world):
     assert event is Event.END
 
 
+def _register(world, kind, token, at) -> None:
+    world.store.register("phone", PushToken(kind, token, "development", "bot.tickr.ios", IOS, at))
+
+
+def _started(world, *positions):
+    """A live activity started now, with its update token registered just after the start, as the
+    app does: the tokens' times follow the test clock."""
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
+    event, _ = world.look(positions=positions)
+    assert event is Event.START
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
+
+
+def test_a_reinstalled_app_gets_the_days_activity_started_again(world):
+    """Reinstalling the app ends its activity; the fresh install registers a new push-to-start
+    token. Once it has stood `restart_after_seconds` with no update token after it, one start goes
+    to that token only, at priority 10, and never again for it."""
+    _started(world, POSITION)
+    wait = world.cfg.live_activity.restart_after_seconds
+    world.now.at += timedelta(minutes=5)
+    new_start = "a7" * 32
+    _register(world, PushTokenKind.ACTIVITY_START, new_start, world.now.at)
+    assert world.look(wait - 1, positions=(POSITION,))[0] is not Event.START  # not long enough
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [new_start]
+    assert calls[0][2]["apns-priority"] == "10"
+    assert _aps(calls[0])["event"] == "start"
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["started_at"] == int(world.now.at.timestamp())
+    world.publisher = world.new_publisher()  # also across a restart of the watchdog
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+
+
+def test_an_app_that_registers_its_activitys_update_token_is_not_started_again(world):
+    """A device that signs in again sends its push-to-start token and then its running activity's
+    update token, seconds apart: the activity still shows, so no second start."""
+    _started(world, POSITION)
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at)
+    world.look(positions=(POSITION,))
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, "b8" * 32, world.now.at)
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
+def test_a_push_to_start_waiting_for_its_update_token_is_not_started_again(world):
+    """Right after a start the new activity's update token may take minutes to arrive: the start
+    token is not newer than the start, so the wait goes on as before."""
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    world.store.remove("phone", PushTokenKind.ACTIVITY_UPDATE)
+    world.store.remove("local", PushTokenKind.ACTIVITY_UPDATE)
+    world.look(1, positions=(PENDING,))
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
+@pytest.mark.parametrize("why", ["no start time", "off"])
+def test_no_start_again_without_a_start_time_or_with_the_wait_at_0(cfg, store, environ, why):  # noqa: F811
+    if why == "off":
+        cfg = replace(cfg, live_activity=replace(cfg.live_activity, restart_after_seconds=0))
+    world = World(cfg, store, environ)
+    _started(world, POSITION)
+    if why == "no start time":  # a state file written before the start time was kept
+        path = world.data / cfg.live_activity.state_file
+        state = json.loads(path.read_text())
+        del state["started_at"]
+        path.write_text(json.dumps(state))
+        world.publisher = world.new_publisher()
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at)
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
 def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa: F811
     wire = Wire({UPDATE_TOKEN: (410, b'{"reason":"Unregistered"}')})
     world = World(cfg, store, environ, wire)
