@@ -1550,7 +1550,8 @@ end_linger_seconds = 0
 # while an activity is live; read by runtime.live_activity.
 restart_after_seconds = 30
 # Whether the card lives through the bot's whole day, from the session calendar's pre-market open to its extended
-# close on a full trading day (not a half day), also with no position open ("No positions · bot working"); false =
+# close on a trading day (a half day only with [session] half_days_enabled), while the bot runs, also with no
+# position open ("No positions · bot working"); false =
 # only while a position is open. A position open outside those hours keeps the card either way; read by
 # runtime.live_activity.
 all_day = true

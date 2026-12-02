@@ -1169,3 +1169,65 @@ def test_renewal_off_never_ends_a_live_card(cfg, store, environ):  # noqa: F811
     world = _day_world(cfg, store, environ, renew=0)
     world.look(positions=(POSITION,))
     assert world.look(40000, positions=(POSITION,))[0] is not Event.END
+
+
+def test_a_half_day_card_only_with_half_days_enabled(cfg, store, environ):  # noqa: F811
+    half = replace(cfg, session=replace(cfg.session, half_days_enabled=True))
+    world = _day_world(half, store, environ)
+    world.now.at = datetime(2026, 11, 27, 15, 0, tzinfo=UTC)  # a half day, the bot runs
+    assert world.look()[0] is Event.START
+    world.now.at = datetime(2026, 11, 27, 22, 0, tzinfo=UTC)  # 17:00 ET, its extended close
+    assert world.look()[0] is Event.END
+
+
+def test_a_flat_bot_that_stops_cleanly_ends_the_card(cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    assert world.look()[0] is Event.START
+    event, calls = world.look(bot_state=contract.BotState.STOPPED)
+    assert event is Event.END
+    assert _aps(calls[0])["dismissal-date"] == int(world.now.at.timestamp())
+    # Never the silent alarm afterwards, while the stopped bot writes nothing.
+    _silence(world, 3600)
+    assert world.publisher.step() is None
+
+
+def test_a_flat_card_whose_bot_stopped_ends_once_its_status_is_old(cfg, store,
+                                                                   environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look()
+    # The bot writes `stopped` once and nothing more; the publisher first sees it stale.
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=None, positions=(), entry_block=CALM, fences=()))
+    before = len(world.wire.calls)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.END
+    (call,) = world.wire.calls[before:]
+    assert _aps(call)["event"] == "end"
+    assert _aps(call)["content-state"]["state"] == "flat"
+    assert world.publisher.step() is None
+
+
+def test_a_bot_that_stops_with_a_position_open_is_still_the_silent_alarm(cfg, store,
+                                                                         environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look(positions=(POSITION,))
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=POSITION, positions=(POSITION,), entry_block=CALM,
+                                 fences=()))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    assert json.loads((world.data / world.cfg.live_activity.state_file).read_text())[
+        "content"]["reason_code"] == "bot_silent"
+
+
+def test_a_negative_renewal_is_refused(tmp_path):
+    text = re.sub(r"(?m)^renew_after_seconds = \d+$", "renew_after_seconds = -1",
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="renew_after_seconds must be 0"):
+        config_module.load(_copy(tmp_path, text))

@@ -7,12 +7,16 @@ each position's live bid, valued as the apps value it: (bid - entry) x quantity)
 file (account-v1, the broker's last price and unrealized P&L, for a position with no live bid),
 derives the activity's content-state, and compares what makes an event with what it last pushed:
 
-- start (to the `activity_start` tokens) when a position is open and no activity is live: the
-  day's first fill, or the first after the activity ended;
+- start (to the `activity_start` tokens) when no activity is live and a position is open, or,
+  with `[live_activity] all_day`, the bot runs flat within its day (`_workday`): the day's first
+  look, the first fill, or the first look after an end (also a renewal's);
 - update (to the `activity_update` tokens) when the state (open, paused, alarm), the day's
   result, the positions, a stop price or a stop's confirmation changed, and, with `[live_activity]
   pnl_refresh_seconds` above 0, at most that often for the prices and unrealized P&L alone;
-- end when flat: state `flat`, with `dismissal-date` = now + `end_linger_seconds` when above 0.
+- end when flat outside the bot's day (with `all_day` off: when flat), when a flat bot stopped
+  cleanly (its last status `stopped`), and when the activity has stood `renew_after_seconds`
+  (iOS ends one 8 hours after its start; the next look starts a fresh one); every end carries
+  `dismissal-date` = now + `end_linger_seconds`, so 0 takes the card away at once.
 
 A start with no `activity_start` token of the app (or no way to read the tokens) is not sent:
 the activity stays not live, the journal names the cause once (again only when the cause changes,
@@ -283,8 +287,11 @@ class Publisher:
         # The push-to-start registrations (token, time) last checked for a restart that started
         # nothing (`_restarts`): not read again until another one stands.
         self._checked: frozenset[tuple[str, datetime]] = frozenset()
-        # The session calendar, read on first need while the bot is silent; None until read.
+        # The session calendar, read on first need (the bot's day, the silent footnote's
+        # session crossing); None until read.
         self._calendar: SessionCalendar | None = None
+        # Whether the last readable status said the bot stopped cleanly (`stopped`).
+        self._stopped = False
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
         self._status_at: int | None = None
         if self._sent is not None and isinstance(self._sent.content.get("status_at"), int):
@@ -327,6 +334,7 @@ class Publisher:
         except (FileNotFoundError, contract.ContractError, OSError):
             return None
         age = contract.seconds_between(status.written_at, now)
+        self._stopped = status.bot_state is contract.BotState.STOPPED
         if age >= 0:
             self._status_at = _unix(status.written_at)
         return status if 0 <= age <= self._config.api.status_stale_seconds else None
@@ -362,6 +370,9 @@ class Publisher:
             since = sent.sent_at if active and self._status_at is None else self._status_at
             if not active or since is None or unix - since <= silent_after:
                 return None
+            if self._stopped and not sent.content.get("positions"):
+                # A clean stop while flat (stop-bot, a deploy): nothing to watch, never silent.
+                return self._ended(sent, unix)
             if sent.events.get(SILENT):
                 return self._crossed(sent, now, unix)
             return self._silent(sent, unix)
@@ -378,7 +389,8 @@ class Publisher:
         before = None if sent is None else {
             k: v for k, v in sent.events.items() if k != ANSWERING}
         restart: list[PushToken] = []
-        workday = self._live.all_day and self._workday(now)
+        workday = (self._live.all_day and status.bot_state is not contract.BotState.STOPPED
+                   and self._workday(now))
         if not active:
             if content.state is ActivityState.FLAT and not workday:
                 return None
@@ -455,6 +467,20 @@ class Publisher:
                 self._save(sent)
         return event
 
+    def _ended(self, sent: Sent, unix: int) -> Event | None:
+        """The end of a flat activity whose bot stopped cleanly, with the last pushed content and
+        the dismissal date; with no device to push to nothing is marked and the next look tries
+        again."""
+        devices, failures = self._recipients(Event.END)
+        if not devices:
+            return None
+        self._sent = Sent(False, sent.events, sent.content, unix, sent.started_at)
+        self._save(self._sent)  # before the push: never pushed twice, also across a restart
+        data = payload(Event.END, sent.content, unix, self._live)
+        self._send(Event.END, ActivityState(sent.content["state"]), data, PRIORITY_NOW, devices,
+                   failures)
+        return Event.END
+
     def _keepalive(self, sent: Sent, unix: int) -> Event:
         """The last pushed content again, unchanged, at priority 5: only its stale date moves on,
         so a calm day never looks stale while the watchdog runs. Nothing new is shown, so the
@@ -523,7 +549,8 @@ class Publisher:
     def _workday(self, instant: datetime) -> bool:
         """Whether `instant` is in the bot's day: from the pre-market open to the extended close
         of a full trading day. False on a weekend, a holiday or a half day, and when the calendar
-        cannot say: the card never claims the bot works on an unknown day."""
+        cannot say, and on a half day unless `[session] half_days_enabled` (the bot does not run
+        then): the card never claims the bot works on a day it does not."""
         try:
             if self._calendar is None:
                 self._calendar = SessionCalendar.load(
@@ -531,7 +558,9 @@ class Publisher:
             day = self._calendar.day_at(instant)
         except CalendarRefused:
             return False
-        return not day.half_day and day.premarket_open <= instant < day.extended_close
+        if day.half_day and not self._config.session.half_days_enabled:
+            return False
+        return day.premarket_open <= instant < day.extended_close
 
     def _regular(self, instant: datetime) -> bool | None:
         """Whether `instant` is in a regular session: False on a weekend or holiday, None when
