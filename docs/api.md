@@ -1447,8 +1447,8 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   `activity_update` token (the app sends it at a launch with no activity showing: a reinstall
   ended it, or it was swiped away) gets one `start` at priority `10` once it has stood
   `[live_activity] restart_after_seconds`, again after each such registration; only that token is
-  sent to. It waits while an end or update is due, and never goes out while either kind of token
-  cannot be read. A missing or stale status file pushes
+  sent to. It waits while an end or update is due (also the one that clears `bot_answering`), and
+  while the tokens or the device list cannot be read; it goes out once they can. A missing or stale status file pushes
   nothing, until the bot is silent: no fresh status for more than `[runtime]
   watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down) while an
   activity is live. Then one `update` at priority `10` sets `state` `alarm`, `reason_code`

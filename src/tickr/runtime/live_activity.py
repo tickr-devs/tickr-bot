@@ -426,9 +426,9 @@ class Publisher:
         elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
-        elif restart := self._restarts(sent, unix):
-            # Only when no end or update is due: those go to every update token first, and the
-            # start follows on the next look.
+        elif answering is None and (restart := self._restarts(sent, unix)):
+            # Only when no end or update is due, nor the update that clears `bot_answering`:
+            # those go to every update token first, and the start follows on a later look.
             event = Event.START
         elif keepalive > 0 and unix - max(sent.sent_at, self._kept_at or 0) >= keepalive:
             return self._keepalive(sent, unix)
@@ -561,30 +561,26 @@ class Publisher:
         after every such launch, once per registration. The wait covers an update token that
         arrives a few seconds late, so a showing activity is never started twice.
 
-        Nothing while the state file has no start time or the wait is 0, and nothing when either
-        kind of token cannot be read: an unreadable update token is never taken as none. The
-        stored tokens are first read quietly (`ApnsClient.registered`); the recipients, whose
-        read drops ended sign-ins and logs, are read only for a start token not yet checked."""
+        Nothing while the state file has no start time or the wait is 0. The timing comes from
+        one quiet read of the stored tokens (`ApnsClient.registered`), every update token
+        counted; the start goes only to those of them the device list says are current
+        (`ApnsClient.held`), checked once per registration. Nothing, and nothing marked
+        checked, while either cannot be read: an unknown is never taken as no update token."""
         wait = self._live.restart_after_seconds
         if sent.started_at is None or wait == 0:
             return []
         try:
-            stored = [t for t in self._client.registered()
-                      if t.bundle_id == self._live.app_bundle_id]
+            stored = {k: t for k, t in self._client.registered().items()
+                      if t.bundle_id == self._live.app_bundle_id}
+            waiting = _restartable(list(stored.values()), sent.started_at, unix, wait)
+            if waiting <= self._checked:
+                return []
+            held = self._client.held(stored)
         except NotifyError:
             return []
-        waiting = _restartable(stored, sent.started_at, unix, wait)
-        if waiting <= self._checked:
-            return []
-        starts, start_failures = self._recipients(Event.START)
-        updates, update_failures = self._recipients(Event.UPDATE)
-        if start_failures or update_failures:
-            return []
-        restart = [t for t in starts
-                   if (t.token, t.registered_at) in _restartable(
-                       [*starts, *updates], sent.started_at, unix, wait)]
         self._checked = waiting
-        return restart
+        return [t for t in held if t.kind is PushTokenKind.ACTIVITY_START
+                and (t.token, t.registered_at) in waiting]
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live

@@ -330,6 +330,18 @@ class PushTokenStore:
                              "and the Simulator only\n")
             return {k: t for k, t in tokens.items()
                     if t.family is None and k[0] in UNLISTED_HOLDERS}
+        return self._held(tokens, holders)
+
+    def held(self, tokens: dict[Key, PushToken]) -> dict[Key, PushToken]:
+        """The same as `current`, quietly and with no fallback: StoreError while the device list
+        cannot be read, for a caller that must not take the local app's tokens for all."""
+        if self.devices_path is None:
+            return dict(tokens)
+        return self._held(tokens, self.holders())
+
+    @staticmethod
+    def _held(tokens: dict[Key, PushToken],
+              holders: dict[str, str | None]) -> dict[Key, PushToken]:
         return {k: t for k, t in tokens.items()
                 if (t.family is not None and holders.get(k[0]) == t.family)
                 or (t.family is None and (k[0] in UNLISTED_HOLDERS
