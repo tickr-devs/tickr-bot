@@ -215,8 +215,7 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
     """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
     alert iOS needs to start an activity by push, on start and update the stale date
     (`[live_activity] stale_after_seconds` on; none while keepalive_seconds is 0), and on end the
-    dismissal date
-    (none while `[live_activity] end_linger_seconds` is 0: the system default)."""
+    dismissal date (`[live_activity] end_linger_seconds` after it; 0 = at once)."""
     attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
                            "content-state": content}
@@ -226,7 +225,7 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
         aps["alert"] = {"title": live.start_alert_title, "body": live.start_alert_body}
     if event is not Event.END and live.keepalive_seconds > 0:
         aps["stale-date"] = now + live.stale_after_seconds
-    if event is Event.END and linger_seconds > 0:
+    if event is Event.END:
         aps["dismissal-date"] = now + linger_seconds
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
@@ -379,11 +378,12 @@ class Publisher:
         before = None if sent is None else {
             k: v for k, v in sent.events.items() if k != ANSWERING}
         restart: list[PushToken] = []
+        workday = self._live.all_day and self._workday(now)
         if not active:
-            if content.state is ActivityState.FLAT:
+            if content.state is ActivityState.FLAT and not workday:
                 return None
             event = Event.START
-        elif content.state is ActivityState.FLAT:
+        elif content.state is ActivityState.FLAT and not workday:
             event = Event.END
         elif sent.events.get(SILENT):
             event = Event.UPDATE
@@ -397,6 +397,10 @@ class Publisher:
         elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
+        elif answering is None and self._renewal_due(sent, unix):
+            # iOS ends an activity 8 hours after its start: end it here, and the next look starts
+            # a new one (not live, with the day still on).
+            event = Event.END
         elif answering is None and (restart := self._restarts(sent, unix)):
             # Only when no end or update is due, nor the update that clears `bot_answering`:
             # those go to every update token first, and the start follows on a later look.
@@ -509,6 +513,25 @@ class Publisher:
         data = payload(Event.UPDATE, sent.content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
         return Event.UPDATE
+
+    def _renewal_due(self, sent: Sent, unix: int) -> bool:
+        """Whether the live activity has stood `[live_activity] renew_after_seconds` since its
+        start (0: never; never for a state file without a start time)."""
+        renew = self._live.renew_after_seconds
+        return renew > 0 and sent.started_at is not None and unix - sent.started_at >= renew
+
+    def _workday(self, instant: datetime) -> bool:
+        """Whether `instant` is in the bot's day: from the pre-market open to the extended close
+        of a full trading day. False on a weekend, a holiday or a half day, and when the calendar
+        cannot say: the card never claims the bot works on an unknown day."""
+        try:
+            if self._calendar is None:
+                self._calendar = SessionCalendar.load(
+                    (self._config.root / self._config.session.calendar_file).parent)
+            day = self._calendar.day_at(instant)
+        except CalendarRefused:
+            return False
+        return not day.half_day and day.premarket_open <= instant < day.extended_close
 
     def _regular(self, instant: datetime) -> bool | None:
         """Whether `instant` is in a regular session: False on a weekend or holiday, None when

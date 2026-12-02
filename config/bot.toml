@@ -1539,8 +1539,9 @@ keepalive_seconds = 60
 # away, and the longest time from a delivered push's send to the next delivery was 236 s; 300 s keeps a healthy day
 # from going grey. Must be above keepalive_seconds; read by runtime.live_activity.
 stale_after_seconds = 300
-# Seconds the ended activity stays on the Lock Screen after the day goes flat (aps.dismissal-date = end time plus
-# this); 0 = no dismissal-date, the system default applies; read by runtime.live_activity.
+# Seconds an ended activity stays on the Lock Screen (aps.dismissal-date = end time plus this); 0 = it leaves at
+# once, so a card that ended (the day's end, a renewal) never lingers saying the bot works; read by
+# runtime.live_activity.
 end_linger_seconds = 0
 # Seconds a push-to-start token registered after the live activity's start (and after every activity_update token)
 # must stand before the watchdog starts the activity again on it: the app sends that token at a launch with no activity
@@ -1548,6 +1549,15 @@ end_linger_seconds = 0
 # the app register a showing activity's update token first (seconds after the start token); 0 = never start again
 # while an activity is live; read by runtime.live_activity.
 restart_after_seconds = 30
+# Whether the card lives through the bot's whole day, from the session calendar's pre-market open to its extended
+# close on a full trading day (not a half day), also with no position open ("No positions · bot working"); false =
+# only while a position is open. A position open outside those hours keeps the card either way; read by
+# runtime.live_activity.
+all_day = true
+# Seconds after a start the activity is ended and started again at once, before iOS ends an activity 8 hours after
+# its start: a card started at the 04:00 pre-market open is renewed by 11:30; 0 = never; read by
+# runtime.live_activity.
+renew_after_seconds = 27000
 # File that keeps the last state pushed (and whether an activity is live), relative to [run] data_dir, so a restarted
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.
