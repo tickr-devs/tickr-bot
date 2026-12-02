@@ -39,8 +39,13 @@ the file is absent. A file out of shape is a SnapshotError, never replaced by a 
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -58,6 +63,9 @@ NOT_ELIGIBLE = "not_eligible"
 PENDING = "pending_snapshot"
 UNKNOWN_ACCOUNT = "unknown_account"
 UNINITIALIZED = "uninitialized"
+STALE = "snapshot_stale"  # no complete snapshot applied recently enough
+UNREADABLE = "checkpoint_unreadable"  # the file could not be read or written
+CONFLICT = "snapshot_conflict"  # two different authorities at one complete revision
 CAUSE = re.compile(r"[a-z_]{1,32}")  # a stored cause, one of the names above (fullmatch)
 
 
@@ -126,7 +134,9 @@ def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, s
         return checkpoint, SNAPSHOT_OLDER
     states = dict(checkpoint.accounts)
     for account, old in checkpoint.accounts.items():
-        if account not in accounts:
+        if account not in accounts and checkpoint.pending.get(account, 0) <= revision:
+            # (An account first seen in an event newer than this snapshot is not missing from
+            # it; it stays held pending until a snapshot at or past that event.)
             states[account] = replace(old, eligible=False, blocked=old.blocked or ACCOUNT_MISSING)
     for account, row in accounts.items():
         old = states.get(account)
@@ -203,11 +213,19 @@ def loads(text: str | bytes) -> Any:
     document. Used for the checkpoint file and for every snapshot body before
     `parse_snapshot`."""
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant,
+                          parse_float=_finite)
     except SnapshotError:
         raise  # its own cause (a key written twice, NaN or Infinity), not renamed
     except ValueError:
         raise SnapshotError("not one JSON document") from None
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise SnapshotError("a number out of range")
+    return value
 
 
 def _no_constant(name: str) -> Any:
@@ -283,3 +301,99 @@ def save(path: Path, checkpoint: Checkpoint) -> None:
     from tickr.api.server import _write_private  # the API's one private-file writer
 
     _write_private(path, render(checkpoint))
+
+
+@dataclass(frozen=True)
+class Freshness:
+    """How old the last applied complete snapshot may be (seconds on the API's monotonic
+    clock) before every account is refused (`[api] auth_sync_*`)."""
+    max_age_seconds: int  # sign-in, refresh, account-bound requests, sensitive commands
+    live_max_age_seconds: int  # Live confirmation (an upper bound; it also pulls fresh)
+
+
+class Reconciler:
+    """The API's one holder of the checkpoint: load, apply and save happen under one lock, and
+    freshness is published only after a complete snapshot was applied and written. A process
+    starts with no fresh snapshot. A checkpoint that cannot be read or written refuses every
+    account (`checkpoint_unreadable`) until a restart reads it again."""
+
+    def __init__(self, path: Path, freshness: Freshness,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.path = path
+        self.freshness = freshness
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._applied_at: float | None = None
+        self._seen: tuple[int, str] | None = None  # (revision, digest) of the last applied
+        self._broken = False
+        try:
+            self._checkpoint = load(path)
+        except (OSError, SnapshotError):
+            self._checkpoint, self._broken = None, True
+
+    def snapshot(self, text: str | bytes) -> str | None:
+        """Apply one complete snapshot body; None when applied (freshness renewed), else the
+        cause it was not (SnapshotError for a body out of shape)."""
+        document = loads(text)
+        _, revision, _ = parse_snapshot(document)
+        digest = _authority(document)
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            checkpoint = self._checkpoint
+            if checkpoint is None:
+                return UNINITIALIZED
+            if self._seen is not None and self._seen[0] == revision \
+                    and self._seen[1] != digest and checkpoint.generation == document["generation"]:
+                new, cause = replace(checkpoint, distrusted=CONFLICT), CONFLICT
+            else:
+                new, cause = apply_snapshot(checkpoint, document)
+            if not self._store(new):
+                return UNREADABLE
+            if cause is None:
+                self._applied_at, self._seen = self._clock(), (revision, digest)
+            return cause
+
+    def event(self, generation: str, account: str, version: int, revision: int,
+              eligible: bool | None) -> str | None:
+        """Apply one revoke event (never renews freshness); None, or why it was not kept."""
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            if self._checkpoint is None:
+                return UNINITIALIZED
+            new = apply_event(self._checkpoint, generation, account, version, revision, eligible)
+            return None if self._store(new) else UNREADABLE
+
+    def refused(self, account: str, live: bool = False) -> str | None:
+        """Why `account` may not act now, or None: the checkpoint's own answer, then age."""
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            cause = refused(self._checkpoint, account, live)
+            if cause is not None:
+                return cause
+            limit = self.freshness.live_max_age_seconds if live \
+                else self.freshness.max_age_seconds
+            if self._applied_at is None or self._clock() - self._applied_at > limit:
+                return STALE
+            return None
+
+    def _store(self, new: Checkpoint) -> bool:
+        if new == self._checkpoint:
+            return True
+        try:
+            save(self.path, new)
+        except OSError:
+            self._broken, self._applied_at = True, None
+            return False
+        self._checkpoint = new
+        return True
+
+
+def _authority(document: dict[str, Any]) -> str:
+    """A digest of what a snapshot says about authority, leaving out delivery lag."""
+    accounts = {a: {k: v for k, v in r.items() if k != "oldest_undelivered_seconds"}
+                for a, r in document["accounts"].items()}
+    body = json.dumps([document["generation"], document["revision"], accounts], sort_keys=True)
+    return hashlib.sha256(body.encode("ascii")).hexdigest()

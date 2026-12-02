@@ -282,6 +282,10 @@ class ApiConfig:
     remote_revocation_file: str
     revoke_port: int
     revoke_token_hash_file: str
+    auth_sync_enabled: bool
+    auth_sync_checkpoint_file: str
+    auth_sync_max_age_seconds: int
+    auth_sync_live_max_age_seconds: int
     web_session_enabled: bool
     web_origin: str
     web_signin_audience: str

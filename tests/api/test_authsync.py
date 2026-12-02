@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import json
+import shutil
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
+from tickr import config
 from tickr.api import authsync as s
+from tickr.api.server import settings_from_config
+
+ROOT = Path(__file__).resolve().parents[2]
 
 GEN = "ab" * 16
 
@@ -181,3 +188,129 @@ def test_nan_and_infinity_are_refused_by_the_reader(constant):
 def test_a_key_written_twice_keeps_its_own_cause():
     with pytest.raises(s.SnapshotError, match="twice"):
         s.loads('{"a": 1, "a": 1}')
+
+
+def test_an_overflowing_number_is_refused_by_the_reader():
+    with pytest.raises(s.SnapshotError, match="out of range"):
+        s.loads('{"revision": 1e400}')
+
+
+def test_an_account_first_seen_in_a_newer_event_is_not_missing_from_an_older_snapshot():
+    cp = s.apply_event(start(), GEN, "3", 1, 9, eligible=None)
+    cp, why = s.apply_snapshot(cp, snap(8, dict([OWNER, ADMIN])))
+    assert why is None and cp.accounts["3"].blocked is None and s.refused(cp, "3") == s.PENDING
+    cp, _ = s.apply_snapshot(cp, snap(9, {**dict([OWNER, ADMIN]), "3": (1, True, False, 9)}))
+    assert s.refused(cp, "3") is None
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+FRESH = s.Freshness(max_age_seconds=120, live_max_age_seconds=30)
+
+
+def reconciler(tmp_path, checkpoint=None):
+    path = tmp_path / "auth-sync.json"
+    if checkpoint is not None:
+        s.save(path, checkpoint)
+    clock = Clock()
+    return s.Reconciler(path, FRESH, clock), clock, path
+
+
+def body(revision, accounts, generation=GEN, lag=None):
+    document = snap(revision, accounts, generation)
+    for row in document["accounts"].values():
+        row["oldest_undelivered_seconds"] = lag
+    return json.dumps(document)
+
+
+def test_a_process_starts_with_no_fresh_snapshot_and_a_snapshot_renews_freshness(tmp_path):
+    r, clock, path = reconciler(tmp_path, start())
+    assert r.refused("1") == s.STALE
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    assert r.refused("1") is None and r.refused("1", live=True) is None
+    clock.now += 31
+    assert r.refused("1") is None and r.refused("1", live=True) == s.STALE
+    clock.now += 90
+    assert r.refused("1") == s.STALE
+    assert s.load(path).revision == 6
+
+
+def test_an_event_an_older_snapshot_or_a_refused_one_never_renews_freshness(tmp_path):
+    r, clock, _ = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    clock.now += 121
+    assert r.event(GEN, "2", 2, 7, eligible=None) is None
+    assert r.snapshot(body(5, dict([OWNER, ADMIN]))) == s.SNAPSHOT_OLDER
+    assert r.snapshot(body(8, dict([OWNER, ADMIN]), "cd" * 16)) == s.GENERATION_CHANGED
+    assert r.refused("1") == s.GENERATION_CHANGED
+
+
+def test_the_same_revision_renews_only_with_the_same_authority(tmp_path):
+    r, clock, path = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    clock.now += 100
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]), lag=40)) is None  # only delivery lag differs
+    clock.now += 100
+    assert r.refused("1") is None
+    assert r.snapshot(body(6, {"1": (1, True, False, 1), "2": ADMIN[1]})) == s.CONFLICT
+    assert r.refused("2") == s.CONFLICT and s.load(path).distrusted == s.CONFLICT
+
+
+def test_a_missing_or_unreadable_checkpoint_refuses_everyone(tmp_path):
+    r, _, path = reconciler(tmp_path)
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) == s.UNINITIALIZED
+    assert r.refused("1") == s.UNINITIALIZED and not path.exists()
+    path.write_text("{")
+    r = s.Reconciler(path, FRESH, Clock())
+    assert r.refused("1") == s.UNREADABLE
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) == s.UNREADABLE
+    assert r.event(GEN, "1", 2, 7, eligible=False) == s.UNREADABLE
+    assert path.read_text() == "{"
+    path.unlink()
+    path.mkdir()
+    assert s.Reconciler(path, FRESH, Clock()).refused("1") == s.UNREADABLE
+
+
+def test_a_failed_write_refuses_everyone_and_publishes_no_freshness(tmp_path, monkeypatch):
+    r, _, _ = reconciler(tmp_path, start())
+
+    def fail(path, checkpoint):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(s, "save", fail)
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) == s.UNREADABLE
+    assert r.refused("1") == s.UNREADABLE
+
+
+def test_a_body_out_of_shape_is_refused_before_the_lock(tmp_path):
+    r, _, _ = reconciler(tmp_path, start())
+    with pytest.raises(s.SnapshotError):
+        r.snapshot('{"generation": "x"}')
+    with pytest.raises(s.SnapshotError):
+        r.snapshot(body(6, dict([OWNER])).replace('"revision": 6', '"revision": 6, "revision": 7'))
+    assert r.refused("1") == s.STALE
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
+    return config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+
+
+def test_the_switch_is_off_in_the_shipped_config_and_its_numbers_are_checked(cfg, tmp_path):
+    assert settings_from_config(cfg).auth_sync is None
+    on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
+    path, fresh = settings_from_config(on).auth_sync
+    assert path == tmp_path / cfg.run.data_dir / "auth-sync.json"
+    assert fresh == s.Freshness(120, 30)
+    for live, most in ((0, 120), (121, 120)):
+        bad = replace(cfg, api=replace(cfg.api, auth_sync_live_max_age_seconds=live,
+                                       auth_sync_max_age_seconds=most))
+        with pytest.raises(config.ConfigError, match="auth_sync_live_max_age_seconds"):
+            settings_from_config(bad)
