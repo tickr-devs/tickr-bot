@@ -135,7 +135,12 @@ jobs:
         if: ${{ failure() && steps.review.outputs.execution_file != '' }}
         env:
           EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
-        run: jq -r '.[] | select(.type == "result" and .is_error == true) | .result' "$EXECUTION_FILE"
+        run: |
+          # A failed run that never reached the model holds a single synthetic assistant message
+          # with the API error; a run that did review prints nothing here.
+          if jq -e 'any(.[]; .type == "result" and .is_error == true and .num_turns <= 1)' "$EXECUTION_FILE" >/dev/null; then
+            jq -r '.[] | select(.type == "assistant") | (.error // empty), (.message.content[]? | select(.type == "text") | .text)' "$EXECUTION_FILE"
+          fi
       - name: Post the verdict
         if: ${{ always() && steps.review.outputs.structured_output != '' }}
         env:
