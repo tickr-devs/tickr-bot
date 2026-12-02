@@ -5,11 +5,13 @@ from __future__ import annotations
 import base64
 import json
 import socket
+import sqlite3
 import threading
 import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 from authenticator import OWNER
@@ -19,7 +21,10 @@ from test_factors import factors as factors  # noqa: F401 - the fixture
 
 from tickr.auth import config, grant, passkey, revoker, server
 from tickr.auth.passkey import SignedIn
-from tickr.auth.store import Account, Refusal
+from tickr.auth.store import Account, Event, Refusal
+
+# The body tickr-auth posts and the trading API reads (tests/api/test_revocation.py reads it too).
+EVENT_FIXTURE = Path(__file__).parents[1] / "fixtures" / "revoke" / "event.json"
 
 
 def _version(store):
@@ -35,8 +40,31 @@ def test_a_password_change_raises_the_version_and_queues_one_event(factors, cfg)
     f, store, device = factors
     f.set_password(_proof(store, cfg, device), GOOD)
     assert _version(store) == 1
-    ((_, account, version, cause),) = store.read().undelivered()
-    assert (account, version, cause) == (OWNER, 1, "password_set")
+    (event,) = store.read().undelivered()
+    assert (event.account, event.version, event.cause) == (OWNER, 1, "password_set")
+    # The store's identity, and the revision of the change itself (nothing moved it since).
+    assert (event.generation, event.revision) == store.read().authority()
+
+
+def test_an_event_keeps_the_revision_of_its_own_change(factors, cfg):  # noqa: F811
+    _, store, _ = factors
+    with store.ceremony() as work:
+        work.advance(OWNER, "password_set", datetime.now(UTC))
+    (first,) = store.read().undelivered()
+    with store.ceremony() as work:
+        work.add_account(Account("2", "admin@example.invalid", "admin", True), datetime.now(UTC))
+    assert store.read().authority()[1] > first.revision
+    assert store.read().undelivered() == [first]  # later changes never move it
+    with pytest.raises(sqlite3.IntegrityError, match="never changes"), \
+            store.ceremony() as work:
+        work.db.execute("UPDATE outbox SET revision = revision + 1")
+    assert store.read().newest_events() == [first]
+
+
+def test_the_body_is_the_format_the_trading_api_reads():
+    event = Event("0123456789abcdef0123456789abcdef", OWNER, 3, "password_set",
+                  "89abcdef0123456789abcdef01234567", 12)
+    assert revoker.body(event) == EVENT_FIXTURE.read_bytes()
 
 
 def test_no_grant_is_signed_while_a_revoke_waits(factors, cfg, rsa_key):  # noqa: F811
@@ -198,16 +226,20 @@ def test_post_delivers_the_event_to_the_trading_api(cfg):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     rules = replace(cfg.revoke, url=f"http://127.0.0.1:{httpd.server_port}/internal/revoke")
     try:
-        event = ("e" * 32, OWNER, 4, "password_set")
+        event = Event("e" * 32, OWNER, 4, "password_set", "f" * 32, 7)
         assert revoker.post(rules, "right", event) == revoker.DELIVERED
         assert "cannot help" in revoker.post(rules, "wrong", event)
         assert _Bot.seen[0] == ("Bearer right", {"event_id": "e" * 32, "account": OWNER,
                                                   "security_version": 4,
-                                                  "cause": "password_set"})
+                                                  "cause": "password_set",
+                                                  "generation": "f" * 32, "revision": 7})
     finally:
         httpd.shutdown()
         httpd.server_close()
     assert revoker.post(rules, "right", event) != revoker.DELIVERED  # nobody listening
+
+
+EVENT = Event("e" * 32, OWNER, 1, "password_set", "f" * 32, 1)
 
 
 class _Redirecting(BaseHTTPRequestHandler):
@@ -233,7 +265,7 @@ def test_a_redirect_is_never_followed(cfg):
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     rules = replace(cfg.revoke, url=f"http://127.0.0.1:{httpd.server_port}/internal/revoke")
     try:
-        assert revoker.post(rules, "right", ("e" * 32, OWNER, 1, "password_set")) == "URLError"
+        assert revoker.post(rules, "right", EVENT) == "URLError"
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -253,7 +285,7 @@ def test_an_answer_that_is_not_http_is_a_failed_delivery(cfg):
     port = listener.getsockname()[1]
     rules = replace(cfg.revoke, url=f"http://127.0.0.1:{port}/internal/revoke")
     try:
-        assert revoker.post(rules, "right", ("e" * 32, OWNER, 1, "password_set")) == \
+        assert revoker.post(rules, "right", EVENT) == \
             "BadStatusLine"
     finally:
         listener.close()

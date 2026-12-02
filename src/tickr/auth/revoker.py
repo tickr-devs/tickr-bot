@@ -10,7 +10,9 @@ newest event is sent again until it is acknowledged, so a trading API restored f
 backup gets its floor back.
 
 Anything but 204 keeps the event: the sender fails closed, so the account gets no grant until
-the trading API has applied it. A redirect is refused (the token never leaves the configured
+the trading API has applied it. Each event carries the store's generation and the revision
+of its change, both fixed when it was queued, so a retry or a start-time resend says exactly
+what the first send said. A redirect is refused (the token never leaves the configured
 url). An answer that cannot succeed without an operator fix (400, 401, 403, 404, 409, 411, 413:
 a wrong token, an account the trading API does not list, a body it refuses) is retried like any
 other, and stderr says so once per event and outcome, as does a delivery after failures. No
@@ -32,9 +34,7 @@ from datetime import UTC, datetime
 from http import HTTPStatus
 
 from tickr.auth.config import RevokeConfig
-from tickr.auth.store import Store
-
-Event = tuple[str, str, int, str]  # (event id, account, version, cause)
+from tickr.auth.store import Event, Store
 
 
 class RevokeTokenError(Exception):
@@ -66,12 +66,18 @@ class _RefuseRedirects(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RefuseRedirects)
 
 
+def body(event: Event) -> bytes:
+    """The request body: the account's new security version, and the store generation and
+    revision of the change, which the trading API's reconciliation holds the account to."""
+    return json.dumps({"event_id": event.event_id, "account": event.account,
+                       "security_version": event.version, "cause": event.cause,
+                       "generation": event.generation, "revision": event.revision},
+                      sort_keys=True, separators=(",", ":")).encode("ascii")
+
+
 def post(rules: RevokeConfig, token: str, event: Event) -> str:
     """Deliver one event: DELIVERED for 204 only, else the outcome to report."""
-    event_id, account, version, cause = event
-    body = json.dumps({"event_id": event_id, "account": account, "security_version": version,
-                       "cause": cause}).encode("ascii")
-    request = urllib.request.Request(rules.url, data=body, method="POST", headers={
+    request = urllib.request.Request(rules.url, data=body(event), method="POST", headers={
         "Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     try:
         with _OPENER.open(request, timeout=rules.timeout_seconds) as answer:
@@ -102,7 +108,7 @@ class Revoker:
 
     def _deliver(self, event: Event) -> bool:
         outcome = self.send(self.rules, self.token, event)
-        event_id = event[0]
+        event_id = event.event_id
         if outcome == DELIVERED:
             if self._reported.pop(event_id, None) is not None:
                 sys.stderr.write(f"auth revoke: event {event_id} delivered after failures\n")
@@ -127,7 +133,7 @@ class Revoker:
         for event in self.store.read().undelivered():
             if self._deliver(event):
                 with self.store.ceremony() as work:
-                    work.delivered(event[0], datetime.now(UTC))
+                    work.delivered(event.event_id, datetime.now(UTC))
             else:
                 left = True
         return not left

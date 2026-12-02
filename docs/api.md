@@ -174,7 +174,13 @@ handed to the bot's account with mode 0600; the bot never holds the token and ti
 reads the file. A new token means a new secret value, the file written again, and both services
 restarted. Body exactly
 `{"event_id": "<letters, digits, dash, up to 64>", "account": "<one of remote_signin_accounts>",
-"security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>"}`. Under the
+"security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>",
+"generation": "<32 lowercase hex>", "revision": <integer >= 1>}`: the last two are tickr-auth's
+store identity and the store revision of the change, for reconciliation (checked, not used yet).
+While `[api] auth_sync_enabled` is false a body without those two is also read (a tickr-auth
+older than this format); once it is true it is a `400`. Deploy the bot before tickr-auth: an
+older bot refuses the new body, and tickr-auth keeps the account without grants until it is
+accepted. Under the
 pairing locks the account's floor rises to the version (written first), every sign-in below it and
 every unbound one is removed from the device list in one write, their open challenges are voided,
 their push tokens dropped and push tokens of any device no longer listed, or bound to an earlier

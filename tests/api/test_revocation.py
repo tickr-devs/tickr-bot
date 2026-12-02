@@ -10,6 +10,7 @@ import json
 import stat
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -17,7 +18,13 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 from tickr.api import devices, revocation, signin
 from tickr.api import server as api_server
-from tickr.api.revoke import CleanupPending, RevokeServer, apply, make_revoke_server
+from tickr.api.revoke import (
+    CleanupPending,
+    RevokeServer,
+    apply,
+    make_revoke_server,
+    parse_event,
+)
 from tickr.api.server import LOCAL_DEVICE, SIMULATOR_DEVICE
 from tickr.runtime.push_tokens import PushTokenStore, StoreError, parse_registration
 
@@ -223,7 +230,10 @@ def post(listener, body, token=SERVICE_TOKEN, host=None):
     return request(listener, "POST", "/internal/revoke", body, headers=headers, host=host)
 
 
-BODY = {"event_id": "evt-1", "account": ACCOUNT, "security_version": 2, "cause": "password_set"}
+BODY = {"event_id": "evt-1", "account": ACCOUNT, "security_version": 2, "cause": "password_set",
+        "generation": "0" * 32, "revision": 5}
+# What tickr-auth's sender posts (tests/auth/test_revoke.py renders the same bytes).
+EVENT_FIXTURE = Path(__file__).parents[1] / "fixtures" / "revoke" / "event.json"
 
 
 def test_the_listener_applies_a_revoke_and_answers_204(settings, revoker, provider):
@@ -243,6 +253,12 @@ def test_the_listener_applies_a_revoke_and_answers_204(settings, revoker, provid
     ({"body": {**BODY, "extra": 1}}, 400),
     ({"body": {**BODY, "event_id": "a b"}}, 400),
     ({"body": {**BODY, "account": "2"}}, 409),
+    ({"body": {**BODY, "generation": "0" * 31}}, 400),
+    ({"body": {**BODY, "generation": "G" * 32}}, 400),
+    ({"body": {**BODY, "revision": 0}}, 400),
+    ({"body": {**BODY, "revision": True}}, 400),
+    ({"body": {**BODY, "revision": "5"}}, 400),
+    ({"body": {k: v for k, v in BODY.items() if k != "revision"}}, 400),
 ])
 def test_the_listener_refuses_anything_else(settings, revoker, provider, change, status):
     server, listener = revoker
@@ -253,6 +269,17 @@ def test_the_listener_refuses_anything_else(settings, revoker, provider, change,
     assert resp.status == status
     assert SERVICE_TOKEN.encode() not in payload
     assert floors(settings).accounts == {ACCOUNT: 1}
+
+
+def test_the_senders_body_is_read():
+    assert parse_event(json.loads(EVENT_FIXTURE.read_bytes()), sync=True)
+
+
+def test_a_body_without_generation_and_revision_is_read_only_while_sync_is_off():
+    legacy = {k: v for k, v in BODY.items() if k not in ("generation", "revision")}
+    assert parse_event(legacy, sync=False)
+    assert not parse_event(legacy, sync=True)
+    assert parse_event(BODY, sync=False) and parse_event(BODY, sync=True)
 
 
 def test_the_listener_answers_no_other_route(revoker):
