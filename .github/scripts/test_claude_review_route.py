@@ -16,27 +16,28 @@ class LoadPatternsTest(unittest.TestCase):
         self.assertEqual(load_patterns(""), [])
 
 
-class CriticalPathsTest(unittest.TestCase):
-    PATTERNS = ["src/tickr/broker/*", "src/tickr/store.py", ".github/claude-review*"]
+PATTERNS = ["src/tickr/broker/*", "src/tickr/store.py", ".github/claude-review*"]
 
+
+class CriticalPathsTest(unittest.TestCase):
     def test_folder_pattern_covers_nested_and_new_files(self) -> None:
         paths = ["src/tickr/broker/webull.py", "src/tickr/broker/new/deep.py"]
-        self.assertEqual(critical_paths(paths, self.PATTERNS), paths)
+        self.assertEqual(critical_paths(paths, PATTERNS), paths)
 
     def test_exact_file(self) -> None:
-        self.assertEqual(critical_paths(["src/tickr/store.py"], self.PATTERNS),
+        self.assertEqual(critical_paths(["src/tickr/store.py"], PATTERNS),
                          ["src/tickr/store.py"])
 
     def test_other_paths_do_not_match(self) -> None:
         paths = ["src/tickr/brokerage.py", "src/tickr/store.pyc", "docs/store.py", "README.md"]
-        self.assertEqual(critical_paths(paths, self.PATTERNS), [])
+        self.assertEqual(critical_paths(paths, PATTERNS), [])
 
     def test_prefix_pattern(self) -> None:
-        self.assertEqual(critical_paths([".github/claude-review.md"], self.PATTERNS),
+        self.assertEqual(critical_paths([".github/claude-review.md"], PATTERNS),
                          [".github/claude-review.md"])
 
     def test_case_sensitive(self) -> None:
-        self.assertEqual(critical_paths(["SRC/tickr/store.py"], self.PATTERNS), [])
+        self.assertEqual(critical_paths(["SRC/tickr/store.py"], PATTERNS), [])
 
     def test_no_patterns_no_match(self) -> None:
         self.assertEqual(critical_paths(["src/tickr/store.py"], []), [])
