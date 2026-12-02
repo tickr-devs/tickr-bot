@@ -1,0 +1,163 @@
+name: claude-review
+# The pull request review: Claude reviews every new head of a pull request and, when it approves,
+# turns on auto-merge, so the pull request joins the merge queue once the required checks pass.
+# When it finds problems it leaves them as comments on the lines and does not queue.
+#
+# Runs on every push to a pull request (and when one is opened, reopened or marked ready for
+# review). Adding the label `claude-review` asks for one more pass on the same head; the label is
+# removed afterwards. Each run first turns auto-merge off, so a head pushed after an approval
+# never merges unreviewed; only an approval of that exact head turns it back on. Drafts are
+# skipped.
+#
+# Safety: the trigger is `pull_request`, never `pull_request_target`, so a pull request from a
+# fork gets no secrets (the job and the action both skip forks). The API key is the repository
+# secret ANTHROPIC_API_KEY and is never printed; full model output stays off because the logs of
+# a public repository are public. Claude may only read the checkout and the pull request and post
+# line comments: no other shell commands. Queueing uses a token of the GitHub App whose id is the
+# variable TICKR_MERGE_APP_ID and whose key is the secret TICKR_MERGE_APP_KEY: a merge queue entry
+# made with the workflow's own token would not start the queue's CI runs.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
+# One review per pull request at a time; a newer push cancels the review of the older head.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+# Read the code; write review comments, auto-merge state and the request label. Nothing else.
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+jobs:
+  claude-pr-review:
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+    runs-on: ubuntu-latest
+    # A review normally takes 5 to 15 minutes; this bounds a stuck run.
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Turn auto-merge off until this head is approved
+        run: |
+          enabled=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$enabled" = "true" ]; then
+            gh pr merge "$PR" --disable-auto
+          fi
+      - name: Remove the review request label
+        if: ${{ github.event.action == 'labeled' }}
+        run: gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/claude-review" --silent
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 1
+      - id: review
+        # anthropics/claude-code-action v1.0.292, pinned by commit because the step holds the key.
+        uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # The job's own short-lived token, scoped by `permissions` above (no app token, no OIDC).
+          github_token: ${{ github.token }}
+          show_full_output: "false"
+          # --max-turns: upper bound on model turns in one review, a cap on its cost.
+          claude_args: |
+            --model claude-fable-5-2
+            --max-turns 80
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["approve","changes"]},"summary":{"type":"string"}},"required":["verdict","summary"],"additionalProperties":false}'
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+            HEAD: ${{ github.event.pull_request.head.sha }}
+
+            You are the reviewer of this pull request. Your verdict decides whether it merges:
+            "approve" puts it in the merge queue (the required CI checks still have to pass),
+            "changes" keeps it out until the author pushes a fix, which you will review again.
+
+            First read CLAUDE.md at the repository root and the documents it names as rules. Then
+            read the description (`gh pr view`) and the diff (`gh pr diff`), and open the changed
+            files, their callers and their tests where the diff alone is not enough. If earlier
+            reviews exist (`gh pr view --comments`), check that each problem they raised is fixed
+            or answered, and review everything new; do not repeat points that are settled.
+
+            Ask for changes only for real problems: bugs, broken repository rules, missing or
+            weakened tests, security issues, a change that does not do what its description says,
+            or a pull request that mixes unrelated ideas. Ask for the root cause to be fixed, and
+            name the other places in the code with the same flaw. Do not block on style the
+            repository's linters already settle or on preferences; mention a minor point in the
+            summary without asking for changes. When unsure whether something is a bug, read
+            more code until you know.
+
+            Rules that apply in every repository here:
+            - No chat in the repository: code, comments, tests and docs never quote a
+              conversation, never attribute a decision to a person with a date, and never name a
+              chat thread, message id or reviewer.
+            - Secrets are never read, printed or logged; the process environment is never dumped.
+            - Refuse, never guess: unknown input is a typed refusal with one cause, never a
+              silent default or clipping.
+            - Never weaken a test, raise a timeout or add a retry to make CI pass.
+            - Pull requests stay small, one reviewable idea.
+
+            This repository is the trading bot, its API and its model. Hold trading-critical code
+            (src/tickr/broker, engine, live, risk, runtime, store.py, auth, startup and recovery) to
+            the hard rules in CLAUDE.md: the broker is the source of truth; no position without a
+            broker-side stop; every place, cancel or replace is recorded durably before the call, sent
+            once and never retried; Sandbox and Production differ only in config/bot.toml; every number
+            lives in config with a comment; strategies never send orders or loosen risk; only
+            src/tickr/broker/webull.py imports the Webull SDK. A change to the API contract
+            (src/tickr/api/schema, tests/api/fixtures, contract/) must be deliberate and regenerated
+            with its tests. Ask for a test for every new behaviour and every fixed bug.
+
+            Post each problem as a comment on its line with
+            mcp__github_inline_comment__create_inline_comment and confirmed=true: what goes wrong,
+            in which case, and the fix. Do not post any other comment yourself. Finish with the
+            structured output: verdict ("approve" or "changes") and summary (English, plain
+            Markdown, at most 15 lines: what the pull request does in one sentence, then each
+            problem in one line, or "No problems found.").
+      - name: Post the verdict
+        if: ${{ always() && steps.review.outputs.structured_output != '' }}
+        env:
+          OUTPUT: ${{ steps.review.outputs.structured_output }}
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: |
+          verdict=$(jq -r '.verdict' <<<"$OUTPUT")
+          summary=$(jq -r '.summary' <<<"$OUTPUT")
+          cost=$(jq -r '[.[] | select(.type == "result")] | last | .total_cost_usd // "unknown"' "$EXECUTION_FILE")
+          case "$verdict" in
+            approve) title="Approved" ;;
+            changes) title="Changes requested" ;;
+            *) echo "unknown verdict: $verdict"; exit 1 ;;
+          esac
+          body="**Claude review: $title** at $HEAD_SHA
+
+          $summary
+
+          <sub>.github/workflows/claude-review.yml · cost \$$cost</sub>"
+          gh api "repos/$GH_REPO/issues/$PR/comments" -f body="$body" --silent
+          echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+      - name: Get the merge token
+        id: merge-token
+        if: ${{ fromJSON(steps.review.outputs.structured_output || '{}').verdict == 'approve' && vars.TICKR_MERGE_APP_ID != '' }}
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.TICKR_MERGE_APP_ID }}
+          private-key: ${{ secrets.TICKR_MERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Queue the approved head
+        if: ${{ steps.merge-token.outputs.token != '' }}
+        env:
+          GH_TOKEN: ${{ steps.merge-token.outputs.token }}
+        run: |
+          # Only the head that was reviewed may be queued; a newer push gets its own review.
+          current=$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "head moved from $HEAD_SHA to $current; not queued"
+            exit 0
+          fi
+          gh pr merge "$PR" --auto --match-head-commit "$HEAD_SHA"
