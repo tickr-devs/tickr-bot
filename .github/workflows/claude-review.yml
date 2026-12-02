@@ -127,7 +127,7 @@ jobs:
             echo "::error::$left symlinks are still under review/head"
             exit 1
           fi
-      - name: Test the read guard
+      - name: Test the read guard and the model choice
         run: python3 -m unittest discover -s .github/scripts -p "test_claude_review_*.py"
       - name: Collect the trusted review input
         env:

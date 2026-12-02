@@ -1,4 +1,4 @@
-"""Tests of claude_review_route: which changed paths send a review to the critical-path model."""
+"""Tests of claude_review_route: path matching and every branch of the model decision."""
 
 from __future__ import annotations
 

@@ -1,7 +1,11 @@
-"""Which model reviews a pull request: the paths part of the choice made in claude_review.py.
+"""Which model reviews a pull request: the decision behind claude_review.py's choose_model.
 
-A pull request that changes a path matching a pattern in the base branch's
-.github/claude-review-critical.txt is reviewed by the critical-path model without a triage.
+The label claude-review-critical, or a changed path matching a pattern in the base branch's
+.github/claude-review-critical.txt, gives the critical-path model without a triage
+(decide_without_triage). Otherwise the triage's answer decides, and only an explicit
+`critical: false` gives the default model; a failed triage, true, or a missing or non-boolean
+answer gives the critical-path model (decide_from_triage).
+
 Kept apart from claude_review.py, with the standard library only, so that
 test_claude_review_route.py can check it without the Claude Agent SDK installed.
 """
