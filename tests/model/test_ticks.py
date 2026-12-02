@@ -103,6 +103,10 @@ def test_the_bot_path_does_not_import_boto3():
 # `day()`, reads the constants TCOLS, QCOLS and RTH and sets the group count KB. These two tests
 # are that exception (rule 4).
 BOT_USES_OF_THE_CONVERTER = {"day", "TCOLS", "QCOLS", "RTH", "KB"}
+# The tickr-auth mail sender is the one other AWS SDK user: its own service and image, credentials
+# passed explicitly from two named variables. No module outside tickr.auth imports tickr.auth, so
+# the bot path never reaches it (checked below).
+AWS_SDK_USERS = {Path("tickr/auth/sesmail.py")}  # relative to src/
 
 
 def test_the_bot_only_uses_day_and_constants_of_the_converter():
@@ -114,10 +118,17 @@ def test_the_bot_only_uses_day_and_constants_of_the_converter():
             continue
         path = path.resolve()
         tree = ast.parse(path.read_text("utf-8"))
+        relative = path.relative_to(ticks.PINNED_DIR.parents[3].resolve())
+        in_auth = relative.parts[:2] == ("tickr", "auth")
         for node in ast.walk(tree):
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 names = [a.name for a in node.names] + [getattr(node, "module", None) or ""]
-                assert not [n for n in names if n.split(".")[0] in ("boto3", "botocore")], path
+                if relative not in AWS_SDK_USERS:
+                    assert not [n for n in names
+                                if n.split(".")[0] in ("boto3", "botocore")], path
+                if not in_auth:
+                    assert not [n for n in names if n == "tickr.auth"
+                                or n.startswith("tickr.auth.")], path
             if isinstance(node, ast.Attribute):
                 base = node.value
                 is_converter = (isinstance(base, ast.Call) and getattr(
