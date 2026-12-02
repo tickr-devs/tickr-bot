@@ -1,6 +1,7 @@
 name: claude-review
 # The pull request review: Claude reviews every new head of a pull request and, when it approves,
-# turns on auto-merge, so the pull request joins the merge queue once the required checks pass.
+# approves it on GitHub and turns on auto-merge, so the pull request joins the merge queue once
+# the required checks pass.
 # When it finds problems it leaves them as comments on the lines and does not queue.
 #
 # Runs on every push to a pull request (and when one is opened, reopened or marked ready for
@@ -18,7 +19,8 @@ name: claude-review
 # a public repository are public. Claude may only read the checkout and the pull request and post
 # line comments: no other shell commands. Queueing uses a token of the GitHub App whose id is the
 # variable TICKR_MERGE_APP_ID and whose key is the secret TICKR_MERGE_APP_KEY: a merge queue entry
-# made with the workflow's own token would not start the queue's CI runs.
+# made with the workflow's own token would not start the queue's CI runs, and an approval by that
+# token would not count as a review.
 on:
   pull_request:
     types: [opened, reopened, ready_for_review, synchronize, labeled]
@@ -168,4 +170,8 @@ jobs:
             echo "head moved from $HEAD_SHA to $current; not queued"
             exit 0
           fi
+          # A real GitHub approval of exactly this commit, by the App (approvals by the workflow's
+          # own token do not count toward required reviews).
+          gh api "repos/$GH_REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" \
+            -f body="Approved by Claude review at $HEAD_SHA." --silent
           gh pr merge "$PR" --auto --match-head-commit "$HEAD_SHA"
