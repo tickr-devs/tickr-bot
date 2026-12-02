@@ -290,7 +290,8 @@ class Publisher:
         # The session calendar, read on first need (the bot's day, the silent footnote's
         # session crossing); None until read.
         self._calendar: SessionCalendar | None = None
-        # Whether the last readable status said the bot stopped cleanly (`stopped`).
+        # Whether the last readable status said the bot stopped cleanly (`stopped`) with no
+        # position open: only then may a flat card end without the silent alarm.
         self._stopped = False
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
         self._status_at: int | None = None
@@ -334,7 +335,7 @@ class Publisher:
         except (FileNotFoundError, contract.ContractError, OSError):
             return None
         age = contract.seconds_between(status.written_at, now)
-        self._stopped = status.bot_state is contract.BotState.STOPPED
+        self._stopped = status.bot_state is contract.BotState.STOPPED and not status.positions
         if age >= 0:
             self._status_at = _unix(status.written_at)
         return status if 0 <= age <= self._config.api.status_stale_seconds else None
@@ -548,9 +549,9 @@ class Publisher:
 
     def _workday(self, instant: datetime) -> bool:
         """Whether `instant` is in the bot's day: from the pre-market open to the extended close
-        of a full trading day. False on a weekend, a holiday or a half day, and when the calendar
-        cannot say, and on a half day unless `[session] half_days_enabled` (the bot does not run
-        then): the card never claims the bot works on a day it does not."""
+        of a trading day. False on a weekend or a holiday, on a half day unless `[session]
+        half_days_enabled` (the bot does not run then), and when the calendar cannot say: the
+        card never claims the bot works on a day it does not."""
         try:
             if self._calendar is None:
                 self._calendar = SessionCalendar.load(

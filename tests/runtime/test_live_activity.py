@@ -1231,3 +1231,22 @@ def test_a_negative_renewal_is_refused(tmp_path):
                   BOT.read_text("utf-8"), count=1)
     with pytest.raises(config_module.ConfigError, match="renew_after_seconds must be 0"):
         config_module.load(_copy(tmp_path, text))
+
+
+def test_a_stale_stopped_status_with_a_position_is_the_silent_alarm_on_a_flat_card(
+        cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look()  # a flat card
+    # The bot filled and was stopped while the publisher was not looking.
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=POSITION, positions=(POSITION,), entry_block=CALM,
+                                 fences=()))
+    before = len(world.wire.calls)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    (call,) = world.wire.calls[before:]
+    assert _aps(call)["event"] == "update"
+    assert _aps(call)["content-state"]["reason_code"] == "bot_silent"
