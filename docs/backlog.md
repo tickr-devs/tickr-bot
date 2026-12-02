@@ -528,6 +528,13 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   maybe Google, Apple), what a user sees after sign-up, free tier or trial, paid subscription.
   Status: decided, details in W1.
 - **W4** One account for the site, the Mac app, the iOS app and the user's bot. Status: in progress: the apps sign in with the tickr.bot account (tickr-bot#3, #5, #6, #18; tickr-ios#3); sign-in is on for the owner's account only.
+- **W19** Mail path of the emailed sign-in code. The SES sender and the mail worker are merged in
+  tickr-auth (#144) and switched off: `[email] enabled` is refused at load. Left: (1) egress from
+  tickr-auth's uid to SES: an interface VPC endpoint for the SES API in the server's zone (about
+  7.30 USD a month, not approved), or the public endpoint with a host job that refreshes its
+  addresses and the firewall rules; (2) an IAM principal limited to FromAddress signin@tickr.bot,
+  with owner-run steps to create and rotate its key; (3) the activation pull request, with an
+  independent review. Status: waiting on the owner (resume after the model is trained).
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of
