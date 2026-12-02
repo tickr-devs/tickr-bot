@@ -167,6 +167,8 @@ class Notifier(Protocol):
 # Telegram Bot API protocol constants: the method, its JSON fields and the HTTPS scheme.
 TELEGRAM_SCHEME = "https"
 TELEGRAM_METHOD = "sendMessage"
+# No link preview: every alert names tickr.bot, which Telegram would turn into a site card.
+TELEGRAM_NO_PREVIEW = {"is_disabled": True}
 HTTP_OK = 200
 Opener = Callable[[urllib.request.Request, float], Any]
 
@@ -229,7 +231,8 @@ class TelegramNotifier:
             raise NotifyError("telegram-missing: " + ", ".join(missing) + " not set")
         token = self._environ[self._config.bot_token_variable]
         body = json.dumps({"chat_id": self._environ[self._config.chat_id_variable],
-                           "text": f"{title}\n{text}"}).encode()
+                           "text": f"{title}\n{text}",
+                           "link_preview_options": TELEGRAM_NO_PREVIEW}).encode()
         url = f"{TELEGRAM_SCHEME}://{self._config.telegram_host}/bot{token}/{TELEGRAM_METHOD}"
         request = urllib.request.Request(url, data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
