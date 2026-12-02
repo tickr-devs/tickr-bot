@@ -1,0 +1,53 @@
+# Paths whose changes are always reviewed by the critical-path model (CRITICAL_MODEL in
+# .github/scripts/claude_review.py), without a triage. Read from the base branch by the
+# claude-review workflow. One pattern per line, matched case-sensitively against every changed
+# path (old and new names); "*" also matches "/", so a folder pattern covers new files in it.
+# The list is a floor for the code where a mistake costs most, not a complete inventory: a pull
+# request that matches nothing is triaged by meaning, and the triage sends anything critical to
+# the same model. A new folder or file of such code gets a pattern in the pull request that adds it.
+
+# Orders, stops, risk, reconciliation, the live loop and startup/recovery.
+src/tickr/broker/*
+src/tickr/engine/*
+src/tickr/live/*
+src/tickr/risk/*
+src/tickr/runtime/*
+src/tickr/store.py
+src/tickr/lock.py
+src/tickr/cli.py
+# The API: who may call it, and the commands that act on trading.
+src/tickr/api/*
+# The Production barrier and the limits it reads.
+src/tickr/config.py
+config/bot.toml
+# Sign-in and its configuration.
+src/tickr/auth/*
+config/auth.toml
+config/signin/*
+# The server: image, services and their secrets handling.
+Dockerfile
+pyproject.toml
+uv.lock
+ops/*
+# The rules, their enforcers, and the review and release machinery.
+CLAUDE.md
+tests/test_no_*
+tests/test_config.py
+tests/test_invariants.py
+.github/*
+# The tests and recorded broker responses of the code above: weakening them weakens its protection.
+tests/broker/*
+tests/engine/*
+tests/live/*
+tests/risk/*
+tests/runtime/*
+tests/api/*
+tests/auth/*
+tests/ops/*
+tests/fixtures/*
+tests/test_store.py
+tests/test_lock.py
+tests/conftest.py
+tests/baseline.py
+tests/funded.py
+tests/rehearsal/*

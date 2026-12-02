@@ -24,6 +24,11 @@ fixed, and name the other places in the code with the same flaw. Do not raise st
 repository's linters already settle or matters of taste; those are not problems. When unsure
 whether something is a bug, read more code until you know.
 
+The model reviewing this pull request was chosen by `.github/claude-review-critical.txt` (a
+list of path patterns) and a triage by meaning. When the pull request adds trading-critical,
+sign-in, startup, secrets, server or review code under a path that no pattern there covers, ask
+for a pattern to be added in the same pull request.
+
 Rules that apply in every repository here:
 
 - No chat in the repository: code, comments, tests and docs never quote a conversation, never
