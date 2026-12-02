@@ -137,7 +137,7 @@ def first(document: Any) -> Checkpoint:
     generation, revision, accounts = parse_snapshot(document)
     return Checkpoint(generation, revision, {
         a: AccountState(r["version"], r["eligible"], r["live"], revision, revision)
-        for a, r in accounts.items()})
+        for a, r in accounts.items()}, digest=_authority(document))
 
 
 def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, str | None]:

@@ -132,6 +132,11 @@ def test_the_checkpoint_survives_its_file():
     lambda d: d.update(revision=-1),
     lambda d: d.update(distrusted=""),
     lambda d: d.pop("distrusted"),
+    lambda d: d.update(digest="x"),
+    lambda d: d.update(digest="AB" * 32),
+    lambda d: d.pop("digest"),
+    lambda d: d["accounts"]["1"].update(listed=1),
+    lambda d: d["accounts"]["1"].pop("listed"),
 ])
 def test_the_checkpoint_file_is_read_as_strictly_as_a_snapshot(change):
     document = json.loads(s.render(start()))
@@ -365,3 +370,17 @@ def test_an_event_out_of_shape_is_refused_before_anything_is_written(tmp_path, f
     with pytest.raises(s.SnapshotError):
         r.event(*fields)
     assert path.read_text() == before and s.load(path) == start()
+
+
+def test_a_checkpoint_with_an_event_only_account_survives_its_file():
+    cp = s.apply_event(start(), GEN, "9", 2, 9, eligible=None)
+    assert cp.accounts["9"].listed is False and start().digest is not None
+    assert s.parse(s.render(cp)) == cp
+
+
+def test_a_different_authority_at_the_provisioning_revision_conflicts(tmp_path):
+    r, _, path = reconciler(tmp_path, start())
+    assert r.snapshot(body(5, {"1": (1, True, False, 1), "2": ADMIN[1]})) == s.CONFLICT
+    assert r.refused("1") == s.CONFLICT and s.load(path).distrusted == s.CONFLICT
+    r2, _, _ = reconciler(tmp_path / "b", start())
+    assert r2.snapshot(body(5, dict([OWNER, ADMIN]), lag=7)) is None
