@@ -620,6 +620,7 @@ class LiveActivityConfig:
 class OffsiteAlarmConfig:
     enabled: bool
     file: str
+    refresh_seconds: int
     push_title: str
     push_body: str
     telegram_text: str
@@ -1247,6 +1248,8 @@ def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:
     if not all(text.strip() for text in texts):
         raise ConfigError("[offsite_alarm] file, push_title, push_body and telegram_text must "
                           "not be empty")
+    if offsite.refresh_seconds <= 0:
+        raise ConfigError("[offsite_alarm] refresh_seconds must be above 0")
 
 
 def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:

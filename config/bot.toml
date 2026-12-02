@@ -1524,8 +1524,8 @@ keepalive_seconds = 60
 # came: the app then shows the last content in grey ("No update since"); a server that is down gets the red "Bot
 # silent" from [offsite_alarm] instead. Measured with
 # live-activity-test on a locked iPhone on battery: priority 5 updates arrived 16-55 s late, 4 of 10 were coalesced
-# away, and the longest time from a delivered push's send to the next delivery was 236 s; 300 s keeps that from
-# showing a false "Bot silent". Must be above keepalive_seconds; read by runtime.live_activity.
+# away, and the longest time from a delivered push's send to the next delivery was 236 s; 300 s keeps a healthy day
+# from going grey. Must be above keepalive_seconds; read by runtime.live_activity.
 stale_after_seconds = 300
 # Seconds the ended activity stays on the Lock Screen after the day goes flat (aps.dismissal-date = end time plus
 # this); 0 = no dismissal-date, the system default applies; read by runtime.live_activity.
@@ -1554,11 +1554,17 @@ start_alert_body = "Trading day started"
 # What an AWS function outside this server sends when the server's heartbeat stops (docs/deploy-server.md "Off-server
 # alarm"): nothing on a server that is down can tell anyone. The watchdog writes it to `file` in a thread of its own
 # every [api] poll_seconds, and the server's heartbeat (tickr-infra tickr-heartbeat) copies it off the server.
-# false = no thread, no file; the heartbeat alarm then mails only. Read by runtime.offsite and the watchdog.
+# false = no thread, and the watchdog removes an earlier file at its start; the heartbeat alarm then mails only. Read
+# by runtime.offsite and the watchdog.
 enabled = true
 # The file, relative to [run] data_dir, mode 600 (it holds the apps' push tokens); tickr-infra's heartbeat reads it
 # under the same name (variable offsite_alarm_file); read by runtime.offsite.
 file = "offsite-alarm.json"
+# Seconds after which the file is written again even when nothing in it changed, so its written_at shows the watchdog
+# still looks: the AWS function refuses the pushes of a file older than its own limit (tickr-infra variable
+# offsite_max_age_seconds, set above this), since a watchdog stopped before the server leaves tokens and content that
+# may be stale. Each write is one copy to the bucket by the heartbeat; read by runtime.offsite.
+refresh_seconds = 60
 # Title of the alert push the function sends to every device's alert token, time-sensitive; read by runtime.offsite.
 push_title = "Tickr server silent"
 # Body of that alert push, one short English line; read by runtime.offsite.

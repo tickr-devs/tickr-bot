@@ -8,8 +8,9 @@ from __future__ import annotations
 import base64
 import json
 import stat
+import threading
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -18,7 +19,7 @@ from tickr.api.contract import PushTokenKind
 from tickr.config import ConfigError
 from tickr.runtime import offsite
 from tickr.runtime.alerts import ApnsClient
-from tickr.runtime.push_tokens import PushToken, PushTokenStore
+from tickr.runtime.push_tokens import PushToken, PushTokenStore, short_hash
 
 from .test_apns import APNS, AT, IOS, MACOS, Clock, Wire, environ, key  # noqa: F401
 from .test_live_activity import BOT
@@ -57,10 +58,18 @@ def store(cfg):
     return store
 
 
-def writer(cfg, store, environ, journal):  # noqa: F811
+class Now:
+    def __init__(self) -> None:
+        self.at = NOW
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+def writer(cfg, store, environ, journal, clock=None):  # noqa: F811
     client = ApnsClient(cfg.alerts, store, environ, Wire(), Clock())
     return offsite.Writer(cfg, client, lambda record, body: journal.append((record, body)),
-                          lambda: NOW)
+                          clock or Now())
 
 
 def live(cfg, active=True, content=CONTENT):
@@ -84,12 +93,14 @@ def test_no_live_activity_lists_the_alert_push_to_every_app_and_the_telegram_tex
     assert writer(cfg, store, environ, journal).step()
     doc = written(cfg)
     assert doc["version"] == offsite.FILE_VERSION
+    assert doc["written_at"] == int(NOW.timestamp())
     assert doc["telegram_text"] == cfg.offsite_alarm.telegram_text
     pushes = doc["pushes"]
     assert sorted(p["token"] for p in pushes) == sorted([ALERT_TOKEN, MAC_ALERT_TOKEN])
     host = cfg.alerts.apns_hosts["development"]
     for push in pushes:
         assert (push["host"], push["push_type"], push["priority"]) == (host, "alert", "10")
+        assert push["expires_at"] is None  # registered without an end of sign-in
         aps = body(push)["aps"]
         assert aps["alert"] == {"title": cfg.offsite_alarm.push_title,
                                 "body": cfg.offsite_alarm.push_body}
@@ -110,7 +121,7 @@ def test_a_live_activity_adds_its_silent_alarm_from_the_last_content(cfg, store,
     aps = body(push)["aps"]
     assert aps["event"] == "update"
     assert "stale-date" not in aps  # the alarm stays until the server pushes again
-    assert aps["timestamp"] == int(NOW.timestamp())
+    assert aps["timestamp"] == offsite.SEND_TIME  # the function's send time goes there
     state = aps["content-state"]
     assert state == {**CONTENT, "state": "alarm", "reason_code": "bot_silent", "alarm_symbol": None}
 
@@ -125,13 +136,21 @@ def test_an_ended_activity_and_a_disabled_one_push_no_activity(cfg, store, envir
     assert {p["push_type"] for p in written(off)["pushes"]} == {"alert"}
 
 
-def test_the_file_is_private_and_written_only_when_it_changes(cfg, store, environ):  # noqa: F811
-    w = writer(cfg, store, environ, [])
+def test_the_file_is_private_and_written_on_change_or_after_refresh_seconds(cfg, store, environ):  # noqa: F811
+    now = Now()
+    live(cfg)
+    w = writer(cfg, store, environ, [], now)
     assert w.step()
     path = cfg.root / cfg.run.data_dir / cfg.offsite_alarm.file
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    # A live activity and a moving clock: nothing changed, nothing written.
+    now.at += timedelta(seconds=cfg.offsite_alarm.refresh_seconds - 1)
     assert not w.step()
-    live(cfg)
+    now.at += timedelta(seconds=1)
+    assert w.step()  # refreshed: written_at shows the watchdog still looks
+    assert written(cfg)["written_at"] == int(now.at.timestamp())
+    live(cfg, active=False)
+    now.at += timedelta(seconds=1)
     assert w.step()
 
 
@@ -163,4 +182,99 @@ def test_every_text_must_be_named():
     for field in ("file", "push_title", "push_body", "telegram_text"):
         with pytest.raises(ConfigError, match="offsite_alarm"):
             config_module.check_offsite_alarm(replace(base.offsite_alarm, **{field: " "}))
+    with pytest.raises(ConfigError, match="refresh_seconds"):
+        config_module.check_offsite_alarm(replace(base.offsite_alarm, refresh_seconds=0))
 
+
+
+def test_a_token_with_an_end_of_sign_in_carries_its_expires_at(cfg, store, environ):  # noqa: F811
+    # A day after the APNs client's clock: not yet past, so still pushed to.
+    ends = datetime.fromtimestamp(Clock().now, UTC) + timedelta(days=1)
+    store.register("phone", PushToken(PushTokenKind.ALERT, ALERT_TOKEN, "development",
+                                      "bot.tickr.ios", IOS, AT, expires_at=ends))
+    writer(cfg, store, environ, []).step()
+    by_token = {p["token"]: p for p in written(cfg)["pushes"]}
+    assert by_token[ALERT_TOKEN]["expires_at"] == int(ends.timestamp())
+    assert by_token[MAC_ALERT_TOKEN]["expires_at"] is None
+
+
+def test_a_device_left_out_is_journaled_once_by_its_hash(cfg, store, environ):  # noqa: F811
+    store.register("tablet", PushToken(PushTokenKind.ALERT, "f6" * 32, "elsewhere",
+                                       "bot.tickr.ios", IOS, AT))
+    journal: list = []
+    w = writer(cfg, store, environ, journal)
+    w.step()
+    w.step()
+    assert journal == [(offsite.RECORD, {"failures": [
+        f"device {short_hash('f6' * 32)} left out: environment-unknown"]})]
+    assert "f6" * 32 not in json.dumps(written(cfg))
+
+
+def test_the_senders_notes_are_journaled_once_not_logged_each_look(cfg, store, environ, capsys):  # noqa: F811
+    devices = cfg.root / cfg.run.data_dir / "devices.json"
+    devices.write_text("{not json")
+    store.devices_path = devices
+    journal: list = []
+    w = writer(cfg, store, environ, journal)
+    w.step()
+    w.step()
+    assert capsys.readouterr().err == ""
+    assert len(journal) == 1
+    assert any("device list unreadable" in line for line in journal[0][1]["failures"])
+
+
+def test_start_runs_the_writer_and_a_disabled_one_removes_the_old_file(cfg, store, environ):  # noqa: F811
+    client = ApnsClient(cfg.alerts, store, environ, Wire(), Clock())
+    path = cfg.root / cfg.run.data_dir / cfg.offsite_alarm.file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    off = replace(cfg, offsite_alarm=replace(cfg.offsite_alarm, enabled=False))
+    assert offsite.start(off, client, lambda record, body: None, Now()) is None
+    assert not path.exists()
+    assert offsite.start(off, client, lambda record, body: None, Now()) is None  # missing is fine
+    thread = offsite.start(cfg, client, lambda record, body: None, Now())
+    assert thread is not None and thread.daemon
+    thread.join(timeout=5)
+    assert path.exists()
+
+
+def test_a_failed_look_is_journaled_by_its_type_and_the_next_one_goes_on(cfg, store, environ):  # noqa: F811
+    journal: list = []
+    w = writer(cfg, store, environ, journal)
+    looks = []
+    stop = threading.Event()
+
+    def step():
+        looks.append(1)
+        if len(looks) == 1:
+            raise OSError("disk")
+        stop.set()
+        return True
+
+    w.step = step
+    fast = replace(cfg, api=replace(cfg.api, poll_seconds=0))
+    w._config = fast
+    w.run(stop)
+    assert len(looks) == 2
+    assert journal == [(offsite.RECORD, {"error": "OSError"})]
+
+
+def test_the_watchdog_starts_the_writer_also_without_the_live_activity(cfg, monkeypatch):
+    from tickr.runtime import __main__ as runtime_main
+    from tickr.runtime import live_activity
+    started: list = []
+    monkeypatch.setattr(live_activity, "start", lambda c, *a: started.append(
+        ("live", c.live_activity.enabled)))
+    monkeypatch.setattr(offsite, "start", lambda c, *a: started.append(
+        ("offsite", c.offsite_alarm.enabled)))
+    no_live = replace(cfg, live_activity=replace(cfg.live_activity, enabled=False))
+    runtime_main._push_threads(no_live, lambda record, body: None)
+    assert ("offsite", True) in started
+    started.clear()
+    path = cfg.root / cfg.run.data_dir / cfg.offsite_alarm.file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}")
+    both_off = replace(no_live, offsite_alarm=replace(cfg.offsite_alarm, enabled=False))
+    runtime_main._push_threads(both_off, lambda record, body: None)
+    assert started == []  # no client, no thread
+    assert not path.exists()

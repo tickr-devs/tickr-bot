@@ -691,7 +691,7 @@ def test_only_the_watchdog_and_the_test_command_import_the_publisher():
                  if any(isinstance(i, ast.ImportFrom) and any("live_activity" in a.name
                                                               for a in i.names)
                         for i in ast.walk(node))}
-    assert importing == {"_watchdog", "_live_activity_test"}  # imported inside these only
+    assert importing == {"_push_threads", "_live_activity_test"}  # imported inside these only
 
 
 def test_the_bot_never_loads_the_publisher():

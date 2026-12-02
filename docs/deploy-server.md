@@ -550,7 +550,12 @@ Nothing on a server that is down can tell anyone, so the alarm for it runs in AW
 - The watchdog writes that file (`runtime/offsite.py`): the Telegram text and one ready push per
   device, the alert push to each `alert` token and, while a Live Activity is live, its red
   silent-bot alarm (reason `bot_silent`, the last content pushed) to each `activity_update`
-  token. Device tokens only; no credential is in it.
+  token, each with its token's `expires_at`. Device tokens only; no credential is in it. It is
+  written when it changed and at least every `[offsite_alarm] refresh_seconds` (`written_at`);
+  with `[offsite_alarm] enabled = false` the watchdog removes it at its start.
+- The function sends no push from a file older than its own limit (tickr-infra
+  `offsite_max_age_seconds`: a watchdog that stopped before the server left tokens and content
+  that may be stale) and none to a token past its `expires_at`; Telegram goes out either way.
 - The alarm `tickr-bot-heartbeat` fires when the points stop and mails the owner; an AWS function
   then sends the Telegram message and every push in the file (Live Activity timestamp set to its
   send time). It reads the Apple push key (`tickr-bot/apns`) and the Telegram secret of its own,

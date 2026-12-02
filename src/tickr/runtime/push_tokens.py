@@ -51,7 +51,7 @@ import os
 import re
 import sys
 import threading
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -87,6 +87,11 @@ _ENTRY = frozenset({"token", "environment", "bundle_id", "platform", "registered
                     "expires_at", "family"})
 _UNBOUND_ENTRY = _ENTRY - {"family"}  # schema 3
 Key = tuple[str, Kind]  # (device key, token kind): one token each
+
+
+def stderr_note(line: str) -> None:
+    """Where a push sender's notes go by default: one line in the process's log."""
+    sys.stderr.write(line + "\n")
 
 
 class StoreError(Exception):
@@ -315,19 +320,21 @@ class PushTokenStore:
             out[row["name"]] = family
         return out
 
-    def current(self, tokens: dict[Key, PushToken]) -> dict[Key, PushToken]:
+    def current(self, tokens: dict[Key, PushToken],
+                note: Callable[[str], None] | None = None) -> dict[Key, PushToken]:
         """The tokens whose name is held now by the sign-in that registered them, and the
         unbound ones whose name is listed without a sign-in (a paired device) or is the local
         app's or the Simulator's. A name a revoke took off the list keeps none, bound or not.
         While the list cannot be read, only the local app's and the Simulator's are kept.
-        Without a list (`devices_path` None: no API, so no sign-in or pairing) all are kept."""
+        Without a list (`devices_path` None: no API, so no sign-in or pairing) all are kept.
+        An unreadable list is told to `note` (one line, no token), stderr by default."""
         if self.devices_path is None:
             return dict(tokens)
         try:
             holders = self.holders()
         except StoreError as exc:
-            sys.stderr.write(f"push: device list unreadable ({exc}); pushing to the local app "
-                             "and the Simulator only\n")
+            (note or stderr_note)(f"push: device list unreadable ({exc}); pushing to the local app "
+                              "and the Simulator only")
             return {k: t for k, t in tokens.items()
                     if t.family is None and k[0] in UNLISTED_HOLDERS}
         return {k: t for k, t in tokens.items()
