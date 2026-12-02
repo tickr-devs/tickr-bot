@@ -16,7 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from tickr.api import authsocket, authsync, devices, revocation, signin
+from tickr.api import authpoll, authsocket, authsync, devices, revocation, signin
 from tickr.api import server as api_server
 from tickr.api.revoke import (
     CleanupPending,
@@ -288,7 +288,7 @@ LEGACY = {k: v for k, v in BODY.items() if k not in ("generation", "revision")}
 def test_a_body_without_generation_and_revision_is_applied_while_sync_is_off(
         settings, revoker, provider):
     server, listener = revoker
-    assert settings.auth_sync is None
+    assert settings.auth_sync is None and server.reconciler is None
     assert sign_in(server, grant(provider, sv=1))[0].status == 200
     assert post(listener, LEGACY)[0].status == 204
     assert floors(settings).accounts == {ACCOUNT: 2}
@@ -296,9 +296,9 @@ def test_a_body_without_generation_and_revision_is_applied_while_sync_is_off(
 
 @pytest.fixture
 def synced_revoker(settings, serve, tmp_path):  # noqa: F811
-    synced = replace(settings, auth_sync=(
+    synced = replace(settings, auth_sync=authpoll.SyncSettings(
         tmp_path / "checkpoint.json", authsync.Freshness(120, 30),
-        authsocket.Source(tmp_path / "snapshot.sock", 1501, 2, 1024)))
+        authsocket.Source(tmp_path / "snapshot.sock", 1501, 2, 1024), 20))
     server = serve(synced)
     synced.revoke_token_hash_path.write_text(
         hashlib.sha256(SERVICE_TOKEN.encode()).hexdigest() + "\n", "ascii")
@@ -310,11 +310,49 @@ def synced_revoker(settings, serve, tmp_path):  # noqa: F811
 
 def test_with_sync_on_only_the_full_body_is_applied(synced_revoker, provider):
     synced, server, listener = synced_revoker
+    # One checkpoint holder, shared by the phone's listener.
+    assert server.reconciler is not None
+    remote_listener = api_server.make_remote_server(server)
+    try:
+        assert remote_listener.reconciler is server.reconciler
+    finally:
+        remote_listener.server_close()
     assert sign_in(server, grant(provider, sv=1))[0].status == 200
     assert post(listener, LEGACY)[0].status == 400
     assert floors(synced).accounts == {ACCOUNT: 1}
     assert post(listener, BODY)[0].status == 204
     assert floors(synced).accounts == {ACCOUNT: 2}
+
+
+def test_with_sync_on_an_event_holds_its_account_in_the_checkpoint(synced_revoker, provider):
+    synced, server, listener = synced_revoker
+    authsync.save(synced.auth_sync.checkpoint, authsync.first({
+        "generation": BODY["generation"], "revision": 4, "accounts": {ACCOUNT: {
+            "version": 1, "eligible": True, "live": True, "changed_revision": 4,
+            "oldest_undelivered_seconds": None}}}))
+    server.reconciler = authsync.Reconciler(synced.auth_sync.checkpoint,
+                                            synced.auth_sync.freshness)
+    assert post(listener, BODY)[0].status == 204
+    kept = authsync.load(synced.auth_sync.checkpoint)
+    assert kept.accounts[ACCOUNT].version == 2 and kept.pending == {ACCOUNT: 5}
+    assert server.reconciler.refused(ACCOUNT) == authsync.PENDING
+
+
+def test_with_sync_on_an_unwritable_checkpoint_withholds_204(synced_revoker, provider,
+                                                            monkeypatch):
+    synced, server, listener = synced_revoker
+    authsync.save(synced.auth_sync.checkpoint, authsync.first({
+        "generation": BODY["generation"], "revision": 4, "accounts": {}}))
+    server.reconciler = authsync.Reconciler(synced.auth_sync.checkpoint,
+                                            synced.auth_sync.freshness)
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+
+    def broken(path, checkpoint):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(authsync, "save", broken)
+    assert post(listener, BODY)[0].status == 503  # tickr-auth sends it again
+    assert floors(synced).accounts == {ACCOUNT: 2}  # the floor is in force all the same
 
 
 def test_the_listener_answers_no_other_route(revoker):

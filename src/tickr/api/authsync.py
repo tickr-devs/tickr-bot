@@ -1,6 +1,8 @@
 """The bot's copy of tickr-auth's authority: the checkpoint reconciliation keeps. The rules
 below are pure functions; `Reconciler` is the API's one holder of the checkpoint (lock, file,
-freshness). Nothing polls or gates with it yet (`[api] auth_sync_enabled` is off).
+freshness). While `[api] auth_sync_enabled` is true, the poller (api/authpoll.py) applies a
+snapshot to it every `auth_sync_poll_seconds` and the revoke listener (api/revoke.py) applies
+each event; nothing gates a request with it yet (the gate comes separately).
 
 tickr-auth's store has a random `generation` and a `revision` that rises with every authority
 change (tickr/auth/sync.py there). This side keeps, in one private file:

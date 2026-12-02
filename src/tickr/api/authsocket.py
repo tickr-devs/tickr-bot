@@ -1,6 +1,6 @@
 """Fetches tickr-auth's authority snapshot over its Unix socket (tickr/auth/syncsocket.py there):
-the API's half of the transport `authsync.Reconciler.snapshot` is fed from. Nothing calls it
-yet (`[api] auth_sync_enabled` is off); the poller comes separately.
+the API's half of the transport `authsync.Reconciler.snapshot` is fed from. Its caller is the
+poller (api/authpoll.py), which runs only while `[api] auth_sync_enabled` is true.
 
 The API sends nothing: it connects, checks that the socket's owner is tickr-auth's account
 (`SO_PEERCRED` uid equal to `[api] auth_sync_uid`, read from the kernel, not from anything the

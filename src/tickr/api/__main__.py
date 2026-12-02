@@ -34,7 +34,7 @@ from datetime import date
 from pathlib import Path
 
 from tickr import config as config_module
-from tickr.api import contract
+from tickr.api import authpoll, contract
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
@@ -283,12 +283,20 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=revoker.serve_forever, daemon=True).start()
         print(f"tickr api revoke listener on http://{settings.host}:{revoker.server_port}/ "
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
+    poller = None
+    if server.reconciler is not None and settings.auth_sync is not None:
+        poller = authpoll.Poller(server.reconciler, settings.auth_sync)
+        poller.start()
+        print(f"tickr api reconciles with tickr-auth every {settings.auth_sync.poll_seconds} s",
+              file=sys.stderr)
     attach_chart_source(server, cfg)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        if poller is not None:
+            poller.stop()
         if revoker is not None:
             revoker.shutdown()
             revoker.server_close()

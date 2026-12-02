@@ -15,9 +15,10 @@ finishes cleanup, so duplicate or out-of-order delivery never ends a later sign-
 secret is logged; the token is never echoed.
 
 `generation` and `revision` are tickr-auth's store identity and the store revision of the
-change, for reconciliation (api/authsync.py). They are checked here and not used yet: the gate
-that applies them comes separately. While `[api] auth_sync_enabled` is false a body without
-them (from a tickr-auth older than this format) is still read; once it is true, it is refused.
+change. While `[api] auth_sync_enabled` is true, every event is also applied to the authority
+checkpoint (`ApiServer.reconciler`, api/authsync.py) after the floor, and a body without them
+is refused; while it is false they are only checked, and a body without them (from a tickr-auth
+older than this format) is still read.
 """
 
 from __future__ import annotations
@@ -121,9 +122,31 @@ class RevokeHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
                          f"account {body['account']!r} at version {body['security_version']}: "
                          f"{len(ended)} sign-in(s) ended\n")
+        if not self._reconcile(body):
+            return
         self.send_response(204)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _reconcile(self, body: dict[str, Any]) -> bool:
+        """Hand the event to the authority checkpoint (api/authsync.py) after the floor: the
+        account's version rises there and it is held until a complete snapshot at or past the
+        event's revision. False (503 answered, so tickr-auth sends it again) only when the
+        checkpoint could not be written; any other cause is logged and the event acknowledged,
+        since repeating it cannot change that cause."""
+        reconciler = self.server.api.reconciler
+        if reconciler is None:
+            return True
+        cause = reconciler.event(body["generation"], body["account"],
+                                 body["security_version"], body["revision"], None)
+        if cause is None:
+            return True
+        sys.stderr.write(f"api revoke: event {body['event_id']} not kept for reconciliation "
+                         f"({cause})\n")
+        if cause == authsync.UNREADABLE:
+            self._error(503, "unavailable")
+            return False
+        return True
 
     def _token_matches(self) -> bool:
         header = self.headers.get("Authorization") or ""

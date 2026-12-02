@@ -657,6 +657,9 @@ auth_sync_uid = 1501
 auth_sync_timeout_seconds = 2
 # Bytes one snapshot may have (1 MiB); a larger answer is refused unparsed; read by the api server (auth_sync_enabled).
 auth_sync_max_snapshot_bytes = 1048576
+# Seconds between two snapshot fetches (api/authpoll.py); plus auth_sync_timeout_seconds it must stay below
+# auth_sync_live_max_age_seconds, so a working poll keeps even Live fresh; read by the api server (auth_sync_enabled).
+auth_sync_poll_seconds = 20
 # Host folder holding tickr-auth's snapshot socket (2750, owner tickr-auth, group = this account's; made by tickr-infra's
 # tickr-auth-setup), mounted read-only into the API's container at the folder of auth_sync_socket; read by
 # render-systemd (limits.env TICKR_AUTH_SYNC_HOST).
