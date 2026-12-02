@@ -119,7 +119,7 @@ themselves, including
 (docs/webull-facts.md F7): does Webull Sandbox accept a STOP_LOSS or STOP_LOSS_LIMIT with session
 ALL outside the regular session, does a CORE stop placed then get accepted, does a LIMIT BUY with
 session ALL fill, does a protective SELL STOP_LOSS_LIMIT with session ALL far under the bid get
-accepted while holding the shares, and does a SELL stop trigger there. Details: `src/tickr/engine/session_probe.py`.
+accepted while holding the shares (DAY, and GTC as the app offers it), and does a SELL stop trigger there. Details: `src/tickr/engine/session_probe.py`.
 
 When: in the pre-market or the post-market (16:00-20:00 ET), at least
 `[probe] extended_end_margin_minutes` before that session ends; it refuses at any other time. The
