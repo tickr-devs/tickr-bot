@@ -1,0 +1,257 @@
+name: claude-review
+# The pull request review: Claude reviews every new head of a pull request and, when it approves,
+# approves it on GitHub and turns on auto-merge, so the pull request joins the merge queue once
+# the required checks pass. When it finds problems it leaves them as comments on the lines and
+# does not queue.
+#
+# Runs on every push to a pull request (and when one is opened, reopened or marked ready for
+# review). Adding the label `claude-review` asks for one more pass on the same head; the label is
+# removed afterwards. Each run first turns auto-merge off, so a head pushed after an approval
+# never merges unreviewed; only an approval of that exact head turns it back on. A "changes"
+# verdict also dismisses the App's earlier approvals. Drafts are skipped.
+#
+# Safety:
+# - The trigger is `pull_request_target`, so this workflow, the review script and its
+#   instructions always come from the base branch: a pull request cannot edit its own reviewer to
+#   approve itself. The pull request's head is checked out into review/head as data only, without
+#   credentials, and nothing from it is ever executed. Pull requests from forks are skipped.
+# - Claude sees only trusted input: the description and diff of a branch in this repository, and
+#   earlier comments whose author has write access (OWNER, MEMBER or COLLABORATOR) or is this
+#   workflow's bot. Anyone on GitHub can comment on a public pull request; those comments are
+#   never passed in.
+# - Claude runs in .github/scripts/claude_review.py with reads limited to review/ (a PreToolUse
+#   hook denies every other path and tool), no shell, no network tools and no GitHub token in its
+#   environment. Every symlink in the head is removed first, so no search can walk out of review/. It can only record line comments
+#   and return a verdict; this workflow posts them.
+# - The Claude API is reached through workload identity federation (the job's OIDC token is
+#   exchanged for a short-lived Claude API token); no API key is stored in GitHub. The rule,
+#   service account, workspace and organization below are identifiers, not secrets: the rule
+#   accepts only this workflow's pull_request_target runs in the tickr-devs repositories.
+# - Approving and queueing use a token of the GitHub App whose id is the variable
+#   TICKR_MERGE_APP_ID and whose key is the secret TICKR_MERGE_APP_KEY, fetched only after the
+#   review has finished, in a separate job that runs no third-party Python. A queue entry or
+#   approval made with the workflow's own token would not start the queue's CI runs or count as a
+#   review. Without TICKR_MERGE_APP_ID that job fails and says so; nothing is queued.
+# - Turning auto-merge off needs contents: write, so it runs in its own job with no checkout.
+on:
+  pull_request_target:
+    types: [opened, reopened, ready_for_review, synchronize, labeled]
+# The workflow token can do nothing by default; each job asks for what it needs.
+permissions: {}
+jobs:
+  claude-review-reset:
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+    # Auto-merge is turned off and on with contents and pull-requests write; nothing else runs here.
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Turn auto-merge off until this head is approved
+        run: |
+          enabled=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$enabled" = "true" ]; then
+            gh pr merge "$PR" --disable-auto
+          fi
+      - name: Remove the review request label
+        if: ${{ github.event.action == 'labeled' }}
+        run: gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/claude-review" --silent
+  claude-pr-review:
+    needs: claude-review-reset
+    if: >-
+      ${{ !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+    # One review per pull request at a time; a newer push cancels the review of the older head.
+    # Set on the job, not the workflow, so that a skipped run (another label) cancels nothing.
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    # Read the code; write review comments; request the OIDC token that the Claude API federation
+    # exchanges. Nothing else.
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    # Pinned: the hashed requirements are built for this image's Python 3.12.
+    runs-on: ubuntu-24.04
+    # A review normally takes 5 to 15 minutes; this bounds a stuck run.
+    timeout-minutes: 40
+    outputs:
+      verdict: ${{ steps.post.outputs.verdict }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      # Inside review/, the only place Claude may read (paths relative to review/).
+      REVIEW_DIR: input
+    steps:
+      # The base branch: this workflow's own script and instructions.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The pull request's head, as data for Claude to read; never run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: review/head
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Remove symlinks from the head
+        # A symlink could lead a search or a read out of review/; the repositories keep none.
+        run: |
+          find review/head -type l -delete
+          left=$(find review/head -type l | wc -l)
+          if [ "$left" -ne 0 ]; then
+            echo "::error::$left symlinks are still under review/head"
+            exit 1
+          fi
+      - name: Test the read guard
+        run: python3 -m unittest discover -s .github/scripts -p "test_claude_review_*.py"
+      - name: Collect the trusted review input
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: review
+        run: |
+          mkdir -p "$REVIEW_DIR"
+          # The base branch's rules; a change to CLAUDE.md in the head is reviewed, not obeyed.
+          cp "$GITHUB_WORKSPACE/CLAUDE.md" "$REVIEW_DIR/base-CLAUDE.md"
+          gh api "repos/$GH_REPO/pulls/$PR" --jq '{title, body, author: .user.login}' \
+            > "$REVIEW_DIR/pr.json"
+          gh api "repos/$GH_REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" \
+            > "$REVIEW_DIR/diff.patch"
+          trusted='select(.author_association == "OWNER" or .author_association == "MEMBER"
+            or .author_association == "COLLABORATOR" or .user.login == "github-actions[bot]")'
+          {
+            gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews?per_page=100" \
+              --jq ".[] | $trusted | {author: .user.login, at: .submitted_at, state, body}"
+            gh api --paginate "repos/$GH_REPO/issues/$PR/comments?per_page=100" \
+              --jq ".[] | $trusted | {author: .user.login, at: .created_at, body}"
+            gh api --paginate "repos/$GH_REPO/pulls/$PR/comments?per_page=100" \
+              --jq ".[] | $trusted
+              | {author: .user.login, at: .created_at, path, line: (.line // .original_line), body}"
+          } | jq -s 'sort_by(.at)' > "$REVIEW_DIR/comments.json"
+      - name: Install the Claude Agent SDK
+        # Every package pinned by version and hash (regenerate with
+        # `uv pip compile --generate-hashes --python-version 3.12
+        # --python-platform x86_64-manylinux_2_28`).
+        run: >-
+          python3 -m pip install --quiet --user --require-hashes --no-deps
+          -r .github/scripts/claude-review-requirements.txt
+      - name: Review
+        id: review
+        env:
+          ANTHROPIC_FEDERATION_RULE_ID: fdrl_01EXBRLyXZyLUBGHmZRApQkv
+          ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01LTu7ZvnUHKjERLCouaEcTf
+          ANTHROPIC_WORKSPACE_ID: wrkspc_011WNxJSnumaPBj9wPoZeV48
+          ANTHROPIC_ORGANIZATION_ID: c00d282e-df36-44b2-abf1-c22d60689cbc
+          # Outside review/, so Claude cannot read it.
+          ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/claude-oidc/identity-token
+          REVIEW_INSTRUCTIONS: ${{ github.workspace }}/.github/claude-review.md
+        working-directory: review
+        run: |
+          mkdir -p -m 700 "$(dirname "$ANTHROPIC_IDENTITY_TOKEN_FILE")"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/claude_review.py"
+      - name: Post the review
+        id: post
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: review
+        run: |
+          result="$REVIEW_DIR/result.json"
+          verdict=$(jq -r .verdict "$result")
+          case "$verdict" in
+            approve) title="Approved" ;;
+            changes) title="Changes requested" ;;
+            *) echo "unknown verdict: $verdict"; exit 1 ;;
+          esac
+          cost=$(jq -r .cost_usd "$result")
+          turns=$(jq -r .turns "$result")
+          body="**Claude review: $title** at $HEAD_SHA
+
+          $(jq -r .summary "$result")
+
+          <sub>.github/workflows/claude-review.yml · $turns turns · cost \$$cost</sub>"
+          # One review with every line comment. A comment on a line outside the diff makes GitHub
+          # refuse the whole review, so then the comments go into the body instead.
+          if ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
+              '{commit_id: $sha, event: "COMMENT", body: $body,
+                comments: [$r[0].comments[] | {path, line, side: "RIGHT", body}]}' \
+              | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent; then
+            inline=$(jq -r '.comments[] | "- `\(.path):\(.line)`: \(.body)"' "$result")
+            jq -n --arg body "$body"$'\n\n'"$inline" --arg sha "$HEAD_SHA" \
+              '{commit_id: $sha, event: "COMMENT", body: $body}' \
+              | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent
+          fi
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+  claude-review-queue:
+    # Acts on the verdict with the App: approves and queues an approved head, or dismisses the
+    # App's earlier approvals after "changes". A separate job: no checkout, no third-party Python,
+    # and the App key only ever reaches this runner.
+    needs: claude-pr-review
+    if: ${{ needs.claude-pr-review.result == 'success' }}
+    concurrency:
+      group: claude-review-queue-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      VERDICT: ${{ needs.claude-pr-review.outputs.verdict }}
+      APP_ID: ${{ vars.TICKR_MERGE_APP_ID }}
+    steps:
+      - name: Require the merge App
+        run: |
+          if [ -z "$APP_ID" ]; then
+            echo "::error::TICKR_MERGE_APP_ID is not set; the $VERDICT verdict was not applied"
+            exit 1
+          fi
+      - name: Get the merge token
+        id: merge-token
+        # actions/create-github-app-token v3.4.0, pinned by commit because the step holds the key.
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ vars.TICKR_MERGE_APP_ID }}
+          private-key: ${{ secrets.TICKR_MERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Dismiss the App's earlier approvals
+        if: ${{ env.VERDICT == 'changes' }}
+        env:
+          GH_TOKEN: ${{ steps.merge-token.outputs.token }}
+          APP_LOGIN: ${{ steps.merge-token.outputs.app-slug }}[bot]
+        run: |
+          gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews?per_page=100" \
+            --jq ".[] | select(.state == \"APPROVED\" and .user.login == \"$APP_LOGIN\") | .id" \
+            | while read -r id; do
+                gh api -X PUT "repos/$GH_REPO/pulls/$PR/reviews/$id/dismissals" \
+                  -f message="Claude review requested changes at $HEAD_SHA." -f event=DISMISS --silent
+              done
+      - name: Approve and queue the reviewed head
+        if: ${{ env.VERDICT == 'approve' }}
+        env:
+          GH_TOKEN: ${{ steps.merge-token.outputs.token }}
+        run: |
+          # Only the head that was reviewed may be approved and queued; a newer push gets its own
+          # review.
+          current=$(gh api "repos/$GH_REPO/pulls/$PR" --jq .head.sha)
+          if [ "$current" != "$HEAD_SHA" ]; then
+            echo "head moved from $HEAD_SHA to $current; not queued"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" \
+            -f body="Approved by Claude review at $HEAD_SHA." --silent
+          gh pr merge "$PR" --auto --match-head-commit "$HEAD_SHA"
