@@ -47,10 +47,16 @@ def inside(root: Path, value: object) -> bool:
     stays within `root`. A leading "~" is refused because some glob tools expand it."""
     if not isinstance(value, str):
         return False
-    return all(
-        not alternative.startswith("~") and (root / alternative).resolve().is_relative_to(root)
-        for alternative in expand_braces(value)
-    )
+    try:
+        return all(
+            not alternative.startswith("~")
+            and (root / alternative).resolve().is_relative_to(root)
+            for alternative in expand_braces(value)
+        )
+    except (OSError, ValueError, RuntimeError):
+        # A path that cannot be resolved (a NUL byte, a lone surrogate, a symlink loop) is
+        # refused, never raised: the hook must decide, not fail.
+        return False
 
 
 def refusal(name: str, arguments: dict[str, object], root: Path) -> str | None:

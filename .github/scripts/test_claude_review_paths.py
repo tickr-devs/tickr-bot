@@ -47,6 +47,14 @@ class RefusalTest(unittest.TestCase):
         self.assertFalse(self.allowed("Read"))
         self.assertFalse(self.allowed("Read", file_path=""))
 
+    def test_unresolvable_paths_are_refused_not_raised(self) -> None:
+        self.assertFalse(self.allowed("Read", file_path="head/a\u0000b"))
+        self.assertFalse(self.allowed("Read", file_path="head/\ud800/../src/a.py"))
+        self.assertFalse(self.allowed("Glob", pattern="head/\ud800/*"))
+        self.assertFalse(self.allowed("Grep", pattern="x", glob="a\u0000b"))
+        denied = pre_tool_use("Read", {"file_path": "head/a\u0000b"}, self.root, EXTRAS)
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_brace_alternatives_must_all_stay_inside(self) -> None:
         self.assertTrue(self.allowed("Glob", pattern="head/**/*.{py,toml}"))
         self.assertTrue(self.allowed("Grep", pattern="x", glob="*.{swift,md}"))

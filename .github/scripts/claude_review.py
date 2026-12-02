@@ -113,7 +113,10 @@ async def guard_tool(
 async def allow_tool(
     name: str, arguments: dict[str, object], context: ToolPermissionContext
 ) -> PermissionResultAllow | PermissionResultDeny:
-    """Allows only the file tools, and only inside the review root (see claude_review_paths)."""
+    """Allows the extra tools, and the file tools only inside the review root (see
+    claude_review_paths)."""
+    if name in EXTRA_TOOLS:
+        return PermissionResultAllow()
     reason = refusal(name, arguments, REVIEW_ROOT)
     return PermissionResultAllow() if reason is None else PermissionResultDeny(message=reason)
 
@@ -164,7 +167,10 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         tools=["Read", "Grep", "Glob"],
         allowed_tools=[COMMENT_TOOL],
         can_use_tool=allow_tool,
-        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[guard_tool])]},
+        # "block": a hook that fails blocks the call instead of counting as no decision.
+        hooks={
+            "PreToolUse": [HookMatcher(matcher=None, hooks=[guard_tool], on_failure="block")]
+        },
         mcp_servers={"review": create_sdk_mcp_server("review", tools=[comment_on_line])},
         output_format={"type": "json_schema", "schema": VERDICT_SCHEMA},
         setting_sources=[],
