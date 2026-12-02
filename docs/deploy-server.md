@@ -540,6 +540,24 @@ WantedBy=timers.target
 `tickr-preflight` uses `run --rm preflight` at 03:30 and `tickr-watchdog` uses
 `up -d watchdog` at 09:05, otherwise the same. The `User` must be in the `docker` group.
 
+## Off-server alarm
+
+Nothing on a server that is down can tell anyone, so the alarm for it runs in AWS
+(tickr-infra `ops/aws/bot`):
+
+- `tickr-heartbeat` on the server sends a CloudWatch point (`Tickr/Bot` `Heartbeat`) while the
+  server and its local API answer, and copies `[offsite_alarm] file` off the server.
+- The watchdog writes that file (`runtime/offsite.py`): the Telegram text and one ready push per
+  device, the alert push to each `alert` token and, while a Live Activity is live, its red
+  silent-bot alarm (reason `bot_silent`, the last content pushed) to each `activity_update`
+  token. Device tokens only; no credential is in it.
+- The alarm `tickr-bot-heartbeat` fires when the points stop and mails the owner; an AWS function
+  then sends the Telegram message and every push in the file (Live Activity timestamp set to its
+  send time). It reads the Apple push key (`tickr-bot/apns`) and the Telegram secret of its own,
+  never `tickr-bot/env`.
+- When the server answers again, the watchdog's next push (a keep-alive or a change) puts the
+  Live Activity back by itself.
+
 ## Diagnostics bundle
 
 When something is wrong and you cannot open files on the server, build the secret-free bundle

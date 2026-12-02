@@ -44,8 +44,9 @@ only when a push arrives.
 The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
 carries `aps.stale-date` = push time + `stale_after_seconds`, and after `keepalive_seconds`
 without a push the watchdog pushes the last content again at priority 5. A calm day so never
-goes stale; when the watchdog or the whole server stops, iOS marks the activity stale by itself
-and the app shows the bot silent, with no push needed.
+goes stale; when it does anyway (Apple delays and coalesces priority 5 pushes) the app shows the
+last content in grey, "No update since". When the watchdog or the whole server stops, the
+off-server alarm (runtime/offsite.py) pushes the red silent alarm from outside the server.
 
 The engine never imports this module (tests/runtime/test_live_activity.py checks it).
 """
