@@ -246,7 +246,9 @@ def test_an_event_an_older_snapshot_or_a_refused_one_never_renews_freshness(tmp_
     assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
     clock.now += 121
     assert r.event(GEN, "2", 2, 7, eligible=None) is None
+    assert r.refused("1") == s.STALE
     assert r.snapshot(body(5, dict([OWNER, ADMIN]))) == s.SNAPSHOT_OLDER
+    assert r.refused("1") == s.STALE
     assert r.snapshot(body(8, dict([OWNER, ADMIN]), "cd" * 16)) == s.GENERATION_CHANGED
     assert r.refused("1") == s.GENERATION_CHANGED
 
@@ -314,3 +316,52 @@ def test_the_switch_is_off_in_the_shipped_config_and_its_numbers_are_checked(cfg
                                        auth_sync_max_age_seconds=most))
         with pytest.raises(config.ConfigError, match="auth_sync_live_max_age_seconds"):
             settings_from_config(bad)
+
+
+def test_an_account_a_snapshot_listed_stays_missing_despite_a_newer_pending_event():
+    cp = s.apply_event(start(), GEN, "2", 2, 12, eligible=None)
+    cp, why = s.apply_snapshot(cp, snap(11, dict([OWNER])))
+    assert why is None and cp.accounts["2"].blocked == s.ACCOUNT_MISSING
+    cp, _ = s.apply_snapshot(cp, snap(12, {**dict([OWNER]), "2": (2, True, False, 12)}))
+    assert s.refused(cp, "2") == s.ACCOUNT_MISSING
+
+
+def test_the_same_revision_conflict_survives_a_restart(tmp_path):
+    r, clock, path = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    r = s.Reconciler(path, FRESH, clock)
+    assert r.snapshot(body(6, {"1": (1, True, False, 1), "2": ADMIN[1]})) == s.CONFLICT
+    assert r.refused("1") == s.CONFLICT and s.load(path).distrusted == s.CONFLICT
+
+
+def test_the_first_distrust_cause_is_kept(tmp_path):
+    r, _, path = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    assert r.snapshot(body(7, dict([OWNER, ADMIN]), "cd" * 16)) == s.GENERATION_CHANGED
+    assert r.snapshot(body(6, {"1": (1, True, False, 1), "2": ADMIN[1]})) == s.CONFLICT
+    assert s.load(path).distrusted == s.GENERATION_CHANGED
+    r2, _, path2 = reconciler(tmp_path / "b", start())
+    assert r2.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    assert r2.snapshot(body(6, {"1": (1, True, False, 1), "2": ADMIN[1]})) == s.CONFLICT
+    assert r2.event("cd" * 16, "1", 9, 9, eligible=True) == s.GENERATION_CHANGED
+    assert r2.snapshot(body(8, dict([OWNER, ADMIN]), "cd" * 16)) == s.GENERATION_CHANGED
+    assert s.load(path2).distrusted == s.CONFLICT
+
+
+def test_an_event_of_another_generation_says_so(tmp_path):
+    r, _, path = reconciler(tmp_path, start())
+    assert r.event("cd" * 16, "1", 9, 9, eligible=True) == s.GENERATION_CHANGED
+    assert r.refused("1") == s.GENERATION_CHANGED
+    assert s.load(path).accounts == start().accounts
+
+
+@pytest.mark.parametrize("fields", [
+    ("x", "1", 1, 1, None), (GEN, "", 1, 1, None), (GEN, "1", True, 1, None),
+    (GEN, "1", 1, True, None), (GEN, "1", -1, 1, None), (GEN, "1", 1, 1, "no"),
+])
+def test_an_event_out_of_shape_is_refused_before_anything_is_written(tmp_path, fields):
+    r, _, path = reconciler(tmp_path, start())
+    before = path.read_text()
+    with pytest.raises(s.SnapshotError):
+        r.event(*fields)
+    assert path.read_text() == before and s.load(path) == start()
