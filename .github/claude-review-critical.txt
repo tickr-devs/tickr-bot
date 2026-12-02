@@ -13,6 +13,9 @@ src/tickr/risk/*
 src/tickr/runtime/*
 src/tickr/store.py
 src/tickr/lock.py
+src/tickr/cli.py
+# The API: who may call it, and the commands that act on trading.
+src/tickr/api/*
 # The Production barrier and the limits it reads.
 src/tickr/config.py
 config/bot.toml
@@ -22,6 +25,8 @@ config/auth.toml
 config/signin/*
 # The server: image, services and their secrets handling.
 Dockerfile
+pyproject.toml
+uv.lock
 ops/*
 # The rules and the review and release machinery.
 CLAUDE.md

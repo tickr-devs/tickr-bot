@@ -17,8 +17,11 @@ The model is chosen first. A pull request with the label claude-review-critical
 critical-paths file (REVIEW_CRITICAL_PATHS) is reviewed by CRITICAL_MODEL. Any other is triaged
 by TRIAGE_MODEL, which reads the change with the same tools and says whether it touches
 trading-critical, sign-in, startup, secrets or review code; if it does, or the triage fails, the
-review is CRITICAL_MODEL's, otherwise DEFAULT_MODEL's. A wrong guess can only make the review
-stricter.
+review is CRITICAL_MODEL's, otherwise DEFAULT_MODEL's. The label, a path match and a failed or
+unsure triage can only send a review to CRITICAL_MODEL. A triage that wrongly answers "not
+critical" (including one argued into it by text in the pull request) sends a critical change to
+DEFAULT_MODEL: that is the accepted risk, bounded by the critical-paths file, which is meant to
+cover all trading-critical, sign-in, startup, secrets, server and review code.
 
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
 a summary, the line comments, the ids of earlier comments the head fixes ("resolved"), the model
@@ -111,6 +114,8 @@ decided it. The repository's own review instructions follow, for what is critica
 """
 
 comments: list[dict[str, object]] = []
+# Every ResultMessage seen, so that the cost of a run that failed afterwards is still known.
+last_result: list[ResultMessage] = []
 
 
 @tool(
@@ -230,6 +235,7 @@ async def ask(
     async for message in query(prompt=prompt, options=options):
         if isinstance(message, ResultMessage):
             result = message
+            last_result.append(message)
     if result is None:
         raise SystemExit("the review ended without a result")
     if result.is_error or not isinstance(result.structured_output, dict):
@@ -250,13 +256,20 @@ async def choose_model(review_dir: Path, instructions: str) -> tuple[str, str, f
     matched = critical_paths(changed, patterns)
     if matched:
         return CRITICAL_MODEL, f"changes a critical path ({matched[0]})", 0.0
+    last_result.clear()
     try:
         triage = await ask(
             TRIAGE_MODEL, context(review_dir) + TRIAGE_TASK + instructions, TRIAGE_SCHEMA,
             TRIAGE_MAX_TURNS, TRIAGE_BUDGET_USD,
         )
-    except SystemExit:
-        return CRITICAL_MODEL, "the triage failed", 0.0
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - any triage failure falls back
+        # The run's cost, when it got as far as a result; otherwise it is not known.
+        known = [r.total_cost_usd for r in last_result if r.total_cost_usd is not None]
+        print(f"triage failed ({type(error).__name__}); reviewing with {CRITICAL_MODEL}",
+              file=sys.stderr)
+        if known:
+            return CRITICAL_MODEL, "the triage failed", known[-1]
+        return CRITICAL_MODEL, "the triage failed; its cost is not known", 0.0
     finally:
         # The triage may not leave comments; only the review's count.
         comments.clear()
