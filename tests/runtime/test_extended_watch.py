@@ -371,3 +371,39 @@ def test_regular_open_comes_from_the_calendar_or_is_unknown() -> None:
     assert regular_open(calendar, NOW) == day.regular_open
     far = NOW + timedelta(days=3650)  # outside the calendar's coverage: refused, unknown
     assert regular_open(calendar, far) is None
+
+
+def newest(rig: Rig) -> tuple[str, datetime] | None:
+    seen = rig.feed.quote("ABC")
+    assert seen is not None
+    return None if seen.newest_print is None else (str(seen.newest_print[0]),
+                                                   seen.newest_print[1])
+
+
+def test_the_newest_print_is_the_pages_newest_and_the_lowest_of_its_millisecond(
+        rig: Rig) -> None:
+    rig.market.set_quote(quote(age=1))
+    rig.market.set_prints("ABC", prints(("9.80", 5), ("9.90", 2), ("9.85", 2)))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert newest(rig) == ("9.85", NOW - timedelta(seconds=2))
+
+
+def test_the_newest_print_is_kept_by_a_read_with_nothing_new_failed_or_not_sent(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.market.set_quote(quote(age=1))
+    rig.market.set_prints("ABC", prints(("9.70", 20)))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    kept = ("9.70", NOW - timedelta(seconds=20))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})  # answered, nothing new
+    assert given(rig) == [] and newest(rig) == kept
+    rig.market.set_prints("ABC", prints(("9.70", 20), ("9.95", -(float(SKEW) + 5))))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})  # a print ahead of our clock: failed
+    assert given(rig) == [] and newest(rig) == kept
+    real = rig.market.regular_trades
+    for error in (RateLimited("HTTP 429"), BudgetExhausted("ticks", "window_full", 1.0)):
+        def refuse(symbol: str, count: int, error: Exception = error) -> list[TradePrint]:
+            raise error
+        monkeypatch.setattr(rig.market, "regular_trades", refuse)
+        rig.feed.refresh(["ABC"], {"ABC": HANDED})  # failed, then not sent
+        assert given(rig) == [] and newest(rig) == kept
+    monkeypatch.setattr(rig.market, "regular_trades", real)

@@ -224,11 +224,11 @@ def test_ticks_prints_above_the_stop_with_a_book_above_hold() -> None:
     assert result.verdict is Watch.HOLD
 
 
-@pytest.mark.parametrize("between", ["empty", "failed"])
 def test_ticks_prints_under_the_stop_in_two_reads_breach_across_a_read_with_nothing_new(
-        between: str) -> None:
-    """A read with nothing new (or a failed one, which gives no prints) is no evidence the
-    symbol recovered: while its newest known print is under the stop the count is kept."""
+        ) -> None:
+    """A read with nothing new (or a failed one: the feed then gives no prints either) is no
+    evidence the symbol recovered: while its newest known print is under the stop the count is
+    kept."""
     first, second = (D("9.70"), at(30)), (D("9.69"), at(10))
     passes = [([first], first), ([], first), ([second], second)]
     state, verdicts = WatchState(started=0.0), []

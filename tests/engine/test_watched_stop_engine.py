@@ -758,3 +758,30 @@ def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_boo
     assert verdict["verdict"] == "breach" and "lowest of 2 new prints 9.70" in verdict["cause"]
     assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
         "watched-stop-breach"]
+
+
+def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_nothing_new(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine hands the feed's newest print to the watch, so a pass with no new prints
+    between two under-stop prints keeps the count."""
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # the broker stop does not go out
+    rig.alive = False
+    first = (D("9.70"), rig.now() - timedelta(seconds=30))
+    book, calls = rig.quote, []
+
+    def seen(symbol: str) -> WatchQuote | None:
+        calls.append(symbol)
+        later = (D("9.69"), rig.now() - timedelta(seconds=1))
+        if len(calls) == 1:
+            return replace(book(symbol), prints=(first,), newest_print=first)
+        if len(calls) == 2:  # answered with nothing new, or failed
+            return replace(book(symbol), prints=(), newest_print=first)
+        return replace(book(symbol), prints=(later,), newest_print=later)
+
+    rig.engine.watch_quote = seen
+    rig.run(4)
+    assert len(calls) == 3
+    assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
+        "watched-stop-breach"]
