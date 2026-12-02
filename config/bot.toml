@@ -403,10 +403,10 @@ chart_client_reads = 20
 # Seconds between two chart-client reads; keep 60 / this at or below half of [chart] requests_per_minute, so the API's own charts still fit in the chart's slice; read by the probes.
 chart_client_interval_seconds = 30
 # probe-extended (F7): least minutes left in the pre-market or post-market when it starts, so all five steps (the close
-# being the fifth) fit before the session ends. Worst case from the code's waits, 816 s = 13.6 minutes before request
+# being the fifth) fit before the session ends. Worst case from the code's waits, 978 s = 16.3 minutes before request
 # times: acceptance 3 x (extended_observe_seconds + [orders] max_exit_seconds) = 117, entry entry_wait_seconds +
-# max_exit_seconds = 90, sell-side acceptance extended_position_agree_seconds + extended_observe_seconds +
-# max_exit_seconds = 54, two triggers 2 x (extended_position_agree_seconds + extended_trigger_seconds +
+# max_exit_seconds = 90, sell-side acceptance 4 x (extended_position_agree_seconds + extended_observe_seconds +
+# max_exit_seconds) = 216, two triggers 2 x (extended_position_agree_seconds + extended_trigger_seconds +
 # max_exit_seconds) = 450, close 2 x extended_position_agree_seconds + 2 x max_exit_seconds = 90, final read
 # extended_position_agree_seconds = 15; read by the probe-extended command.
 extended_end_margin_minutes = 20
@@ -414,7 +414,7 @@ extended_end_margin_minutes = 20
 # after hours even active stocks' quotes were 9-700 s old on 2026-11-16 (a quote that has not changed is still the
 # market); its orders are 1 share and limit-priced; read by the probe-extended command.
 extended_max_quote_age_seconds = 300
-# probe-extended: acceptance-test stops sit this many percent beyond the price (BUY above the ask, the SELL stop-limit under the bid), so none can trigger; read by the probe-extended command.
+# probe-extended: acceptance-test stops sit this many percent beyond the price (BUY above the ask, the SELL stops under the bid), so none can trigger; read by the probe-extended command.
 extended_far_stop_percent = 20
 # probe-extended: a STOP_LOSS_LIMIT's limit lies this many percent beyond its stop (above for a BUY, below for a SELL); read by the probe-extended command.
 extended_stop_limit_percent = 2

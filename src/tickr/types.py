@@ -73,6 +73,8 @@ class OrderType(StrEnum):
 
 class TimeInForce(StrEnum):
     DAY = "DAY"
+    # Only `probe-extended` sends it (a far stop, cancelled at once); every trading order is DAY.
+    GTC = "GTC"
 
 
 class TradingSession(StrEnum):

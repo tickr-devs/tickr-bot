@@ -17,6 +17,10 @@ answers the facts the extended-hours design waits for (docs/webull-facts.md F7):
    own. The probe cannot read the reference close: the stop lies under it only while the bid
    is less than 1 / (1 - far percent) times that close (docs/manual-trade.md step 2). A refusal
    records the broker's code, which tells a price above the close from the type itself.
+   Then the same far SELL stop with time in force GTC (STOP_LOSS CORE, STOP_LOSS_LIMIT CORE
+   and ALL), as the app offers it outside the regular session: is it accepted to rest for a
+   later session? Each is cancelled after its read; a far stop cannot show when it would
+   trigger.
 4. Trigger, holding the shares (the quantity is the broker's position, read before each
    SELL): each stop type accepted in step 1 or 3 is placed as a SELL with session ALL one tick
    below the bid and watched for `[probe] extended_trigger_seconds`,
@@ -114,9 +118,14 @@ ACCEPTANCE_CASES = (
     ("stop-core", OrderType.STOP_LOSS, TradingSession.CORE),
 )
 
-# Step 3 cases, SELL while holding: (name, order type, session).
+# Step 3 cases, SELL while holding: (name, order type, session, time in force). The GTC ones ask
+# whether a stop placed outside the regular session is accepted to rest for a later session
+# (the app offers GTC stops there).
 SELL_ACCEPTANCE_CASES = (
-    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL),
+    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.DAY),
+    ("stop-gtc-core", OrderType.STOP_LOSS, TradingSession.CORE, TimeInForce.GTC),
+    ("stop-limit-gtc-core", OrderType.STOP_LOSS_LIMIT, TradingSession.CORE, TimeInForce.GTC),
+    ("stop-limit-gtc-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.GTC),
 )
 
 
@@ -269,8 +278,9 @@ class Probe:
         Detail). A refusal by our request budget or by the broker proves nothing was created."""
         self._log("intent", case=name, client_order_id=request.client_order_id,
                   side=request.side, type=request.order_type, session=request.session,
-                  quantity=request.quantity, limit_price=request.limit_price,
-                  stop_price=request.stop_price, trailing_stop_step=request.trailing_stop_step)
+                  time_in_force=request.time_in_force, quantity=request.quantity,
+                  limit_price=request.limit_price, stop_price=request.stop_price,
+                  trailing_stop_step=request.trailing_stop_step)
         try:
             ack = self.broker.place(request)
         except Refused as exc:
@@ -346,12 +356,13 @@ class Probe:
 
     def request(self, cid: str, side: Side, order_type: OrderType, quantity: Decimal,
                 *, session: TradingSession | None = None, limit: Decimal | None = None,
+                time_in_force: TimeInForce = TimeInForce.DAY,
                 stop: Decimal | None = None,
                 trailing_step: Decimal | None = None,
                 trailing_type: TrailingType = TrailingType.PERCENTAGE) -> OrderRequest:
         return OrderRequest(client_order_id=cid, symbol=self.symbol, side=side,
                             order_type=order_type, quantity=quantity,
-                            time_in_force=TimeInForce.DAY,
+                            time_in_force=time_in_force,
                             session=self.order_session if session is None else session,
                             limit_price=limit, stop_price=stop,
                             trailing_stop_step=trailing_step, trailing_type=trailing_type)
@@ -387,8 +398,8 @@ class Probe:
             self.finish(name, cid, row, absent)
         return verdicts
 
-    def sell_acceptance(self, name: str, order_type: OrderType,
-                        session: TradingSession) -> str:
+    def sell_acceptance(self, name: str, order_type: OrderType, session: TradingSession,
+                        time_in_force: TimeInForce) -> str:
         """A protective SELL stop far under the bid, holding the shares: accepted or not."""
         held = self.held()
         if held <= 0:
@@ -400,7 +411,8 @@ class Probe:
         limit = floor_tick(far * (1 - self.config.probe.extended_stop_limit_percent / PERCENT))
         cid = self._cid(name)
         request = self.request(cid, Side.SELL, order_type, held, session=session, stop=far,
-                               limit=limit if order_type is OrderType.STOP_LOSS_LIMIT else None)
+                               limit=limit if order_type is OrderType.STOP_LOSS_LIMIT else None,
+                               time_in_force=time_in_force)
         sent = self.place(name, request)
         if sent in (REFUSED, NOT_SENT):
             self.out(f"{name}: {sent}")
@@ -553,8 +565,8 @@ def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder:
             summary["acceptance"] = acceptance = probe.acceptance(quote)
             summary["entry"] = probe.entry(probe.quote())
             sell = summary["sell-acceptance"] = {
-                name: probe.sell_acceptance(f"sell-{name}", order_type, kind)
-                for name, order_type, kind in SELL_ACCEPTANCE_CASES}
+                name: probe.sell_acceptance(f"sell-{name}", order_type, kind, tif)
+                for name, order_type, kind, tif in SELL_ACCEPTANCE_CASES}
             for name, order_type, kind in ACCEPTANCE_CASES:
                 if kind is not TradingSession.ALL:
                     continue

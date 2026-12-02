@@ -102,12 +102,17 @@ def fill_entry_and_close(world: World) -> None:
         world.broker.fill(cid, Decimal(1), world.bid)
 
 
+def near_sell_stops(world: World, order_type: OrderType) -> list[str]:
+    """Working SELL stops one tick under the bid (the trigger test), never the far ones."""
+    return [o.client_order_id for o in world.broker.open_orders()
+            if o.side is Side.SELL and o.order_type is order_type and o.stop_price is not None
+            and o.stop_price >= world.bid - Decimal("0.05")]
+
+
 def fill_near_sell_stops(world: World, order_type: OrderType) -> None:
-    """The market reaches a SELL stop one tick under the bid, never the far acceptance one."""
-    for o in world.broker.open_orders():
-        if (o.side is Side.SELL and o.order_type is order_type and o.stop_price is not None
-                and o.stop_price >= world.bid - Decimal("0.05")):
-            world.broker.fill(o.client_order_id, Decimal(1), world.bid - Decimal("0.02"))
+    """The market reaches a SELL stop one tick under the bid, never a far acceptance one."""
+    for cid in near_sell_stops(world, order_type):
+        world.broker.fill(cid, Decimal(1), world.bid - Decimal("0.02"))
 
 
 def test_check_time_only_in_extended_sessions_with_room_left() -> None:
@@ -124,8 +129,7 @@ def test_check_time_only_in_extended_sessions_with_room_left() -> None:
 def test_answers_every_question_and_records_each_order_before_sending(tmp_path: Path) -> None:
     def market(world: World) -> None:
         fill_entry_and_close(world)
-        for cid in world.working(Side.SELL, OrderType.STOP_LOSS):
-            world.broker.fill(cid, Decimal(1), world.bid - Decimal("0.02"))
+        fill_near_sell_stops(world, OrderType.STOP_LOSS)
 
     world = World(tmp_path, market)
     code, summary = world.run()
@@ -155,7 +159,7 @@ def test_unfilled_entry_is_cancelled_and_nothing_is_triggered(tmp_path: Path) ->
     code, summary = world.run()
     assert code == sp.EXIT_ANSWERED
     assert summary["entry"] == sp.NOT_FILLED
-    assert summary["sell-acceptance"] == {"stop-limit-all": sp.NOT_TESTED}
+    assert summary["sell-acceptance"] == dict.fromkeys(SELL_CASES, sp.NOT_TESTED)
     assert not _sells(world)
     assert summary["trigger-stop-all"] == sp.NOT_TESTED
     assert summary["close"] == sp.CLOSED
@@ -178,7 +182,7 @@ def test_refused_stop_type_is_not_trigger_tested(tmp_path: Path) -> None:
 def test_stop_that_keeps_working_below_its_price_is_reported(tmp_path: Path) -> None:
     def market(world: World) -> None:
         fill_entry_and_close(world)
-        if world.working(Side.SELL, OrderType.STOP_LOSS):
+        if near_sell_stops(world, OrderType.STOP_LOSS):
             world.bid, world.ask = Decimal("9.80"), Decimal("9.82")
 
     world = World(tmp_path, market)
@@ -227,6 +231,13 @@ def test_order_body_and_row_of_a_stop_limit() -> None:
     with pytest.raises(Refused):
         build_order_body(replace(request, limit_price=None),
                          CFG.orders.client_order_id_max_length)
+    assert body["time_in_force"] == "DAY"
+    for order_type, limit in ((OrderType.STOP_LOSS, None),
+                              (OrderType.STOP_LOSS_LIMIT, Decimal("9.80"))):
+        gtc = replace(request, order_type=order_type, limit_price=limit,
+                      time_in_force=TimeInForce.GTC, session=TradingSession.CORE)
+        body = build_order_body(gtc, CFG.orders.client_order_id_max_length)
+        assert (body["time_in_force"], body["support_trading_session"]) == ("GTC", "CORE")
     row = read_order({"client_order_id": "probe-x1", "symbol": SYMBOL, "side": "SELL",
                       "order_type": "STOP_LOSS_LIMIT", "status": "SUBMITTED",
                       "total_quantity": "1", "filled_quantity": "0", "stop_price": "9.99",
@@ -248,6 +259,9 @@ def test_a_probe_order_left_working_stops_everything_after_it(tmp_path: Path) ->
     assert summary["close"] == sp.NOT_SENT_UNRESOLVED
     assert summary["broker_after"]["working_probe_orders"] == ["probe-x2200001"]
     assert len(world.broker.sent) == 1  # nothing after the unresolved order
+
+
+SELL_CASES = [name for name, *_ in sp.SELL_ACCEPTANCE_CASES]
 
 
 def _sells(world: World) -> list[OrderRequest]:
@@ -305,12 +319,12 @@ def test_positions_lagging_the_entry_fill_are_waited_for(tmp_path: Path) -> None
     world = World(tmp_path, fill_entry_and_close)
     world.lag_positions(6)
     # no stop type, BUY or SELL: straight to the close
-    world.broker.script("refuse", "refuse", "refuse", "ack", "refuse")
+    world.broker.script("refuse", "refuse", "refuse", "ack", *["refuse"] * len(SELL_CASES))
     code, summary = world.run()
     assert summary["entry"] == sp.FILLED
-    assert summary["sell-acceptance"] == {"stop-limit-all": sp.REFUSED}
-    assert [(r.order_type, r.quantity) for r in _sells(world)] == [
-        (OrderType.STOP_LOSS_LIMIT, 1), (OrderType.LIMIT, 1)]  # the refused one, the close
+    assert summary["sell-acceptance"] == dict.fromkeys(SELL_CASES, sp.REFUSED)
+    assert [(r.order_type, r.quantity) for r in _sells(world)][-1] == (OrderType.LIMIT, 1)
+    assert len(_sells(world)) == len(SELL_CASES) + 1  # the refused ones, the close
     assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
 
 
@@ -327,16 +341,16 @@ def test_positions_lagging_too_long_never_count_as_flat(tmp_path: Path) -> None:
 def test_positions_lagging_a_triggered_stop_send_no_second_sell(tmp_path: Path) -> None:
     def market(world: World) -> None:
         fill_entry_and_close(world)
-        for cid in world.working(Side.SELL, OrderType.STOP_LOSS):
-            world.broker.fill(cid, Decimal(1), world.bid - Decimal("0.02"))
+        fill_near_sell_stops(world, OrderType.STOP_LOSS)
 
     world = World(tmp_path, market)
     world.lag_positions(6)
     code, summary = world.run()
     assert summary["trigger-stop-all"].startswith(sp.TRIGGERED)
     assert summary["trigger-stop-limit-all"] == sp.NOT_TESTED
-    far, trigger = _sells(world)  # the far acceptance stop-limit, then one trigger stop
-    assert far.order_type is OrderType.STOP_LOSS_LIMIT and trigger.order_type is OrderType.STOP_LOSS
+    *far, trigger = _sells(world)  # the far acceptance stops, then one trigger stop
+    assert len(far) == len(SELL_CASES) and trigger.order_type is OrderType.STOP_LOSS
+    assert trigger.time_in_force is TimeInForce.DAY
     assert code == sp.EXIT_ANSWERED
 
 
@@ -362,7 +376,7 @@ def test_a_protective_sell_stop_limit_is_asked_while_holding_and_then_trigger_te
     world = World(tmp_path, market)
     world.broker.script("refuse", "refuse", "refuse")  # every BUY acceptance stop
     code, summary = world.run()
-    assert summary["sell-acceptance"] == {"stop-limit-all": "accepted (SUBMITTED)"}
+    assert summary["sell-acceptance"] == dict.fromkeys(SELL_CASES, "accepted (SUBMITTED)")
     far = next(r for r in world.broker.sent if r.side is Side.SELL)
     assert far.order_type is OrderType.STOP_LOSS_LIMIT and far.session is TradingSession.ALL
     assert far.stop_price == Decimal("8.00") and far.limit_price == Decimal("7.84")
@@ -379,3 +393,21 @@ def test_a_bid_that_leaves_no_room_for_the_sell_stop_is_refused_by_name(tmp_path
     assert "leaves no room for a stop under it" in summary["stopped"]
     assert not [r for r in _sells(world) if r.order_type is OrderType.STOP_LOSS_LIMIT]
     assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
+
+
+def test_the_gtc_sell_stops_are_asked_far_under_the_bid_and_cancelled(tmp_path: Path) -> None:
+    world = World(tmp_path, fill_entry_and_close)
+    world.broker.script("refuse", "refuse", "refuse")  # every BUY acceptance stop
+    _, summary = world.run()
+    gtc = [r for r in _sells(world) if r.time_in_force is TimeInForce.GTC]
+    assert [(r.order_type, r.session) for r in gtc] == [
+        (OrderType.STOP_LOSS, TradingSession.CORE),
+        (OrderType.STOP_LOSS_LIMIT, TradingSession.CORE),
+        (OrderType.STOP_LOSS_LIMIT, TradingSession.ALL)]
+    assert all(r.stop_price == Decimal("8.00") for r in gtc)
+    assert [r.limit_price for r in gtc] == [None, Decimal("7.84"), Decimal("7.84")]
+    intents = {s["case"]: s["time_in_force"] for s in world.steps() if s.get("step") == "intent"
+               and s["case"].startswith("sell-")}
+    assert intents == {f"sell-{name}": tif for name, _, _, tif in sp.SELL_ACCEPTANCE_CASES}
+    assert summary["sell-acceptance"]["stop-gtc-core"] == "accepted (SUBMITTED)"
+    assert summary["broker_after"]["working_probe_orders"] == []  # none left resting
