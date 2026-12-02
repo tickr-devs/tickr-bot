@@ -129,6 +129,13 @@ jobs:
             structured output: verdict ("approve" or "changes") and summary (English, plain
             Markdown, at most 15 lines: what the pull request does in one sentence, then each
             problem in one line, or "No problems found.").
+      - name: Show why the review ended in an error
+        # Only the final result of a failed run (an API or sign-in error message), never the
+        # model's full output.
+        if: ${{ failure() && steps.review.outputs.execution_file != '' }}
+        env:
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: jq -r '.[] | select(.type == "result" and .is_error == true) | .result' "$EXECUTION_FILE"
       - name: Post the verdict
         if: ${{ always() && steps.review.outputs.structured_output != '' }}
         env:
