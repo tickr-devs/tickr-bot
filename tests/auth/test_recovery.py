@@ -178,10 +178,12 @@ def test_a_version_6_store_gets_each_accounts_handle(cfg):
         work.add_account(flows.Account(OWNER, "owner@example.invalid", "owner", True),
                          datetime.now(UTC))
         work.add_passkey(Authenticator().passkey(), datetime.now(UTC))
-        # Back to version 6: the version 9 revision first, then what versions 7 and 8 added.
+        # Back to version 6: the version 11 and 9 revisions first, then what versions 7 and 8
+        # added.
         for (name,) in work.db.execute(
                 "SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
             work.db.execute(f"DROP TRIGGER {name}")
+        work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
         work.db.execute("DROP TABLE authority")
         work.db.execute("ALTER TABLE accounts DROP COLUMN changed_revision")
         work.db.execute("UPDATE accounts SET user_handle = NULL")

@@ -72,6 +72,7 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
             work.db.execute(f"DROP TRIGGER {name}")
         work.db.execute("DROP TABLE authority")
         work.db.execute("ALTER TABLE accounts DROP COLUMN changed_revision")
+        work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
         work.db.execute("PRAGMA user_version = 8")
     store.open()
     first = store.read().authority()
@@ -83,6 +84,37 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
     with store.ceremony() as work:
         work.advance(OWNER, "password_set", datetime.now(UTC))
     assert revision(store) > 0
+
+
+def _back_to_version_10(store):
+    with store.ceremony() as work:
+        work.db.execute("DROP TRIGGER outbox_revision_fixed")
+        work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
+        work.db.execute("PRAGMA user_version = 10")
+
+
+def test_events_queued_before_version_11_get_a_revision_past_their_change(setup):
+    store, _ = setup
+    with store.ceremony() as work:
+        work.advance(OWNER, "password_set", datetime.now(UTC))
+    _back_to_version_10(store)
+    before = revision(store)
+    store.open()
+    (event,) = store.read().undelivered()
+    # The migration is one more step, so the old row reads as no earlier than its change.
+    assert event.revision == revision(store) == before + 1
+    assert store.read().db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_a_store_with_no_event_keeps_its_revision_through_version_11(setup):
+    store, _ = setup
+    _back_to_version_10(store)
+    before = revision(store)
+    store.open()
+    assert revision(store) == before
+    with store.ceremony() as work:
+        work.advance(OWNER, "password_set", datetime.now(UTC))
+    assert store.read().undelivered()[0].revision == revision(store)
 
 
 # Tables with an account column whose writes are use, not authority (store.py, SCHEMA_10).

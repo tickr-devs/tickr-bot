@@ -10,14 +10,21 @@ import json
 import stat
 from dataclasses import replace
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from tickr.api import devices, revocation, signin
+from tickr.api import authsocket, authsync, devices, revocation, signin
 from tickr.api import server as api_server
-from tickr.api.revoke import CleanupPending, RevokeServer, apply, make_revoke_server
+from tickr.api.revoke import (
+    CleanupPending,
+    RevokeServer,
+    apply,
+    make_revoke_server,
+    parse_event,
+)
 from tickr.api.server import LOCAL_DEVICE, SIMULATOR_DEVICE
 from tickr.runtime.push_tokens import PushTokenStore, StoreError, parse_registration
 
@@ -223,7 +230,10 @@ def post(listener, body, token=SERVICE_TOKEN, host=None):
     return request(listener, "POST", "/internal/revoke", body, headers=headers, host=host)
 
 
-BODY = {"event_id": "evt-1", "account": ACCOUNT, "security_version": 2, "cause": "password_set"}
+BODY = {"event_id": "evt-1", "account": ACCOUNT, "security_version": 2, "cause": "password_set",
+        "generation": "0" * 32, "revision": 5}
+# What tickr-auth's sender posts (tests/auth/test_revoke.py renders the same bytes).
+EVENT_FIXTURE = Path(__file__).parents[1] / "fixtures" / "revoke" / "event.json"
 
 
 def test_the_listener_applies_a_revoke_and_answers_204(settings, revoker, provider):
@@ -243,6 +253,12 @@ def test_the_listener_applies_a_revoke_and_answers_204(settings, revoker, provid
     ({"body": {**BODY, "extra": 1}}, 400),
     ({"body": {**BODY, "event_id": "a b"}}, 400),
     ({"body": {**BODY, "account": "2"}}, 409),
+    ({"body": {**BODY, "generation": "0" * 31}}, 400),
+    ({"body": {**BODY, "generation": "G" * 32}}, 400),
+    ({"body": {**BODY, "revision": 0}}, 400),
+    ({"body": {**BODY, "revision": True}}, 400),
+    ({"body": {**BODY, "revision": "5"}}, 400),
+    ({"body": {k: v for k, v in BODY.items() if k != "revision"}}, 400),
 ])
 def test_the_listener_refuses_anything_else(settings, revoker, provider, change, status):
     server, listener = revoker
@@ -253,6 +269,52 @@ def test_the_listener_refuses_anything_else(settings, revoker, provider, change,
     assert resp.status == status
     assert SERVICE_TOKEN.encode() not in payload
     assert floors(settings).accounts == {ACCOUNT: 1}
+
+
+def test_the_senders_body_is_read():
+    assert parse_event(json.loads(EVENT_FIXTURE.read_bytes()), sync=True)
+
+
+def test_a_body_without_generation_and_revision_is_read_only_while_sync_is_off():
+    legacy = {k: v for k, v in BODY.items() if k not in ("generation", "revision")}
+    assert parse_event(legacy, sync=False)
+    assert not parse_event(legacy, sync=True)
+    assert parse_event(BODY, sync=False) and parse_event(BODY, sync=True)
+
+
+LEGACY = {k: v for k, v in BODY.items() if k not in ("generation", "revision")}
+
+
+def test_a_body_without_generation_and_revision_is_applied_while_sync_is_off(
+        settings, revoker, provider):
+    server, listener = revoker
+    assert settings.auth_sync is None
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    assert post(listener, LEGACY)[0].status == 204
+    assert floors(settings).accounts == {ACCOUNT: 2}
+
+
+@pytest.fixture
+def synced_revoker(settings, serve, tmp_path):  # noqa: F811
+    synced = replace(settings, auth_sync=(
+        tmp_path / "checkpoint.json", authsync.Freshness(120, 30),
+        authsocket.Source(tmp_path / "snapshot.sock", 1501, 2, 1024)))
+    server = serve(synced)
+    synced.revoke_token_hash_path.write_text(
+        hashlib.sha256(SERVICE_TOKEN.encode()).hexdigest() + "\n", "ascii")
+    listener = _serve(RevokeServer(server))
+    yield synced, server, listener
+    listener.shutdown()
+    listener.server_close()
+
+
+def test_with_sync_on_only_the_full_body_is_applied(synced_revoker, provider):
+    synced, server, listener = synced_revoker
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    assert post(listener, LEGACY)[0].status == 400
+    assert floors(synced).accounts == {ACCOUNT: 1}
+    assert post(listener, BODY)[0].status == 204
+    assert floors(synced).accounts == {ACCOUNT: 2}
 
 
 def test_the_listener_answers_no_other_route(revoker):
