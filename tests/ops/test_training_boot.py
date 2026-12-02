@@ -197,13 +197,13 @@ def test_every_boot_script_render_gets_the_pinned_installers():
     used = set(re.findall(r"\$\{(\w+)\}", USER_DATA.read_text()))
     assert set(keys) <= used
     renders = 0
-    for tf in ("main.tf", "autorestart.tf"):
+    for tf in ("main.tf", "autorestart.tf", "reaper.tf"):
         for call in (ROOT / "ops/aws/training" / tf).read_text().split("templatefile(")[1:]:
             renders += 1
             args = call.split("}))", 1)[0]
             for k in keys:
                 assert f"{k} = var.installers.{k}" in re.sub(r"\s+", " ", args)
-    assert renders == 2
+    assert renders == 3
 
 
 def test_a_spot_notice_is_recorded_under_the_machine_before_the_job_stops(tmp_path):

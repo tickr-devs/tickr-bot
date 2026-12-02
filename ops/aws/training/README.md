@@ -222,6 +222,34 @@ The research user can read the output of any SSM command run in the account
 (`ssm:GetCommandInvocation` cannot be limited by resource). While this user exists, no SSM command
 on the bot server may print anything secret.
 
+## Reaper and pilot template (`reaper.tf`)
+
+A launcher that sends a fleet request with `tickr-train-pilot` tags each instance in that same
+request with `tickr:kill-at` (epoch seconds: its money cutoff plus grace), `tickr:run` and
+`tickr:dispatch`. Two bounds then hold with no Mac, no wrapper and no job script:
+
+- the Lambda `tickr-training-reaper` runs every minute and terminates any `tickr:job=train`
+  machine past its `tickr:kill-at`. It never terminates a machine without a valid `tickr:kill-at`;
+  it lists it as unbounded in its heartbeat (`jobs/train/reaper-heartbeat`), and the launcher then
+  refuses to dispatch. For every ended machine with a run and a dispatch tag it stores EC2's
+  termination time as `<run>/dispatch/<dispatch>.end` (create-only) while EC2 still lists it;
+- `tickr-train-pilot` is the train template whose wrapper powers the machine off
+  `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
+  shutdown with the launch's cutoff.
+
+The bucket also aborts multipart uploads that never completed after `incomplete_upload_days`.
+Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
+otherwise about $0.10 a month, plus a few MB of logs kept `reaper_log_days`. The template and the
+lifecycle rule cost nothing.
+
+After apply, as the owner:
+
+```sh
+aws events describe-rule --name tickr-training-reaper --query State --output text   # ENABLED
+aws lambda get-function-configuration --function-name tickr-training-reaper --query State --output text   # Active
+aws s3 cp s3://tickr-research-<account>/jobs/train/reaper-heartbeat - | head -c 300   # time within the last minute or two
+```
+
 ## Check after apply
 
 As the research user, before the first real start:

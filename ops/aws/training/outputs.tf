@@ -22,3 +22,13 @@ output "massive_secret" {
   description = "Empty secret the owner fills with the Massive flat-file key (README); only the machine role reads it."
   value       = aws_secretsmanager_secret.massive.name
 }
+
+output "pilot_launch_template" {
+  description = "Launch template tickr-train-pilot: the train job's template with a short first shutdown (pilot_boot_minutes)."
+  value       = aws_launch_template.pilot.name
+}
+
+output "reaper_function" {
+  description = "Lambda that terminates tagged training machines past their kill-at and records their ends (reaper.tf)."
+  value       = aws_lambda_function.reaper.function_name
+}
