@@ -41,6 +41,16 @@ class RefusalTest(unittest.TestCase):
         self.assertFalse(self.allowed("Glob", pattern="/proc/*"))
         self.assertFalse(self.allowed("Glob", pattern="../*"))
         self.assertFalse(self.allowed("Read", file_path=7))
+        self.assertFalse(self.allowed("Read", file_path="~/.bashrc"))
+
+    def test_brace_alternatives_must_all_stay_inside(self) -> None:
+        self.assertTrue(self.allowed("Glob", pattern="head/**/*.{py,toml}"))
+        self.assertTrue(self.allowed("Grep", pattern="x", glob="*.{swift,md}"))
+        self.assertFalse(self.allowed("Glob", pattern="{/etc,head}/*"))
+        self.assertFalse(self.allowed("Glob", pattern="{../..,x}/*"))
+        self.assertFalse(self.allowed("Glob", pattern="head/{a,{b,../../..}}/*"))
+        self.assertFalse(self.allowed("Grep", pattern="x", glob="{/proc,x}/*"))
+        self.assertFalse(self.allowed("Glob", pattern="{~,x}/*"))
 
     def test_other_tools_are_refused(self) -> None:
         for name in ("Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task"):

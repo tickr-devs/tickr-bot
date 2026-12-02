@@ -115,8 +115,9 @@ async def keep_token_fresh(path: Path, request_url: str, request_token: str) -> 
         await asyncio.sleep(TOKEN_REFRESH_SECONDS)
         try:
             token = await asyncio.to_thread(fetch_oidc_token, request_url, request_token)
-        except OSError as error:
-            # The previous token stays valid until it expires; the next cycle tries again.
+        except Exception as error:  # noqa: BLE001 - any failure is logged and retried
+            # The previous token stays valid until it expires; the next cycle tries again, and
+            # this line names the cause if the review later fails to authenticate.
             print(f"OIDC token refresh failed, retrying: {error}", file=sys.stderr)
             continue
         write_token(path, token)
