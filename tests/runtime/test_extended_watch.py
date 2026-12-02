@@ -166,44 +166,63 @@ def journal(rig: Rig, kind: str) -> list[dict]:
     return [r.body for r in rig.store.journal(kind)]
 
 
-def test_a_handed_symbol_gets_the_lowest_print_since_the_hand_over_never_the_snapshot_trade(
+def given(rig: Rig, symbol: str = "ABC") -> list[str]:
+    seen = rig.feed.quote(symbol)
+    assert seen is not None  # the book is kept whatever the ticks read did
+    return [str(price) for price, _ in seen.prints]
+
+
+def test_a_handed_symbol_gets_the_prints_since_the_hand_over_never_the_snapshot_trade(
         rig: Rig) -> None:
     rig.market.set_quote(quote(age=1))
     rig.market.set_last_trade("ABC", D("9.99"), NOW - timedelta(seconds=40))  # pre-market
     rig.market.set_prints("ABC", prints(("9.80", 50), ("9.70", 20), ("9.92", 2)))
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
     seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.last_price == D("9.70")  # 9.80 was before the hand-over
+    assert seen is not None and seen.last_price is None  # never the snapshot's trade
+    assert given(rig) == ["9.70", "9.92"]  # 9.80 was before the hand-over
     assert seen.feed_alive  # the newest print, 2 s old
 
 
-def test_the_next_read_covers_only_what_came_after_the_last_one(rig: Rig) -> None:
+def test_the_first_read_covers_from_the_regular_open_inclusive(tmp_path: Path) -> None:
+    opened = NOW - timedelta(seconds=60)
+    r = Rig(tmp_path)
+    r.feed.regular_open = lambda _at: opened
+    r.market.set_quote(quote(age=1))
+    r.market.set_prints("ABC", prints(("9.60", 60), ("9.65", 59), ("9.92", 2)))  # the cross
+    r.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert given(r) == ["9.60", "9.65", "9.92"]
+    r.store.close()
+
+
+def test_the_next_read_gives_only_what_came_after_the_last_one(rig: Rig) -> None:
     rig.market.set_quote(quote(age=1))
     rig.market.set_prints("ABC", prints(("9.70", 20)))
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
     rig.market.set_prints("ABC", prints(("9.70", 20), ("9.90", 5), ("9.85", 3)))
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
-    seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.last_price == D("9.85")
+    assert given(rig) == ["9.90", "9.85"]
 
 
-def test_a_full_page_that_does_not_reach_back_is_a_coverage_gap(rig: Rig) -> None:
+def test_a_full_page_that_does_not_reach_back_still_gives_its_prints_and_is_journaled(
+        rig: Rig) -> None:
     rig.market.set_quote(quote(age=1))
     count = CFG.session.handed_watch_ticks_count
     rig.market.set_prints("ABC", [TradePrint(D("9.90"), NOW - timedelta(milliseconds=i))
                                   for i in range(count)])
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
-    assert rig.feed.quote("ABC") is None  # blind for this pass
+    assert len(given(rig)) == count  # the book and the page's prints, not blind
     [gap] = journal(rig, TICKS_COVERAGE_GAP)
     assert gap["symbol"] == "ABC" and gap["prints"] == count
 
 
-def test_a_sent_read_that_failed_blinds_that_symbol_only(rig: Rig) -> None:
+def test_a_sent_read_that_failed_gives_no_prints_keeps_the_book_journaled_once(
+        rig: Rig) -> None:
     rig.market.set_quote(quote(age=1))
-    rig.market.set_quote(quote("XYZ", age=1))
     rig.market.limit("regular_trades", 0)  # a 429 from the provider
-    rig.feed.refresh(["ABC", "XYZ"], {"ABC": HANDED})
-    assert rig.feed.quote("ABC") is None and rig.feed.quote("XYZ") is not None
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert given(rig) == []
     assert journal(rig, TICKS_READ_FAILED) == [{"symbol": "ABC", "cause": "RateLimited"}]
 
 
@@ -219,8 +238,7 @@ def test_a_read_the_budget_did_not_send_keeps_the_last_answer_and_is_journaled_o
     monkeypatch.setattr(rig.market, "regular_trades", refused)
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
     rig.feed.refresh(["ABC"], {"ABC": HANDED})
-    seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.last_price == D("9.70")
+    assert given(rig) == ["9.70"]  # counted by time once, whatever how often it is served
     assert len(journal(rig, TICKS_NOT_SENT)) == 1
 
 

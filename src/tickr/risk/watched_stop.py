@@ -11,6 +11,7 @@ mistaken for a dead feed.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
@@ -37,6 +38,9 @@ class WatchQuote:
     feed_alive: bool
     last_price: Decimal | None = None  # the symbol's newest extended-session trade, if any
     last_trade_time: datetime | None = None
+    # A trade handed to the regular session: the regular prints of its latest ticks read that
+    # were not given before, each (price, time); each distinct time at or under the stop counts.
+    prints: tuple[tuple[Decimal, datetime], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -123,7 +127,8 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
 def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
           state: WatchState, lim: WatchLimits, *, feed_alive: bool,
           last_trade: Decimal | None = None,
-          last_trade_time: datetime | None = None) -> WatchResult:
+          last_trade_time: datetime | None = None,
+          prints: Sequence[tuple[Decimal, datetime]] = ()) -> WatchResult:
     """One check of one extended trade's stop at monotonic time `mono` (wall time `now`).
 
     BREACH: `confirm_checks` usable books with the bid at or under the stop since the last
@@ -135,7 +140,9 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     book (above the stop, or not usable: a book that stopped moving while the symbol trades
     lower), but once per trade time: one print seen on several checks is one count, so a
     single odd print cannot confirm a breach alone. A usable book at or under the stop counts
-    on every check, as before."""
+    on every check, as before. `prints` (a trade handed to the regular session, the ticks
+    read): every print at or under the stop with a time not counted yet counts once, so prints
+    at two different times under the stop are two counts even when one read brings both."""
     gap = None if state.last_check is None else mono - state.last_check
     outage = state.after_outage
     state = replace(state, last_check=mono, after_outage=False)
@@ -150,6 +157,12 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     if gap is not None and gap > lim.max_gap_seconds:
         return WatchResult(Watch.BLIND, f"watch gap {gap:.1f} s > {lim.max_gap_seconds} s",
                            state)
+    under_times = sorted({at for price, at in prints if price <= stop_price
+                          and (state.last_counted_trade is None
+                               or at > state.last_counted_trade)})
+    if prints:
+        lowest = min(prints, key=lambda p: p[0])
+        last_trade, last_trade_time = lowest[0], (under_times[-1] if under_times else None)
     trade_under = last_trade is not None and last_trade <= stop_price
     book_under = refusal is None and quote is not None and quote.bid <= stop_price
     if refusal is None and not book_under and not trade_under:
@@ -160,7 +173,8 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     new_trade = (trade_under and last_trade_time is not None
                  and last_trade_time != state.last_counted_trade)
     if book_under or new_trade:
-        count = state.breach_checks + 1
+        count = state.breach_checks + max(len(under_times) if prints else 1,
+                                          1 if book_under else 0)
         state = replace(state, breach_checks=count)
         if new_trade:
             state = replace(state, last_counted_trade=last_trade_time)

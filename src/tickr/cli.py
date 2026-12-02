@@ -39,7 +39,7 @@ from tickr.lock import (
 )
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
-from tickr.runtime.extended_watch import ExtendedWatchFeed
+from tickr.runtime.extended_watch import ExtendedWatchFeed, regular_open
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
@@ -997,7 +997,8 @@ def _run(path: Path) -> int:
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
-            watch_feed = (ExtendedWatchFeed(cfg, adapters.market, store, run_id, NOW, MONOTONIC)
+            watch_feed = (ExtendedWatchFeed(cfg, adapters.market, store, run_id, NOW, MONOTONIC,
+                                            regular_open=lambda at: regular_open(calendar, at))
                           if isinstance(adapters.market, ExtendedQuotes) else None)
             engine = Engine(store, adapters.broker, cfg, run_id,
                             lambda: config_module.trading_gate(cfg),

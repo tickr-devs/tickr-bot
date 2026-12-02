@@ -739,3 +739,22 @@ def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_
     assert any(rig.engine.protects(s) for s in stops(rig, t))
     assert all(a.get("ABC", since) == since for a in asked)  # one start, kept
     assert asked[-1] == {}
+
+
+def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_book_above(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ticks read's prints reach the watch whatever their age (never gated on liveness):
+    an opening cross under the stop exits the trade though the book is back above it."""
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # the broker stop does not go out
+    rig.alive = False
+    cross = [(D("9.70"), rig.now() - timedelta(seconds=40 + i))
+             for i in range(CONFIRM)]
+    book = rig.quote
+    rig.engine.watch_quote = lambda s: replace(book(s), prints=tuple(cross))
+    rig.run(4)
+    [verdict] = rig.verdicts(t)
+    assert verdict["verdict"] == "breach" and "newest trade 9.70" in verdict["cause"]
+    assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
+        "watched-stop-breach"]

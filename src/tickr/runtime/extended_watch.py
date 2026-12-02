@@ -18,11 +18,14 @@ book, not a trade (probe Q1, the open), so for those symbols the trade comes fro
 instead, regular session only. The ticks route takes one symbol per request: each pass reads the
 symbols never answered since their hand-over first, then the ones answered longest ago, as many
 as that route's budget sends now (never waiting). A read covers the time since the previous
-answered one (since the hand-over for the first): the watch is given the LOWEST print in it, so a
-print under the stop followed by higher ones is still seen. A full page that does not reach back
-that far is a coverage gap. A coverage gap, or a sent read that failed, gives that symbol no book
-for the pass (blind, journaled with its cause); a read the budget did not send leaves its last
-answer standing (its trade ages out of liveness) and is journaled once per streak.
+answered one; the first covers from the regular session's open, inclusive, so the opening cross
+is seen. The watch is given every print of that span (each distinct time at or under the stop
+counts once), so a print under the stop followed by higher ones is still seen. The ticks add to
+the book rule and never weaken it: the book is checked on every pass whatever the ticks read did.
+A full page that does not reach back that far is a coverage gap: its prints are still given and
+the gap is journaled for the measure (a busy symbol's tape cannot be covered: there the book is
+the proof). A sent read that failed gives no prints that pass; it is journaled once per streak,
+as is a read the budget did not send. Either way the last prints' times age out of liveness.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from tickr.broker.budget import BudgetExhausted
+from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config
 from tickr.data.base import ExtendedQuotes, RegularTrades
 from tickr.risk.watched_stop import WatchQuote
@@ -43,10 +47,10 @@ from tickr.types import ExtendedQuote, TradePrint
 # answered read after one.
 WATCH_READ_FAILED = "extended-watch-read-failed"
 WATCH_READ_ANSWERED = "extended-watch-read-answered"
-# Ticks reads of handed-over symbols: a sent read that failed or a page that does not cover the
-# gap (each occurrence: they count like a blind pass), a pass whose budget sent none or not all
-# (once per streak), and per symbol when it leaves the handed-over watch, its counts and the
-# longest time between two answered reads (the measure).
+# Ticks reads of handed-over symbols: a sent read that failed (once per streak per symbol), a
+# page that does not reach back to the previous read (each occurrence), a pass whose budget sent
+# none or not all (once per streak), and per symbol when it leaves the handed-over watch, its
+# counts and the longest time between two answered reads (the measure).
 TICKS_READ_FAILED = "handed-watch-ticks-failed"
 TICKS_COVERAGE_GAP = "handed-watch-ticks-gap"
 TICKS_NOT_SENT = "handed-watch-ticks-not-sent"
@@ -93,40 +97,59 @@ def symbol_alive(found: ExtendedQuote, now: datetime, liveness: Decimal) -> bool
 class _Ticks:
     """One handed-over symbol's ticks reads: what the last answer covered and gave."""
 
-    covered_to: datetime  # prints up to this time were already given to the watch
+    covered_to: datetime  # prints up to this time were given to the watch
+    inclusive: bool = True  # no read answered yet: a print AT covered_to (the open) is new
     answered_at: float | None = None  # monotonic seconds of the last answered read
-    given: TradePrint | None = None  # the print the watch was given (lowest of the last read)
+    given: tuple[TradePrint, ...] = ()  # the prints of the last answered read not given before
     newest: datetime | None = None  # the newest print seen (liveness)
     answered: int = 0
     failed: int = 0
     gaps: int = 0
     longest_between: float = 0.0  # seconds between two answered reads, the longest
-    blind: bool = field(default=False)  # this pass: failed or not covered
+    failing: bool = field(default=False)  # the last sent read failed (journaled once)
 
 
-def lowest_new(prints: Sequence[TradePrint], after: datetime) -> TradePrint | None:
-    """The lowest-priced print strictly after `after` (the newest of equal prices), or None."""
-    new = [p for p in prints if p.time > after]
-    return min(new, key=lambda p: (p.price, -p.time.timestamp())) if new else None
+def new_prints(prints: Sequence[TradePrint], after: datetime,
+               inclusive: bool) -> tuple[TradePrint, ...]:
+    """The prints after `after` (at it too when `inclusive`), oldest first."""
+    return tuple(sorted((p for p in prints if p.time > after or (inclusive and p.time == after)),
+                        key=lambda p: p.time))
 
 
 def covers(prints: Sequence[TradePrint], count: int, since: datetime) -> bool:
-    """Whether an answer reaches back to `since`: a page shorter than asked holds every print
-    there is; a full one must hold one at or before `since`."""
+    """Whether an answer reaches back to `since`: a page shorter than asked is taken to hold
+    every print there is (unproven: a probe on the enable list); a full one must hold one at or
+    before `since`."""
     return len(prints) < count or min(p.time for p in prints) <= since
+
+
+def regular_open(calendar: SessionCalendar | None, at: datetime) -> datetime | None:
+    """The regular session's open on the New York date of `at`, None when not known (no
+    calendar, or a day it refuses): the first ticks read then covers from the hand-over."""
+    if calendar is None:
+        return None
+    try:
+        return calendar.day_at(at).regular_open
+    except CalendarRefused:
+        return None
 
 
 class ExtendedWatchFeed:
     """Reads the extended snapshot for the symbols the engine watches; serves `quote`."""
 
     def __init__(self, config: Config, market: ExtendedQuotes, store: Store, run_id: str,
-                 now: Callable[[], datetime], monotonic: Callable[[], float]) -> None:
+                 now: Callable[[], datetime], monotonic: Callable[[], float],
+                 regular_open: Callable[[datetime], datetime | None] = lambda _at: None,
+                 ) -> None:
         self.config = config
         self.market = market
         self.store = store
         self.run_id = run_id
         self.now = now
         self.monotonic = monotonic
+        # The regular session's open on the day of an instant (None: not known); a handed-over
+        # symbol's first ticks read covers from there.
+        self.regular_open = regular_open
         self._seen: dict[str, _Seen] = {}
         self._failing = False
         self._ticks: dict[str, _Ticks] = {}
@@ -159,39 +182,31 @@ class ExtendedWatchFeed:
         liveness = self.config.session.extended_liveness_seconds
         if handed:
             self._read_ticks(handed, mono)
-            found = [self._with_ticks(e) for e in found
-                     if not self._ticks.get(e.quote.symbol, _Ticks(now)).blind]
-        self._seen = {e.quote.symbol: _Seen(WatchQuote(e.quote, self._alive(e, now, liveness),
-                                                       e.last_price, e.last_trade_time), mono)
+        self._seen = {e.quote.symbol: _Seen(self._watch_quote(e, now, liveness), mono)
                       for e in found}
         if self._failing:
             self._failing = False
             with self.store.transaction():
                 self.store.append(WATCH_READ_ANSWERED, {"symbols": wanted}, run_id=self.run_id)
 
-    def _alive(self, found: ExtendedQuote, now: datetime, liveness: Decimal) -> bool:
-        """Liveness by the symbol's newest trade: a handed-over symbol's newest regular print
-        (the watch is given the lowest, which may be older)."""
+    def _watch_quote(self, found: ExtendedQuote, now: datetime,
+                     liveness: Decimal) -> WatchQuote:
+        """The book with its trade: a handed-over symbol's prints from its ticks reads (liveness
+        by the newest), never the snapshot's extended trade."""
         ticks = self._ticks.get(found.quote.symbol)
         if ticks is None:
-            return symbol_alive(found, now, liveness)
-        return symbol_alive(ExtendedQuote(found.quote, None, ticks.newest), now, liveness)
-
-    def _with_ticks(self, found: ExtendedQuote) -> ExtendedQuote:
-        """A handed-over symbol's book with the trade from its ticks reads, never the
-        snapshot's extended trade."""
-        ticks = self._ticks.get(found.quote.symbol)
-        if ticks is None:
-            return found
-        given = ticks.given
-        return ExtendedQuote(found.quote, None if given is None else given.price,
-                             None if given is None else given.time)
+            return WatchQuote(found.quote, symbol_alive(found, now, liveness), found.last_price,
+                              found.last_trade_time)
+        alive = symbol_alive(ExtendedQuote(found.quote, None, ticks.newest), now, liveness)
+        return WatchQuote(found.quote, alive,
+                          prints=tuple((p.price, p.time) for p in ticks.given))
 
     def _read_ticks(self, handed: Mapping[str, datetime], mono: float) -> None:
         for symbol, at in handed.items():
-            self._ticks.setdefault(symbol, _Ticks(covered_to=at))
-        for ticks in self._ticks.values():
-            ticks.blind = False
+            if symbol not in self._ticks:
+                opened = self.regular_open(at)
+                self._ticks[symbol] = _Ticks(
+                    covered_to=opened if opened is not None and opened <= at else at)
         order = sorted(handed, key=lambda s: (self._ticks[s].answered_at is not None,
                                               self._ticks[s].answered_at or 0.0, s))
         count = self.config.session.handed_watch_ticks_count
@@ -205,22 +220,22 @@ class ExtendedWatchFeed:
             except BudgetExhausted as exc:
                 self._ticks_not_sent(order[index:], exc)
                 return
-            except Exception as exc:  # noqa: BLE001 - a sent read that failed: blind
+            except Exception as exc:  # noqa: BLE001 - a sent read that failed: no prints
                 ticks.failed += 1
-                ticks.blind = True
-                self._journal(TICKS_READ_FAILED, {"symbol": symbol,
-                                                  "cause": type(exc).__name__})
+                ticks.given = ()
+                if not ticks.failing:
+                    ticks.failing = True
+                    self._journal(TICKS_READ_FAILED, {"symbol": symbol,
+                                                      "cause": type(exc).__name__})
                 continue
+            ticks.failing = False
             if prints and not covers(prints, count, ticks.covered_to):
                 ticks.gaps += 1
-                ticks.blind = True
                 self._journal(TICKS_COVERAGE_GAP, {
                     "symbol": symbol, "covered_to": ticks.covered_to.isoformat(),
                     "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
-            else:
-                low = lowest_new(prints, ticks.covered_to)
-                if low is not None:
-                    ticks.given = low
+            ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive)
+            ticks.inclusive = False
             if prints:
                 newest = max(p.time for p in prints)
                 ticks.newest = newest if ticks.newest is None else max(ticks.newest, newest)
