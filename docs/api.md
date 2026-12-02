@@ -1442,14 +1442,21 @@ reading the file, since no publisher runs to update or end it. On
   last content in grey, "No update since", since Apple delays and coalesces priority `5` pushes
   of a healthy bot too; a server that is down gets the red silent alarm from the off-server
   alarm, docs/deploy-server.md); on `end` also `dismissal-date` =
-  now + `end_linger_seconds` when that is above 0.
+  now + `end_linger_seconds` (0: the card leaves at once).
 - Keep-alive: with `keepalive_seconds` above 0, an activity with no push for that long gets the
   last pushed content again as an `update` at priority `5`: nothing on screen changes, only the
   stale date moves on.
-- Events: `start` when a position is open and no activity is live (the day's first fill, or
-  the first after the activity ended); `update` when the state, the day's result, the positions,
-  a stop price or a stop's confirmation changes, and, with `pnl_refresh_seconds` above 0, at
-  most that often for prices alone; `end` when flat. A start with no `activity_start`
+- Events: `start` when no activity is live and a position is open, or, with `all_day` on, the
+  bot runs within its day (from the session calendar's pre-market open to its extended close on
+  a trading day; a half day only with `[session] half_days_enabled`; never a day the calendar
+  cannot name), flat too; `update` when
+  the state, the day's result, the positions, a stop price or a stop's confirmation changes,
+  and, with `pnl_refresh_seconds` above 0, at most that often for prices alone; `end` when flat
+  outside the bot's day (with `all_day` off: when flat), and when a flat bot stopped cleanly
+  (its last status `stopped`: a stop-bot or a deploy, never the silent alarm). iOS ends an activity 8 hours after its
+  start, so with `renew_after_seconds` above 0 an activity that has stood that long gets an
+  `end` (when no other push is due and the bot is not answering again), and the next look
+  starts a fresh one. A start with no `activity_start`
   token of the app is not sent: the activity stays not live, the journal names the cause once
   (again only when it changes, or after a start was sent), and the next look tries again. While an activity is live, a push-to-start token registered after its start and after every
   `activity_update` token (the app sends it at a launch with no activity showing: a reinstall

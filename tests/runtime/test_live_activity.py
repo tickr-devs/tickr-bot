@@ -57,11 +57,13 @@ def cfg(tmp_path):
                      apns_team_id_variable=APNS.apns_team_id_variable,
                      apns_key_variable=APNS.apns_key_variable)
     # Events only unless a test sets the price refresh: the keep-alive and event tests count
-    # every push, and the shipped refresh is tested on its own below.
+    # every push, and the shipped refresh is tested on its own below. The card lives only while
+    # a position is open and is never renewed, unless a test turns on the day's card (below).
     calendar = base.root / base.session.calendar_file
     shutil.copytree(calendar.parent, tmp_path / Path(base.session.calendar_file).parent)
     return replace(base, root=tmp_path, alerts=alerts,
-                   live_activity=replace(base.live_activity, enabled=True, pnl_refresh_seconds=0))
+                   live_activity=replace(base.live_activity, enabled=True, pnl_refresh_seconds=0,
+                                         all_day=False, renew_after_seconds=0))
 
 
 @pytest.fixture
@@ -241,7 +243,7 @@ def test_flat_ends_at_priority_10_and_a_later_fill_starts_again(world):
     assert aps["event"] == "end"
     assert aps["content-state"]["state"] == "flat"
     assert aps["content-state"]["positions"] == []
-    assert "dismissal-date" not in aps  # linger 0: the system default
+    assert aps["dismissal-date"] == int(world.now.at.timestamp())  # linger 0: gone at once
     assert world.look() == (None, [])
     event, calls = world.look(positions=(POSITION,))
     assert (event, [_token(c) for c in calls]) == (Event.START, [START_TOKEN])
@@ -1094,3 +1096,157 @@ def test_a_price_move_alone_waits_for_the_refresh(world):
     _quotes(world, "12.50")
     # The day moved with the price, but with the refresh off nothing is pushed for it.
     assert world.look(after=0, positions=(POSITION,)) == (None, [])
+
+
+# ---------------------------------------------------------------- the day's card
+
+
+def _day_world(cfg, store, environ, renew=0):  # noqa: F811
+    day = replace(cfg, live_activity=replace(cfg.live_activity, all_day=True,
+                                             renew_after_seconds=renew))
+    return World(day, store, environ)
+
+
+def test_the_day_card_starts_flat_in_the_bot_day_and_ends_at_its_close(cfg, store,
+                                                                       environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)  # T0: 10:00 ET on a full trading day
+    event, calls = world.look()
+    assert (event, [_token(c) for c in calls]) == (Event.START, [START_TOKEN])
+    assert _aps(calls[0])["content-state"]["state"] == "flat"
+    # A close with the day on keeps the card: an update, never an end.
+    world.look(positions=(POSITION,))
+    event, _ = world.look()
+    assert event is Event.UPDATE
+    # 20:00 ET, the extended close: flat ends the card, gone at once.
+    world.now.at = datetime(2026, 11, 17, 0, 59, 59, tzinfo=UTC)
+    event, calls = world.look()
+    assert event is Event.END
+    assert _aps(calls[0])["dismissal-date"] == int(world.now.at.timestamp())
+    assert world.look(3600) == (None, [])
+
+
+def test_a_position_open_after_the_close_keeps_the_card(cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.now.at = datetime(2026, 11, 17, 1, 30, tzinfo=UTC)  # 20:30 ET
+    assert world.look() == (None, [])
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    assert world.look(positions=(POSITION,)) == (None, [])
+    assert world.look()[0] is Event.END
+
+
+@pytest.mark.parametrize("at", [
+    datetime(2026, 11, 16, 8, 59, tzinfo=UTC),   # 03:59 ET, before the pre-market open
+    datetime(2026, 11, 21, 15, 0, tzinfo=UTC),   # a Saturday
+    datetime(2026, 11, 26, 15, 0, tzinfo=UTC),   # Thanksgiving, a closure
+    datetime(2026, 11, 27, 15, 0, tzinfo=UTC),   # a half day: the bot does not trade
+    datetime(2040, 1, 3, 15, 0, tzinfo=UTC),     # past the calendar: never a guess
+])
+def test_no_flat_card_outside_the_bot_day(cfg, store, environ, at):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.now.at = at
+    assert world.look() == (None, [])
+
+
+def test_the_card_is_renewed_before_the_eight_hour_limit(cfg, store, environ):  # noqa: F811
+    renew = 27000
+    world = _day_world(cfg, store, environ, renew=renew)
+    world.now.at = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)  # 04:00 ET
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    started = world.now.at
+    assert world.look(renew - 2, positions=(POSITION,))[0] is not Event.END
+    event, calls = world.look(1, positions=(POSITION,))
+    assert world.now.at - started == timedelta(seconds=renew - 1)
+    assert event is not Event.END
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.END
+    assert _aps(calls[0])["dismissal-date"] == int(world.now.at.timestamp())
+    event, calls = world.look(positions=(POSITION,))
+    assert (event, [_token(c) for c in calls]) == (Event.START, [START_TOKEN])
+    assert _aps(calls[0])["content-state"]["positions"]
+
+
+def test_renewal_off_never_ends_a_live_card(cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ, renew=0)
+    world.look(positions=(POSITION,))
+    assert world.look(40000, positions=(POSITION,))[0] is not Event.END
+
+
+def test_a_half_day_card_only_with_half_days_enabled(cfg, store, environ):  # noqa: F811
+    half = replace(cfg, session=replace(cfg.session, half_days_enabled=True))
+    world = _day_world(half, store, environ)
+    world.now.at = datetime(2026, 11, 27, 15, 0, tzinfo=UTC)  # a half day, the bot runs
+    assert world.look()[0] is Event.START
+    world.now.at = datetime(2026, 11, 27, 22, 0, tzinfo=UTC)  # 17:00 ET, its extended close
+    assert world.look()[0] is Event.END
+
+
+def test_a_flat_bot_that_stops_cleanly_ends_the_card(cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    assert world.look()[0] is Event.START
+    event, calls = world.look(bot_state=contract.BotState.STOPPED)
+    assert event is Event.END
+    assert _aps(calls[0])["dismissal-date"] == int(world.now.at.timestamp())
+    # Never the silent alarm afterwards, while the stopped bot writes nothing.
+    _silence(world, 3600)
+    assert world.publisher.step() is None
+
+
+def test_a_flat_card_whose_bot_stopped_ends_once_its_status_is_old(cfg, store,
+                                                                   environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look()
+    # The bot writes `stopped` once and nothing more; the publisher first sees it stale.
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=None, positions=(), entry_block=CALM, fences=()))
+    before = len(world.wire.calls)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.END
+    (call,) = world.wire.calls[before:]
+    assert _aps(call)["event"] == "end"
+    assert _aps(call)["content-state"]["state"] == "flat"
+    assert world.publisher.step() is None
+
+
+def test_a_bot_that_stops_with_a_position_open_is_still_the_silent_alarm(cfg, store,
+                                                                         environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look(positions=(POSITION,))
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=POSITION, positions=(POSITION,), entry_block=CALM,
+                                 fences=()))
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    assert json.loads((world.data / world.cfg.live_activity.state_file).read_text())[
+        "content"]["reason_code"] == "bot_silent"
+
+
+def test_a_negative_renewal_is_refused(tmp_path):
+    text = re.sub(r"(?m)^renew_after_seconds = \d+$", "renew_after_seconds = -1",
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="renew_after_seconds must be 0"):
+        config_module.load(_copy(tmp_path, text))
+
+
+def test_a_stale_stopped_status_with_a_position_is_the_silent_alarm_on_a_flat_card(
+        cfg, store, environ):  # noqa: F811
+    world = _day_world(cfg, store, environ)
+    world.look()  # a flat card
+    # The bot filled and was stopped while the publisher was not looking.
+    contract.write_status(world.data / world.cfg.api.status_file,
+                          status(world.now.at, bot_state=contract.BotState.STOPPED,
+                                 freshness=Freshness(world.now.at, None,
+                                                     contract.StreamHealth.FRESH),
+                                 position=POSITION, positions=(POSITION,), entry_block=CALM,
+                                 fences=()))
+    before = len(world.wire.calls)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    (call,) = world.wire.calls[before:]
+    assert _aps(call)["event"] == "update"
+    assert _aps(call)["content-state"]["reason_code"] == "bot_silent"
