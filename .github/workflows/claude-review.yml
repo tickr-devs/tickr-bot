@@ -11,52 +11,60 @@ name: claude-review
 # skipped.
 #
 # Safety:
-# - The trigger is `pull_request`, never `pull_request_target`, and pull requests from forks are
-#   skipped, so outside code never runs with this job's tokens.
+# - The trigger is `pull_request_target`, so this workflow, the review script and its
+#   instructions always come from the base branch: a pull request cannot edit its own reviewer to
+#   approve itself. The pull request's head is checked out into review/head as data only, without
+#   credentials, and nothing from it is ever executed. Pull requests from forks are skipped.
 # - Claude sees only trusted input: the description and diff of a branch in this repository, and
 #   earlier comments whose author has write access (OWNER, MEMBER or COLLABORATOR) or is this
 #   workflow's bot. Anyone on GitHub can comment on a public pull request; those comments are
 #   never passed in.
-# - Claude runs in .github/scripts/claude_review.py with reads limited to the checkout, no shell,
-#   no network tools and no GitHub token in its environment. It can only record line comments
+# - Claude runs in .github/scripts/claude_review.py with reads limited to review/, no shell, no
+#   network tools and no GitHub token in its environment. It can only record line comments
 #   and return a verdict; this workflow posts them.
 # - The Claude API is reached through workload identity federation (the job's OIDC token is
 #   exchanged for a short-lived Claude API token); no API key is stored in GitHub. The rule,
 #   service account, workspace and organization below are identifiers, not secrets: the rule
-#   accepts only this workflow's pull_request runs in the tickr-devs repositories.
+#   accepts only this workflow's pull_request_target runs in the tickr-devs repositories.
 # - Approving and queueing use a token of the GitHub App whose id is the variable
 #   TICKR_MERGE_APP_ID and whose key is the secret TICKR_MERGE_APP_KEY, fetched only after the
-#   review has finished. A queue entry or approval made with the workflow's own token would not
-#   start the queue's CI runs or count as a review.
+#   review has finished, in a separate job that runs no third-party Python. A queue entry or
+#   approval made with the workflow's own token would not start the queue's CI runs or count as a
+#   review.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled]
-# One review per pull request at a time; a newer push cancels the review of the older head.
-concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-# Read the code; write review comments, auto-merge state and the request label; request the OIDC
-# token that the Claude API federation exchanges. Nothing else.
-permissions:
-  contents: read
-  pull-requests: write
-  issues: write
-  id-token: write
+# The workflow token can do nothing by default; each job asks for what it needs.
+permissions: {}
 jobs:
   claude-pr-review:
     if: >-
       ${{ !github.event.pull_request.draft
       && github.event.pull_request.head.repo.full_name == github.repository
       && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+    # One review per pull request at a time; a newer push cancels the review of the older head.
+    # Set on the job, not the workflow, so that a skipped run (another label) cancels nothing.
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    # Read the code; write review comments, auto-merge state and the request label; request the
+    # OIDC token that the Claude API federation exchanges. Nothing else.
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
     runs-on: ubuntu-latest
     # A review normally takes 5 to 15 minutes; this bounds a stuck run.
     timeout-minutes: 40
+    outputs:
+      verdict: ${{ steps.post.outputs.verdict }}
     env:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-      # Inside the checkout, the only place Claude may read.
-      REVIEW_DIR: .claude-review-input
+      # Inside review/, the only place Claude may read (paths relative to review/).
+      REVIEW_DIR: input
     steps:
       - name: Turn auto-merge off until this head is approved
         env:
@@ -71,14 +79,23 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/claude-review" --silent
+      # The base branch: this workflow's own script and instructions.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The pull request's head, as data for Claude to read; never run.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          path: review/head
           fetch-depth: 1
           persist-credentials: false
+      - name: Test the read guard
+        run: python3 -m unittest discover -s .github/scripts -p "test_claude_review_*.py"
       - name: Collect the trusted review input
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: review
         run: |
           mkdir -p "$REVIEW_DIR"
           gh api "repos/$GH_REPO/pulls/$PR" --jq '{title, body, author: .user.login}' \
@@ -88,13 +105,20 @@ jobs:
           trusted='select(.author_association == "OWNER" or .author_association == "MEMBER"
             or .author_association == "COLLABORATOR" or .user.login == "github-actions[bot]")'
           {
+            gh api --paginate "repos/$GH_REPO/pulls/$PR/reviews?per_page=100" \
+              --jq ".[] | $trusted | {author: .user.login, at: .submitted_at, state, body}"
             gh api --paginate "repos/$GH_REPO/issues/$PR/comments?per_page=100" \
               --jq ".[] | $trusted | {author: .user.login, at: .created_at, body}"
             gh api --paginate "repos/$GH_REPO/pulls/$PR/comments?per_page=100" \
               --jq ".[] | $trusted | {author: .user.login, at: .created_at, path, line, body}"
-          } | jq -s . > "$REVIEW_DIR/comments.json"
+          } | jq -s 'sort_by(.at)' > "$REVIEW_DIR/comments.json"
       - name: Install the Claude Agent SDK
-        run: python3 -m pip install --quiet --user claude-agent-sdk==0.2.189
+        # Every package pinned by version and hash (regenerate with
+        # `uv pip compile --generate-hashes --python-version 3.12
+        # --python-platform x86_64-manylinux_2_28`).
+        run: >-
+          python3 -m pip install --quiet --user --require-hashes --no-deps
+          -r .github/scripts/claude-review-requirements.txt
       - name: Review
         id: review
         env:
@@ -102,16 +126,18 @@ jobs:
           ANTHROPIC_SERVICE_ACCOUNT_ID: svac_01LTu7ZvnUHKjERLCouaEcTf
           ANTHROPIC_WORKSPACE_ID: wrkspc_011WNxJSnumaPBj9wPoZeV48
           ANTHROPIC_ORGANIZATION_ID: c00d282e-df36-44b2-abf1-c22d60689cbc
-          # Outside the checkout, so Claude cannot read it.
+          # Outside review/, so Claude cannot read it.
           ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/claude-oidc/identity-token
+          REVIEW_INSTRUCTIONS: ${{ github.workspace }}/.github/claude-review.md
+        working-directory: review
         run: |
           mkdir -p -m 700 "$(dirname "$ANTHROPIC_IDENTITY_TOKEN_FILE")"
-          python3 .github/scripts/claude_review.py
+          python3 "$GITHUB_WORKSPACE/.github/scripts/claude_review.py"
       - name: Post the review
         id: post
-        if: ${{ steps.review.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: review
         run: |
           result="$REVIEW_DIR/result.json"
           verdict=$(jq -r .verdict "$result")
@@ -121,11 +147,12 @@ jobs:
             *) echo "unknown verdict: $verdict"; exit 1 ;;
           esac
           cost=$(jq -r .cost_usd "$result")
+          turns=$(jq -r .turns "$result")
           body="**Claude review: $title** at $HEAD_SHA
 
           $(jq -r .summary "$result")
 
-          <sub>.github/workflows/claude-review.yml · $(jq -r .turns "$result") turns · cost \$$cost</sub>"
+          <sub>.github/workflows/claude-review.yml · $turns turns · cost \$$cost</sub>"
           # One review with every line comment. A comment on a line outside the diff makes GitHub
           # refuse the whole review, so then the comments go into the body instead.
           if ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
@@ -139,9 +166,24 @@ jobs:
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+  claude-review-queue:
+    # Approves and queues the head that claude-pr-review approved. A separate job: no checkout,
+    # no third-party Python, and the App key only ever reaches this runner.
+    needs: claude-pr-review
+    if: ${{ needs.claude-pr-review.outputs.verdict == 'approve' && vars.TICKR_MERGE_APP_ID != '' }}
+    concurrency:
+      group: claude-review-queue-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
       - name: Get the merge token
         id: merge-token
-        if: ${{ steps.post.outputs.verdict == 'approve' && vars.TICKR_MERGE_APP_ID != '' }}
         # actions/create-github-app-token v3.4.0, pinned by commit because the step holds the key.
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
         with:
@@ -150,7 +192,6 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - name: Approve and queue the reviewed head
-        if: ${{ steps.merge-token.outputs.token != '' }}
         env:
           GH_TOKEN: ${{ steps.merge-token.outputs.token }}
         run: |

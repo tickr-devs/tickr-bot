@@ -1,10 +1,12 @@
 """Claude's review of one pull request head, run by .github/workflows/claude-review.yml.
 
-Inputs: the pull request's description, diff and trusted earlier comments, written to
-REVIEW_DIR inside the checkout by the workflow's previous step, and the review instructions in
-.github/claude-review.md. Claude runs through the Claude Agent SDK with Read, Grep and Glob,
-each call checked by `allow_tool` to stay inside the checkout, plus one tool that records a
-comment on a changed line. It has no shell, no network tools and no GitHub token; the OIDC
+Runs with the review root as its working directory: `head/` holds the pull request's head
+commit (data only, never executed) and REVIEW_DIR the description, diff and trusted earlier
+comments written by the workflow's previous step. This script and the instructions file
+(REVIEW_INSTRUCTIONS) come from the base branch, so a pull request cannot change its own
+reviewer. Claude runs through the Claude Agent SDK with Read, Grep and Glob, each call checked
+by `allow_tool` to stay inside the review root, plus one tool that records a comment on a
+changed line. It has no shell, no network tools and no GitHub token; the OIDC
 request credentials are removed from the environment before Claude starts.
 
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
@@ -35,6 +37,7 @@ from claude_agent_sdk import (
     query,
     tool,
 )
+from claude_review_paths import refusal
 
 # The model that reviews.
 MODEL = "claude-fable-5-2"
@@ -80,31 +83,16 @@ async def comment_on_line(args: dict[str, object]) -> dict[str, object]:
     return {"content": [{"type": "text", "text": f"Recorded comment {len(comments)}."}]}
 
 
-CHECKOUT = Path.cwd().resolve()
-# The path argument of each file tool; a missing one means the current directory.
-PATH_ARGUMENTS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
-
-
-def inside_checkout(value: object) -> bool:
-    if not isinstance(value, str):
-        return False
-    return (CHECKOUT / value).resolve().is_relative_to(CHECKOUT)
+# The review root (the working directory); the only place Claude may read.
+REVIEW_ROOT = Path.cwd().resolve()
 
 
 async def allow_tool(
     name: str, arguments: dict[str, object], context: ToolPermissionContext
 ) -> PermissionResultAllow | PermissionResultDeny:
-    """Allows only the file tools, and only inside the checkout: no /proc, $HOME or runner files."""
-    if name not in PATH_ARGUMENTS:
-        return PermissionResultDeny(message=f"{name} is not available in this review")
-    paths = [arguments.get(PATH_ARGUMENTS[name], ".")]
-    if name == "Glob":
-        paths.append(arguments.get("pattern"))
-    if name == "Grep" and "glob" in arguments:
-        paths.append(arguments["glob"])
-    if all(inside_checkout(path) for path in paths):
-        return PermissionResultAllow()
-    return PermissionResultDeny(message="only files inside the repository checkout can be read")
+    """Allows only the file tools, and only inside the review root (see claude_review_paths)."""
+    reason = refusal(name, arguments, REVIEW_ROOT)
+    return PermissionResultAllow() if reason is None else PermissionResultDeny(message=reason)
 
 
 def fetch_oidc_token(request_url: str, request_token: str) -> str:
@@ -114,11 +102,24 @@ def fetch_oidc_token(request_url: str, request_token: str) -> str:
         return json.load(response)["value"]
 
 
+def write_token(path: Path, token: str) -> None:
+    """Replaces the token file in one step, so the SDK never reads a partly written token."""
+    partial = path.with_name(path.name + ".partial")
+    partial.write_text(token)
+    partial.chmod(0o600)
+    os.replace(partial, path)
+
+
 async def keep_token_fresh(path: Path, request_url: str, request_token: str) -> None:
     while True:
         await asyncio.sleep(TOKEN_REFRESH_SECONDS)
-        token = await asyncio.to_thread(fetch_oidc_token, request_url, request_token)
-        path.write_text(token)
+        try:
+            token = await asyncio.to_thread(fetch_oidc_token, request_url, request_token)
+        except OSError as error:
+            # The previous token stays valid until it expires; the next cycle tries again.
+            print(f"OIDC token refresh failed, retrying: {error}", file=sys.stderr)
+            continue
+        write_token(path, token)
 
 
 async def review(review_dir: Path, instructions: str) -> dict[str, object]:
@@ -127,9 +128,10 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         f"Pull request: #{os.environ['PR']}\n"
         f"Head commit: {os.environ['HEAD_SHA']}\n\n"
         f"The description is in {review_dir}/pr.json, the diff in {review_dir}/diff.patch and "
-        f"earlier comments by trusted accounts in {review_dir}/comments.json. The checkout of "
-        "the head commit is the current directory; files outside it cannot be read.\n\n"
-        + instructions
+        f"earlier comments by trusted accounts in {review_dir}/comments.json. The head commit "
+        "is checked out in head/; paths in the diff and in your line comments are relative to "
+        "head/ (write them without the head/ prefix). Files outside the current directory "
+        "cannot be read.\n\n" + instructions
     )
     options = ClaudeAgentOptions(
         model=MODEL,
@@ -166,11 +168,10 @@ async def main() -> None:
     # Taken out of the environment so the Claude process never inherits them.
     request_url = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_URL")
     request_token = os.environ.pop("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
-    token_file.write_text(await asyncio.to_thread(fetch_oidc_token, request_url, request_token))
-    token_file.chmod(0o600)
+    write_token(token_file, await asyncio.to_thread(fetch_oidc_token, request_url, request_token))
     refresher = asyncio.create_task(keep_token_fresh(token_file, request_url, request_token))
     try:
-        instructions = Path(".github/claude-review.md").read_text(encoding="utf-8")
+        instructions = Path(os.environ["REVIEW_INSTRUCTIONS"]).read_text(encoding="utf-8")
         outcome = await review(review_dir, instructions)
     finally:
         refresher.cancel()
