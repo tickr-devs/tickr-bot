@@ -634,6 +634,18 @@ revoke_port = 0
 # File holding the SHA-256 (hex) of the bearer token tickr-auth presents on revoke_port, relative to data_dir; the
 # token itself is only in tickr-auth's secret; missing = every revoke refused; read by the api server (revoke_port).
 revoke_token_hash_file = "revoke-token-sha256.txt"
+# Whether the API reconciles sign-in authority with tickr-auth (api/authsync.py): off = nothing is read, polled or
+# gated by it; read by the api server at start.
+auth_sync_enabled = false
+# File holding the API's checkpoint of tickr-auth's authority, relative to data_dir, written 0600; a missing file
+# refuses every account and is never created by reading; read and written by the api server (auth_sync_enabled).
+auth_sync_checkpoint_file = "auth-sync.json"
+# Seconds since the last applied complete snapshot (API monotonic clock) after which sign-in, refresh, account-bound
+# requests and sensitive commands are refused; read by the api server (auth_sync_enabled).
+auth_sync_max_age_seconds = 120
+# Seconds since the last applied complete snapshot after which Live confirmation is refused; at most
+# auth_sync_max_age_seconds; read by the api server (auth_sync_enabled).
+auth_sync_live_max_age_seconds = 30
 # Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
 # api/websession.py); needs remote_signin_accounts; read by the api server at start.
 web_session_enabled = false

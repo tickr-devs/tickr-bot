@@ -49,6 +49,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import tickr.version as running_code
 from tickr.api import (
     authlimit,
+    authsync,
     contract,
     devices,
     flow,
@@ -230,6 +231,9 @@ class ApiSettings:
     revocation_path: Path  # each account's revocation floor (api/revocation.py)
     revoke_port: int  # tickr-auth's loopback port for POST /internal/revoke; 0 = off
     revoke_token_hash_path: Path  # SHA-256 of tickr-auth's revoke bearer token
+    # Reconciliation with tickr-auth (api/authsync.py): its checkpoint file and freshness; None
+    # while [api] auth_sync_enabled is false.
+    auth_sync: tuple[Path, authsync.Freshness] | None
     web: websession.WebRules | None  # the site's browser sessions; None while off
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
@@ -422,6 +426,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         revocation_path=data / api.remote_revocation_file,
         revoke_port=api.revoke_port,
         revoke_token_hash_path=data / api.revoke_token_hash_file,
+        auth_sync=_auth_sync(cfg),
         web=web,
         session_lifetimes=_session_lifetimes(cfg),
         auth_max_addresses=api.remote_auth_max_addresses,
@@ -2774,6 +2779,19 @@ def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
         clock_skew_seconds=api.remote_signin_clock_skew_seconds,
         require_version=api.remote_signin_require_version)
     return rules, key
+
+
+def _auth_sync(cfg: Config) -> tuple[Path, authsync.Freshness] | None:
+    """The checkpoint path and freshness, or None while `[api] auth_sync_enabled` is false."""
+    api = cfg.api
+    if not 0 < api.auth_sync_live_max_age_seconds <= api.auth_sync_max_age_seconds:
+        raise ConfigError("[api] auth_sync_live_max_age_seconds must be positive and at most "
+                          "auth_sync_max_age_seconds")
+    if not api.auth_sync_enabled:
+        return None
+    return (cfg.root / cfg.run.data_dir / api.auth_sync_checkpoint_file,
+            authsync.Freshness(api.auth_sync_max_age_seconds,
+                               api.auth_sync_live_max_age_seconds))
 
 
 def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:

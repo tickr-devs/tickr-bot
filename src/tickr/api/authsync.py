@@ -1,5 +1,6 @@
-"""The bot's copy of tickr-auth's authority: the checkpoint reconciliation keeps (pure rules,
-not wired to any route or listener yet).
+"""The bot's copy of tickr-auth's authority: the checkpoint reconciliation keeps. The rules
+below are pure functions; `Reconciler` is the API's one holder of the checkpoint (lock, file,
+freshness). Nothing polls or gates with it yet (`[api] auth_sync_enabled` is off).
 
 tickr-auth's store has a random `generation` and a `revision` that rises with every authority
 change (tickr/auth/sync.py there). This side keeps, in one private file:
@@ -8,20 +9,27 @@ change (tickr/auth/sync.py there). This side keeps, in one private file:
   side applied (a single account's revoke event never moves it, so an event for one account at
   revision 12 cannot acknowledge another account's change at 11 still in flight);
 - per account: the highest security version seen (it only rises), eligibility and the Live
-  role as of `as_of` (the revision they were last set from), and a block with its cause;
+  role as of `as_of` (the revision they were last set from), a block with its cause, and
+  whether a complete snapshot ever listed it (`listed`);
 - `pending`: accounts a revoke event restricted, held until a complete snapshot at or after
   the event's revision has been applied;
-- `distrusted`: set by the first snapshot or event of another generation. From then on every
-  account is refused with that cause until the store's lineage is settled (a later step): an
-  unchanged checkpoint must not keep answering for a store that may have been restored.
+- `distrusted`: set by the first snapshot or event of another generation, or by a second
+  complete snapshot at the applied revision that says something else. From then on every
+  account is refused with that first cause (a later one never replaces it) until the store's
+  lineage is settled (a later step): an unchanged checkpoint must not keep answering for a
+  store that may have been restored;
+- `digest`: what the last applied complete snapshot said about authority (delivery lag left
+  out), so the comparison above survives a restart.
 
 Rules (each refusal names one cause):
 - a snapshot or an event of another generation changes no account and distrusts the whole
   checkpoint at once (`generation_changed`); a snapshot of a lower revision than applied is
   not applied (`snapshot_older`);
-- a known account missing from a snapshot (`account_missing`), or a version lower than one
-  learned at or before the snapshot's revision (`version_lower`), blocks that account until an
-  operator clears it (a snapshot older than an event may show the older version: no block);
+- an account a snapshot listed before and now leaves out (`account_missing`), or a version
+  lower than one learned at or before the snapshot's revision (`version_lower`), blocks that
+  account until an operator clears it (a snapshot older than an event may show the older
+  version: no block; an account so far seen only in an event newer than the snapshot is not
+  missing from it);
 - eligibility follows revision order: an event that says "not eligible" applies at once; one
   that does not say holds the account `pending`; a snapshot sets eligibility only when its
   revision is at least the account's `as_of`, and clears `pending` only then;
@@ -29,7 +37,12 @@ Rules (each refusal names one cause):
   it, so a disable followed by a re-enable can never revive a session of an older version.
 
 An account may sign in, refresh or command only when eligible, unblocked and not pending
-(`allowed`). Nothing here reads a clock: freshness is the caller's.
+(`allowed`). The pure rules read no clock; `Reconciler` adds freshness on the API's monotonic
+clock: a process starts stale, and only a complete snapshot applied and written renews it (never
+an event, an older or refused snapshot, a conflict or a failed write). Past `[api]
+auth_sync_max_age_seconds` (Live: `auth_sync_live_max_age_seconds`) every account is refused
+(`snapshot_stale`); a checkpoint that cannot be read or written refuses every account
+(`checkpoint_unreadable`) until a restart reads it again.
 
 The checkpoint file (`load`, `save`): a missing file is no checkpoint, so every account is
 refused (`uninitialized`); nothing here makes a first checkpoint by itself. A lost file
@@ -39,13 +52,19 @@ the file is absent. A file out of shape is a SnapshotError, never replaced by a 
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
+import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 GENERATION = re.compile(r"[0-9a-f]{32}")  # used with fullmatch
+DIGEST = re.compile(r"[0-9a-f]{64}")  # SHA-256 hex, used with fullmatch
 ACCOUNT_FIELDS = frozenset({"version", "eligible", "live", "changed_revision",
                             "oldest_undelivered_seconds"})
 
@@ -58,6 +77,9 @@ NOT_ELIGIBLE = "not_eligible"
 PENDING = "pending_snapshot"
 UNKNOWN_ACCOUNT = "unknown_account"
 UNINITIALIZED = "uninitialized"
+STALE = "snapshot_stale"  # no complete snapshot applied recently enough
+UNREADABLE = "checkpoint_unreadable"  # the file could not be read or written
+CONFLICT = "snapshot_conflict"  # two different authorities at one complete revision
 CAUSE = re.compile(r"[a-z_]{1,32}")  # a stored cause, one of the names above (fullmatch)
 
 
@@ -73,6 +95,7 @@ class AccountState:
     as_of: int  # the revision eligibility and role were last set from
     version_at: int  # the revision `version` was learned at (an older snapshot may be lower)
     blocked: str | None = None  # a sticky cause until an operator clears it
+    listed: bool = True  # a complete snapshot has listed it (False: seen only in events)
 
 
 @dataclass(frozen=True)
@@ -81,7 +104,8 @@ class Checkpoint:
     revision: int  # the highest complete snapshot applied
     accounts: dict[str, AccountState] = field(default_factory=dict)
     pending: dict[str, int] = field(default_factory=dict)  # account -> event revision
-    distrusted: str | None = None  # a cause refusing every account (another generation seen)
+    distrusted: str | None = None  # the first cause refusing every account
+    digest: str | None = None  # authority of the last applied complete snapshot
 
 
 def parse_snapshot(document: Any) -> tuple[str, int, dict[str, dict[str, Any]]]:
@@ -113,7 +137,7 @@ def first(document: Any) -> Checkpoint:
     generation, revision, accounts = parse_snapshot(document)
     return Checkpoint(generation, revision, {
         a: AccountState(r["version"], r["eligible"], r["live"], revision, revision)
-        for a, r in accounts.items()})
+        for a, r in accounts.items()}, digest=_authority(document))
 
 
 def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, str | None]:
@@ -121,12 +145,16 @@ def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, s
     why it was not applied (GENERATION_CHANGED, SNAPSHOT_OLDER)."""
     generation, revision, accounts = parse_snapshot(document)
     if generation != checkpoint.generation:
-        return replace(checkpoint, distrusted=GENERATION_CHANGED), GENERATION_CHANGED
+        return (replace(checkpoint, distrusted=checkpoint.distrusted or GENERATION_CHANGED),
+                GENERATION_CHANGED)
     if revision < checkpoint.revision:
         return checkpoint, SNAPSHOT_OLDER
     states = dict(checkpoint.accounts)
     for account, old in checkpoint.accounts.items():
-        if account not in accounts:
+        if account not in accounts \
+                and (old.listed or checkpoint.pending.get(account, 0) <= revision):
+            # (An account seen only in an event newer than this snapshot is not missing from
+            # it; it stays held pending until a snapshot at or past that event.)
             states[account] = replace(old, eligible=False, blocked=old.blocked or ACCOUNT_MISSING)
     for account, row in accounts.items():
         old = states.get(account)
@@ -144,7 +172,8 @@ def apply_snapshot(checkpoint: Checkpoint, document: Any) -> tuple[Checkpoint, s
         states[account] = AccountState(max(old.version, row["version"]), eligible, live, as_of,
                                        version_at, blocked)
     pending = {a: r for a, r in checkpoint.pending.items() if r > revision}
-    return Checkpoint(generation, revision, states, pending, checkpoint.distrusted), None
+    return Checkpoint(generation, revision, states, pending, checkpoint.distrusted,
+                      checkpoint.digest), None
 
 
 def apply_event(checkpoint: Checkpoint, generation: str, account: str, version: int,
@@ -155,8 +184,8 @@ def apply_event(checkpoint: Checkpoint, generation: str, account: str, version: 
     own revision does not move. An event of another generation changes no account and
     distrusts the checkpoint."""
     if generation != checkpoint.generation:
-        return replace(checkpoint, distrusted=GENERATION_CHANGED)
-    old = checkpoint.accounts.get(account, AccountState(0, False, False, 0, 0))
+        return replace(checkpoint, distrusted=checkpoint.distrusted or GENERATION_CHANGED)
+    old = checkpoint.accounts.get(account, AccountState(0, False, False, 0, 0, listed=False))
     state = old
     if version >= old.version:
         state = replace(old, version=version, version_at=max(old.version_at, revision))
@@ -190,10 +219,12 @@ def render(checkpoint: Checkpoint) -> str:
     return json.dumps({
         "generation": checkpoint.generation, "revision": checkpoint.revision,
         "accounts": {a: {"version": s.version, "eligible": s.eligible, "live": s.live,
-                         "as_of": s.as_of, "version_at": s.version_at, "blocked": s.blocked}
+                         "as_of": s.as_of, "version_at": s.version_at, "blocked": s.blocked,
+                         "listed": s.listed}
                      for a, s in sorted(checkpoint.accounts.items())},
         "pending": dict(sorted(checkpoint.pending.items())),
         "distrusted": checkpoint.distrusted,
+        "digest": checkpoint.digest,
     }, indent=1) + "\n"
 
 
@@ -203,11 +234,19 @@ def loads(text: str | bytes) -> Any:
     document. Used for the checkpoint file and for every snapshot body before
     `parse_snapshot`."""
     try:
-        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+        return json.loads(text, object_pairs_hook=_unique_keys, parse_constant=_no_constant,
+                          parse_float=_finite)
     except SnapshotError:
         raise  # its own cause (a key written twice, NaN or Infinity), not renamed
     except ValueError:
         raise SnapshotError("not one JSON document") from None
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise SnapshotError("a number out of range")
+    return value
 
 
 def _no_constant(name: str) -> Any:
@@ -227,30 +266,33 @@ def parse(text: str) -> Checkpoint:
     document = loads(text)
     if not isinstance(document, dict) \
             or set(document) != {"generation", "revision", "accounts", "pending",
-                                 "distrusted"}:
+                                 "distrusted", "digest"}:
         raise SnapshotError("checkpoint keys")
     generation, revision = document["generation"], document["revision"]
     accounts, pending = document["accounts"], document["pending"]
-    distrusted = document["distrusted"]
+    distrusted, digest = document["distrusted"], document["digest"]
     if not isinstance(generation, str) or not GENERATION.fullmatch(generation) \
             or not _count(revision) or not isinstance(accounts, dict) \
             or not isinstance(pending, dict) \
             or any(not _name(a) or not _count(r) for a, r in pending.items()) \
-            or not (distrusted is None or _cause(distrusted)):
+            or not (distrusted is None or _cause(distrusted)) \
+            or not (digest is None or (isinstance(digest, str) and DIGEST.fullmatch(digest))):
         raise SnapshotError("checkpoint header")
     states = {}
     for account, row in accounts.items():
         if not _name(account) or not isinstance(row, dict) \
                 or set(row) != {"version", "eligible", "live", "as_of", "version_at",
-                                "blocked"} \
+                                "blocked", "listed"} \
                 or not _count(row["version"]) or type(row["eligible"]) is not bool \
                 or type(row["live"]) is not bool or not _count(row["as_of"]) \
                 or not _count(row["version_at"]) \
-                or not (row["blocked"] is None or _cause(row["blocked"])):
+                or not (row["blocked"] is None or _cause(row["blocked"])) \
+                or type(row["listed"]) is not bool:
             raise SnapshotError("checkpoint account")
         states[account] = AccountState(row["version"], row["eligible"], row["live"],
-                                       row["as_of"], row["version_at"], row["blocked"])
-    return Checkpoint(generation, revision, states, dict(pending), distrusted)
+                                       row["as_of"], row["version_at"], row["blocked"],
+                                       row["listed"])
+    return Checkpoint(generation, revision, states, dict(pending), distrusted, digest)
 
 
 def _count(value: Any) -> bool:
@@ -283,3 +325,108 @@ def save(path: Path, checkpoint: Checkpoint) -> None:
     from tickr.api.server import _write_private  # the API's one private-file writer
 
     _write_private(path, render(checkpoint))
+
+
+@dataclass(frozen=True)
+class Freshness:
+    """How old the last applied complete snapshot may be (seconds on the API's monotonic
+    clock) before every account is refused (`[api] auth_sync_*`)."""
+    max_age_seconds: int  # sign-in, refresh, account-bound requests, sensitive commands
+    live_max_age_seconds: int  # Live confirmation (an upper bound; it also pulls fresh)
+
+
+class Reconciler:
+    """The API's one holder of the checkpoint: load, apply and save happen under one lock, and
+    freshness is published only after a complete snapshot was applied and written. A process
+    starts with no fresh snapshot. A checkpoint that cannot be read or written refuses every
+    account (`checkpoint_unreadable`) until a restart reads it again."""
+
+    def __init__(self, path: Path, freshness: Freshness,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.path = path
+        self.freshness = freshness
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._applied_at: float | None = None
+        self._broken = False
+        try:
+            self._checkpoint = load(path)
+        except (OSError, SnapshotError):
+            self._checkpoint, self._broken = None, True
+
+    def snapshot(self, text: str | bytes) -> str | None:
+        """Apply one complete snapshot body; None when applied (freshness renewed), else the
+        cause it was not (SnapshotError for a body out of shape)."""
+        document = loads(text)
+        _, revision, _ = parse_snapshot(document)
+        digest = _authority(document)
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            checkpoint = self._checkpoint
+            if checkpoint is None:
+                return UNINITIALIZED
+            if checkpoint.digest not in (None, digest) and revision == checkpoint.revision \
+                    and checkpoint.generation == document["generation"]:
+                new, cause = replace(checkpoint, distrusted=checkpoint.distrusted or CONFLICT), \
+                    CONFLICT
+            else:
+                new, cause = apply_snapshot(checkpoint, document)
+                if cause is None:
+                    new = replace(new, digest=digest)
+            if not self._store(new):
+                return UNREADABLE
+            if cause is None:
+                self._applied_at = self._clock()
+            return cause
+
+    def event(self, generation: str, account: str, version: int, revision: int,
+              eligible: bool | None) -> str | None:
+        """Apply one revoke event (never renews freshness); None, or why it was not kept
+        (SnapshotError for fields out of shape, refused before anything is written)."""
+        if not isinstance(generation, str) or not GENERATION.fullmatch(generation) \
+                or not _name(account) or not _count(version) or not _count(revision) \
+                or not (eligible is None or type(eligible) is bool):
+            raise SnapshotError("event fields")
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            if self._checkpoint is None:
+                return UNINITIALIZED
+            new = apply_event(self._checkpoint, generation, account, version, revision, eligible)
+            if not self._store(new):
+                return UNREADABLE
+            return GENERATION_CHANGED if generation != new.generation else None
+
+    def refused(self, account: str, live: bool = False) -> str | None:
+        """Why `account` may not act now, or None: the checkpoint's own answer, then age."""
+        with self._lock:
+            if self._broken:
+                return UNREADABLE
+            cause = refused(self._checkpoint, account, live)
+            if cause is not None:
+                return cause
+            limit = self.freshness.live_max_age_seconds if live \
+                else self.freshness.max_age_seconds
+            if self._applied_at is None or self._clock() - self._applied_at > limit:
+                return STALE
+            return None
+
+    def _store(self, new: Checkpoint) -> bool:
+        if new == self._checkpoint:
+            return True
+        try:
+            save(self.path, new)
+        except OSError:
+            self._broken, self._applied_at = True, None
+            return False
+        self._checkpoint = new
+        return True
+
+
+def _authority(document: dict[str, Any]) -> str:
+    """A digest of what a snapshot says about authority, leaving out delivery lag."""
+    accounts = {a: {k: v for k, v in r.items() if k != "oldest_undelivered_seconds"}
+                for a, r in document["accounts"].items()}
+    body = json.dumps([document["generation"], document["revision"], accounts], sort_keys=True)
+    return hashlib.sha256(body.encode("ascii")).hexdigest()
