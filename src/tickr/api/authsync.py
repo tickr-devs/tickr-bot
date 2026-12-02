@@ -2,7 +2,8 @@
 below are pure functions; `Reconciler` is the API's one holder of the checkpoint (lock, file,
 freshness). While `[api] auth_sync_enabled` is true, the poller (api/authpoll.py) applies a
 snapshot to it every `auth_sync_poll_seconds` and the revoke listener (api/revoke.py) applies
-each event; nothing gates a request with it yet (the gate comes separately).
+each event, and the API's gate (server.py `_authority_refused`) asks it before every sign-in,
+refresh and request of a signed-in device.
 
 tickr-auth's store has a random `generation` and a `revision` that rises with every authority
 change (tickr/auth/sync.py there). This side keeps, in one private file:
@@ -82,6 +83,7 @@ UNINITIALIZED = "uninitialized"
 STALE = "snapshot_stale"  # no complete snapshot applied recently enough
 UNREADABLE = "checkpoint_unreadable"  # the file could not be read or written
 CONFLICT = "snapshot_conflict"  # two different authorities at one complete revision
+VERSION_BEHIND = "version_behind"  # a sign-in or grant below the account's known version
 CAUSE = re.compile(r"[a-z_]{1,32}")  # a stored cause, one of the names above (fullmatch)
 
 
@@ -198,9 +200,12 @@ def apply_event(checkpoint: Checkpoint, generation: str, account: str, version: 
     return replace(checkpoint, accounts={**checkpoint.accounts, account: state}, pending=pending)
 
 
-def refused(checkpoint: Checkpoint | None, account: str, live: bool = False) -> str | None:
+def refused(checkpoint: Checkpoint | None, account: str, live: bool = False,
+            version: int | None = None) -> str | None:
     """Why `account` may not sign in, refresh or command now (or confirm Live, with `live`),
-    or None when it may."""
+    or None when it may. With `version` (the security version a sign-in or grant carries), a
+    version below the highest this checkpoint learned for the account, from a snapshot or an
+    event, is refused too: a revoke event that is late or lost cannot keep it alive."""
     if checkpoint is None:
         return UNINITIALIZED
     if checkpoint.distrusted is not None:
@@ -214,6 +219,8 @@ def refused(checkpoint: Checkpoint | None, account: str, live: bool = False) -> 
         return PENDING
     if not state.eligible or (live and not state.live):
         return NOT_ELIGIBLE
+    if version is not None and version < state.version:
+        return VERSION_BEHIND
     return None
 
 
@@ -400,12 +407,14 @@ class Reconciler:
                 return UNREADABLE
             return GENERATION_CHANGED if generation != new.generation else None
 
-    def refused(self, account: str, live: bool = False) -> str | None:
-        """Why `account` may not act now, or None: the checkpoint's own answer, then age."""
+    def refused(self, account: str, live: bool = False,
+                version: int | None = None) -> str | None:
+        """Why `account` may not act now, or None: the checkpoint's own answer (`refused`,
+        with `version`), then age."""
         with self._lock:
             if self._broken:
                 return UNREADABLE
-            cause = refused(self._checkpoint, account, live)
+            cause = refused(self._checkpoint, account, live, version)
             if cause is not None:
                 return cause
             limit = self.freshness.live_max_age_seconds if live \

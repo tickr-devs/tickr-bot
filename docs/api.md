@@ -135,6 +135,16 @@ token has expired; renew it at POST /session/refresh". The refresh token lives
 `remote_session_max_seconds` after `POST /session`: after that the device signs in again. Only
 SHA-256 digests of both tokens are kept in the device list; neither is logged or echoed.
 
+While `[api] auth_sync_enabled` is true, `POST /session` (before the grant is spent),
+`POST /session/refresh` (before the refresh token is retired) and every bearer or browser request
+on the remote port of a tickr.bot sign-in first ask tickr-auth's authority checkpoint
+(docs/auth.md, the gate): `401 unauthorized` when the account may not sign in
+(`not_eligible`, `unknown_account`), the sign-in or grant is below the account's known security
+version (`version_behind`) or the sign-in is not bound to an account (`unbound_session`),
+`503 unavailable` for every other cause (stale, pending, uninitialized, unreadable, blocked,
+distrusted). The cause is named in `cause`; nothing is spent on a refusal. `DELETE /session`,
+`DELETE /push-token` and `POST /web/session/end` are never gated.
+
 `POST /session/refresh` (remote port only, no bearer token): body exactly
 `{"refresh_token": "<token>"}`. `200` with a new `session-v1`: both tokens are new, and the
 presented refresh token is retired in the same atomic write of the device list, made before the
