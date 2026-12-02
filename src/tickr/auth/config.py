@@ -221,7 +221,6 @@ MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
 SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
-SECRET_VARIABLES = 8  # data, verifier, outbox, codes, grant, revoke keys, SES id, SES secret
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -357,11 +356,18 @@ def _check(cfg: AuthConfig) -> None:
                                            cfg.email.verifier_key_variable,
                                            cfg.email.outbox_key_variable):
         raise ConfigError("[recovery] codes_key_variable: its own key variable")
-    if len({cfg.email.ses_key_id_variable, cfg.email.ses_secret_variable,
-            cfg.email.verifier_key_variable, cfg.email.outbox_key_variable,
-            cfg.secrets.data_key_variable, cfg.recovery.codes_key_variable,
-            cfg.grant.key_variable, cfg.revoke.token_variable}) != SECRET_VARIABLES:
-        raise ConfigError("[email] ses_key_id_variable: every secret variable distinct")
+    seen: dict[str, str] = {}
+    for key, name in (("[secrets] data_key_variable", cfg.secrets.data_key_variable),
+                      ("[email] verifier_key_variable", cfg.email.verifier_key_variable),
+                      ("[email] outbox_key_variable", cfg.email.outbox_key_variable),
+                      ("[recovery] codes_key_variable", cfg.recovery.codes_key_variable),
+                      ("[grant] key_variable", cfg.grant.key_variable),
+                      ("[revoke] token_variable", cfg.revoke.token_variable),
+                      ("[email] ses_key_id_variable", cfg.email.ses_key_id_variable),
+                      ("[email] ses_secret_variable", cfg.email.ses_secret_variable)):
+        if name in seen:
+            raise ConfigError(f"{key}: same variable as {seen[name]}")
+        seen[name] = key
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")

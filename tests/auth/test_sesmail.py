@@ -128,31 +128,61 @@ def test_credentials_are_read_by_name_and_a_missing_one_is_named_not_shown(rules
 
 
 class _Outbox:
+    """send_one outcomes: "sent" calls the mailer and returns True, True is a mail dropped
+    unsent, False is nothing due, an exception is raised before or by the mailer."""
+
     def __init__(self, results):
-        self.results = list(results)  # True/False, or an exception to raise
+        self.results = list(results)
 
     def send_one(self, mailer):
         result = self.results.pop(0)
+        if result == "sent":
+            try:
+                mailer.send(TO, CODE, EXPIRES, "row-1")
+            except MailUncertain:
+                pass  # the real outbox lets the claim lapse and reports a step taken
+            return True
         if isinstance(result, Exception):
             raise result
         return result
 
 
+class _Mailer:
+    def __init__(self, outcomes=()):
+        self.outcomes = list(outcomes)  # exceptions to raise, then success
+
+    def send(self, *_):
+        if self.outcomes:
+            raise self.outcomes.pop(0)
+
+
 def test_the_worker_drains_then_idles_and_waits_while_the_sender_is_broken(rules):
     lines: list[str] = []
-    worker = sesmail.Worker(rules, _Outbox([True, True, False]), None, lines.append)
+    worker = sesmail.Worker(rules, _Outbox(["sent", "sent", False]), _Mailer(), lines.append)
     assert worker.step() == rules.idle_seconds and lines == []
-    worker.outbox = _Outbox([MailBroken("sender not usable"), MailBroken("sender not usable"),
-                             False])
+    worker.outbox = _Outbox([MailBroken("sender not usable"), MailBroken("sender not usable")])
     assert worker.step() == rules.broken_wait_seconds
     assert worker.step() == rules.broken_wait_seconds
     assert len(lines) == 1 and "sender not usable" in lines[0]  # reported once, no address
-    worker.outbox = _Outbox([False])  # nothing due proves nothing about the sender
-    assert worker.step() == rules.idle_seconds and len(lines) == 1
-    worker.outbox = _Outbox([True, False])
-    assert worker.step() == rules.idle_seconds and "usable again" in lines[-1]
     worker.outbox = _Outbox([RuntimeError(TO)])
     assert worker.step() == rules.broken_wait_seconds and TO not in lines[-1]
+
+
+def test_only_a_send_that_returned_proves_the_sender_usable_again(rules):
+    lines: list[str] = []
+    worker = sesmail.Worker(rules, _Outbox([MailBroken("sender not usable")]), _Mailer(),
+                            lines.append)
+    assert worker.step() == rules.broken_wait_seconds
+    worker.outbox = _Outbox([False])  # nothing due
+    assert worker.step() == rules.idle_seconds
+    worker.outbox = _Outbox([True, True, False])  # mail dropped unsent: SES never asked
+    assert worker.step() == rules.idle_seconds
+    worker.mailer = _Mailer([MailUncertain("no answer")])
+    worker.outbox = _Outbox(["sent", False])  # an uncertain answer proves nothing either
+    assert worker.step() == rules.idle_seconds
+    assert not any("usable again" in line for line in lines)
+    worker.outbox = _Outbox(["sent", False])
+    assert worker.step() == rules.idle_seconds and "usable again" in lines[-1]
 
 
 def test_the_worker_stops_cleanly(rules):
@@ -173,13 +203,19 @@ def test_one_attempt_must_end_inside_its_claim_and_names_are_distinct(cfg):
                               ("sender", "Sign In <signin@tickr.bot>", "sender"),
                               ("ses_region", "us_east_1", "ses_region"),
                               ("ses_secret_variable", raw["email"]["ses_key_id_variable"],
-                               "distinct"),
+                               r"\[email\] ses_secret_variable: same variable as "
+                               r"\[email\] ses_key_id_variable"),
                               ("ses_secret_variable", raw["recovery"]["codes_key_variable"],
-                               "distinct"),
-                              ("ses_secret_variable", raw["grant"]["key_variable"], "distinct"),
+                               r"\[email\] ses_secret_variable: same variable as \[recovery\]"),
+                              ("ses_secret_variable", raw["grant"]["key_variable"],
+                               r"\[email\] ses_secret_variable: same variable as \[grant\]"),
                               ("ses_key_id_variable", raw["revoke"]["token_variable"],
-                               "distinct")):
+                               r"\[email\] ses_key_id_variable: same variable as \[revoke\]")):
         bad = {**raw, "email": {**raw["email"], key: value}}
         with pytest.raises(config.ConfigError, match=cause):
             config.parse(bad, cfg.root)
+    bad = {**raw, "revoke": {**raw["revoke"], "token_variable": raw["grant"]["key_variable"]}}
+    with pytest.raises(config.ConfigError,
+                       match=r"^\[revoke\] token_variable: same variable as \[grant\]"):
+        config.parse(bad, cfg.root)
     assert replace(cfg.email).sender == "signin@tickr.bot"

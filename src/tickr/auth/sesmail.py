@@ -130,6 +130,18 @@ def _sorted(exc: botocore.exceptions.ClientError) -> Exception:
     return MailBroken("sender not usable")  # paused, credentials, sender, or unknown
 
 
+class _Watched:
+    """The worker's mailer, noting whether any send in this step returned without raising."""
+
+    def __init__(self, mailer: Any) -> None:
+        self.mailer = mailer
+        self.sent = False
+
+    def send(self, recipient: str, code: str, expires_at: float, ceremony: str) -> None:
+        self.mailer.send(recipient, code, expires_at, ceremony)
+        self.sent = True
+
+
 class Worker:
     """One thread that sends due mail until stopped; idle and broken waits from `[email]`."""
 
@@ -144,9 +156,11 @@ class Worker:
 
     def step(self) -> float:
         """Send what is due; the seconds to wait before the next step."""
+        mailer = _Watched(self.mailer)
         try:
-            while self.outbox.send_one(self.mailer):
-                self._recovered()
+            while self.outbox.send_one(mailer):
+                if mailer.sent:
+                    self._recovered()
                 if self._stop.is_set():
                     return 0
         except MailBroken as exc:
@@ -160,7 +174,8 @@ class Worker:
         return self.rules.idle_seconds
 
     def _recovered(self) -> None:
-        """A mail was accepted: only that proves the sender works again."""
+        """The mailer's send returned without raising: only that proves the sender works again
+        (a mail dropped unsent or an uncertain answer proves nothing)."""
         if self._broken:
             self._log("auth mail: sender usable again\n")
             self._broken = False
