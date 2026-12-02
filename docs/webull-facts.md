@@ -296,12 +296,15 @@ server in a one-off compose job next to the running bot (evidence
   fresh answer is a book that has not changed. SPY and QQQ print every second or so from 04:00.
 
 The 09:30 open, read at 09:30:00-09:30:07 ET:
-- `last_trade_time` and `price` of both snapshots become regular-session values within seconds
-  (ages 0.2-2.4 s), and the newest ticks carry RTH.
+- `last_trade_time` of both snapshots becomes a regular-session time within seconds (ages
+  0.2-2.4 s), and the newest ticks carry RTH. `price` is then not the newest trade: it is the book's
+  midpoint (NIO 2.595 with bid 2.59 and ask 2.60; AAPL 351.605 with bid 351.57 and ask 351.64) or
+  the ask (SOFI 13.73, SPY 738.23), while the newest ticks print NIO 2.6098, AAPL 352.07,
+  SOFI 13.75 and SPY 738.26. A trade price at the open comes from the ticks read.
 - `extend_hour_last_trade_time` stops at the last pre-market print (6-16 s before the read) and
   does not move after 09:30. A read that keeps using `extend_hour_last_*` after the open sees an
   aging last trade while the book is fresh. After the hand-over to the regular session, the newest
-  trade is `last_trade_time` and `price`.
+  trade time is `last_trade_time`, and its price is not in the snapshot.
 - The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
   snapshot request in about 5 s, with the bot running on the same app key. The local budget then
   refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.
