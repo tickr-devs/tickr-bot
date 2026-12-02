@@ -244,7 +244,7 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
 - Snapshot quotes after the close are minutes old even for active stocks (9-3400 s at 17:55-19:06 ET; SOFI 17 s, NIO 13 s at 19:06): the 5 s entry rule (`[risk] max_quote_age_seconds`) cannot be met there by that read. That read never sends `extend_hour_required` (SDK `get_snapshot`), so these ages may describe the read, not the market: probe Q1 below answers which read is fresh outside the regular session.
 - So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
 
-## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19; pre-market NOT probed yet)
+## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19 and 2026-12-01; pre-market and the 09:30 open probed 2026-12-02)
 
 `tickr probe-quote-sources SYM...` (read only, sends no orders; docs/manual-trade.md) reads each
 symbol four ways and prints the age of every time field in each answer: the snapshot as the bot
@@ -278,6 +278,35 @@ Mac):
   #707): an answered extended snapshot read for the trade's own symbol at the watch check.
 - Ticks: `time` is a string of epoch ms (every other time is an integer), `side` N,
   `trading_session` ATH.
+
+Pre-market, 2026-12-02 04:06:29 and 07:00:54 ET, Sandbox, the same five symbols, run on the
+server in a one-off compose job next to the running bot (evidence
+`data/probes/2026-12-02/quote-sources-*/sources.jsonl` on the server's data disk):
+- All four reads answered HTTP 200 for every symbol at both times. Ticks carry
+  `trading_session` PRE.
+- The plain snapshot is stale in the pre-market: `price` is the previous 16:00 close for all five
+  symbols, and `last_trade_time` stays at that close (about 43,600 s old at 04:06). The extended
+  snapshot's `price` equals `extend_hour_last_price` and the newest tick. Its
+  `extend_hour_last_trade_time` equals the newest tick's time. Its bid and ask equal the depths
+  read. So the pre-market needs the extended snapshot, as the post-market does.
+- Book ages (`quote_time`) at 04:06: SOFI 2.8 s, NIO 69.8 s, AAPL 25.1 s, SPY 1.5 s, QQQ 1.2 s.
+  At 07:00: SOFI 88.0 s, NIO 72.4 s, AAPL 14.5 s, SPY 0.8 s, QQQ 0.6 s. Newest trade ages at
+  04:06: SOFI 7.2 s, NIO 37.7 s, AAPL 2.2 s, SPY 2.7 s, QQQ 3.5 s. At 07:00: SOFI 14.8 s,
+  NIO 4.2 s, AAPL 5.7 s, SPY 0.7 s, QQQ 0.6 s. As in the post-market, an old `quote_time` on a
+  fresh answer is a book that has not changed. SPY and QQQ print every second or so from 04:00.
+
+The 09:30 open, read at 09:30:00-09:30:07 ET:
+- `last_trade_time` and `price` of both snapshots become regular-session values within seconds
+  (ages 0.2-2.4 s), and the newest ticks carry RTH.
+- `extend_hour_last_trade_time` stops at the last pre-market print (6-16 s before the read) and
+  does not move after 09:30. A read that keeps using `extend_hour_last_*` after the open sees an
+  aging last trade while the book is fresh. After the hand-over to the regular session, the newest
+  trade is `last_trade_time` and `price`.
+- The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
+  snapshot request in about 5 s, with the bot running on the same app key. The local budget then
+  refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.
+  The Webull snapshot limit is shared by every process on the key. A probe at the open takes
+  budget from the bot.
 
 ## F8 — an entry with an attached stop (probed 2026-11-17, Sandbox, SOFI, RTH)
 
