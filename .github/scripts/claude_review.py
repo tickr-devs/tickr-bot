@@ -57,12 +57,7 @@ from claude_agent_sdk import (
     tool,
 )
 from claude_review_paths import pre_tool_use, refusal
-from claude_review_route import (
-    critical_paths,
-    decide_from_triage,
-    decide_without_triage,
-    load_patterns,
-)
+from claude_review_route import choose, load_patterns
 
 # The model that reviews a pull request touching trading-critical, sign-in, startup, secrets or
 # review code.
@@ -254,41 +249,38 @@ async def ask(
 
 async def choose_model(review_dir: Path) -> tuple[str, str, float]:
     """The reviewing model, why it was chosen, and the triage's cost in US dollars. The decision
-    itself is claude_review_route's; this gathers its inputs and runs the triage."""
+    is claude_review_route.choose's; this gathers its inputs and runs the triage when asked."""
     patterns = load_patterns(Path(os.environ["REVIEW_CRITICAL_PATHS"]).read_text("utf-8"))
     changed = (review_dir / "files.txt").read_text("utf-8").splitlines()
+    last_result.clear()
+    called: list[bool] = []
+
+    async def triage() -> object:
+        called.append(True)
+        try:
+            result = await ask(
+                TRIAGE_MODEL, context(review_dir) + TRIAGE_TASK, TRIAGE_SCHEMA,
+                TRIAGE_MAX_TURNS, TRIAGE_BUDGET_USD,
+            )
+        finally:
+            # The triage may not leave comments; only the review's count.
+            comments.clear()
+        return result.structured_output
+
     try:
-        early = decide_without_triage(
-            os.environ["REVIEW_FORCE_CRITICAL"].strip(), critical_paths(changed, patterns),
-            CRITICAL_MODEL,
+        model, reason = await choose(
+            os.environ["REVIEW_FORCE_CRITICAL"].strip(), changed, patterns, triage,
+            lambda line: print(line, file=sys.stderr), CRITICAL_MODEL, DEFAULT_MODEL,
         )
     except ValueError as error:
         raise SystemExit(str(error)) from error
-    if early is not None:
-        return *early, 0.0
-    last_result.clear()
-    try:
-        triage = await ask(
-            TRIAGE_MODEL, context(review_dir) + TRIAGE_TASK, TRIAGE_SCHEMA,
-            TRIAGE_MAX_TURNS, TRIAGE_BUDGET_USD,
-        )
-    except (Exception, SystemExit) as error:  # noqa: BLE001 - any triage failure falls back
-        # The run's cost, when it got as far as a result; otherwise it is not known.
-        known = [r.total_cost_usd for r in last_result if r.total_cost_usd is not None]
-        print(
-            f"triage failed ({type(error).__name__}: {error}); "
-            f"reviewing with {CRITICAL_MODEL}",
-            file=sys.stderr,
-        )
-        model, reason = decide_from_triage(None, CRITICAL_MODEL, DEFAULT_MODEL)
-        if known:
-            return model, reason, known[-1]
+    if not called:
+        return model, reason, 0.0
+    # The cost of the triage run, when it got as far as a result; otherwise it is not known.
+    known = [r.total_cost_usd for r in last_result if r.total_cost_usd is not None]
+    if not known:
         return model, f"{reason}; its cost is not known", 0.0
-    finally:
-        # The triage may not leave comments; only the review's count.
-        comments.clear()
-    model, reason = decide_from_triage(triage.structured_output, CRITICAL_MODEL, DEFAULT_MODEL)
-    return model, reason, triage.total_cost_usd or 0.0
+    return model, reason, known[-1]
 
 
 async def review(review_dir: Path, instructions: str) -> dict[str, object]:

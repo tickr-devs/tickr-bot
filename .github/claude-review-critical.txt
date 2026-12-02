@@ -33,4 +33,17 @@ ops/*
 CLAUDE.md
 tests/test_no_*
 tests/test_config.py
+tests/test_invariants.py
+# The tests and recorded broker responses of the code above: weakening them weakens its protection.
+tests/broker/*
+tests/engine/*
+tests/live/*
+tests/risk/*
+tests/runtime/*
+tests/api/*
+tests/auth/*
+tests/ops/*
+tests/fixtures/*
+tests/test_store.py
+tests/test_lock.py
 .github/*

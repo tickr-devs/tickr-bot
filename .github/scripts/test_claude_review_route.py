@@ -1,10 +1,14 @@
-"""Tests of claude_review_route: path matching and every branch of the model decision."""
+"""Tests of claude_review_route: path matching, every branch of the model decision, and the
+repository's own critical-paths file."""
 
 from __future__ import annotations
 
+import asyncio
 import unittest
+from pathlib import Path
 
 from claude_review_route import (
+    choose,
     critical_paths,
     decide_from_triage,
     decide_without_triage,
@@ -86,6 +90,81 @@ class DecideFromTriageTest(unittest.TestCase):
     def test_failed_triage_gives_the_critical_model(self) -> None:
         self.assertEqual(decide_from_triage(None, CRITICAL, DEFAULT),
                          (CRITICAL, "the triage failed"))
+
+
+
+class ChooseTest(unittest.TestCase):
+    """The decision with a fake triage: when it runs, and that any failure of it gives the
+    critical model."""
+
+    def run_choose(
+        self, triage: object, forced: str = "false", changed: tuple[str, ...] = ("README.md",)
+    ) -> tuple[tuple[str, str], int, list[str]]:
+        calls: list[bool] = []
+        logged: list[str] = []
+
+        async def fake() -> object:
+            calls.append(True)
+            if isinstance(triage, BaseException):
+                raise triage
+            return triage
+
+        decision = asyncio.run(choose(forced, list(changed), PATTERNS, fake, logged.append,
+                                      CRITICAL, DEFAULT))
+        return decision, len(calls), logged
+
+    def test_explicit_false_gives_the_default_model(self) -> None:
+        decision, calls, logged = self.run_choose({"critical": False, "reason": "docs"})
+        self.assertEqual((decision, calls, logged), ((DEFAULT, "triage: docs"), 1, []))
+
+    def test_an_exception_gives_the_critical_model(self) -> None:
+        decision, calls, logged = self.run_choose(RuntimeError("network"))
+        self.assertEqual((decision, calls), ((CRITICAL, "the triage failed"), 1))
+        self.assertIn("RuntimeError: network", logged[0])
+
+    def test_system_exit_gives_the_critical_model(self) -> None:
+        decision, calls, logged = self.run_choose(SystemExit("the run ended without a result"))
+        self.assertEqual((decision, calls), ((CRITICAL, "the triage failed"), 1))
+        self.assertIn("SystemExit", logged[0])
+
+    def test_label_and_path_skip_the_triage(self) -> None:
+        decision, calls, _ = self.run_choose({"critical": False}, forced="true")
+        self.assertEqual((decision[0], calls), (CRITICAL, 0))
+        decision, calls, _ = self.run_choose({"critical": False}, changed=("src/tickr/store.py",))
+        self.assertEqual((decision[0], calls), (CRITICAL, 0))
+
+    def test_bad_label_value_is_refused_before_the_triage(self) -> None:
+        with self.assertRaises(ValueError):
+            self.run_choose({"critical": False}, forced="yes")
+
+
+# This repository's critical-paths file, read the way the workflow reads it.
+CRITICAL_FILE = Path(__file__).resolve().parents[1] / "claude-review-critical.txt"
+
+
+class CriticalFileTest(unittest.TestCase):
+    """Known files of each section match, so a typo in a pattern cannot silently drop one."""
+
+    def test_known_critical_files_match(self) -> None:
+        patterns = load_patterns(CRITICAL_FILE.read_text("utf-8"))
+        known = [
+            "src/tickr/broker/webull.py",
+            "src/tickr/store.py",
+            "src/tickr/config.py",
+            "config/bot.toml",
+            "src/tickr/auth/__init__.py",
+            "Dockerfile",
+            "CLAUDE.md",
+            "tests/test_invariants.py",
+            "tests/risk/test_new.py",
+            "tests/test_store.py",
+            ".github/workflows/claude-review.yml",
+        ]
+        self.assertEqual(critical_paths(known, patterns), known)
+
+    def test_ordinary_files_do_not_match(self) -> None:
+        patterns = load_patterns(CRITICAL_FILE.read_text("utf-8"))
+        self.assertEqual(critical_paths(["docs/backlog.md", "README.md"], patterns), [])
 
 
 if __name__ == "__main__":

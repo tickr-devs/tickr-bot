@@ -4,7 +4,9 @@ The label claude-review-critical, or a changed path matching a pattern in the ba
 .github/claude-review-critical.txt, gives the critical-path model without a triage
 (decide_without_triage). Otherwise the triage's answer decides, and only an explicit
 `critical: false` gives the default model; a failed triage, true, or a missing or non-boolean
-answer gives the critical-path model (decide_from_triage).
+answer gives the critical-path model (decide_from_triage). `choose` puts the two together and
+runs the triage only when it is needed; a triage that raises anything, SystemExit included,
+counts as failed.
 
 Kept apart from claude_review.py, with the standard library only, so that
 test_claude_review_route.py can check it without the Claude Agent SDK installed.
@@ -12,6 +14,7 @@ test_claude_review_route.py can check it without the Claude Agent SDK installed.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from fnmatch import fnmatchcase
 
 
@@ -58,3 +61,27 @@ def decide_from_triage(
     if answer.get("critical") is False:
         return default_model, reason
     return critical_model, reason
+
+
+async def choose(
+    forced: str,
+    changed: list[str],
+    patterns: list[str],
+    triage: Callable[[], Awaitable[object]],
+    log: Callable[[str], None],
+    critical_model: str,
+    default_model: str,
+) -> tuple[str, str]:
+    """The model and the reason for a pull request whose changed paths are `changed`. `triage`
+    is called only when neither the label nor a critical path decides; it returns the triage's
+    structured answer. Any exception or SystemExit from it is logged and gives the critical model.
+    A forced value other than "true" or "false" is refused with ValueError."""
+    early = decide_without_triage(forced, critical_paths(changed, patterns), critical_model)
+    if early is not None:
+        return early
+    try:
+        answer = await triage()
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - any triage failure falls back
+        log(f"triage failed ({type(error).__name__}: {error}); reviewing with {critical_model}")
+        answer = None
+    return decide_from_triage(answer, critical_model, default_model)
