@@ -109,6 +109,13 @@ services:
       - type: tmpfs
         target: /app/data/${TICKR_OTHER_TOKEN_DIR:?run render-systemd and load its limits.env}
         read_only: true
+      # tickr-auth's snapshot socket folder ([api] auth_sync_host_dir), read-only: the API can
+      # connect to the socket (its group) but never create or replace a file there. Unused while
+      # [api] auth_sync_enabled is false; the host folder must exist (tickr-infra makes it).
+      - type: bind
+        source: ${TICKR_AUTH_SYNC_HOST:?run render-systemd and load its limits.env}
+        target: ${TICKR_AUTH_SYNC_MOUNT:?run render-systemd and load its limits.env}
+        read_only: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the

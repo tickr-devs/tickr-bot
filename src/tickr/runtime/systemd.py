@@ -115,6 +115,18 @@ def _token_dirs(config: Config) -> dict[str, str]:
     return dirs
 
 
+def _auth_sync_mount(config: Config) -> dict[str, str]:
+    """tickr-auth's socket folder: the host folder ([api] auth_sync_host_dir) and where the API
+    sees it (the folder of [api] auth_sync_socket), both absolute; mounted read-only."""
+    host = Path(config.api.auth_sync_host_dir)
+    mount = Path(config.api.auth_sync_socket).parent
+    for key, path in (("auth_sync_host_dir", host), ("auth_sync_socket", mount)):
+        if not path.is_absolute() or path == Path(path.anchor):
+            raise ConfigError(f"[api] {key} must be an absolute path below /")
+    return {"TICKR_AUTH_SYNC_HOST": _safe("auth_sync_host_dir", str(host)),
+            "TICKR_AUTH_SYNC_MOUNT": _safe("auth_sync_socket", str(mount))}
+
+
 def _safe(name: str, value: str) -> str:
     if not _SAFE.match(value):
         raise ConfigError(f"systemd {name} {value!r} has a character a unit cannot hold safely "
@@ -254,6 +266,7 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
             "TICKR_DATA_HOST": _safe("data", data_host),
+            **_auth_sync_mount(config),
             "TICKR_IMAGE": check_image(image)}
 
 

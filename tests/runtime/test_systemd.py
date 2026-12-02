@@ -8,6 +8,7 @@ import pwd
 import re
 import stat
 import subprocess
+import tomllib
 from decimal import Decimal
 from pathlib import Path
 
@@ -818,6 +819,8 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
+                        f"TICKR_AUTH_SYNC_HOST={cfg.api.auth_sync_host_dir}\n"
+                        "TICKR_AUTH_SYNC_MOUNT=/run/tickr-auth-sync\n"
                         f"TICKR_IMAGE={IMAGE}\n")
     compose = (ROOT / "ops" / "docker" / "compose.yaml").read_text("utf-8")
     # compose reads the rendered value and holds no number of its own.
@@ -1192,7 +1195,9 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
-                  "TICKR_DATA_HOST": "/srv/tickr/data"}
+                  "TICKR_DATA_HOST": "/srv/tickr/data",
+                  "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync",
+                  "TICKR_AUTH_SYNC_MOUNT": "/run/tickr-auth-sync"}
 
 
 def _compose_config(*args: str, **values: str) -> subprocess.CompletedProcess:
@@ -1219,3 +1224,25 @@ def test_compose_config_resolves_every_service_to_tickr_image():
     assert set(done.stdout.split()) == {IMAGE}
     missing = _compose_config("-q", **COMPOSE_VALUES)
     assert missing.returncode != 0 and "TICKR_IMAGE" in missing.stderr
+
+
+def test_the_api_mounts_tickr_auth_s_socket_folder_read_only_where_its_config_looks(config_path):
+    cfg = _pinned(config_path)
+    values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
+    assert values["TICKR_AUTH_SYNC_HOST"] == cfg.api.auth_sync_host_dir
+    assert values["TICKR_AUTH_SYNC_MOUNT"] == str(Path(cfg.api.auth_sync_socket).parent)
+    compose = (ROOT / "ops" / "docker" / "compose.yaml").read_text("utf-8")
+    api = compose.split("\n  api:\n", 1)[1].split("\n  chart-feed:\n", 1)[0]
+    assert ("source: ${TICKR_AUTH_SYNC_HOST:?run render-systemd and load its limits.env}\n"
+            "        target: ${TICKR_AUTH_SYNC_MOUNT:?run render-systemd and load its "
+            "limits.env}\n        read_only: true\n") in api
+    assert compose.count("TICKR_AUTH_SYNC_HOST") == 1  # the API only, never a job or the bot
+    auth = tomllib.loads((ROOT / "config" / "auth.toml").read_text("utf-8"))["sync"]
+    assert values["TICKR_AUTH_SYNC_MOUNT"] == auth["socket_dir"]
+    auth_compose = (ROOT / "ops" / "auth" / "compose.yaml").read_text("utf-8")
+    assert f"target: {auth['socket_dir']}\n" in auth_compose
+    text = config_path.read_text("utf-8")
+    config_path.write_text(text.replace('auth_sync_host_dir = "/srv/tickr/auth/sync"',
+                                        'auth_sync_host_dir = "auth/sync"'), "utf-8")
+    with pytest.raises(config_module.ConfigError, match="auth_sync_host_dir"):
+        systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)

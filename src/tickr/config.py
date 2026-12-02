@@ -290,6 +290,7 @@ class ApiConfig:
     auth_sync_uid: int
     auth_sync_timeout_seconds: int
     auth_sync_max_snapshot_bytes: int
+    auth_sync_host_dir: str
     web_session_enabled: bool
     web_origin: str
     web_signin_audience: str
