@@ -305,9 +305,18 @@ next to the running bot (evidence `data/probes/2026-12-02/quote-sources-143005/s
 - `extend_hour_last_trade_time` stops at the last pre-market print (6-16 s before the read) and
   does not move after 09:30. A read that keeps using `extend_hour_last_*` after the open sees an
   aging last trade while the book is fresh. After the hand-over to the regular session, the newest
-  trade time is `last_trade_time`, and its price is not in the snapshot. Open item before the
-  extended windows are enabled: the watch of a trade handed to the regular session takes its newest
-  trade (price and time) from the ticks read, not from `extend_hour_last_*` or `price`.
+  trade time is `last_trade_time`, and its price is not in the snapshot.
+
+How Tickr uses it: until its broker stop is verified, the watch of a trade handed to the regular
+session takes its trades from the ticks read, regular session only
+(`WebullMarketData.regular_trades`, `runtime/extended_watch.py`), never from `extend_hour_last_*` or
+`price`. UNPROVEN, to probe on Sandbox before the extended windows are enabled:
+- that `count` 1000 (the SDK's documented maximum) is accepted;
+- that `trading_sessions=RTH` alone returns only regular prints (the recorded bodies asked
+  `PRE,RTH,ATH`); a print of another session is refused, so if this is wrong every read fails;
+- the body before the first regular print of the day (an empty `result` or an error);
+- that a page shorter than `count` holds every regular print of the day (the watch takes such a
+  page as covering the gap since its previous read).
 - The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
   snapshot request in about 5 s, with the bot running on the same app key. The local budget then
   refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.

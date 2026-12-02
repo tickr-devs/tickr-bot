@@ -47,10 +47,11 @@ from tickr.types import ExtendedQuote, TradePrint
 # answered read after one.
 WATCH_READ_FAILED = "extended-watch-read-failed"
 WATCH_READ_ANSWERED = "extended-watch-read-answered"
-# Ticks reads of handed-over symbols: a sent read that failed (once per streak per symbol), a
-# page that does not reach back to the previous read (each occurrence), a pass whose budget sent
-# none or not all (once per streak), and per symbol when it leaves the handed-over watch, its
-# counts and the longest time between two answered reads (the measure).
+# Ticks reads of handed-over symbols: a sent read that failed or was refused (a print ahead of
+# our clock; once per streak per symbol), a page that does not reach back to the previous read
+# (each occurrence), a pass whose budget sent none or not all (once per streak), and per symbol
+# when it leaves the handed-over watch, its counts (answered = reads that covered their span)
+# and the longest time between two such reads (the measure).
 TICKS_READ_FAILED = "handed-watch-ticks-failed"
 TICKS_COVERAGE_GAP = "handed-watch-ticks-gap"
 TICKS_NOT_SENT = "handed-watch-ticks-not-sent"
@@ -99,7 +100,9 @@ class _Ticks:
 
     covered_to: datetime  # prints up to this time were given to the watch
     inclusive: bool = True  # no read answered yet: a print AT covered_to (the open) is new
-    answered_at: float | None = None  # monotonic seconds of the last answered read
+    at_edge: int = 0  # prints seen with time == covered_to (one millisecond holds several)
+    attempted_at: float | None = None  # monotonic seconds of the last sent read, any outcome
+    answered_at: float | None = None  # monotonic seconds of the last read that covered its span
     given: tuple[TradePrint, ...] = ()  # the prints of the last answered read not given before
     newest: datetime | None = None  # the newest print seen (liveness)
     answered: int = 0
@@ -109,18 +112,23 @@ class _Ticks:
     failing: bool = field(default=False)  # the last sent read failed (journaled once)
 
 
-def new_prints(prints: Sequence[TradePrint], after: datetime,
-               inclusive: bool) -> tuple[TradePrint, ...]:
-    """The prints after `after` (at it too when `inclusive`), oldest first."""
-    return tuple(sorted((p for p in prints if p.time > after or (inclusive and p.time == after)),
+def new_prints(prints: Sequence[TradePrint], after: datetime, inclusive: bool,
+               at_edge: int) -> tuple[TradePrint, ...]:
+    """The prints after `after`, oldest first. At `after` itself: all of them when `inclusive`
+    (the first read, from the open), or when the answer holds more of them than the `at_edge`
+    already seen (a millisecond holds several prints; which ones are new cannot be told, so all
+    are given; the watch counts each time once)."""
+    edge = [p for p in prints if p.time == after]
+    take_edge = inclusive or len(edge) > at_edge
+    return tuple(sorted((p for p in prints if p.time > after or (take_edge and p.time == after)),
                         key=lambda p: p.time))
 
 
 def covers(prints: Sequence[TradePrint], count: int, since: datetime) -> bool:
-    """Whether an answer reaches back to `since`: a page shorter than asked is taken to hold
-    every print there is (unproven: a probe on the enable list); a full one must hold one at or
-    before `since`."""
-    return len(prints) < count or min(p.time for p in prints) <= since
+    """Whether an answer reaches back past `since`: a page shorter than asked is taken to hold
+    every print there is (unproven: a probe on the enable list); a full one must hold a print
+    strictly before `since` (more prints of `since`'s millisecond may lie beyond the page)."""
+    return len(prints) < count or min(p.time for p in prints) < since
 
 
 def regular_open(calendar: SessionCalendar | None, at: datetime) -> datetime | None:
@@ -207,9 +215,12 @@ class ExtendedWatchFeed:
                 opened = self.regular_open(at)
                 self._ticks[symbol] = _Ticks(
                     covered_to=opened if opened is not None and opened <= at else at)
-        order = sorted(handed, key=lambda s: (self._ticks[s].answered_at is not None,
-                                              self._ticks[s].answered_at or 0.0, s))
+        # Never tried first, then the longest since the last attempt (answered or failed), so
+        # a symbol whose reads fail goes to the back and cannot take the whole budget.
+        order = sorted(handed, key=lambda s: (self._ticks[s].attempted_at is not None,
+                                              self._ticks[s].attempted_at or 0.0, s))
         count = self.config.session.handed_watch_ticks_count
+        skew = self.config.risk.max_clock_skew_seconds
         reader = self.market if isinstance(self.market, RegularTrades) else None
         for index, symbol in enumerate(order):
             ticks = self._ticks[symbol]
@@ -221,31 +232,47 @@ class ExtendedWatchFeed:
                 self._ticks_not_sent(order[index:], exc)
                 return
             except Exception as exc:  # noqa: BLE001 - a sent read that failed: no prints
-                ticks.failed += 1
-                ticks.given = ()
-                if not ticks.failing:
-                    ticks.failing = True
-                    self._journal(TICKS_READ_FAILED, {"symbol": symbol,
-                                                      "cause": type(exc).__name__})
+                self._ticks_failed(ticks, symbol, type(exc).__name__, mono)
+                continue
+            now = self.now()
+            ahead = max((Decimal(str((p.time - now).total_seconds())) for p in prints),
+                        default=Decimal(0))
+            if ahead > skew:
+                self._ticks_failed(ticks, symbol,
+                                   f"print {ahead} s ahead of our clock > {skew} s", mono)
                 continue
             ticks.failing = False
-            if prints and not covers(prints, count, ticks.covered_to):
-                ticks.gaps += 1
-                self._journal(TICKS_COVERAGE_GAP, {
-                    "symbol": symbol, "covered_to": ticks.covered_to.isoformat(),
-                    "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
-            ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive)
+            ticks.attempted_at = mono
+            covered = covers(prints, count, ticks.covered_to)
+            ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive, ticks.at_edge)
             ticks.inclusive = False
             if prints:
                 newest = max(p.time for p in prints)
                 ticks.newest = newest if ticks.newest is None else max(ticks.newest, newest)
-                ticks.covered_to = max(ticks.covered_to, newest)
+                if newest > ticks.covered_to:
+                    ticks.covered_to, ticks.at_edge = newest, 0
+                ticks.at_edge = max(ticks.at_edge,
+                                    sum(1 for p in prints if p.time == ticks.covered_to))
+            if not covered:
+                ticks.gaps += 1
+                self._journal(TICKS_COVERAGE_GAP, {
+                    "symbol": symbol, "covered_to": ticks.covered_to.isoformat(),
+                    "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
+                continue
             if ticks.answered_at is not None:
                 ticks.longest_between = max(ticks.longest_between, mono - ticks.answered_at)
             ticks.answered_at = mono
             ticks.answered += 1
         if self._not_sent:
             self._not_sent = False
+
+    def _ticks_failed(self, ticks: _Ticks, symbol: str, cause: str, mono: float) -> None:
+        ticks.failed += 1
+        ticks.attempted_at = mono
+        ticks.given = ()
+        if not ticks.failing:
+            ticks.failing = True
+            self._journal(TICKS_READ_FAILED, {"symbol": symbol, "cause": cause})
 
     def _ticks_not_sent(self, symbols: Sequence[str], exc: BudgetExhausted) -> None:
         if not self._not_sent:

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tickr import config
+from tickr.broker.base import RateLimited
 from tickr.broker.budget import BudgetExhausted
 from tickr.data.base import FakeMarketData
 from tickr.runtime.extended_watch import (
@@ -242,20 +243,87 @@ def test_a_read_the_budget_did_not_send_keeps_the_last_answer_and_is_journaled_o
     assert len(journal(rig, TICKS_NOT_SENT)) == 1
 
 
-def test_symbols_never_answered_go_first_then_the_oldest_answered(rig: Rig) -> None:
+def budget(rig: Rig, monkeypatch: pytest.MonkeyPatch, sends: int,
+           failing: frozenset[str] = frozenset()) -> list[str]:
+    """Let `sends` ticks reads go out, then refuse as our budget does; `failing` symbols' sent
+    reads fail. Returns the symbols sent, in order."""
+    sent: list[str] = []
+    real = rig.market.regular_trades
+
+    def read(symbol: str, count: int) -> list[TradePrint]:
+        if len(sent) >= sends:
+            raise BudgetExhausted("ticks", "window_full", 1.0)
+        sent.append(symbol)
+        if symbol in failing:
+            raise RateLimited("HTTP 429")
+        return real(symbol, count)
+
+    monkeypatch.setattr(rig.market, "regular_trades", read)
+    return sent
+
+
+def test_never_tried_first_then_the_longest_since_the_last_attempt(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     for s in ("AAA", "BBB", "CCC"):
         rig.market.set_quote(quote(s, age=1))
-    rig.feed.refresh([], {"BBB": HANDED, "CCC": HANDED})  # CCC answered at 100, BBB too
+    handed = {"AAA": HANDED, "BBB": HANDED, "CCC": HANDED}
+    sent = budget(rig, monkeypatch, 2)
+    rig.feed.refresh([], handed)  # AAA, BBB; CCC not sent
     rig.mono += 1
-    rig.market.limit("regular_trades", 3)  # AAA (never answered) is read first; BBB, CCC fail
-    rig.feed.refresh([], {"AAA": HANDED, "BBB": HANDED, "CCC": HANDED})
-    rig.mono += 1
-    rig.market.limit("regular_trades", 6)
-    rig.market.calls.clear()
-    rig.feed.refresh([], {"AAA": HANDED, "BBB": HANDED, "CCC": HANDED})
-    # oldest answered first: BBB and CCC at 100, then AAA at 101
-    assert [a for m, a in rig.market.calls if m == "regular_trades"] == [
-        ("BBB",), ("CCC",), ("AAA",)]
+    sent.clear()
+    rig.feed.refresh([], handed)
+    assert sent == ["CCC", "AAA"]  # never tried, then the oldest attempt
+
+
+def test_a_symbol_whose_reads_fail_goes_to_the_back(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    for s in ("AAA", "BBB", "CCC"):
+        rig.market.set_quote(quote(s, age=1))
+    handed = {"AAA": HANDED, "BBB": HANDED, "CCC": HANDED}
+    sent = budget(rig, monkeypatch, 1, failing=frozenset({"AAA"}))
+    order = []
+    for _ in range(3):
+        sent.clear()
+        rig.feed.refresh([], handed)
+        order += sent
+        rig.mono += 1
+    assert order == ["AAA", "BBB", "CCC"]  # AAA failed and waits its turn
+
+
+def test_a_print_ahead_of_our_clock_refuses_the_answer(rig: Rig) -> None:
+    rig.market.set_quote(quote(age=1))
+    ahead = float(SKEW) + 5
+    rig.market.set_prints("ABC", prints(("9.70", 20), ("9.90", -ahead)))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert given(rig) == []
+    [failed] = journal(rig, TICKS_READ_FAILED)
+    assert "ahead of our clock" in failed["cause"]
+
+
+def test_prints_sharing_a_millisecond_split_over_two_reads_are_given(rig: Rig) -> None:
+    rig.market.set_quote(quote(age=1))
+    edge = NOW - timedelta(seconds=5)
+    rig.market.set_prints("ABC", [TradePrint(D("9.90"), edge)])
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    rig.market.set_prints("ABC", [TradePrint(D("9.90"), edge), TradePrint(D("9.70"), edge)])
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert "9.70" in given(rig)
+
+
+def test_a_full_page_starting_at_the_covered_millisecond_is_a_gap(rig: Rig) -> None:
+    rig.market.set_quote(quote(age=1))
+    count = CFG.session.handed_watch_ticks_count
+    rig.market.set_prints("ABC", [TradePrint(D("9.90"), HANDED)] * count)
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert len(journal(rig, TICKS_COVERAGE_GAP)) == 1
+
+
+def test_a_print_under_the_stop_older_than_liveness_is_still_given(rig: Rig) -> None:
+    rig.market.set_quote(quote(age=1))
+    rig.market.set_prints("ABC", prints(("9.70", 25)))
+    rig.feed.refresh(["ABC"], {"ABC": HANDED})
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and not seen.feed_alive and given(rig) == ["9.70"]
 
 
 def test_a_symbol_leaving_the_handed_watch_journals_its_measure(rig: Rig) -> None:
