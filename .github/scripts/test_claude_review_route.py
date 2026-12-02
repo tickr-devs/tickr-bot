@@ -158,6 +158,8 @@ class CriticalFileTest(unittest.TestCase):
             "tests/test_invariants.py",
             "tests/risk/test_new.py",
             "tests/test_store.py",
+            "tests/baseline.py",
+            "tests/conftest.py",
             ".github/workflows/claude-review.yml",
         ]
         self.assertEqual(critical_paths(known, patterns), known)

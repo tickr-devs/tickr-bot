@@ -52,9 +52,9 @@ def decide_without_triage(
 def decide_from_triage(
     answer: object, critical_model: str, default_model: str
 ) -> tuple[str, str]:
-    """The model and the reason from the triage's structured answer, or None when the triage
-    failed. Only an answer whose `critical` is exactly False gives the default model; a failure,
-    True, a missing or non-boolean `critical` all give the critical model."""
+    """The model and the reason from `answer`: the triage's structured answer, or None when the
+    triage failed. Only an answer whose `critical` is exactly False gives the default model; a
+    failure, True, a missing or non-boolean `critical` all give the critical model."""
     if not isinstance(answer, dict):
         return critical_model, "the triage failed"
     reason = f"triage: {answer.get('reason')}"

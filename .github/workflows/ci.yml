@@ -67,6 +67,10 @@ jobs:
         run: python3 .github/scripts/check_conflict_markers.py
       - name: No chat quotes or decision attributions in tracked files
         run: python3 .github/scripts/check_no_chat.py
+      # The review workflow runs these from the base branch; here they test the head's copy, so a
+      # broken model choice or critical-paths pattern cannot merge and stop every later review.
+      - name: Tests of the review scripts and the critical-paths file
+        run: python3 -m unittest discover -s .github/scripts -p "test_claude_review_*.py"
       # uv installs exactly what uv.lock pins (ruff and pytest included), so a new release of a
       # dependency cannot fail an unrelated pull request. Action pinned by commit: it has no major tag.
       - if: needs.python-changes.outputs.python == 'true'
