@@ -93,8 +93,11 @@ async def comment_on_line(args: dict[str, object]) -> dict[str, object]:
 REVIEW_ROOT = Path.cwd().resolve()
 
 
-# The one tool that is not a file tool; it only records a comment in this process.
+# The tool that records a comment in this process.
 COMMENT_TOOL = "mcp__review__comment_on_line"
+# The non-file tools the hook lets through: the comment recorder, and the tool through which the
+# CLI returns the verdict when output_format is set.
+EXTRA_TOOLS = frozenset({COMMENT_TOOL, "StructuredOutput"})
 
 
 async def guard_tool(
@@ -103,7 +106,7 @@ async def guard_tool(
     """Runs before every tool call. Denies a refused call; never allows, so that the CLI's own
     rules and `allow_tool` still apply to the calls it lets through."""
     return pre_tool_use(
-        hook_input["tool_name"], hook_input["tool_input"], REVIEW_ROOT, COMMENT_TOOL
+        hook_input["tool_name"], hook_input["tool_input"], REVIEW_ROOT, EXTRA_TOOLS
     )
 
 

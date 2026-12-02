@@ -69,11 +69,13 @@ def refusal(name: str, arguments: dict[str, object], root: Path) -> str | None:
     return "only files inside the review root can be read"
 
 
-def pre_tool_use(name: str, arguments: dict[str, object], root: Path, extra: str) -> dict:
+def pre_tool_use(
+    name: str, arguments: dict[str, object], root: Path, extras: frozenset[str]
+) -> dict:
     """The PreToolUse hook's answer: a deny for a refused call, otherwise no decision, so the
-    CLI's own rules and the permission callback still apply. `extra` is the one non-file tool
-    that may run (the comment recorder)."""
-    if name == extra:
+    CLI's own rules and the permission callback still apply. `extras` are the non-file tools
+    that may run (the comment recorder and the CLI's structured-output tool)."""
+    if name in extras:
         return {}
     reason = refusal(name, arguments, root)
     if reason is None:

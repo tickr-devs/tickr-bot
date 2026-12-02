@@ -11,6 +11,8 @@ from pathlib import Path
 
 from claude_review_paths import pre_tool_use, refusal
 
+EXTRAS = frozenset({"mcp__x", "StructuredOutput"})
+
 
 class RefusalTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -55,12 +57,13 @@ class RefusalTest(unittest.TestCase):
         self.assertFalse(self.allowed("Glob", pattern="{~,x}/*"))
 
     def test_the_hook_only_denies(self) -> None:
-        denied = pre_tool_use("Read", {"file_path": "/proc/self/environ"}, self.root, "mcp__x")
+        denied = pre_tool_use("Read", {"file_path": "/proc/self/environ"}, self.root, EXTRAS)
         self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
-        inside = pre_tool_use("Read", {"file_path": "head/src/a.py"}, self.root, "mcp__x")
+        inside = pre_tool_use("Read", {"file_path": "head/src/a.py"}, self.root, EXTRAS)
         self.assertEqual(inside, {})
-        self.assertEqual(pre_tool_use("mcp__x", {"path": "/etc"}, self.root, "mcp__x"), {})
-        bash = pre_tool_use("Bash", {"command": "env"}, self.root, "mcp__x")
+        self.assertEqual(pre_tool_use("mcp__x", {"path": "/etc"}, self.root, EXTRAS), {})
+        self.assertEqual(pre_tool_use("StructuredOutput", {"verdict": "x"}, self.root, EXTRAS), {})
+        bash = pre_tool_use("Bash", {"command": "env"}, self.root, EXTRAS)
         self.assertEqual(bash["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_other_tools_are_refused(self) -> None:
