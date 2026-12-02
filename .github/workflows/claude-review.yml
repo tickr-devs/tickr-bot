@@ -12,10 +12,9 @@ name: claude-review
 # Safety: the trigger is `pull_request`, never `pull_request_target`, so a pull request from a
 # fork gets no secrets and no OIDC token (the job and the action both skip forks). The Claude API
 # is reached through workload identity federation: the job's GitHub OIDC token is exchanged for a
-# short-lived Claude API token under the federation rule, service account and organization named
-# by the organization variables ANTHROPIC_FEDERATION_RULE_ID, ANTHROPIC_SERVICE_ACCOUNT_ID and
-# ANTHROPIC_ORGANIZATION_ID (identifiers, not secrets). No API key is stored in GitHub; the secret
-# ANTHROPIC_API_KEY is used only if it exists instead. Full model output stays off because the logs of
+# short-lived Claude API token under the federation rule, service account, workspace and
+# organization named in the review step (identifiers, not secrets: the rule accepts only this
+# workflow, on pull_request, in the tickr-devs repositories). No API key is stored in GitHub. Full model output stays off because the logs of
 # a public repository are public. Claude may only read the checkout and the pull request and post
 # line comments: no other shell commands. Queueing uses a token of the GitHub App whose id is the
 # variable TICKR_MERGE_APP_ID and whose key is the secret TICKR_MERGE_APP_KEY: a merge queue entry
@@ -66,10 +65,10 @@ jobs:
         # anthropics/claude-code-action v1.0.292, pinned by commit because the step holds the key.
         uses: anthropics/claude-code-action@9f8ede8e419ef9c96137a6e6da7e943d25a08412
         with:
-          anthropic_federation_rule_id: ${{ vars.ANTHROPIC_FEDERATION_RULE_ID }}
-          anthropic_service_account_id: ${{ vars.ANTHROPIC_SERVICE_ACCOUNT_ID }}
-          anthropic_organization_id: ${{ vars.ANTHROPIC_ORGANIZATION_ID }}
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          anthropic_federation_rule_id: fdrl_01EXBRLyXZyLUBGHmZRApQkv
+          anthropic_service_account_id: svac_01LTu7ZvnUHKjERLCouaEcTf
+          anthropic_workspace_id: wrkspc_011WNxJSnumaPBj9wPoZeV48
+          anthropic_organization_id: c00d282e-df36-44b2-abf1-c22d60689cbc
           # The job's own short-lived token, scoped by `permissions` above (no app token, no OIDC).
           github_token: ${{ github.token }}
           show_full_output: "false"
