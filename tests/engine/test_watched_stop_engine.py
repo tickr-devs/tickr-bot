@@ -444,7 +444,7 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
 def test_every_step_refreshes_the_watched_books_the_drain_too(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
-    rig.engine.watch_refresh = asked.append
+    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(symbols)
     t = rig.open(monkeypatch)
     asked.clear()
     rig.engine.shutdown_pending()
@@ -580,8 +580,11 @@ def test_a_restart_before_the_broker_stop_keeps_the_handed_over_trade_watched(
     rig.run()
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     rig.engine._watched_until_stop.clear()  # as a new process
+    rig.engine._handed_since.clear()
     rig.engine.recover()
     assert t in rig.engine._watched_until_stop
+    [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
+    assert rig.engine._handed_since[t] == datetime.fromisoformat(row.at_utc)  # ticks from there
 
 
 def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
@@ -718,3 +721,21 @@ def test_a_bot_the_watchdog_started_still_watches_exits_and_hands_over(
     assert rig.engine.order(limit.client_order_id).broker_state is OrderState.CANCELLED
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     assert rig.broker.sent[-1].session is TradingSession.CORE
+
+
+def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_read(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feed reads a handed-over symbol's trade from the ticks read (after 09:30 the
+    snapshot has none), from the time the hand-over began until the broker stop is verified."""
+    asked: list[dict] = []
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.engine.watch_refresh = lambda _symbols, handed: asked.append(dict(handed))
+    rig.run()
+    assert asked[-1] == {}  # still the pre-market
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    since = asked[-1]["ABC"]
+    rig.run(4)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    assert all(a.get("ABC", since) == since for a in asked)  # one start, kept
+    assert asked[-1] == {}

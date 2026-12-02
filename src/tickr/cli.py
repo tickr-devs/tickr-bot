@@ -1005,7 +1005,7 @@ def _run(path: Path) -> int:
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()),
                             watch_quote=(lambda _s: None) if watch_feed is None
                             else watch_feed.quote,
-                            watch_refresh=(lambda _s: None) if watch_feed is None
+                            watch_refresh=(lambda _s, _h: None) if watch_feed is None
                             else watch_feed.refresh, monotonic=MONOTONIC,
                             window_now=lambda: current_window(calendar, cfg.session, NOW()))
             capture = CaptureWriter.from_config(cfg, adapters.market.provider)

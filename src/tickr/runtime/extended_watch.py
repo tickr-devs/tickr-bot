@@ -11,25 +11,46 @@ book and not a dead one. Without that proof the book must be fresh by its own pr
 (a symbol twice or not asked for, a non-positive trade price, a trade time ahead of our clock),
 gives no book at all: the watch goes blind in its time rather than act on a guess. A result
 older than `[session] extended_watch_max_gap_seconds` is not given out either.
+
+A trade handed to the regular session keeps this watch until its broker stop is verified. After
+09:30 the snapshot's extended trade stops at the last pre-market print and its `price` is the
+book, not a trade (probe Q1, the open), so for those symbols the trade comes from the ticks read
+instead, regular session only. The ticks route takes one symbol per request: each pass reads the
+symbols never answered since their hand-over first, then the ones answered longest ago, as many
+as that route's budget sends now (never waiting). A read covers the time since the previous
+answered one (since the hand-over for the first): the watch is given the LOWEST print in it, so a
+print under the stop followed by higher ones is still seen. A full page that does not reach back
+that far is a coverage gap. A coverage gap, or a sent read that failed, gives that symbol no book
+for the pass (blind, journaled with its cause); a read the budget did not send leaves its last
+answer standing (its trade ages out of liveness) and is journaled once per streak.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
+from tickr.broker.budget import BudgetExhausted
 from tickr.config import Config
-from tickr.data.base import ExtendedQuotes
+from tickr.data.base import ExtendedQuotes, RegularTrades
 from tickr.risk.watched_stop import WatchQuote
 from tickr.store import Store
-from tickr.types import ExtendedQuote
+from tickr.types import ExtendedQuote, TradePrint
 
 # Journal rows: a read that failed or was refused (the cause), once per streak, and the first
 # answered read after one.
 WATCH_READ_FAILED = "extended-watch-read-failed"
 WATCH_READ_ANSWERED = "extended-watch-read-answered"
+# Ticks reads of handed-over symbols: a sent read that failed or a page that does not cover the
+# gap (each occurrence: they count like a blind pass), a pass whose budget sent none or not all
+# (once per streak), and per symbol when it leaves the handed-over watch, its counts and the
+# longest time between two answered reads (the measure).
+TICKS_READ_FAILED = "handed-watch-ticks-failed"
+TICKS_COVERAGE_GAP = "handed-watch-ticks-gap"
+TICKS_NOT_SENT = "handed-watch-ticks-not-sent"
+TICKS_SUMMARY = "handed-watch-ticks-summary"
 
 
 @dataclass(frozen=True)
@@ -68,6 +89,33 @@ def symbol_alive(found: ExtendedQuote, now: datetime, liveness: Decimal) -> bool
     return age <= liveness
 
 
+@dataclass
+class _Ticks:
+    """One handed-over symbol's ticks reads: what the last answer covered and gave."""
+
+    covered_to: datetime  # prints up to this time were already given to the watch
+    answered_at: float | None = None  # monotonic seconds of the last answered read
+    given: TradePrint | None = None  # the print the watch was given (lowest of the last read)
+    newest: datetime | None = None  # the newest print seen (liveness)
+    answered: int = 0
+    failed: int = 0
+    gaps: int = 0
+    longest_between: float = 0.0  # seconds between two answered reads, the longest
+    blind: bool = field(default=False)  # this pass: failed or not covered
+
+
+def lowest_new(prints: Sequence[TradePrint], after: datetime) -> TradePrint | None:
+    """The lowest-priced print strictly after `after` (the newest of equal prices), or None."""
+    new = [p for p in prints if p.time > after]
+    return min(new, key=lambda p: (p.price, -p.time.timestamp())) if new else None
+
+
+def covers(prints: Sequence[TradePrint], count: int, since: datetime) -> bool:
+    """Whether an answer reaches back to `since`: a page shorter than asked holds every print
+    there is; a full one must hold one at or before `since`."""
+    return len(prints) < count or min(p.time for p in prints) <= since
+
+
 class ExtendedWatchFeed:
     """Reads the extended snapshot for the symbols the engine watches; serves `quote`."""
 
@@ -81,10 +129,17 @@ class ExtendedWatchFeed:
         self.monotonic = monotonic
         self._seen: dict[str, _Seen] = {}
         self._failing = False
+        self._ticks: dict[str, _Ticks] = {}
+        self._not_sent = False
 
-    def refresh(self, symbols: Sequence[str]) -> None:
-        """One read for `symbols` (none: nothing is read and nothing is kept)."""
-        wanted = sorted(set(symbols))
+    def refresh(self, symbols: Sequence[str],
+                handed: Mapping[str, datetime] | None = None) -> None:
+        """One read for `symbols` (none: nothing is read and nothing is kept). `handed`: the
+        symbols of trades handed to the regular session and still watched, each with its
+        hand-over time; their trades come from the ticks read."""
+        handed = dict(handed or {})
+        self._end_ticks(set(handed))
+        wanted = sorted(set(symbols) | set(handed))
         if not wanted:
             self._seen.clear()
             return
@@ -102,13 +157,97 @@ class ExtendedWatchFeed:
             self._failed(wanted, refusal)
             return
         liveness = self.config.session.extended_liveness_seconds
-        self._seen = {e.quote.symbol: _Seen(WatchQuote(e.quote, symbol_alive(e, now, liveness),
+        if handed:
+            self._read_ticks(handed, mono)
+            found = [self._with_ticks(e) for e in found
+                     if not self._ticks.get(e.quote.symbol, _Ticks(now)).blind]
+        self._seen = {e.quote.symbol: _Seen(WatchQuote(e.quote, self._alive(e, now, liveness),
                                                        e.last_price, e.last_trade_time), mono)
                       for e in found}
         if self._failing:
             self._failing = False
             with self.store.transaction():
                 self.store.append(WATCH_READ_ANSWERED, {"symbols": wanted}, run_id=self.run_id)
+
+    def _alive(self, found: ExtendedQuote, now: datetime, liveness: Decimal) -> bool:
+        """Liveness by the symbol's newest trade: a handed-over symbol's newest regular print
+        (the watch is given the lowest, which may be older)."""
+        ticks = self._ticks.get(found.quote.symbol)
+        if ticks is None:
+            return symbol_alive(found, now, liveness)
+        return symbol_alive(ExtendedQuote(found.quote, None, ticks.newest), now, liveness)
+
+    def _with_ticks(self, found: ExtendedQuote) -> ExtendedQuote:
+        """A handed-over symbol's book with the trade from its ticks reads, never the
+        snapshot's extended trade."""
+        ticks = self._ticks.get(found.quote.symbol)
+        if ticks is None:
+            return found
+        given = ticks.given
+        return ExtendedQuote(found.quote, None if given is None else given.price,
+                             None if given is None else given.time)
+
+    def _read_ticks(self, handed: Mapping[str, datetime], mono: float) -> None:
+        for symbol, at in handed.items():
+            self._ticks.setdefault(symbol, _Ticks(covered_to=at))
+        for ticks in self._ticks.values():
+            ticks.blind = False
+        order = sorted(handed, key=lambda s: (self._ticks[s].answered_at is not None,
+                                              self._ticks[s].answered_at or 0.0, s))
+        count = self.config.session.handed_watch_ticks_count
+        reader = self.market if isinstance(self.market, RegularTrades) else None
+        for index, symbol in enumerate(order):
+            ticks = self._ticks[symbol]
+            try:
+                if reader is None:
+                    raise TypeError("this market data has no ticks read")
+                prints = reader.regular_trades(symbol, count)
+            except BudgetExhausted as exc:
+                self._ticks_not_sent(order[index:], exc)
+                return
+            except Exception as exc:  # noqa: BLE001 - a sent read that failed: blind
+                ticks.failed += 1
+                ticks.blind = True
+                self._journal(TICKS_READ_FAILED, {"symbol": symbol,
+                                                  "cause": type(exc).__name__})
+                continue
+            if prints and not covers(prints, count, ticks.covered_to):
+                ticks.gaps += 1
+                ticks.blind = True
+                self._journal(TICKS_COVERAGE_GAP, {
+                    "symbol": symbol, "covered_to": ticks.covered_to.isoformat(),
+                    "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
+            else:
+                low = lowest_new(prints, ticks.covered_to)
+                if low is not None:
+                    ticks.given = low
+            if prints:
+                newest = max(p.time for p in prints)
+                ticks.newest = newest if ticks.newest is None else max(ticks.newest, newest)
+                ticks.covered_to = max(ticks.covered_to, newest)
+            if ticks.answered_at is not None:
+                ticks.longest_between = max(ticks.longest_between, mono - ticks.answered_at)
+            ticks.answered_at = mono
+            ticks.answered += 1
+        if self._not_sent:
+            self._not_sent = False
+
+    def _ticks_not_sent(self, symbols: Sequence[str], exc: BudgetExhausted) -> None:
+        if not self._not_sent:
+            self._not_sent = True
+            self._journal(TICKS_NOT_SENT, {"symbols": list(symbols), "cause": exc.cause})
+
+    def _end_ticks(self, handed: set[str]) -> None:
+        """Symbols that left the handed-over watch: journal their measure and forget them."""
+        for symbol in sorted(set(self._ticks) - handed):
+            t = self._ticks.pop(symbol)
+            self._journal(TICKS_SUMMARY, {
+                "symbol": symbol, "answered": t.answered, "failed": t.failed, "gaps": t.gaps,
+                "longest_between_seconds": round(t.longest_between, 3)})
+
+    def _journal(self, kind: str, body: dict[str, object]) -> None:
+        with self.store.transaction():
+            self.store.append(kind, body, run_id=self.run_id)
 
     def _failed(self, symbols: list[str], cause: str) -> None:
         self._seen.clear()

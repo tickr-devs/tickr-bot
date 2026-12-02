@@ -555,3 +555,38 @@ def test_extended_snapshot_request_sends_the_extended_flag_and_refuses_strays() 
                                                   "extend_hour_required": "true"})
     with pytest.raises(MalformedResponse, match="ZZZ"):
         md.extended_snapshot(["AAA"])
+
+
+OPEN_TICKS = json.loads((FIXTURES / "ticks_2026-12-02_open.json").read_text("utf-8"))["bodies"]
+
+
+def test_regular_ticks_from_the_recorded_open() -> None:
+    from tickr.broker.webull import read_regular_ticks
+
+    prints = read_regular_ticks(OPEN_TICKS["SPY"], "SPY")
+    assert len(prints) == 5 and prints[0].price == D("738.26")
+    assert prints[0].time == datetime(2026, 12, 2, 14, 30, 0, 888000, tzinfo=UTC)
+
+
+def test_regular_ticks_refuse_another_session_another_symbol_or_a_bad_print() -> None:
+    from tickr.broker.webull import read_regular_ticks
+
+    with pytest.raises(MalformedResponse, match="'PRE'"):
+        read_regular_ticks(OPEN_TICKS["SOFI"], "SOFI")  # the probe asked every session
+    with pytest.raises(MalformedResponse, match="asked QQQ"):
+        read_regular_ticks(OPEN_TICKS["SPY"], "QQQ")
+    bad = {**OPEN_TICKS["SPY"], "result": [{**OPEN_TICKS["SPY"]["result"][0], "price": "0"}]}
+    with pytest.raises(MalformedResponse, match="not above 0"):
+        read_regular_ticks(bad, "SPY")
+    with pytest.raises(MalformedResponse, match="list 'result'"):
+        read_regular_ticks([], "SPY")
+
+
+def test_regular_trades_reads_the_ticks_route_for_the_regular_session() -> None:
+    from tickr.data.base import RegularTrades
+
+    md, transport = adapter(ok(OPEN_TICKS["QQQ"]))
+    assert isinstance(md, RegularTrades)
+    assert len(md.regular_trades("QQQ", 1000)) == 5
+    assert transport.sent[0] == (Route.TICKS, {"symbol": "QQQ", "category": "US_STOCK",
+                                               "count": "1000", "trading_sessions": "RTH"})
