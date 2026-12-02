@@ -332,7 +332,16 @@ Unattended days:
 - **T23** A deploy leaves a running watchdog container on the previous release's image and
   environment until its next timer run (seen on the server after a weekend deploy); the deploy
   recreates a running watchdog under the compose lock. Startup and recovery: independent review.
-  Status: in review.
+  Status: done (`deploy-server.sh` step 5d).
+- **T24** A watchdog that ended (crash, out-of-memory kill) stayed down until its next weekday timer,
+  with no alert. #129: Docker restarts it (`restart: unless-stopped`), `tickr-watchdog.service`
+  starts it at boot, and a run marker turns an unclean end into `watchdog-cannot-check` once a New
+  York day. Open: after the next server reboot, check that the watchdog container is up and that
+  the clean reboot left no `watchdog-unclean-end` line (Docker may try to start it before
+  `/run/tickr/env` exists; the unit then starts it). Smaller windows left: a second stop signal
+  inside the stop block ends with a traceback (marker already removed); a stop between
+  `alert_once` recording the day and sending leaves that day's unclean end in the journal only.
+  Status: done (#129), reboot check waiting on the next reboot.
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
   `schedule.run_started_at` into the run view and `operator_stopped` as "stopped, press Start";
   the trading-days list filtered by session; the "Next session" card with the last trading day shown
