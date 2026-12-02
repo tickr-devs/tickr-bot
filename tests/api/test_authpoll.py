@@ -50,10 +50,19 @@ def test_an_applied_snapshot_renews_freshness_and_failures_do_not(tmp_path):
                      "auth sync: snapshot not applied (snapshot_older)\n"]
 
 
-def test_no_error_ends_the_poller(tmp_path):
-    p, _, lines = poller(tmp_path, [])
-    p._fetch = lambda source: (_ for _ in ()).throw(RuntimeError("boom"))
+def test_no_error_ends_the_poller_and_a_lasting_one_is_logged_once(tmp_path):
+    p, _, lines = poller(tmp_path, [RuntimeError("boom"), RuntimeError("boom"),
+                                    body(6, dict([OWNER, ADMIN])), RuntimeError("boom")])
     calls = []
-    p._stop.wait = lambda seconds: (calls.append(seconds), p.stop())
+
+    def wait(seconds):
+        calls.append(seconds)
+        if len(calls) == 4:
+            p.stop()
+
+    p._stop.wait = wait
     p.run()
-    assert calls == [20] and lines == ["auth sync: poll failed (RuntimeError)\n"]
+    assert calls == [20] * 4
+    assert lines == ["auth sync: poll failed (RuntimeError)\n",
+                     "auth sync: snapshots applied\n",
+                     "auth sync: poll failed (RuntimeError)\n"]

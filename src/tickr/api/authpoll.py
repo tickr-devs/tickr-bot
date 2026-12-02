@@ -66,8 +66,11 @@ class Poller:
             try:
                 self.poll_once()
             except Exception as exc:  # noqa: BLE001 - the poller outlives any one failure
-                self._last = None  # the next outcome is logged again
-                self._log(f"auth sync: poll failed ({type(exc).__name__})\n")
+                # An outcome like the others: logged once until something else happens.
+                outcome = f"failed:{type(exc).__name__}"
+                if outcome != self._last:
+                    self._last = outcome
+                    self._log(f"auth sync: poll failed ({type(exc).__name__})\n")
             self._stop.wait(self.rules.poll_seconds)
 
     def start(self) -> threading.Thread:
