@@ -244,7 +244,7 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
 - Snapshot quotes after the close are minutes old even for active stocks (9-3400 s at 17:55-19:06 ET; SOFI 17 s, NIO 13 s at 19:06): the 5 s entry rule (`[risk] max_quote_age_seconds`) cannot be met there by that read. That read never sends `extend_hour_required` (SDK `get_snapshot`), so these ages may describe the read, not the market: probe Q1 below answers which read is fresh outside the regular session.
 - So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
 
-## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19 and 2026-12-01; pre-market and the 09:30 open probed 2026-12-02)
+## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19; pre-market and the 09:30 open probed 2026-12-02)
 
 `tickr probe-quote-sources SYM...` (read only, sends no orders; docs/manual-trade.md) reads each
 symbol four ways and prints the age of every time field in each answer: the snapshot as the bot
@@ -293,9 +293,10 @@ server in a one-off compose job next to the running bot (evidence
   At 07:00: SOFI 88.0 s, NIO 72.4 s, AAPL 14.5 s, SPY 0.8 s, QQQ 0.6 s. Newest trade ages at
   04:06: SOFI 7.2 s, NIO 37.7 s, AAPL 2.2 s, SPY 2.7 s, QQQ 3.5 s. At 07:00: SOFI 14.8 s,
   NIO 4.2 s, AAPL 5.7 s, SPY 0.7 s, QQQ 0.6 s. As in the post-market, an old `quote_time` on a
-  fresh answer is a book that has not changed. SPY and QQQ print every second or so from 04:00.
+  fresh answer is a book that has not changed. At 04:06 and 07:00 the newest SPY and QQQ trades were 0.6-3.5 s old.
 
-The 09:30 open, read at 09:30:00-09:30:07 ET:
+The 09:30 open, 2026-12-02 09:30:00-09:30:07 ET, Sandbox, the same five symbols, run on the server
+next to the running bot (evidence `data/probes/2026-12-02/quote-sources-143005/sources.jsonl`):
 - `last_trade_time` of both snapshots becomes a regular-session time within seconds (ages
   0.2-2.4 s), and the newest ticks carry RTH. `price` is then not the newest trade: it is the book's
   midpoint (NIO 2.595 with bid 2.59 and ask 2.60; AAPL 351.605 with bid 351.57 and ask 351.64) or
@@ -304,7 +305,9 @@ The 09:30 open, read at 09:30:00-09:30:07 ET:
 - `extend_hour_last_trade_time` stops at the last pre-market print (6-16 s before the read) and
   does not move after 09:30. A read that keeps using `extend_hour_last_*` after the open sees an
   aging last trade while the book is fresh. After the hand-over to the regular session, the newest
-  trade time is `last_trade_time`, and its price is not in the snapshot.
+  trade time is `last_trade_time`, and its price is not in the snapshot. Open item before the
+  extended windows are enabled: the watch of a trade handed to the regular session takes its newest
+  trade (price and time) from the ticks read, not from `extend_hour_last_*` or `price`.
 - The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
   snapshot request in about 5 s, with the bot running on the same app key. The local budget then
   refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.
