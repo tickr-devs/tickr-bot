@@ -23,7 +23,7 @@ from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.contract import EntryBlock, Fence, Freshness, PushTokenKind, StopState
 from tickr.runtime import live_activity
-from tickr.runtime.alerts import APNS_PATH, ApnsClient
+from tickr.runtime.alerts import APNS_PATH, ApnsClient, NotifyError
 from tickr.runtime.live_activity import ActivityState, Event, Publisher
 from tickr.runtime.push_tokens import PushToken, PushTokenStore
 
@@ -715,6 +715,50 @@ def test_the_device_list_is_read_only_for_a_start_token_not_yet_checked(
     for _ in range(3):
         assert world.look(wait, positions=(POSITION,))[0] is not Event.START
     assert len(reads) == 1
+
+
+def test_a_restart_goes_only_to_a_current_unexpired_sign_in(cfg, store, environ, monkeypatch):  # noqa: F811
+    """With a real device list: of three start registrations that stood out the wait, only the
+    one whose name its device still holds gets the start; one whose name another sign-in now
+    holds, and one whose sign-in expired, get none. The list is read once for them."""
+    held, taken = "1" * 32, "2" * 32
+    devices = cfg.root / cfg.run.data_dir / "devices-list.json"
+    devices.parent.mkdir(parents=True, exist_ok=True)
+    devices.write_text(json.dumps({"devices": [
+        {"name": "phone", "session": None},
+        {"name": "other", "session": {"family": taken}},
+        {"name": "late", "session": {"family": held}}]}), "ascii")
+    store.devices_path = devices
+    world = World(replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0)),
+                  store, environ)
+    token = _restart_waiting(world)
+    other, late = "b1" * 32, "b2" * 32
+    store.register("other", PushToken(PushTokenKind.ACTIVITY_START, other, "development",
+                                      "bot.tickr.ios", IOS, world.now.at, family=held))
+    store.register("late", PushToken(PushTokenKind.ACTIVITY_START, late, "development",
+                                     "bot.tickr.ios", IOS, world.now.at,
+                                     expires_at=datetime(2000, 1, 1, tzinfo=UTC), family=held))
+    holders = store.holders
+    reads: list[int] = []
+
+    def counted():
+        reads.append(1)
+        return holders()
+
+    monkeypatch.setattr(store, "holders", counted)
+    wait = world.cfg.live_activity.restart_after_seconds
+    event, calls = world.look(wait, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+    for _ in range(2):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    assert len(reads) == 1
+
+
+def test_the_quiet_reads_refuse_while_apns_is_not_set_up(cfg, store):
+    client = ApnsClient(cfg.alerts, store, {}, Wire(), Clock())
+    with pytest.raises(NotifyError, match="apns-missing"):
+        client.held(store.read())
 
 
 def test_a_negative_restart_wait_is_refused(tmp_path):
