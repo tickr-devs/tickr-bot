@@ -216,6 +216,8 @@ def test_a_full_page_that_does_not_reach_back_still_gives_its_prints_and_is_jour
     assert len(given(rig)) == count  # the book and the page's prints, not blind
     [gap] = journal(rig, TICKS_COVERAGE_GAP)
     assert gap["symbol"] == "ABC" and gap["prints"] == count
+    assert gap["covered_to"] == HANDED.isoformat()  # the previous edge, not the page's newest
+    assert gap["oldest"] == (NOW - timedelta(milliseconds=count - 1)).isoformat()
 
 
 def test_a_sent_read_that_failed_gives_no_prints_keeps_the_book_journaled_once(

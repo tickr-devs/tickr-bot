@@ -306,6 +306,11 @@ next to the running bot (evidence `data/probes/2026-12-02/quote-sources-143005/s
   does not move after 09:30. A read that keeps using `extend_hour_last_*` after the open sees an
   aging last trade while the book is fresh. After the hand-over to the regular session, the newest
   trade time is `last_trade_time`, and its price is not in the snapshot.
+- The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
+  snapshot request in about 5 s, with the bot running on the same app key. The local budget then
+  refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.
+  The Webull snapshot limit is shared by every process on the key. A probe at the open takes
+  budget from the bot.
 
 How Tickr uses it: until its broker stop is verified, the watch of a trade handed to the regular
 session takes its trades from the ticks read, regular session only
@@ -317,11 +322,6 @@ session takes its trades from the ticks read, regular session only
 - the body before the first regular print of the day (an empty `result` or an error);
 - that a page shorter than `count` holds every regular print of the day (the watch takes such a
   page as covering the gap since its previous read).
-- The extended snapshot read for SPY got HTTP 429 (`RateLimited`). That was the probe's eighth
-  snapshot request in about 5 s, with the bot running on the same app key. The local budget then
-  refused both QQQ snapshot reads (`BudgetExhausted`). The depths and ticks reads all answered.
-  The Webull snapshot limit is shared by every process on the key. A probe at the open takes
-  budget from the bot.
 
 ## F8 — an entry with an attached stop (probed 2026-11-17, Sandbox, SOFI, RTH)
 

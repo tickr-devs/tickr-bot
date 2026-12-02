@@ -16,16 +16,19 @@ A trade handed to the regular session keeps this watch until its broker stop is 
 09:30 the snapshot's extended trade stops at the last pre-market print and its `price` is the
 book, not a trade (probe Q1, the open), so for those symbols the trade comes from the ticks read
 instead, regular session only. The ticks route takes one symbol per request: each pass reads the
-symbols never answered since their hand-over first, then the ones answered longest ago, as many
-as that route's budget sends now (never waiting). A read covers the time since the previous
-answered one; the first covers from the regular session's open, inclusive, so the opening cross
-is seen. The watch is given every print of that span (each distinct time at or under the stop
-counts once), so a print under the stop followed by higher ones is still seen. The ticks add to
-the book rule and never weaken it: the book is checked on every pass whatever the ticks read did.
-A full page that does not reach back that far is a coverage gap: its prints are still given and
-the gap is journaled for the measure (a busy symbol's tape cannot be covered: there the book is
-the proof). A sent read that failed gives no prints that pass; it is journaled once per streak,
-as is a read the budget did not send. Either way the last prints' times age out of liveness.
+symbols in the order of their last sent read, answered or failed (never tried first, then the
+one tried longest ago), as many as that route's budget sends now (never waiting). A read covers
+the time since the previous answered one; the first covers from the regular session's open,
+inclusive, so the opening cross is seen. The watch is given every print of that span (each
+distinct time at or under the stop counts once), so a print under the stop followed by higher
+ones is still seen. The ticks add to the book rule and never weaken it: the book is checked on
+every pass whatever the ticks read did. A full page that does not reach back that far is a
+coverage gap: its prints are still given and the gap is journaled for the measure (a busy
+symbol's tape cannot be covered: there the book is the proof). A sent read that failed, or an
+answer with a print ahead of our clock by more than `[risk] max_clock_skew_seconds`, gives no
+prints that pass; it is journaled once per streak, as is a read the budget did not send. A
+coverage gap is not counted as an answered read. Either way the last prints' times age out of
+liveness.
 """
 
 from __future__ import annotations
@@ -247,6 +250,7 @@ class ExtendedWatchFeed:
                 continue
             ticks.failing = False
             ticks.attempted_at = mono
+            reached_back_to = ticks.covered_to  # the gap row's edge, before it advances
             covered = covers(prints, count, ticks.covered_to)
             ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive, ticks.at_edge)
             if prints:
@@ -263,7 +267,7 @@ class ExtendedWatchFeed:
             if not covered:
                 ticks.gaps += 1
                 self._journal(TICKS_COVERAGE_GAP, {
-                    "symbol": symbol, "covered_to": ticks.covered_to.isoformat(),
+                    "symbol": symbol, "covered_to": reached_back_to.isoformat(),
                     "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
                 continue
             if ticks.answered_at is not None:
