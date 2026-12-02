@@ -402,8 +402,9 @@ chart_limit_start_delay_seconds = 20
 chart_client_reads = 20
 # Seconds between two chart-client reads; keep 60 / this at or below half of [chart] requests_per_minute, so the API's own charts still fit in the chart's slice; read by the probes.
 chart_client_interval_seconds = 30
-# probe-extended (F7): least minutes left in the pre-market or post-market when it starts, so all four steps and the close
-# fit before the session ends (about 8 minutes at worst); read by the probe-extended command.
+# probe-extended (F7): least minutes left in the pre-market or post-market when it starts, so all five steps (the close
+# being the fifth) fit before the session ends (about 9 minutes at worst: the sell-side acceptance step adds at most
+# extended_position_agree_seconds + extended_observe_seconds + [orders] max_exit_seconds); read by the probe-extended command.
 extended_end_margin_minutes = 15
 # probe-extended (F7): oldest snapshot quote, in seconds, it prices its orders from. Not [risk] max_quote_age_seconds:
 # after hours even active stocks' quotes were 9-700 s old on 2026-11-16 (a quote that has not changed is still the
