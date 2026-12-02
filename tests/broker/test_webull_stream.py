@@ -28,6 +28,7 @@ from tickr.broker.webull import (
     notice_from_stream,
     quote_from_stream,
     subscribe_error,
+    trade_from_stream,
 )
 from tickr.data.base import MarketDataError, StreamNotice, SubscriptionLimit
 from tickr.data.health import StreamHealth, StreamState
@@ -52,6 +53,7 @@ class Recorder:
         self.quotes: list = []
         self.transport: list = []
         self.notices: list = []
+        self.trades: list = []
 
     def on_quote(self, q):
         self.quotes.append(q)
@@ -61,6 +63,9 @@ class Recorder:
 
     def on_transport(self, up, at, detail):
         self.transport.append((up, detail))
+
+    def on_trade(self, t):
+        self.trades.append(t)
 
 
 def session(limit=30, max_symbols=100):
@@ -291,6 +296,10 @@ def test_sdk_stream_wires_callbacks(tmp_path, monkeypatch, capsys):
     client.on_connect_success(client, None, "sid")
     assert calls == [(["AAA"], "US_STOCK", ["QUOTE"])] and s.up
     client.on_quotes_message(client, "quote", frame("AAA"))
+    assert stream.set_ticks(["AAA"], 0) == (["AAA"], [])
+    assert calls[-1] == (["AAA"], "US_STOCK", ["TICK"])
+    client.on_quotes_message(client, "tick", tick("AAA"))
+    assert [t.symbol for t in rec.trades] == ["AAA"]
     client.on_disconnect(client, None, 7)
     assert [q.symbol for q in rec.quotes] == ["AAA"]
     assert rec.transport[-1] == (False, "disconnected (rc=7)")
@@ -652,3 +661,135 @@ def test_a_maybe_held_symbol_sent_by_a_required_subscribe_is_no_longer_maybe_hel
     s.unsubscribe(["OBS"])
     s.subscribe_optional(["OB2"], rec, 0)  # no redundant cleanup of OBS
     assert sent[-1] == ("sub", ["OB2"]) and sent.count(("unsub", ["OBS"])) == 1
+
+
+# -- TICK (stream trades) ---------------------------------------------------------------------
+
+
+def tick(symbol="AAA", price="10.01", volume="40", ts=MS, session_label="RTH", side="N",
+         clock="10:00:00"):
+    """Shaped like the SDK 3.0.3 TickResult (probe K, docs/webull-facts.md)."""
+    return SimpleNamespace(
+        basic=SimpleNamespace(symbol=symbol, instrument_id="1", timestamp=ts,
+                              trading_session=session_label),
+        time=clock, price=None if price is None else D(price), volume=volume, side=side)
+
+
+def ticks_session(**kw):
+    s, sent, errors, budget = session(**kw)
+    s.bind_ticks(lambda subscribe, syms: sent.append(("tick-sub" if subscribe else "tick-unsub",
+                                                      syms)))
+    return s, sent, errors, budget
+
+
+def test_trade_from_stream_keeps_the_message_as_received():
+    t = trade_from_stream(tick(price="2.843"), NOW)
+    assert (t.symbol, t.price, t.volume, t.side, t.session, t.clock_time) == (
+        "AAA", D("2.843"), D(40), "N", "RTH", "10:00:00")
+    assert t.provider_time == NOW and t.receipt_time == NOW
+
+
+@pytest.mark.parametrize("bad", [dict(price=None), dict(price="0"), dict(volume="-1"),
+                                 dict(ts=None), dict(symbol="")])
+def test_a_malformed_trade_is_refused(bad):
+    with pytest.raises(MalformedResponse):
+        trade_from_stream(tick(**bad), NOW)
+
+
+def test_ticks_are_held_only_for_quote_symbols_on_a_live_stream():
+    s, sent, errors, _ = ticks_session()
+    rec = Recorder()
+    s.subscribe(["AAA", "BBB"], rec)
+    with pytest.raises(MarketDataError):
+        s.set_ticks(["AAA"], 0)  # not connected
+    s.on_connected()
+    assert s.set_ticks(["AAA", "ZZZ"], 0) == (["AAA"], [])  # ZZZ has no quote subscription
+    assert s.set_ticks(["BBB"], 0) == (["BBB"], ["AAA"])
+    assert sent[-2:] == [("tick-unsub", ["AAA"]), ("tick-sub", ["BBB"])]  # unsubscribe first
+    s.on_message("tick", tick("BBB"))
+    s.on_message("tick", tick("AAA"))  # no longer held for trades
+    assert [t.symbol for t in rec.trades] == ["BBB"] and errors == []
+
+
+def test_a_failed_tick_request_never_touches_the_quotes_or_the_connection():
+    s, sent, errors, _ = session()
+    rec = Recorder()
+    s.subscribe(["AAA"], rec)
+    s.on_connected()
+
+    def refuse(subscribe, syms):
+        raise RuntimeError("HTTP 417")
+
+    s.bind_ticks(refuse)
+    with pytest.raises(MarketDataError):
+        s.set_ticks(["AAA"], 0)
+    assert s.up and ("reconnect", []) not in sent and rec.transport[-1][0]
+    assert [w for w, _ in errors] == ["ticks-subscribe"]
+    s.on_message("tick", tick("AAA"))  # not acknowledged: not delivered
+    s.on_message("quote", frame("AAA"))
+    assert rec.trades == [] and [q.symbol for q in rec.quotes] == ["AAA"]
+
+
+def test_tick_requests_leave_the_budget_reserve_free():
+    s, sent, _, budget = ticks_session(limit=3)
+    s.subscribe(["AAA"], Recorder())
+    s.on_connected()  # one subscribe request of three
+    with pytest.raises(MarketDataError):
+        s.set_ticks(["AAA"], 2)
+    assert sent == [("sub", ["AAA"])]
+
+
+def test_a_new_connection_holds_no_ticks_until_asked_again():
+    s, sent, _, _ = ticks_session()
+    rec = Recorder()
+    s.subscribe(["AAA"], rec)
+    s.on_connected()
+    s.set_ticks(["AAA"], 0)
+    s.on_disconnected("disconnected (rc=7)")
+    s.on_connected()
+    assert sent[-1] == ("sub", ["AAA"])  # the quotes come back by themselves, TICK does not
+    s.on_message("tick", tick("AAA"))
+    assert rec.trades == []
+    assert s.set_ticks(["AAA"], 0) == (["AAA"], [])
+
+
+def test_a_bad_tick_is_an_error_and_the_stream_carries_on():
+    s, _, errors, _ = ticks_session()
+    rec = Recorder()
+    s.subscribe(["AAA"], rec)
+    s.on_connected()
+    s.set_ticks(["AAA"], 0)
+    s.on_message("tick", tick(price=None))
+    s.on_message("tick", tick())
+    assert [w for w, _ in errors] == ["tick"] and len(rec.trades) == 1 and s.up
+
+
+def test_held_ticks_count_against_the_symbol_cap():
+    s, _, _, _ = ticks_session(max_symbols=2)
+    rec = Recorder()
+    s.subscribe(["AAA", "BBB"], rec)
+    s.on_connected()
+    s.set_ticks(["AAA"], 0)
+    s.unsubscribe_optional(["AAA"], 0)  # the quote goes; TICK is still held until set_ticks
+    with pytest.raises(SubscriptionLimit):
+        s.subscribe_optional(["CCC"], rec, 0)
+
+
+def test_a_trade_without_its_evidence_fields_is_kept_as_received():
+    t = trade_from_stream(tick(session_label=None, side=None, clock=None), NOW)
+    assert (t.session, t.side, t.clock_time, t.price) == ("", "", "", D("10.01"))
+
+
+def test_a_failed_tick_unsubscribe_stays_held():
+    s, sent, _, _ = ticks_session()
+    s.subscribe(["AAA"], Recorder())
+    s.on_connected()
+    s.set_ticks(["AAA"], 0)
+
+    def refuse(subscribe, syms):
+        raise RuntimeError("HTTP 500")
+
+    s.bind_ticks(refuse)
+    with pytest.raises(MarketDataError):
+        s.set_ticks([], 0)
+    assert s.held_ticks == {"AAA"}

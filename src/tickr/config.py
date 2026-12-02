@@ -396,6 +396,9 @@ class MarketDataConfig:
     stream_reconnect_delay_seconds: Decimal
     stream_max_symbols: int
     stream_reserved_symbols: int
+    stream_ticks_enabled: bool
+    stream_ticks_buffer: int
+    stream_ticks_retry_seconds: Decimal
     quiet_after_seconds: Decimal
     capture_dir: str
 
@@ -920,6 +923,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not 0 <= md.discovery_budget_wait_seconds < md.discovery_interval_seconds:
         raise ConfigError("[market_data] discovery_budget_wait_seconds must be at least 0 and "
                           "below discovery_interval_seconds")
+    if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
+        raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
+                          "stream_ticks_retry_seconds above 0")
     if md.refused_symbol_recheck_seconds <= 0:
         raise ConfigError("[market_data] refused_symbol_recheck_seconds must be above 0")
     if md.failure_detail_max_chars < 1:

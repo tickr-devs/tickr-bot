@@ -11,6 +11,10 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   whose values changed is written again (a provider revision is evidence, not noise).
   `export_replay_bars` turns a captured file into a file the replay tool loads.
 - quotes.jsonl: Quote fields plus `provider` and `source` ("snapshot" or "stream").
+- ticks.jsonl: stream trades (TICK) of the symbols held for trades: `symbol, price, volume,
+  side, session` as received, `provider_time` (the message's epoch ms), `clock_time` (its
+  clock-only time field), `provider` and `receipt_time`. Trades the queue had no room for are
+  counted in events.jsonl (`ticks-dropped`).
 - screener.jsonl: kind, rank, typed identity fields and the complete provider row `fields`,
   as discovery read them (the api splits this file into discovery passes).
 - screener-recorded.jsonl: the same records plus `session` (PRE or POST: the change the
@@ -43,6 +47,7 @@ import hashlib
 import json
 import os
 import threading
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -58,6 +63,7 @@ from tickr.data.base import (
     ScreenerRow,
     ScreenerSession,
     StreamNotice,
+    StreamTrade,
 )
 from tickr.replay.bars import BAR_KEYS, bar_from_record
 from tickr.replay.errors import BarFileError
@@ -66,6 +72,8 @@ from tickr.types import Bar, Quote
 SCREENER_FILE = "screener.jsonl"
 BARS_FILE = "bars.jsonl"
 QUOTES_FILE = "quotes.jsonl"
+TICKS_FILE = "ticks.jsonl"
+TICKS_DROPPED = "ticks-dropped"
 NOTICES_FILE = "notices.jsonl"
 DISCOVERY_FILE = "discovery.jsonl"
 SCREENER_RECORDED_FILE = "screener-recorded.jsonl"
@@ -124,6 +132,20 @@ def quote_record(quote: Quote, provider: str, source: str) -> dict[str, str]:
     }
 
 
+def trade_record(trade: StreamTrade, provider: str) -> dict[str, str]:
+    return {
+        "symbol": trade.symbol,
+        "price": str(trade.price),
+        "volume": str(trade.volume),
+        "side": trade.side,
+        "session": trade.session,
+        "provider_time": _time(trade.provider_time),
+        "clock_time": trade.clock_time,
+        "receipt_time": _time(trade.receipt_time),
+        "provider": provider,
+    }
+
+
 def screener_record(row: ScreenerRow, provider: str, receipt_time: datetime) -> dict[str, Any]:
     return {
         "kind": row.kind.value,
@@ -150,13 +172,20 @@ def _digest(record: dict[str, str]) -> bytes:
 class CaptureWriter:
     """Appends capture records. Thread safe (stream thread and bot loop both write).
 
-    Also a `QuoteListener`: stream quotes are recorded with source "stream".
+    Also a `QuoteListener`: stream quotes are recorded with source "stream". Stream trades
+    (TICK) are many more: with `ticks_buffer` the stream thread only queues them (at most that
+    many; more are counted as dropped) and the bot loop writes them (`flush_trades`), so a slow
+    disk never holds the stream's receive loop; without it they are written at once.
     """
 
-    def __init__(self, directory: Path, provider: str) -> None:
+    def __init__(self, directory: Path, provider: str, ticks_buffer: int | None = None) -> None:
         self._directory = directory
         self._provider = provider
         self._lock = threading.Lock()
+        self._ticks_buffer = ticks_buffer
+        self._ticks_lock = threading.Lock()
+        self._ticks: deque[StreamTrade] = deque()
+        self._ticks_dropped = 0
         self._handles: dict[tuple[date, str], IO[str]] = {}
         # Per day, a 16-byte digest of every bar record written (about 70 bytes each in the
         # set, against about 430 for the record's own strings: discovery writes about 2,800 new
@@ -167,7 +196,7 @@ class CaptureWriter:
     def from_config(cls, config: Config, provider: str) -> CaptureWriter:
         directory = (config.root / config.run.data_dir / config.market_data.capture_dir
                      / config.environment_name)
-        return cls(directory, provider)
+        return cls(directory, provider, config.market_data.stream_ticks_buffer)
 
     def path(self, day: date, name: str) -> Path:
         return self._directory / day.isoformat() / name
@@ -272,6 +301,37 @@ class CaptureWriter:
         day = _day(notice.receipt_time)
         with self._lock:
             self._append(day, NOTICES_FILE, [record])
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        if self._ticks_buffer is None:
+            self._write_trades([trade], 0)  # nothing dropped: no event, no time needed
+            return
+        with self._ticks_lock:
+            if len(self._ticks) >= self._ticks_buffer:
+                self._ticks_dropped += 1
+            else:
+                self._ticks.append(trade)
+
+    def flush_trades(self, now: datetime) -> None:
+        """Write the queued stream trades (bot loop), and a `ticks-dropped` event with the
+        count of those the full queue refused since the last flush."""
+        with self._ticks_lock:
+            trades, dropped = list(self._ticks), self._ticks_dropped
+            self._ticks.clear()
+            self._ticks_dropped = 0
+        self._write_trades(trades, dropped, now)
+
+    def _write_trades(self, trades: Sequence[StreamTrade], dropped: int,
+                      now: datetime | None = None) -> None:
+        by_day: dict[date, list[dict[str, str]]] = {}
+        for trade in trades:
+            by_day.setdefault(_day(trade.receipt_time), []).append(
+                trade_record(trade, self._provider))
+        with self._lock:
+            for day, records in sorted(by_day.items()):
+                self._append(day, TICKS_FILE, records)
+        if dropped and now is not None:
+            self.event(TICKS_DROPPED, now, count=str(dropped))
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Transport events are journaled by the bot loop, not captured here."""
