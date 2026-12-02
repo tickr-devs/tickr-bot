@@ -11,11 +11,12 @@ answers the facts the extended-hours design waits for (docs/webull-facts.md F7):
    `[probe] entry_wait_seconds`, it is cancelled and the probe ends (the broker does not fill
    outside the regular session, or not at that price).
 3. Sell-side acceptance, holding the shares: a SELL STOP_LOSS_LIMIT with session ALL,
-   `[probe] extended_far_stop_percent` under the bid (so it cannot trigger, and lies under the
-   session's reference close however the post-market moved), is placed once, read back by Detail
-   and cancelled. Step 1's BUY stops lie above the price; the Webull app refuses an
-   extended-hours stop-limit only when its price is above the close, so a protective SELL one
-   is asked on its own.
+   `[probe] extended_far_stop_percent` under the bid (so it cannot trigger), is placed once,
+   read back by Detail and cancelled. Step 1's BUY stops lie above the price, and the app's
+   refusal names the close (docs/webull-facts.md F7), so a protective SELL one is asked on its
+   own. The probe cannot read the reference close: the stop lies under it only while the bid
+   is less than 1 / (1 - far percent) times that close (docs/manual-trade.md step 2). A refusal
+   records the broker's code, which tells a price above the close from the type itself.
 4. Trigger, holding the shares (the quantity is the broker's position, read before each
    SELL): each stop type accepted in step 1 or 3 is placed as a SELL with session ALL one tick
    below the bid and watched for `[probe] extended_trigger_seconds`,

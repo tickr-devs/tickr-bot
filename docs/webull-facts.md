@@ -239,7 +239,11 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
   - BUY STOP_LOSS, DAY, session ALL: `OPENAPI_GTX_NOT_SUPPORT_MARKET` (a stop becomes a market order; extended hours take none).
   - BUY STOP_LOSS_LIMIT, DAY, session ALL: `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`.
   - BUY STOP_LOSS, DAY, session CORE placed in the post-market: `OPENAPI_DAY_ORDER_NOT_ALLOWED_AFT_CORE_TIME_STOP_LIMIT` (no DAY stop can be placed after the regular close for later).
-- The Webull app does not offer a stop outside the regular session either.
+- The Webull app offers a stop-limit in extended hours, but refused one whose price was above the stock's close, with a
+  message that a stop-limit price cannot be above the close (seen in the app, not through OpenAPI). The OpenAPI refusals
+  above were all BUY stops priced above the ask, so above the close as well: they do not prove that a SELL
+  STOP_LOSS_LIMIT under the close is refused. UNPROVEN until `tickr probe-extended` step 3 (a protective SELL
+  stop-limit far under the bid) runs in an extended session.
 - BUY LIMIT, DAY, session ALL at the ask filled (1 share at 14.87); the closing SELL LIMIT, session ALL, below the bid filled; the final read showed position 0 and no working order.
 - Snapshot quotes after the close are minutes old even for active stocks (9-3400 s at 17:55-19:06 ET; SOFI 17 s, NIO 13 s at 19:06): the 5 s entry rule (`[risk] max_quote_age_seconds`) cannot be met there by that read. That read never sends `extend_hour_required` (SDK `get_snapshot`), so these ages may describe the read, not the market: probe Q1 below answers which read is fresh outside the regular session.
 - So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.

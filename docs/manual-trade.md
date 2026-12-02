@@ -140,7 +140,10 @@ by the probe's result (a few cents).
    open order. After step 5: `launchctl enable gui/$(id -u)/local.tickr.bot` and
    `launchctl kickstart gui/$(id -u)/local.tickr.bot`.
 2. Pick a liquid common stock priced under `[probe] max_price_usd` that trades in this session
-   (a top pre-market gainer or a large name), and check its quote: `tickr check-quote SYM`.
+   (a large name), and check its quote: `tickr check-quote SYM`. Its bid must be less than
+   1 / (1 - `[probe] extended_far_stop_percent` / 100) times the session's reference close (with
+   20: less than 25 % above it; the previous regular close in the pre-market, today's in the
+   post-market), so step 3's SELL stop-limit lies under that close; a top gainer usually is not.
    `check-quote` applies the entry rule (`[risk] max_quote_age_seconds`); after hours even
    active stocks' quotes are minutes old (2026-11-16: 9-700 s), so expect STALE there. The probe
    uses its own limit, `[probe] extended_max_quote_age_seconds`: pick a stock whose age is

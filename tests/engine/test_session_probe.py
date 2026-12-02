@@ -155,6 +155,8 @@ def test_unfilled_entry_is_cancelled_and_nothing_is_triggered(tmp_path: Path) ->
     code, summary = world.run()
     assert code == sp.EXIT_ANSWERED
     assert summary["entry"] == sp.NOT_FILLED
+    assert summary["sell-acceptance"] == {"stop-limit-all": sp.NOT_TESTED}
+    assert not _sells(world)
     assert summary["trigger-stop-all"] == sp.NOT_TESTED
     assert summary["close"] == sp.CLOSED
     assert not world.broker.open_orders()
@@ -366,4 +368,14 @@ def test_a_protective_sell_stop_limit_is_asked_while_holding_and_then_trigger_te
     assert far.stop_price == Decimal("8.00") and far.limit_price == Decimal("7.84")
     assert summary["trigger-stop-all"] == sp.NOT_TESTED
     assert summary["trigger-stop-limit-all"].startswith(sp.TRIGGERED)
+    assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
+
+
+def test_a_bid_that_leaves_no_room_for_the_sell_stop_is_refused_by_name(tmp_path: Path) -> None:
+    world = World(tmp_path, fill_entry_and_close)
+    world.bid, world.ask = Decimal("0.0001"), Decimal("0.0002")
+    world._quote()
+    code, summary = world.run()
+    assert "leaves no room for a stop under it" in summary["stopped"]
+    assert not [r for r in _sells(world) if r.order_type is OrderType.STOP_LOSS_LIMIT]
     assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
