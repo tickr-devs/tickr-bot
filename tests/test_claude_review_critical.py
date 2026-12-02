@@ -40,6 +40,7 @@ def test_known_critical_files_match() -> None:
         "tests/conftest.py",
         ".github/workflows/claude-review.yml",
         ".github/claude-review-critical.txt",
+        "tests/test_claude_review_critical.py",
     ]
     assert [path for path in known if not critical(path)] == []
 
