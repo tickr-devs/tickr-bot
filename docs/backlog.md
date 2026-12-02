@@ -543,7 +543,8 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   (runtime/__main__.py), `ENDED_TITLE` (runtime/alerts.py) and the CLI alerter's "Tickr {env}"
   (cli.py), one source for all of them, with the tests that match on the old title; (2) the site's
   texts (tickr-web), checked against W18; (3) e-mails, among them the sign-in code mail (W19).
-  Status: decided, apps in progress, (1) to (3) proposed.
+  Status: decided, apps in progress, (1) in review (the alert titles, the Live Activity start title and
+  the server-silent push and Telegram texts), (2) and (3) proposed.
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of

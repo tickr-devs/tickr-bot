@@ -466,9 +466,12 @@ class Recipients(NamedTuple):
 # Told the names of the devices whose push tokens a sender just dropped because their sign-in
 # ended (`ApnsClient.devices`); `ended_to_feed` is the one used outside tests.
 EndedSink = Callable[[tuple[str, ...]], None]
+# The product name every alert title starts with (Telegram, push, the alerts feed): the one source
+# for the API, the runtime commands and `tickr run`. Internal names (package, services) stay Tickr.
+ALERT_TITLE = "tickr.bot"
 # The feed line's title for an ended sign-in: the watchdog relays a feed line whose title ends
 # with " device-session" (`watchdog._relayed_text`), as the API's own device-session alerts.
-ENDED_TITLE = "Tickr: " + AlertKind.DEVICE_SESSION.value
+ENDED_TITLE = f"{ALERT_TITLE}: {AlertKind.DEVICE_SESSION.value}"
 
 
 def _ignore_ended(_names: tuple[str, ...]) -> None:

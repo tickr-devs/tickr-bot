@@ -939,7 +939,7 @@ def _run(path: Path) -> int:
     from tickr.runtime import service
     from tickr.runtime.account import AccountReads
     from tickr.runtime.alert_routing import routing_path, skipped_by
-    from tickr.runtime.alerts import Alerter, AlertKind, token_pending_text
+    from tickr.runtime.alerts import ALERT_TITLE, Alerter, AlertKind, token_pending_text
     from tickr.runtime.liveprotection import LiveProtection
     from tickr.runtime.market import (
         IGNITION_NOT_LOADED,
@@ -985,7 +985,7 @@ def _run(path: Path) -> int:
         market: MarketRuntime | None = None
         quote_file: QuoteFile | None = None
         try:
-            alerter = Alerter(cfg.alerts, f"Tickr {cfg.environment_name}",
+            alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
                               routing=skipped_by(routing_path(cfg)))
 
