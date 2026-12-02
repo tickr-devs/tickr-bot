@@ -22,7 +22,7 @@ from enum import StrEnum
 from typing import Any, Protocol, runtime_checkable
 
 from tickr.broker.base import RateLimited
-from tickr.types import Bar, ExtendedQuote, Quote
+from tickr.types import Bar, ExtendedQuote, Quote, TradePrint
 
 
 class ScreenerKind(StrEnum):
@@ -273,6 +273,16 @@ class ExtendedQuotes(Protocol):
         ...
 
 
+@runtime_checkable
+class RegularTrades(Protocol):
+    """Market data that reads a symbol's newest regular-session trades."""
+
+    def regular_trades(self, symbol: str, count: int) -> list[TradePrint]:
+        """One read: up to `count` of the symbol's newest regular-session trades, any order. A
+        trade of another session or a malformed one refuses the whole answer."""
+        ...
+
+
 class FakeMarketData:
     """In-memory `MarketData` for tests: scripted rows, bars and quotes; a call budget per method.
 
@@ -287,6 +297,7 @@ class FakeMarketData:
         self._history: dict[tuple[str, BarSpan], list[SessionBar]] = {}
         self._quotes: dict[str, Quote] = {}
         self._last_trades: dict[str, tuple[Decimal, datetime]] = {}
+        self._prints: dict[str, list[TradePrint]] = {}
         self._profiles: dict[str, list[InstrumentProfile]] = {}
         self._limits: dict[str, int] = {}
         self._bars_delay: Decimal | None = None
@@ -387,6 +398,13 @@ class FakeMarketData:
 
     def set_last_trade(self, symbol: str, price: Decimal, at: datetime) -> None:
         self._last_trades[symbol] = (price, at)
+
+    def regular_trades(self, symbol: str, count: int) -> list[TradePrint]:
+        self._call("regular_trades", [symbol])
+        return sorted(self._prints.get(symbol, []), key=lambda p: p.time)[-count:]
+
+    def set_prints(self, symbol: str, prints: Sequence[TradePrint]) -> None:
+        self._prints[symbol] = list(prints)
 
     def subscribe(self, symbols: Iterable[str], listener: QuoteListener) -> None:
         self._listener = listener

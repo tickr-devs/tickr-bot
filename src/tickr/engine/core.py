@@ -450,7 +450,8 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
-                 watch_refresh: Callable[[list[str]], None] = lambda _symbols: None,
+                 watch_refresh: Callable[[list[str], dict[str, datetime]], None] = (
+                     lambda _symbols, _handed: None),
                  monotonic: Callable[[], float] = time.monotonic,
                  window_now: Callable[[], WindowKind | None] | None = None,
                  ) -> None:
@@ -470,8 +471,11 @@ class Engine:
         # no stop there, F7), or None; the default has none, so such a watch goes blind.
         self.watch_quote = watch_quote
         # Reads the books `watch_quote` serves for the given symbols; called at the start of
-        # every step (the loop's and the drain's), for the extended trades' symbols.
+        # every step (the loop's and the drain's), for the extended trades' symbols, and for the
+        # symbols of trades being handed to the regular session or still watched there, each
+        # with the time its hand-over began (their trades come from the ticks read).
         self.watch_refresh = watch_refresh
+        self._handed_since: dict[str, datetime] = {}  # trade id -> its hand-over to REGULAR began
         # The enabled trading window open now (risk.timers.current_window), None outside all
         # of them. Not given: no window guard (tests that do not model the day).
         self.window_now = window_now
@@ -1549,9 +1553,18 @@ class Engine:
 
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
-        self.watch_refresh([t.symbol for t in self.trades()
+        trades = self.trades()
+        to_regular = any(t.trading_window is not WindowKind.REGULAR for t in trades) and (
+            self._window_open_now() is WindowKind.REGULAR)
+        handing = {t.trade_id for t in trades if t.trade_id in self._watched_until_stop
+                   or (to_regular and t.trading_window is not WindowKind.REGULAR)}
+        now = datetime.fromtimestamp(self.clock(), UTC)
+        self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
+        self.watch_refresh([t.symbol for t in trades
                             if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watched_until_stop])
+                            or t.trade_id in self._watched_until_stop],
+                           {t.symbol: self._handed_since[t.trade_id] for t in trades
+                            if t.trade_id in handing})
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1946,6 +1959,15 @@ class Engine:
             return
         self._watched_exit(trade, exits, held, expected)
 
+    def _window_open_now(self) -> WindowKind | None:
+        """The window clock's answer, None without a clock or on a day not known."""
+        if self.window_now is None:
+            return None
+        try:
+            return self.window_now()
+        except CalendarRefused:
+            return None
+
     def _hand_over_target(self, trade: TradeRow) -> WindowKind | None:
         """The enabled window open now when it is not the trade's own: 09:30 (PRE to REGULAR),
         16:00 (REGULAR to POST), or the next day's first window for a trade held overnight.
@@ -2080,7 +2102,10 @@ class Engine:
             feed_alive=seen is not None and seen.feed_alive,
             last_trade=seen.last_price if seen is not None and seen.feed_alive else None,
             last_trade_time=seen.last_trade_time if seen is not None and seen.feed_alive
-            else None)
+            else None,
+            # A ticks read's prints are trades seen, whatever their age: never gated on liveness.
+            prints=() if seen is None else seen.prints,
+            newest_print=None if seen is None else seen.newest_print)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
@@ -2900,6 +2925,7 @@ class Engine:
                     and not (ended and ended[-1].seq > handed[-1].seq)):
                 self._watched_until_stop.add(t.trade_id)
                 self._open_at_start.add(t.trade_id)  # unwatched meanwhile: as an outage
+                self._handed_since[t.trade_id] = datetime.fromisoformat(handed[-1].at_utc)
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
         # Only rows a crash can leave half done: never attempted, attempted without an answer,

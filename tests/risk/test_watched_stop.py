@@ -192,3 +192,59 @@ def test_one_print_under_a_usable_book_above_the_stop_holds_past_the_blind_time(
         state = result.state
         verdicts.append(result.verdict)
     assert set(verdicts) == {Watch.HOLD}
+
+
+def at(seconds_ago: float) -> datetime:
+    return NOW - timedelta(seconds=seconds_ago)
+
+
+def test_ticks_prints_at_distinct_times_under_the_stop_each_count() -> None:
+    """A trade handed to the regular session: one ticks read with prints under the stop at
+    `confirm_checks` different times confirms on its own, the book above it notwithstanding."""
+    prints = [(D("9.70"), at(i + 1)) for i in range(LIM.confirm_checks)] + [(D("9.95"), at(0))]
+    result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
+                   feed_alive=True, prints=prints)
+    assert result.verdict is Watch.BREACH
+
+
+def test_ticks_prints_served_again_are_not_counted_again() -> None:
+    prints = [(D("9.70"), at(5)), (D("9.95"), at(1))]
+    state, verdicts = WatchState(started=0.0), []
+    for i in range(LIM.confirm_checks + 3):
+        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM, feed_alive=True,
+                       prints=prints)
+        state = result.state
+        verdicts.append(result.verdict)
+    assert Watch.BREACH not in verdicts  # one print under the stop, one count
+
+
+def test_ticks_prints_above_the_stop_with_a_book_above_hold() -> None:
+    result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
+                   feed_alive=False, prints=[(D("9.85"), at(30))])
+    assert result.verdict is Watch.HOLD
+
+
+def test_ticks_prints_under_the_stop_in_two_reads_breach_across_a_read_with_nothing_new(
+        ) -> None:
+    """A read with nothing new (or a failed one: the feed then gives no prints either) is no
+    evidence the symbol recovered: while its newest known print is under the stop the count is
+    kept."""
+    first, second = (D("9.70"), at(30)), (D("9.69"), at(10))
+    passes = [([first], first), ([], first), ([second], second)]
+    state, verdicts = WatchState(started=0.0), []
+    for i, (prints, newest) in enumerate(passes):
+        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM, feed_alive=False,
+                       prints=prints, newest_print=newest)
+        state = result.state
+        verdicts.append(result.verdict)
+    assert verdicts[-1] is Watch.BREACH
+
+
+def test_ticks_a_newer_print_above_the_stop_resets_the_count() -> None:
+    first, up = (D("9.70"), at(30)), (D("9.95"), at(20))
+    state = WatchState(started=0.0)
+    state = watch(STOP, q("9.90", "9.91"), NOW, 1.0, state, LIM, feed_alive=False,
+                  prints=[first], newest_print=first).state
+    result = watch(STOP, q("9.90", "9.91"), NOW, 2.0, state, LIM, feed_alive=False,
+                   prints=[up], newest_print=up)
+    assert result.verdict is Watch.HOLD and result.state.breach_checks == 0

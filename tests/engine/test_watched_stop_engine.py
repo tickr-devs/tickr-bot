@@ -444,7 +444,7 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
 def test_every_step_refreshes_the_watched_books_the_drain_too(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
-    rig.engine.watch_refresh = asked.append
+    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(symbols)
     t = rig.open(monkeypatch)
     asked.clear()
     rig.engine.shutdown_pending()
@@ -580,8 +580,11 @@ def test_a_restart_before_the_broker_stop_keeps_the_handed_over_trade_watched(
     rig.run()
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     rig.engine._watched_until_stop.clear()  # as a new process
+    rig.engine._handed_since.clear()
     rig.engine.recover()
     assert t in rig.engine._watched_until_stop
+    [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
+    assert rig.engine._handed_since[t] == datetime.fromisoformat(row.at_utc)  # ticks from there
 
 
 def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
@@ -718,3 +721,67 @@ def test_a_bot_the_watchdog_started_still_watches_exits_and_hands_over(
     assert rig.engine.order(limit.client_order_id).broker_state is OrderState.CANCELLED
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     assert rig.broker.sent[-1].session is TradingSession.CORE
+
+
+def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_read(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The feed reads a handed-over symbol's trade from the ticks read (after 09:30 the
+    snapshot has none), from the time the hand-over began until the broker stop is verified."""
+    asked: list[dict] = []
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.engine.watch_refresh = lambda _symbols, handed: asked.append(dict(handed))
+    rig.run()
+    assert asked[-1] == {}  # still the pre-market
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    since = asked[-1]["ABC"]
+    rig.run(4)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    assert all(a.get("ABC", since) == since for a in asked)  # one start, kept
+    assert asked[-1] == {}
+
+
+def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_book_above(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ticks read's prints reach the watch whatever their age (never gated on liveness):
+    an opening cross under the stop exits the trade though the book is back above it."""
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # the broker stop does not go out
+    rig.alive = False
+    cross = [(D("9.70"), rig.now() - timedelta(seconds=40 + i))
+             for i in range(CONFIRM)]
+    book = rig.quote
+    rig.engine.watch_quote = lambda s: replace(book(s), prints=tuple(cross))
+    rig.run(4)
+    [verdict] = rig.verdicts(t)
+    assert verdict["verdict"] == "breach" and "lowest of 2 new prints 9.70" in verdict["cause"]
+    assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
+        "watched-stop-breach"]
+
+
+def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_nothing_new(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The engine hands the feed's newest print to the watch, so a pass with no new prints
+    between two under-stop prints keeps the count."""
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # the broker stop does not go out
+    rig.alive = False
+    first = (D("9.70"), rig.now() - timedelta(seconds=30))
+    book, calls = rig.quote, []
+
+    def seen(symbol: str) -> WatchQuote | None:
+        calls.append(symbol)
+        later = (D("9.69"), rig.now() - timedelta(seconds=1))
+        if len(calls) == 1:
+            return replace(book(symbol), prints=(first,), newest_print=first)
+        if len(calls) == 2:  # answered with nothing new, or failed
+            return replace(book(symbol), prints=(), newest_print=first)
+        return replace(book(symbol), prints=(later,), newest_print=later)
+
+    rig.engine.watch_quote = seen
+    rig.run(4)
+    assert len(calls) == 3
+    assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
+        "watched-stop-breach"]

@@ -1,0 +1,210 @@
+{
+ "bodies": {
+  "AAPL": {
+   "instrument_id": "913256135",
+   "result": [
+    {
+     "price": "352.0700",
+     "side": "L",
+     "time": "1796221800393",
+     "trading_session": "RTH",
+     "volume": "122"
+    },
+    {
+     "price": "352.0700",
+     "side": "L",
+     "time": "1796221800393",
+     "trading_session": "RTH",
+     "volume": "20"
+    },
+    {
+     "price": "352.0700",
+     "side": "L",
+     "time": "1796221800393",
+     "trading_session": "RTH",
+     "volume": "90"
+    },
+    {
+     "price": "352.0700",
+     "side": "L",
+     "time": "1796221800393",
+     "trading_session": "RTH",
+     "volume": "20"
+    },
+    {
+     "price": "352.0700",
+     "side": "L",
+     "time": "1796221800393",
+     "trading_session": "RTH",
+     "volume": "115"
+    }
+   ],
+   "symbol": "AAPL"
+  },
+  "NIO": {
+   "instrument_id": "950076017",
+   "result": [
+    {
+     "price": "2.6098",
+     "side": "N",
+     "time": "1796221796339",
+     "trading_session": "PRE",
+     "volume": "3"
+    },
+    {
+     "price": "2.6050",
+     "side": "N",
+     "time": "1796221786808",
+     "trading_session": "PRE",
+     "volume": "1"
+    },
+    {
+     "price": "2.6100",
+     "side": "B",
+     "time": "1796221761687",
+     "trading_session": "PRE",
+     "volume": "400"
+    },
+    {
+     "price": "2.6100",
+     "side": "B",
+     "time": "1796221730162",
+     "trading_session": "PRE",
+     "volume": "65"
+    },
+    {
+     "price": "2.6000",
+     "side": "S",
+     "time": "1796221641046",
+     "trading_session": "PRE",
+     "volume": "100"
+    }
+   ],
+   "symbol": "NIO"
+  },
+  "QQQ": {
+   "instrument_id": "913243249",
+   "result": [
+    {
+     "price": "665.74",
+     "side": "N",
+     "time": "1796221800915",
+     "trading_session": "RTH",
+     "volume": "100"
+    },
+    {
+     "price": "665.455",
+     "side": "L",
+     "time": "1796221800894",
+     "trading_session": "RTH",
+     "volume": "1"
+    },
+    {
+     "price": "665.455",
+     "side": "L",
+     "time": "1796221800890",
+     "trading_session": "RTH",
+     "volume": "1"
+    },
+    {
+     "price": "665.70",
+     "side": "N",
+     "time": "1796221800889",
+     "trading_session": "RTH",
+     "volume": "300"
+    },
+    {
+     "price": "665.80",
+     "side": "G",
+     "time": "1796221800833",
+     "trading_session": "RTH",
+     "volume": "40"
+    }
+   ],
+   "symbol": "QQQ"
+  },
+  "SOFI": {
+   "instrument_id": "950178653",
+   "result": [
+    {
+     "price": "13.75",
+     "side": "B",
+     "time": "1796221800155",
+     "trading_session": "RTH",
+     "volume": "3"
+    },
+    {
+     "price": "13.76",
+     "side": "N",
+     "time": "1796221789468",
+     "trading_session": "PRE",
+     "volume": "20"
+    },
+    {
+     "price": "13.74",
+     "side": "N",
+     "time": "1796221779995",
+     "trading_session": "PRE",
+     "volume": "180"
+    },
+    {
+     "price": "13.76",
+     "side": "S",
+     "time": "1796221773031",
+     "trading_session": "PRE",
+     "volume": "100"
+    },
+    {
+     "price": "13.77",
+     "side": "N",
+     "time": "1796221772483",
+     "trading_session": "PRE",
+     "volume": "15829"
+    }
+   ],
+   "symbol": "SOFI"
+  },
+  "SPY": {
+   "instrument_id": "913243251",
+   "result": [
+    {
+     "price": "738.26",
+     "side": "N",
+     "time": "1796221800888",
+     "trading_session": "RTH",
+     "volume": "40"
+    },
+    {
+     "price": "738.25",
+     "side": "N",
+     "time": "1796221800886",
+     "trading_session": "RTH",
+     "volume": "40"
+    },
+    {
+     "price": "738.291",
+     "side": "G",
+     "time": "1796221800884",
+     "trading_session": "RTH",
+     "volume": "94"
+    },
+    {
+     "price": "738.01",
+     "side": "L",
+     "time": "1796221800878",
+     "trading_session": "RTH",
+     "volume": "1"
+    },
+    {
+     "price": "738.01",
+     "side": "L",
+     "time": "1796221800878",
+     "trading_session": "RTH",
+     "volume": "1"
+    }
+   ],
+   "symbol": "SPY"
+  }
+ },
+ "source": "ticks read, trading_sessions PRE,RTH,ATH, count 5, Sandbox, 2026-12-02 09:30:05-09:30:07 ET (probe Q1, the open)"
+}

@@ -48,6 +48,14 @@ class ExtendedQuote:
     last_trade_time: datetime | None
 
 
+@dataclass(frozen=True)
+class TradePrint:
+    """One trade of the regular session as the ticks read gives it (probe Q1)."""
+
+    price: Decimal
+    time: datetime
+
+
 class Side(StrEnum):
     BUY = "BUY"
     SELL = "SELL"
