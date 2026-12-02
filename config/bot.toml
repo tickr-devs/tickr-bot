@@ -987,6 +987,15 @@ stream_max_symbols = 100
 # (position and WATCH symbols beyond stream_max_symbols get the same SubscriptionLimit refusal);
 # read by config (checks candidate_subscriptions + observer_subscriptions <= stream_max_symbols - stream_reserved_symbols).
 stream_reserved_symbols = 20
+# Hold TICK (trade-by-trade stream messages, docs/webull-facts.md K) for the position, entry and WATCH symbols, true or
+# false; the trades are captured to ticks.jsonl and nothing trades on them yet. A failed TICK request never touches the
+# quote subscriptions; read by runtime.market.
+stream_ticks_enabled = true
+# Stream trades queued between two loop passes before they are written, count; more are dropped and counted
+# (ticks-dropped in events.jsonl), so a slow disk never holds the stream's receive loop; read by data.capture.
+stream_ticks_buffer = 50000
+# Seconds stream trades stay off after a failed TICK subscribe or unsubscribe request; read by runtime.market.
+stream_ticks_retry_seconds = 60
 # Seconds without a received quote, transport up, after which a subscribed symbol is quiet; read by data.health.
 quiet_after_seconds = 5
 # Capture folder relative to [run] data_dir; files go to <capture_dir>/<environment>/<NY date>/; read by data.capture.

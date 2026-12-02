@@ -631,6 +631,18 @@ def test_candidates_must_leave_the_reserved_stream_slots(tmp_path):
         config.load(path)
 
 
+@pytest.mark.parametrize("old,new", [
+    ("stream_ticks_buffer = 50000", "stream_ticks_buffer = 0"),
+    ("stream_ticks_retry_seconds = 60", "stream_ticks_retry_seconds = 0"),
+])
+def test_stream_ticks_buffer_and_retry_must_be_positive(tmp_path, old, new):
+    text = BOT.read_text("utf-8")
+    assert old in text
+    path = _copy(tmp_path, text.replace(old, new))
+    with pytest.raises(config.ConfigError, match="stream_ticks_buffer"):
+        config.load(path)
+
+
 def test_observer_watching_seconds_must_be_positive(tmp_path):
     text = BOT.read_text("utf-8").replace("watching_seconds = 180", "watching_seconds = 0")
     path = _copy(tmp_path, text)

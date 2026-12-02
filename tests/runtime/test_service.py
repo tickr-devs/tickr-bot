@@ -466,6 +466,31 @@ def test_cli_run_marks_its_start_and_stop_in_the_capture(tmp_path, monkeypatch):
     assert events[1]["cause"] == "stopped (SIGTERM)"
 
 
+def test_a_trade_received_after_the_last_pass_is_written_at_shutdown(tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    from tickr.data.base import StreamTrade
+    from tickr.data.capture import TICKS_FILE, CaptureWriter
+    bot_toml = copy_config(tmp_path)
+    market = FakeMarketData()
+
+    def last_trade_then_stop() -> None:
+        # The stream thread delivers one more trade while the loop is already stopping.
+        market._listener.on_trade(StreamTrade("AAA", Decimal("10.01"), Decimal(40), "N", "RTH",
+                                              MONDAY_11, "11:00:00", MONDAY_11))
+
+    monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda cfg, on_error, on_token: cli.RunAdapters(
+        FakeBroker(), market, lambda: None, last_trade_then_stop))
+    monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
+    monkeypatch.setattr(cli, "SLEEP", lambda seconds: os.kill(os.getpid(), signal.SIGTERM))
+    monkeypatch.setattr(cli, "DISCOVERY_SPAWN", cli.run_in_place)
+    assert cli.main(["--config", str(bot_toml), "run"]) == 0
+    cfg = config.load(bot_toml)
+    capture = CaptureWriter.from_config(cfg, market.provider)
+    path = capture.path(MONDAY_11.astimezone(NEW_YORK).date(), TICKS_FILE)
+    assert [json.loads(x)["price"] for x in path.read_text("utf-8").splitlines()] == ["10.01"]
+
+
 def test_a_bot_start_marker_not_written_never_keeps_the_bot_from_running(tmp_path,
                                                                          monkeypatch):
     from tickr.data.capture import CaptureError, CaptureWriter

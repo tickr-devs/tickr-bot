@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from tickr.config import Config
-from tickr.data.base import QuoteListener, StreamNotice
+from tickr.data.base import QuoteListener, StreamNotice, StreamTrade
 from tickr.types import Quote
 
 
@@ -89,6 +89,12 @@ class StreamHealth:
     def on_notice(self, notice: StreamNotice) -> None:
         """Notice counters are captured for research; they never decide health."""
 
+    def on_trade(self, trade: StreamTrade) -> None:
+        """Trades are captured for research; they never decide health."""
+
+    def on_trade_refused(self, error: Exception) -> None:
+        """Refused trades are counted by the capture; they never decide health."""
+
     # -- queries
     def _state(self, symbol: str, now: datetime) -> StreamState:
         if symbol not in self._tracked:
@@ -137,3 +143,9 @@ class FanOut:
 
     def on_notice(self, notice: StreamNotice) -> None:
         self._each("notice", lambda listener: listener.on_notice(notice))
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        self._each("trade", lambda listener: listener.on_trade(trade))
+
+    def on_trade_refused(self, error: Exception) -> None:
+        self._each("trade", lambda listener: listener.on_trade_refused(error))

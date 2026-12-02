@@ -13,7 +13,13 @@ from tickr.broker.fake import FakeBroker
 from tickr.broker.webull import MalformedResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData, ScreenerKind, ScreenerRow, ScreenerSession
+from tickr.data.base import (
+    FakeMarketData,
+    MarketDataError,
+    ScreenerKind,
+    ScreenerRow,
+    ScreenerSession,
+)
 from tickr.data.capture import DISCOVERY_FILE, CaptureWriter
 from tickr.data.discovery import NoStrategy
 from tickr.data.health import StreamHealth
@@ -27,6 +33,7 @@ from tickr.runtime.market import (
     STREAM_ERROR,
     STREAM_LOST_EXIT,
     STREAM_SUBSCRIPTIONS,
+    STREAM_TICKS,
     STREAM_TRANSPORT,
     MarketRuntime,
     StreamInbox,
@@ -1044,3 +1051,197 @@ def test_the_inbox_keeps_the_quote_the_newest_replaced():
     assert inbox.latest_and_previous("ABC") == (q("10.10", 2), q("10.00", 0))
     inbox.forget("ABC")
     assert inbox.latest_and_previous("ABC") == (None, None)
+
+
+def test_ticks_are_held_for_the_watch_symbols_while_the_stream_is_up(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.watch = {"WAT"}
+    rig.market.tick()
+    assert rig.source.ticked == set()  # the transport never came up
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+    rig.market.tick()  # nothing changed: no second request, no second record
+    rig.market.watch = set()
+    rig.market.tick()
+    assert rig.source.ticked == set()
+    assert [r.body for r in rig.store.journal(STREAM_TICKS)] == [
+        {"added": ["WAT"], "removed": [], "ticked": ["WAT"]},
+        {"added": [], "removed": ["WAT"], "ticked": []}]
+
+
+def test_a_new_connection_asks_for_the_ticks_again(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.watch = {"WAT"}
+    rig.market.tick()  # binds the listener
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    rig.source.transport(False, rig.now, "disconnected")
+    rig.market.tick()
+    rig.source.ticked = set()  # the provider holds nothing on a new connection
+    rig.advance(1)
+    rig.source.transport(True, rig.now, "up again")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+    assert [r.body["added"] for r in rig.store.journal(STREAM_TICKS)] == [["WAT"], ["WAT"]]
+
+
+def test_a_failed_tick_request_is_journaled_and_waits_before_the_next(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.watch = {"WAT"}
+    rig.market.tick()  # binds the listener
+    rig.source.transport(True, rig.now, "up")
+    rig.source.ticks_refused = True
+    rig.market.tick()
+    rig.source.ticks_refused = False
+    rig.market.tick()  # still waiting
+    assert rig.source.ticked == set() and rig.source.subscribed == {"WAT"}
+    assert [r.body for r in rig.store.journal(STREAM_ERROR)] == [
+        {"where": "ticks", "error": "MarketDataError"}]
+    rig.advance(float(CFG.market_data.stream_ticks_retry_seconds))
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+
+
+def test_ticks_off_by_config_hold_nothing(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.config = replace(CFG, market_data=replace(CFG.market_data,
+                                                         stream_ticks_enabled=False))
+    rig.market.watch = {"WAT"}
+    rig.market.tick()  # binds the listener
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == set() and rig.store.journal(STREAM_TICKS) == []
+
+
+def test_queued_trades_are_written_each_pass(tmp_path):
+    from tickr.data.base import StreamTrade
+
+    capture = CaptureWriter(tmp_path / "cap", "fake", ticks_buffer=10)
+    rig = Rig(tmp_path, now=SATURDAY, capture=capture)
+    rig.market.listener.on_trade(StreamTrade("WAT", D("10"), D(1), "N", "RTH", rig.now,
+                                             "11:00:00", rig.now))
+    rig.market.tick()
+    capture.close()
+    assert len(list((tmp_path / "cap").glob("*/ticks.jsonl"))) == 1
+
+
+def test_a_closed_position_gives_its_tick_back_before_its_quote(tmp_path):
+    order: list[str] = []
+
+    class Ordered(FakeMarketData):
+        def set_ticks(self, symbols, budget_reserve):
+            order.append(f"ticks {sorted(symbols)}")
+            return super().set_ticks(symbols, budget_reserve)
+
+        def unsubscribe_optional(self, symbols, budget_reserve):
+            order.append(f"unsubscribe {sorted(symbols)}")
+            super().unsubscribe_optional(symbols, budget_reserve)
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Ordered())
+    rig.market.watch = {"WAT"}
+    rig.market.tick()
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    rig.market.watch = set()
+    rig.market.tick()
+    assert order == ["ticks ['WAT']", "ticks []", "unsubscribe ['WAT']"]
+
+
+def test_a_partly_done_tick_request_journals_what_is_really_held(tmp_path):
+    class Partly(FakeMarketData):
+        def set_ticks(self, symbols, budget_reserve):
+            self.ticked = set()  # the unsubscribe went out, the subscribe failed
+            raise RuntimeError("HTTP 500")
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Partly())
+    rig.market.watch = {"WAT", "NEW"}
+    rig.market.tick()
+    rig.source.transport(True, rig.now, "up")
+    rig.market.ticked = {"WAT"}
+    rig.source.ticked = {"WAT"}
+    rig.market._ticks_transport = rig.market.health.transport.since
+    rig.market.tick()
+    for _ in range(3):
+        rig.advance(float(CFG.market_data.stream_ticks_retry_seconds))
+        rig.market.tick()
+    assert rig.market.ticked == set()
+    assert [r.body for r in rig.store.journal(STREAM_TICKS)] == [
+        {"added": [], "removed": ["WAT"], "ticked": []}]
+
+
+def test_a_watch_symbol_dropped_as_the_stream_goes_down_asks_nothing_of_the_dead_connection(
+        tmp_path):
+    class Live(FakeMarketData):
+        """Like StreamSession: TICK requests need a live connection."""
+        live = False
+
+        def set_ticks(self, symbols, budget_reserve):
+            if not self.live:
+                raise MarketDataError("ticks need a live stream in sync")
+            return super().set_ticks(symbols, budget_reserve)
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Live())
+    rig.market.watch = {"WAT", "OLD"}
+    rig.market.tick()  # binds the listener
+    rig.source.live = True
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT", "OLD"}
+    rig.source.live = False
+    rig.source.transport(False, rig.now, "disconnected")
+    rig.market.watch = {"WAT"}  # OLD leaves in the same pass
+    rig.market.tick()
+    assert rig.store.journal(STREAM_ERROR) == []
+    rig.source.ticked = set()  # the provider holds nothing on a new connection
+    rig.source.live = True
+    rig.advance(1)
+    rig.source.transport(True, rig.now, "up again")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+
+
+def test_a_retry_wait_from_the_old_connection_does_not_carry_over(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.watch = {"WAT"}
+    rig.market.tick()  # binds the listener
+    rig.source.transport(True, rig.now, "up")
+    rig.source.ticks_refused = True
+    rig.market.tick()  # refused: trades off for stream_ticks_retry_seconds on this connection
+    rig.source.ticks_refused = False
+    rig.source.transport(False, rig.now, "disconnected")
+    rig.market.tick()
+    rig.advance(1)
+    rig.source.transport(True, rig.now, "up again")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+
+
+def test_a_tick_slot_a_failed_subscribe_may_hold_is_released_before_the_quote(tmp_path):
+    order: list[str] = []
+
+    class Lost(FakeMarketData):
+        lose = True
+
+        def set_ticks(self, symbols, budget_reserve):
+            order.append(f"ticks {sorted(symbols)}")
+            if self.lose:
+                self.ticks_maybe = set(symbols) & self.subscribed  # the answer was lost
+                raise MarketDataError("timeout")
+            return super().set_ticks(symbols, budget_reserve)
+
+        def unsubscribe_optional(self, symbols, budget_reserve):
+            order.append(f"unsubscribe {sorted(symbols)}")
+            super().unsubscribe_optional(symbols, budget_reserve)
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Lost())
+    rig.market.watch = {"WAT"}
+    rig.market.tick()
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == set() and rig.source.tick_slots() == {"WAT"}
+    rig.source.lose = False
+    rig.market.watch = set()
+    rig.market.tick()
+    assert order == ["ticks ['WAT']", "ticks []", "unsubscribe ['WAT']"]
+    assert rig.source.tick_slots() == frozenset()

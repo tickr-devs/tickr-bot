@@ -179,6 +179,23 @@ class StreamNotice:
 
 
 @dataclass(frozen=True)
+class StreamTrade:
+    """One trade from the stream's TICK topic (probe K), as received. `provider_time` is the
+    message's epoch-millisecond timestamp; `clock_time` is its clock-only `time` field (a New
+    York time of day, no date), kept for evidence only. Whether TICK covers every venue is
+    unproven (docs/webull-facts.md K): a missing trade is never evidence."""
+
+    symbol: str
+    price: Decimal
+    volume: Decimal
+    side: str
+    session: str
+    provider_time: datetime
+    clock_time: str
+    receipt_time: datetime
+
+
+@dataclass(frozen=True)
 class StreamAnswer:
     """The provider's answer to one stream subscribe or unsubscribe request, for the tick probe:
     accepted, or refused with its HTTP status and error code as received (None when absent) and
@@ -196,6 +213,15 @@ class QuoteListener(Protocol):
     def on_quote(self, quote: Quote) -> None: ...
 
     def on_notice(self, notice: StreamNotice) -> None: ...
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        """A TICK message of a symbol subscribed for trades (`MarketData.set_ticks`)."""
+        ...
+
+    def on_trade_refused(self, error: Exception) -> None:
+        """A TICK message refused as malformed. Can come many times a second: count it, never
+        journal each one."""
+        ...
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Transport went up (connected and subscribed) or down (`detail` says why)."""
@@ -262,6 +288,24 @@ class MarketData(Protocol):
         """Drop symbols added by `subscribe_optional`, with the same guarantees."""
         ...
 
+    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+        """Hold TICK (trade by trade) for exactly `symbols`, each one already subscribed for
+        quotes, on the live connection: (added, removed) as the provider acknowledged them. Like
+        the optional path: only while up, only while `budget_reserve` subscribe requests stay
+        free, and a failure is raised as MarketDataError without touching the quote
+        subscriptions or the connection."""
+        ...
+
+    def held_ticks(self) -> frozenset[str]:
+        """The symbols TICK is held for on the current connection, after any `set_ticks`
+        outcome (a failed request may leave part of it done)."""
+        ...
+
+    def tick_slots(self) -> frozenset[str]:
+        """`held_ticks` plus the symbols a failed or raced TICK subscribe may have left at the
+        provider: never delivered, but taking a slot until a `set_ticks` releases them."""
+        ...
+
 
 @runtime_checkable
 class ExtendedQuotes(Protocol):
@@ -298,6 +342,9 @@ class FakeMarketData:
         self._quotes: dict[str, Quote] = {}
         self._last_trades: dict[str, tuple[Decimal, datetime]] = {}
         self._prints: dict[str, list[TradePrint]] = {}
+        self.ticked: set[str] = set()
+        self.ticks_refused = False
+        self.ticks_maybe: set[str] = set()  # tests: what a failed TICK subscribe may leave
         self._profiles: dict[str, list[InstrumentProfile]] = {}
         self._limits: dict[str, int] = {}
         self._bars_delay: Decimal | None = None
@@ -419,3 +466,19 @@ class FakeMarketData:
 
     def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
         self.unsubscribe(symbols)
+
+    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+        if self.ticks_refused:
+            raise MarketDataError("fake set_ticks refused")
+        wanted = set(symbols) & self.subscribed
+        added = sorted(wanted - self.ticked)
+        removed = sorted((self.ticked | self.ticks_maybe) - wanted)
+        self.ticked = wanted
+        self.ticks_maybe = set()
+        return added, removed
+
+    def held_ticks(self) -> frozenset[str]:
+        return frozenset(self.ticked)
+
+    def tick_slots(self) -> frozenset[str]:
+        return frozenset(self.ticked | self.ticks_maybe)

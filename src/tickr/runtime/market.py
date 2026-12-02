@@ -37,6 +37,7 @@ from tickr.data.base import (
     ScreenerRow,
     ScreenerSession,
     StreamNotice,
+    StreamTrade,
 )
 from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
 from tickr.data.discovery import (
@@ -76,6 +77,7 @@ PROFILE_RECORDER = "profile-recorder"  # its `what` for the profile recorder aft
 # The day's discovery.jsonl could not seed the refused-symbol memory (the bot starts with it empty).
 REFUSED_SYMBOLS_UNREAD = "refused-symbols-unread"
 STREAM_SUBSCRIPTIONS = "stream-subscriptions"
+STREAM_TICKS = "stream-ticks"
 STREAM_LOST_EXIT = "stream-lost"
 DISCOVERY_THREAD = "tickr-discovery"
 
@@ -109,6 +111,12 @@ class StreamInbox:
 
     def on_notice(self, notice: StreamNotice) -> None:
         """Notice counters go to capture only (about one a minute), not to the journal."""
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        """Trades go to capture only; nothing trades on them yet."""
+
+    def on_trade_refused(self, error: Exception) -> None:
+        """Counted by the capture (`ticks-refused`), never one journal row each."""
 
     def on_error(self, where: str, error: Exception) -> None:
         """For `StreamSession(on_error=...)` and `FanOut(on_error=...)` (listener ignored).
@@ -359,6 +367,9 @@ class MarketRuntime:
         self._observers_next_sync = monotonic()  # observer tier changes at most once until then
         self._observers_applied: set[str] = set()  # the observer tier as last chosen
         self._optional: set[str] = set()  # subscribed through subscribe_optional
+        self.ticked: set[str] = set()  # held for trades (TICK), as acknowledged
+        self._ticks_retry_at = monotonic()  # trades off until then after a failed request
+        self._ticks_transport: datetime | None = None  # the connection `ticked` belongs to
         self._pass_minute: datetime | None = None  # the minute of the latest loop pass
         self._first_pass = False  # this loop pass is the first of its minute (or the first)
         self._discovery_anchor: datetime | None = None  # interval counted from here
@@ -416,6 +427,8 @@ class MarketRuntime:
         self._journal_stream_events()
         self.collect()
         self._sync_subscriptions()  # new candidates: on the next pass, a second later
+        self._sync_ticks()
+        self._flush_trades()
         self._exit_on_stream_loss()
         if discover:
             self.discover()
@@ -549,6 +562,11 @@ class MarketRuntime:
         observed = self._observer_symbols(essential | candidates, bool(trading))
         desired = essential | candidates | observed
         removed = self.subscribed - desired
+        if self._ticks_connection() and removed & self.source.tick_slots():
+            # TICK goes first: a symbol still held for trades keeps its slot at the provider,
+            # and a required subscribe in this same pass could then pass the cap (a 417 and a
+            # reconnect).
+            self._hold_ticks(self.ticked - removed)
         if removed:
             # Every removal goes the optional way, whatever tier subscribed the symbol: no
             # quote anyone needs is lost by it, and its failure must never reconnect the
@@ -574,6 +592,69 @@ class MarketRuntime:
                                optional=True):
             # The live part of the tier stays; only the refused additions wait.
             self._observers_retry_at = self.monotonic() + retry
+
+    def _sync_ticks(self) -> None:
+        """Hold TICK (stream trades) for the position, entry and WATCH symbols that are
+        subscribed for quotes, while `[market_data] stream_ticks_enabled` and the transport is
+        up. A change is journaled as `stream-ticks` (added, removed, the whole set); a failed
+        request is a stream error and trades stay off for `stream_ticks_retry_seconds`. It
+        never touches the quote subscriptions. A new connection holds no TICK until this asks
+        again, so the set is cleared on every transport change."""
+        md = self.config.market_data
+        if not self._ticks_connection():
+            return
+        if not md.stream_ticks_enabled:
+            wanted: set[str] = set()
+        else:
+            if self.monotonic() < self._ticks_retry_at:
+                return
+            essential = self._position_symbols() | self._entry_symbols() | self.watch
+            wanted = essential & self.subscribed
+        self._hold_ticks(wanted)
+
+    def _ticks_connection(self) -> bool:
+        """True while the transport is up. `ticked` belongs to one connection: on any transport
+        change it is cleared first, so nothing is released or asked on a connection that never
+        held it, and a retry wait from the old connection does not carry over."""
+        transport = self.health.transport
+        if not transport.up or transport.since != self._ticks_transport:
+            if transport.since != self._ticks_transport:
+                self._ticks_retry_at = self.monotonic()
+            self._ticks_transport = transport.since
+            self.ticked = set()
+        return transport.up
+
+    def _hold_ticks(self, wanted: set[str]) -> None:
+        """One `set_ticks` when `wanted` differs from what is held; `ticked` then follows what
+        the session really holds (a failed request may have done part of it), and a change is
+        journaled once."""
+        if wanted == self.ticked and self.source.tick_slots() <= wanted:
+            return  # nothing to ask, and nothing unwanted may still take a slot
+        md = self.config.market_data
+        try:
+            self.source.set_ticks(sorted(wanted), md.stream_reserved_subscribe_requests)
+        except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
+            self.inbox.on_error("ticks", exc)
+            self._ticks_retry_at = self.monotonic() + float(md.stream_ticks_retry_seconds)
+        held = set(self.source.held_ticks())
+        if held == self.ticked:
+            return
+        added, removed = sorted(held - self.ticked), sorted(self.ticked - held)
+        self.ticked = held
+        store = self.engine.store
+        with store.transaction():
+            store.append(STREAM_TICKS, {"added": added, "removed": removed,
+                                        "ticked": sorted(held)},
+                         run_id=self.engine.run_id)
+
+    def _flush_trades(self) -> None:
+        if self.capture is None:
+            return
+        try:
+            self.capture.flush_trades(self.now())
+        except CaptureError as exc:
+            journal_capture_failed(self.engine.store, self.engine.run_id, "ticks", exc,
+                                   self.config.market_data.failure_detail_max_chars)
 
     def _subscribe(self, added: set[str], where: str, optional: bool = False) -> bool:
         if not added:

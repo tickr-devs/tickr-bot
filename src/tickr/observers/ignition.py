@@ -57,7 +57,7 @@ from typing import Any
 
 from tickr.calendar import MarketDay, ny_date_of
 from tickr.config import Config
-from tickr.data.base import ScreenerRow, StreamNotice
+from tickr.data.base import ScreenerRow, StreamNotice, StreamTrade
 from tickr.types import Bar, Quote
 
 FILE_NAME = "ignition.jsonl"
@@ -339,6 +339,12 @@ class Ignition:
 
     def on_notice(self, notice: StreamNotice) -> None:
         """Gaps between quotes are what the records keep."""
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        """Paper trades follow the quotes only."""
+
+    def on_trade_refused(self, error: Exception) -> None:
+        """Paper trades follow the quotes only."""
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Gaps between quotes are what the records keep."""

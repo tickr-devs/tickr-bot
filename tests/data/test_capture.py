@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
 from md_helpers import NOW, OPEN, Screen, bars, quote, row, settings
 
 from tickr import config
-from tickr.data.base import FakeMarketData, ScreenerKind, StreamNotice
+from tickr.data.base import FakeMarketData, ScreenerKind, StreamNotice, StreamTrade
 from tickr.data.capture import (
     DISCOVERY_FILE,
     CapturedBarsDays,
@@ -275,3 +276,50 @@ def test_releasing_the_past_day_keeps_todays_file(tmp_path):
     reader.release_past()
     assert reader._closed is None and reader._open is not None
     assert reader.by_symbol(other, open_tail=False) == _by_symbol(other)  # read again on ask
+
+
+def trade(symbol: str = "AAA", price: str = "10.01") -> StreamTrade:
+    return StreamTrade(symbol, D(price), D(40), "N", "RTH", NOW, "10:00:00", NOW)
+
+
+def test_stream_trades_are_queued_by_the_stream_and_written_by_the_loop(tmp_path):
+    w = CaptureWriter(tmp_path, "webull", ticks_buffer=2)
+    inbox = StreamInbox()
+    fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
+                 on_error=inbox.on_listener_error)
+    for price in ("10.01", "10.02", "10.03"):  # the third finds the queue full
+        fan.on_trade(trade(price=price))
+    assert not (tmp_path / DAY / "ticks.jsonl").exists()  # nothing written on the stream thread
+    w.flush_trades(NOW)
+    w.flush_trades(NOW)  # nothing queued: nothing written, no event
+    w.close()
+    assert lines(tmp_path / DAY / "ticks.jsonl") == [
+        {"symbol": "AAA", "price": p, "volume": "40", "side": "N", "session": "RTH",
+         "provider_time": NOW.isoformat(), "clock_time": "10:00:00",
+         "receipt_time": NOW.isoformat(), "provider": "webull"} for p in ("10.01", "10.02")]
+    [dropped] = lines(tmp_path / DAY / "events.jsonl")
+    assert dropped["event"] == "ticks-dropped" and dropped["count"] == "1"
+    assert inbox.take_events() == []
+
+
+def test_without_a_queue_a_trade_is_written_at_once(tmp_path):
+    w = CaptureWriter(tmp_path, "webull")
+    w.on_trade(trade())
+    w.close()
+    assert [t["price"] for t in lines(tmp_path / DAY / "ticks.jsonl")] == ["10.01"]
+
+
+def test_malformed_trades_are_one_counted_event_per_flush(tmp_path):
+    w = CaptureWriter(tmp_path, "webull", ticks_buffer=2)
+    inbox = StreamInbox()
+    fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
+                 on_error=inbox.on_listener_error)
+    for _ in range(300):
+        fan.on_trade_refused(ValueError("price"))
+    w.flush_trades(NOW)
+    w.flush_trades(NOW)  # nothing refused since: no event
+    w.close()
+    [refused] = lines(tmp_path / DAY / "events.jsonl")
+    assert (refused["event"], refused["count"], refused["error"]) == (
+        "ticks-refused", "300", "ValueError")
+    assert inbox.take_events() == []  # nothing for the journal

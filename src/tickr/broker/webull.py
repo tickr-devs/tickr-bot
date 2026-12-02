@@ -72,6 +72,7 @@ from tickr.data.base import (
     SourceRead,
     StreamAnswer,
     StreamNotice,
+    StreamTrade,
     SubscriptionLimit,
     SymbolsRefused,
 )
@@ -1782,6 +1783,21 @@ class WebullMarketData:
             raise MarketDataError("no L1 stream configured for this adapter")
         self._stream.unsubscribe_optional(symbols, budget_reserve)
 
+    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+        if self._stream is None:
+            raise MarketDataError("no L1 stream configured for this adapter")
+        return self._stream.set_ticks(symbols, budget_reserve)
+
+    def held_ticks(self) -> frozenset[str]:
+        if self._stream is None:
+            return frozenset()
+        return self._stream.held_ticks()
+
+    def tick_slots(self) -> frozenset[str]:
+        if self._stream is None:
+            return frozenset()
+        return self._stream.tick_slots()
+
 
 # --------------------------------------------------------------------------------------------
 # L1 quote stream (MQTT). Session logic is SDK-free and tested; SdkQuoteStream binds it to the SDK.
@@ -1793,7 +1809,7 @@ NOTICE_STATUS = "1001"
 NOTICE_ENTITLEMENT_PREEMPTED = "1002"
 STREAM_SUB_TYPE_QUOTE = "QUOTE"
 NOTICE_KEYS = ("type", "drop", "rtt", "sent")  # notice 1001/1002 keys seen (probe M3)
-STREAM_SUB_TYPE_TICK = "TICK"  # trade by trade; only the tick probe subscribes it (KD-1)
+STREAM_SUB_TYPE_TICK = "TICK"  # trade by trade (probe K); StreamSession.set_ticks
 STREAM_TOPIC_TICK = "tick"
 STREAM_SUBSCRIBE_PATH = "/market-data/streaming/subscribe"
 STREAM_UNSUBSCRIBE_PATH = "/market-data/streaming/unsubscribe"
@@ -2016,6 +2032,13 @@ class QuoteStream(Protocol):
 
     def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None: ...
 
+    def set_ticks(self, symbols: Iterable[str],
+                  budget_reserve: int) -> tuple[list[str], list[str]]: ...
+
+    def held_ticks(self) -> frozenset[str]: ...
+
+    def tick_slots(self) -> frozenset[str]: ...
+
 
 def quote_from_stream(result: Any, receipt_time: datetime) -> Quote | None:
     """SDK `QuoteResult` (basic{symbol, timestamp ms}, bids[], asks[] of {price, size}) -> Quote.
@@ -2043,6 +2066,31 @@ def quote_from_stream(result: Any, receipt_time: datetime) -> Quote | None:
         provider_time=epoch_ms_to_utc(getattr(basic, "timestamp", None), f"{where}.timestamp"),
         receipt_time=receipt_time,
     )
+
+
+def trade_from_stream(result: Any, receipt_time: datetime) -> StreamTrade:
+    """SDK `TickResult` (basic{symbol, timestamp ms, trading_session}, time, price, volume,
+    side; probe K) -> StreamTrade. A missing symbol, timestamp, price or volume, or a price or
+    volume that is not a number above 0 (volume at least 0), is MalformedResponse: the message is
+    refused, never guessed. The session label, side and clock time are kept as received, empty
+    when absent: they are evidence only, and refusing on them could hide a whole session."""
+    basic = getattr(result, "basic", None)
+    symbol = getattr(basic, "symbol", "")
+    if not symbol:
+        raise MalformedResponse("stream tick: missing symbol")
+    where = f"stream tick {symbol}"
+    price = to_decimal(getattr(result, "price", None), f"{where}.price")
+    volume = to_decimal(getattr(result, "volume", None), f"{where}.volume")
+    if price <= 0 or volume < 0:
+        raise MalformedResponse(f"{where}: price {price}, volume {volume}")
+    texts = {name: "" if value is None else str(value) for name, value in (
+        ("trading_session", getattr(basic, "trading_session", None)),
+        ("side", getattr(result, "side", None)), ("time", getattr(result, "time", None)))}
+    return StreamTrade(symbol=symbol, price=price, volume=volume, side=texts["side"],
+                       session=texts["trading_session"],
+                       provider_time=epoch_ms_to_utc(getattr(basic, "timestamp", None),
+                                                     f"{where}.timestamp"),
+                       clock_time=texts["time"], receipt_time=receipt_time)
 
 
 def notice_from_stream(payload: Mapping[str, Any], receipt_time: datetime) -> StreamNotice:
@@ -2092,6 +2140,13 @@ class StreamSession:
         self._symbols: set[str] = set()
         self._sent: set[str] = set()  # subscribed on the current connection
         self._maybe_held: set[str] = set()  # see subscribe_optional; this connection only
+        # TICK on the current connection (set_ticks): a subset of the quote symbols, counted
+        # in the cap while held; a TICK failure never touches the quote subscriptions.
+        self._ticks_sent: set[str] = set()
+        # A TICK subscribe that failed or raced a reconnect may still have been applied: counted
+        # against max_symbols, never delivered, unsubscribed by the next set_ticks not wanting it.
+        self._ticks_maybe: set[str] = set()
+        self._send_ticks: Callable[[bool, list[str]], None] | None = None
         self._listener: QuoteListener | None = None
         self._send_subscribe: Callable[[list[str]], None] | None = None
         self._send_unsubscribe: Callable[[list[str]], None] | None = None
@@ -2116,6 +2171,82 @@ class StreamSession:
         self._send_subscribe = send_subscribe
         self._send_unsubscribe = send_unsubscribe
         self._reconnect = reconnect
+
+    @property
+    def held_ticks(self) -> frozenset[str]:
+        """The symbols TICK is held for on the current connection (acknowledged, or a failed
+        unsubscribe the provider may still hold)."""
+        with self._lock:
+            return frozenset(self._ticks_sent)
+
+    @property
+    def tick_slots(self) -> frozenset[str]:
+        """Every symbol the provider may hold for TICK on this connection: `held_ticks` and
+        the maybe-held ones (a failed or raced subscribe), whose trades are not delivered."""
+        with self._lock:
+            return frozenset(self._ticks_sent | self._ticks_maybe)
+
+    def bind_ticks(self, send_ticks: Callable[[bool, list[str]], None]) -> None:
+        """`send_ticks(subscribe, symbols)`: the TICK subscribe or unsubscribe request."""
+        self._send_ticks = send_ticks
+
+    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+        """Hold TICK for exactly `symbols` that are quote symbols, on the live connection:
+        unsubscribe the rest first, then subscribe the new ones, each only while at least
+        `budget_reserve` subscribe requests stay free. Returns (added, removed) as sent and
+        acknowledged. A failure goes to `on_error` and raises MarketDataError: no reconnect,
+        the quote subscriptions and the transport state are left as they are; a failed
+        unsubscribe keeps its symbols counted as held; a failed subscribe, or one that raced a
+        reconnect, is maybe-held (counted against `max_symbols`, its trades not delivered,
+        unsubscribed by a later call that does not want it)."""
+        with self._sync_lock:
+            with self._lock:
+                if not self._up:
+                    raise MarketDataError("ticks need a live stream in sync")
+                if self._send_ticks is None:
+                    raise MarketDataError("stream session is not bound to a TICK client")
+                generation = self._generation
+                wanted = set(symbols) & self._symbols
+                stale = sorted((self._ticks_sent | self._ticks_maybe) - wanted)
+                pending = sorted(wanted - self._ticks_sent)
+            if stale:
+                self._tick_budget(False, budget_reserve)
+                self._send_tick_request(False, stale)
+                with self._lock:
+                    if self._generation == generation:
+                        self._ticks_sent.difference_update(stale)
+                        self._ticks_maybe.difference_update(stale)
+            if pending:
+                self._tick_budget(True, budget_reserve)  # refused here: nothing was sent
+                try:
+                    self._send_tick_request(True, pending)
+                except MarketDataError:
+                    with self._lock:
+                        if self._generation == generation:
+                            self._ticks_maybe.update(pending)
+                    raise
+                with self._lock:
+                    if self._generation != generation:
+                        # It may have reached the provider on the new connection.
+                        self._ticks_maybe.update(pending)
+                        raise MarketDataError("tick subscribe raced a reconnect: dropped")
+                    self._ticks_sent.update(pending)
+                    self._ticks_maybe.difference_update(pending)
+            return pending, stale
+
+    def _tick_budget(self, subscribe: bool, budget_reserve: int) -> None:
+        route = STREAM_SUBSCRIBE_PATH if subscribe else STREAM_UNSUBSCRIBE_PATH
+        if not self._budget.can_take(route, budget_reserve + 1):
+            raise MarketDataError(f"ticks {route}: request budget kept for required symbols")
+
+    def _send_tick_request(self, subscribe: bool, symbols: list[str]) -> None:
+        route = STREAM_SUBSCRIBE_PATH if subscribe else STREAM_UNSUBSCRIBE_PATH
+        try:
+            self._budget.take(route)
+            self._send_ticks(subscribe, symbols)  # type: ignore[misc]
+        except Exception as exc:  # noqa: BLE001 - budget, HTTP or SDK: never a reconnect here
+            self._on_error("ticks-subscribe" if subscribe else "ticks-unsubscribe", exc)
+            raise MarketDataError(f"ticks {route} failed ({type(exc).__name__})") from None
 
     def _notify(self, up: bool, detail: str) -> None:
         with self._lock:
@@ -2168,7 +2299,8 @@ class StreamSession:
             added = set(symbols) - self._symbols
             if len(self._symbols) + len(added) > self._max_symbols:
                 raise SubscriptionLimit(added, self._max_symbols, by_provider=False)
-            if len(self._symbols | added | self._maybe_held) > self._max_symbols:
+            if len(self._symbols | added | self._maybe_held | self._ticks_sent
+                   | self._ticks_maybe) > self._max_symbols:
                 # Maybe-held leftovers would push the provider past its cap (a 417 and a
                 # reconnect): this sync unsubscribes them first, as stale.
                 self._sent.update(self._maybe_held - self._symbols - added)
@@ -2228,7 +2360,8 @@ class StreamSession:
                 added = set(symbols) - self._symbols
                 if not added:
                     return
-                held = self._symbols | self._sent | self._maybe_held
+                held = (self._symbols | self._sent | self._maybe_held | self._ticks_sent
+                        | self._ticks_maybe)
                 if len(held | added) > self._max_symbols:
                     raise SubscriptionLimit(added, self._max_symbols, by_provider=False)
             self._send_optional(True, sorted(added), budget_reserve, generation)
@@ -2302,7 +2435,7 @@ class StreamSession:
     def on_connected(self) -> None:
         with self._lock:
             self._connected, self._up, self._sent = True, False, set()
-            self._maybe_held = set()
+            self._maybe_held, self._ticks_sent, self._ticks_maybe = set(), set(), set()
             self._generation += 1
         if not self._sync_or_reconnect(raise_error=False):
             return
@@ -2315,7 +2448,7 @@ class StreamSession:
             was = self._connected or self._up
             self._connected = self._up = False
             self._sent = set()
-            self._maybe_held = set()
+            self._maybe_held, self._ticks_sent, self._ticks_maybe = set(), set(), set()
             self._generation += 1
         if was or detail:
             self._notify(False, detail)
@@ -2329,6 +2462,22 @@ class StreamSession:
                     wanted = quote is not None and quote.symbol in self._symbols
                 if wanted and listener is not None:
                     listener.on_quote(quote)  # type: ignore[arg-type]
+            elif topic == STREAM_TOPIC_TICK:
+                with self._lock:
+                    listener = self._listener
+                try:
+                    trade = trade_from_stream(payload, self._utc_now())
+                except (BrokerError, MarketDataError, ValueError, TypeError,
+                        ArithmeticError) as exc:
+                    # Many a second if a field is malformed: counted by the listener (bounded),
+                    # never one stream error each.
+                    if listener is not None:
+                        listener.on_trade_refused(exc)
+                    return
+                with self._lock:
+                    wanted = trade.symbol in self._ticks_sent
+                if wanted and listener is not None:
+                    listener.on_trade(trade)
             elif topic == STREAM_TOPIC_NOTICE and isinstance(payload, Mapping):
                 kind = str(payload.get("type", ""))
                 if kind == NOTICE_ENTITLEMENT_PREEMPTED:
@@ -2391,7 +2540,8 @@ class SdkQuoteStream:
     Hosts are pinned and checked against the allowlist; the SDK's own logger setup is skipped
     (`logger_enable=False`, KD-4); the SDK reconnects every 10 s on transport errors and this
     class resubscribes on each connect through `StreamSession`. If the SDK loop ends for good,
-    the session reports the transport down. Snapshot/tick topics are not subscribed (KD-1)."""
+    the session reports the transport down. TICK is held only through `set_ticks`; the
+    snapshot topic is never subscribed (KD-1)."""
 
     def __init__(self, settings: StreamSettings, session: StreamSession) -> None:
         client = _new_stream_client(settings)
@@ -2412,6 +2562,14 @@ class SdkQuoteStream:
             lambda symbols: client.unsubscribe(symbols, category, [STREAM_SUB_TYPE_QUOTE]),
             client.disconnect,  # ends this loop; _run starts a new connection after the delay
         )
+
+        def send_ticks(subscribe: bool, symbols: list[str]) -> None:
+            if subscribe:
+                client.subscribe(symbols, category, [STREAM_SUB_TYPE_TICK])
+            else:
+                client.unsubscribe(symbols, category, [STREAM_SUB_TYPE_TICK])
+
+        session.bind_ticks(send_ticks)
         client.on_connect_success = lambda _c, _api, _sid: session.on_connected()
         client.on_quotes_message = lambda _c, topic, payload: session.on_message(topic, payload)
         client.on_disconnect = (
@@ -2435,6 +2593,15 @@ class SdkQuoteStream:
 
     def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
         self._session.unsubscribe_optional(symbols, budget_reserve)
+
+    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+        return self._session.set_ticks(symbols, budget_reserve)
+
+    def held_ticks(self) -> frozenset[str]:
+        return self._session.held_ticks
+
+    def tick_slots(self) -> frozenset[str]:
+        return self._session.tick_slots
 
     def _run(self) -> None:
         """Connect and loop until stop(). Whenever the SDK loop ends (our deliberate
