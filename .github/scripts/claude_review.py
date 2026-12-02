@@ -61,8 +61,10 @@ VERDICT_SCHEMA = {
     "properties": {
         "verdict": {"type": "string", "enum": ["approve", "changes"]},
         "summary": {"type": "string"},
+        # Ids of this workflow's earlier line comments that the head now fixes.
+        "resolved": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["verdict", "summary"],
+    "required": ["verdict", "summary", "resolved"],
     "additionalProperties": False,
 }
 
@@ -188,6 +190,7 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         "verdict": result.structured_output["verdict"],
         "summary": result.structured_output["summary"],
         "comments": comments,
+        "resolved": result.structured_output["resolved"],
         "cost_usd": result.total_cost_usd,
         "turns": result.num_turns,
     }

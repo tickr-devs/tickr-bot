@@ -138,7 +138,8 @@ jobs:
               --jq ".[] | $trusted | {author: .user.login, at: .created_at, body}"
             gh api --paginate "repos/$GH_REPO/pulls/$PR/comments?per_page=100" \
               --jq ".[] | $trusted
-              | {author: .user.login, at: .created_at, path, line: (.line // .original_line), body}"
+              | {id, in_reply_to: .in_reply_to_id, author: .user.login, at: .created_at, path,
+                line: (.line // .original_line), body}"
           } | jq -s 'sort_by(.at)' > "$REVIEW_DIR/comments.json"
       - name: Install the Claude Agent SDK
         # Every package pinned by version and hash (regenerate with
@@ -194,6 +195,37 @@ jobs:
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
           echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+      - name: Resolve the fixed comments
+        # After the verdict is written, so a failure here never stops the queue job.
+        # Only the first comment of an unresolved thread of this pull request, written by this
+        # workflow, gets a reply naming the head and its thread resolved; any other id is skipped.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: review
+        run: |
+          threads=$(gh api graphql --paginate -F owner="${GH_REPO%/*}" -F name="${GH_REPO#*/}" \
+            -F pr="$PR" -f query='query($owner: String!, $name: String!, $pr: Int!,
+              $endCursor: String) {
+              repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+                reviewThreads(first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { id isResolved comments(first: 1) {
+                    nodes { databaseId author { login } } } } } } } }' \
+            --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+              | select(.isResolved | not)
+              | select(.comments.nodes[0].author.login == "github-actions")
+              | "\(.comments.nodes[0].databaseId) \(.id)"')
+          jq -r '.resolved[]' "$REVIEW_DIR/result.json" | while read -r id; do
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            thread=$(awk -v id="$id" '$1 == id { print $2 }' <<< "$threads")
+            [ -n "$thread" ] || continue
+            gh api -X POST "repos/$GH_REPO/pulls/$PR/comments/$id/replies" \
+              -f body="Fixed at $HEAD_SHA." --silent || continue
+            gh api graphql -f thread="$thread" --silent -f query='mutation($thread: ID!) {
+              resolveReviewThread(input: {threadId: $thread}) { thread { id } } }' \
+              || echo "::warning::could not resolve the thread of comment $id"
+          done
   claude-review-queue:
     # Acts on the verdict with the App: approves and queues an approved head, or dismisses the
     # App's earlier approvals after "changes". A separate job: no checkout, no third-party Python,

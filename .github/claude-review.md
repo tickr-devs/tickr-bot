@@ -52,3 +52,7 @@ Record each problem with the `comment_on_line` tool on a line the pull request a
 what goes wrong, in which case, and the fix. Then finish with the structured output: `verdict`
 ("approve" or "changes") and `summary` (English, plain Markdown, at most 15 lines: what the pull
 request does in one sentence, then each problem in one line, or "No problems found.").
+`resolved` lists the `id` of each earlier line comment by `github-actions[bot]` in the comments
+file that starts a thread (no `in_reply_to`), has no "Fixed at" reply yet, and whose problem this
+head fixes; the workflow replies to it and resolves its thread. Leave out a comment that is only
+partly fixed, and leave the list empty when there is none.
