@@ -241,12 +241,24 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
   - BUY STOP_LOSS, DAY, session CORE placed in the post-market: `OPENAPI_DAY_ORDER_NOT_ALLOWED_AFT_CORE_TIME_STOP_LIMIT` (no DAY stop can be placed after the regular close for later).
 - The Webull app offers a stop-limit in extended hours, but refused one whose price was above the stock's close, with a
   message that a stop-limit price cannot be above the close (seen in the app, not through OpenAPI). The OpenAPI refusals
-  above were all BUY stops priced above the ask, so above the close as well: they do not prove that a SELL
-  STOP_LOSS_LIMIT under the close is refused. UNPROVEN until `tickr probe-extended` step 3 (a protective SELL
-  stop-limit far under the bid) runs in an extended session.
+  above were all BUY stops priced above the ask, so above the close as well. Step 3 of `tickr probe-extended`
+  (2026-12-02 16:46 ET, Sandbox, post-market, SOFI held, 1 share, evidence `data/probes/2026-12-02/extended-214637/`
+  on the server) asked protective SELL stops 20 % under the bid (stop 10.98, bid about 13.7):
+  - SELL STOP_LOSS_LIMIT, DAY, session ALL: refused, `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`. The refusal is
+    for the order type in extended hours, not for its price: a far SELL under the close is refused too.
+  - SELL STOP_LOSS_LIMIT, GTC, session ALL: refused, `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`.
+  - SELL STOP_LOSS, GTC, session CORE: accepted (`SUBMITTED`), cancelled 3 s later (`CANCELLED`).
+  - SELL STOP_LOSS_LIMIT, GTC, session CORE (limit 10.76): accepted (`SUBMITTED`), cancelled 3 s later.
+  So a GTC CORE stop can be placed after the close. Not yet seen: whether it waits until the next 09:30 and works
+  there, how Detail and open orders show it overnight, and the pre-market (the same is assumed, not probed).
 - BUY LIMIT, DAY, session ALL at the ask filled (1 share at 14.87); the closing SELL LIMIT, session ALL, below the bid filled; the final read showed position 0 and no working order.
 - Snapshot quotes after the close are minutes old even for active stocks (9-3400 s at 17:55-19:06 ET; SOFI 17 s, NIO 13 s at 19:06): the 5 s entry rule (`[risk] max_quote_age_seconds`) cannot be met there by that read. That read never sends `extend_hour_required` (SDK `get_snapshot`), so these ages may describe the read, not the market: probe Q1 below answers which read is fresh outside the regular session.
-- So outside the regular session there is no broker-side stop: protection is the bot's own (decisions.md 2026-11-16). Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
+- Sandbox post-market fills are slow and uneven (2026-12-02, SOFI): the probe's closing SELL LIMIT, session ALL, 13.45
+  against a bid near 13.7 stayed `SUBMITTED` with 0 filled for 30 s and was cancelled; the same order 4 minutes later
+  filled at once at 13.76. A post-market exit cannot count on a fill within `[orders] max_exit_seconds`.
+- So outside the regular session no stop works there: protection is the bot's own (decisions.md 2026-11-16), and a
+  GTC CORE stop placed after the close is the only broker-side stop that can wait for the next regular session.
+  Evidence: the Mac, `data/probes/2026-11-16/extended-000643/`.
 
 ## Q1 — which read is fresh outside the regular session (post-market probed 2026-11-19; pre-market and the 09:30 open probed 2026-12-02)
 
