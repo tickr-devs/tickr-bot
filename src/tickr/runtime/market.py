@@ -115,6 +115,9 @@ class StreamInbox:
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades go to capture only; nothing trades on them yet."""
 
+    def on_trade_refused(self, error: Exception) -> None:
+        """Counted by the capture (`ticks-refused`), never one journal row each."""
+
     def on_error(self, where: str, error: Exception) -> None:
         """For `StreamSession(on_error=...)` and `FanOut(on_error=...)` (listener ignored).
         Only the exception type is kept: a message may carry request details."""
@@ -559,7 +562,7 @@ class MarketRuntime:
         observed = self._observer_symbols(essential | candidates, bool(trading))
         desired = essential | candidates | observed
         removed = self.subscribed - desired
-        if removed & self.ticked:
+        if self._ticks_connection() and removed & self.ticked:
             # TICK goes first: a symbol still held for trades keeps its slot at the provider,
             # and a required subscribe in this same pass could then pass the cap (a 417 and a
             # reconnect).
@@ -598,11 +601,8 @@ class MarketRuntime:
         never touches the quote subscriptions. A new connection holds no TICK until this asks
         again, so the set is cleared on every transport change."""
         md = self.config.market_data
-        if not self.health.transport.up or self.health.transport.since != self._ticks_transport:
-            self._ticks_transport = self.health.transport.since
-            self.ticked = set()
-            if not self.health.transport.up:
-                return
+        if not self._ticks_connection():
+            return
         if not md.stream_ticks_enabled:
             wanted: set[str] = set()
         else:
@@ -611,6 +611,18 @@ class MarketRuntime:
             essential = self._position_symbols() | self._entry_symbols() | self.watch
             wanted = essential & self.subscribed
         self._hold_ticks(wanted)
+
+    def _ticks_connection(self) -> bool:
+        """True while the transport is up. `ticked` belongs to one connection: on any transport
+        change it is cleared first, so nothing is released or asked on a connection that never
+        held it, and a retry wait from the old connection does not carry over."""
+        transport = self.health.transport
+        if not transport.up or transport.since != self._ticks_transport:
+            if transport.since != self._ticks_transport:
+                self._ticks_retry_at = self.monotonic()
+            self._ticks_transport = transport.since
+            self.ticked = set()
+        return transport.up
 
     def _hold_ticks(self, wanted: set[str]) -> None:
         """One `set_ticks` when `wanted` differs from what is held; `ticked` then follows what

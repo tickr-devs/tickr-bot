@@ -2136,6 +2136,9 @@ class StreamSession:
         # TICK on the current connection (set_ticks): a subset of the quote symbols, counted
         # in the cap while held; a TICK failure never touches the quote subscriptions.
         self._ticks_sent: set[str] = set()
+        # A TICK subscribe that failed or raced a reconnect may still have been applied: counted
+        # against max_symbols, never delivered, unsubscribed by the next set_ticks not wanting it.
+        self._ticks_maybe: set[str] = set()
         self._send_ticks: Callable[[bool, list[str]], None] | None = None
         self._listener: QuoteListener | None = None
         self._send_subscribe: Callable[[list[str]], None] | None = None
@@ -2179,8 +2182,9 @@ class StreamSession:
         `budget_reserve` subscribe requests stay free. Returns (added, removed) as sent and
         acknowledged. A failure goes to `on_error` and raises MarketDataError: no reconnect,
         the quote subscriptions and the transport state are left as they are; a failed
-        unsubscribe keeps its symbols counted as held, a failed subscribe is not held (its
-        trades are not delivered until a later call acknowledges it)."""
+        unsubscribe keeps its symbols counted as held; a failed subscribe, or one that raced a
+        reconnect, is maybe-held (counted against `max_symbols`, its trades not delivered,
+        unsubscribed by a later call that does not want it)."""
         with self._sync_lock:
             with self._lock:
                 if not self._up:
@@ -2189,19 +2193,29 @@ class StreamSession:
                     raise MarketDataError("stream session is not bound to a TICK client")
                 generation = self._generation
                 wanted = set(symbols) & self._symbols
-                stale = sorted(self._ticks_sent - wanted)
+                stale = sorted((self._ticks_sent | self._ticks_maybe) - wanted)
                 pending = sorted(wanted - self._ticks_sent)
             if stale:
                 self._send_tick_request(False, stale, budget_reserve)
                 with self._lock:
                     if self._generation == generation:
                         self._ticks_sent.difference_update(stale)
+                        self._ticks_maybe.difference_update(stale)
             if pending:
-                self._send_tick_request(True, pending, budget_reserve)
+                try:
+                    self._send_tick_request(True, pending, budget_reserve)
+                except MarketDataError:
+                    with self._lock:
+                        if self._generation == generation:
+                            self._ticks_maybe.update(pending)
+                    raise
                 with self._lock:
                     if self._generation != generation:
+                        # It may have reached the provider on the new connection.
+                        self._ticks_maybe.update(pending)
                         raise MarketDataError("tick subscribe raced a reconnect: dropped")
                     self._ticks_sent.update(pending)
+                    self._ticks_maybe.difference_update(pending)
             return pending, stale
 
     def _send_tick_request(self, subscribe: bool, symbols: list[str],
@@ -2267,7 +2281,8 @@ class StreamSession:
             added = set(symbols) - self._symbols
             if len(self._symbols) + len(added) > self._max_symbols:
                 raise SubscriptionLimit(added, self._max_symbols, by_provider=False)
-            if len(self._symbols | added | self._maybe_held | self._ticks_sent) > self._max_symbols:
+            if len(self._symbols | added | self._maybe_held | self._ticks_sent
+                   | self._ticks_maybe) > self._max_symbols:
                 # Maybe-held leftovers would push the provider past its cap (a 417 and a
                 # reconnect): this sync unsubscribes them first, as stale.
                 self._sent.update(self._maybe_held - self._symbols - added)
@@ -2327,7 +2342,8 @@ class StreamSession:
                 added = set(symbols) - self._symbols
                 if not added:
                     return
-                held = self._symbols | self._sent | self._maybe_held | self._ticks_sent
+                held = (self._symbols | self._sent | self._maybe_held | self._ticks_sent
+                        | self._ticks_maybe)
                 if len(held | added) > self._max_symbols:
                     raise SubscriptionLimit(added, self._max_symbols, by_provider=False)
             self._send_optional(True, sorted(added), budget_reserve, generation)
@@ -2401,7 +2417,7 @@ class StreamSession:
     def on_connected(self) -> None:
         with self._lock:
             self._connected, self._up, self._sent = True, False, set()
-            self._maybe_held, self._ticks_sent = set(), set()
+            self._maybe_held, self._ticks_sent, self._ticks_maybe = set(), set(), set()
             self._generation += 1
         if not self._sync_or_reconnect(raise_error=False):
             return
@@ -2414,7 +2430,7 @@ class StreamSession:
             was = self._connected or self._up
             self._connected = self._up = False
             self._sent = set()
-            self._maybe_held, self._ticks_sent = set(), set()
+            self._maybe_held, self._ticks_sent, self._ticks_maybe = set(), set(), set()
             self._generation += 1
         if was or detail:
             self._notify(False, detail)
@@ -2429,9 +2445,18 @@ class StreamSession:
                 if wanted and listener is not None:
                     listener.on_quote(quote)  # type: ignore[arg-type]
             elif topic == STREAM_TOPIC_TICK:
-                trade = trade_from_stream(payload, self._utc_now())
                 with self._lock:
                     listener = self._listener
+                try:
+                    trade = trade_from_stream(payload, self._utc_now())
+                except (BrokerError, MarketDataError, ValueError, TypeError,
+                        ArithmeticError) as exc:
+                    # Many a second if a field is malformed: counted by the listener (bounded),
+                    # never one stream error each.
+                    if listener is not None:
+                        listener.on_trade_refused(exc)
+                    return
+                with self._lock:
                     wanted = trade.symbol in self._ticks_sent
                 if wanted and listener is not None:
                     listener.on_trade(trade)

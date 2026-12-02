@@ -307,3 +307,19 @@ def test_without_a_queue_a_trade_is_written_at_once(tmp_path):
     w.on_trade(trade())
     w.close()
     assert [t["price"] for t in lines(tmp_path / DAY / "ticks.jsonl")] == ["10.01"]
+
+
+def test_malformed_trades_are_one_counted_event_per_flush(tmp_path):
+    w = CaptureWriter(tmp_path, "webull", ticks_buffer=2)
+    inbox = StreamInbox()
+    fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
+                 on_error=inbox.on_listener_error)
+    for _ in range(300):
+        fan.on_trade_refused(ValueError("price"))
+    w.flush_trades(NOW)
+    w.flush_trades(NOW)  # nothing refused since: no event
+    w.close()
+    [refused] = lines(tmp_path / DAY / "events.jsonl")
+    assert (refused["event"], refused["count"], refused["error"]) == (
+        "ticks-refused", "300", "ValueError")
+    assert inbox.take_events() == []  # nothing for the journal

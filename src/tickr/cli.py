@@ -1083,6 +1083,9 @@ def _run(path: Path) -> int:
                          ((lambda: quote_file.stop(0)) if quote_file is not None else None),
                          ((lambda: market.close(discovery_stop)) if market is not None
                           else None),
+                         # Trades received after the last loop pass (the stream is stopped).
+                         ((lambda: capture.flush_trades(NOW())) if capture is not None
+                          else None),
                          ((lambda: capture.event(BOT_STOP, NOW(), run_id=str(run_id),
                                                  cause=cause)) if capture is not None else None),
                          (capture.close if capture is not None else None),

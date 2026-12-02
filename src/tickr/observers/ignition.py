@@ -343,6 +343,9 @@ class Ignition:
     def on_trade(self, trade: StreamTrade) -> None:
         """Paper trades follow the quotes only."""
 
+    def on_trade_refused(self, error: Exception) -> None:
+        """Paper trades follow the quotes only."""
+
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Gaps between quotes are what the records keep."""
 

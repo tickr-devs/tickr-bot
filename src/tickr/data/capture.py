@@ -74,6 +74,7 @@ BARS_FILE = "bars.jsonl"
 QUOTES_FILE = "quotes.jsonl"
 TICKS_FILE = "ticks.jsonl"
 TICKS_DROPPED = "ticks-dropped"
+TICKS_REFUSED = "ticks-refused"
 NOTICES_FILE = "notices.jsonl"
 DISCOVERY_FILE = "discovery.jsonl"
 SCREENER_RECORDED_FILE = "screener-recorded.jsonl"
@@ -186,6 +187,8 @@ class CaptureWriter:
         self._ticks_lock = threading.Lock()
         self._ticks: deque[StreamTrade] = deque()
         self._ticks_dropped = 0
+        self._ticks_refused = 0
+        self._ticks_refused_type = ""
         self._handles: dict[tuple[date, str], IO[str]] = {}
         # Per day, a 16-byte digest of every bar record written (about 70 bytes each in the
         # set, against about 430 for the record's own strings: discovery writes about 2,800 new
@@ -312,14 +315,25 @@ class CaptureWriter:
             else:
                 self._ticks.append(trade)
 
+    def on_trade_refused(self, error: Exception) -> None:
+        """Counted; the next flush writes one `ticks-refused` event (only the exception type
+        is kept: a message may carry request details)."""
+        with self._ticks_lock:
+            self._ticks_refused += 1
+            self._ticks_refused_type = type(error).__name__
+
     def flush_trades(self, now: datetime) -> None:
-        """Write the queued stream trades (bot loop), and a `ticks-dropped` event with the
-        count of those the full queue refused since the last flush."""
+        """Write the queued stream trades (each bot loop pass, and once at shutdown after the
+        stream stops), a `ticks-dropped` event with the count of those the full queue refused
+        since the last flush, and a `ticks-refused` event with the count of malformed ones."""
         with self._ticks_lock:
             trades, dropped = list(self._ticks), self._ticks_dropped
+            refused, refused_type = self._ticks_refused, self._ticks_refused_type
             self._ticks.clear()
-            self._ticks_dropped = 0
+            self._ticks_dropped = self._ticks_refused = 0
         self._write_trades(trades, dropped, now)
+        if refused:
+            self.event(TICKS_REFUSED, now, count=str(refused), error=refused_type)
 
     def _write_trades(self, trades: Sequence[StreamTrade], dropped: int,
                       now: datetime | None = None) -> None:

@@ -13,7 +13,13 @@ from tickr.broker.fake import FakeBroker
 from tickr.broker.webull import MalformedResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData, ScreenerKind, ScreenerRow, ScreenerSession
+from tickr.data.base import (
+    FakeMarketData,
+    MarketDataError,
+    ScreenerKind,
+    ScreenerRow,
+    ScreenerSession,
+)
 from tickr.data.capture import DISCOVERY_FILE, CaptureWriter
 from tickr.data.discovery import NoStrategy
 from tickr.data.health import StreamHealth
@@ -1162,3 +1168,50 @@ def test_a_partly_done_tick_request_journals_what_is_really_held(tmp_path):
     assert rig.market.ticked == set()
     assert [r.body for r in rig.store.journal(STREAM_TICKS)] == [
         {"added": [], "removed": ["WAT"], "ticked": []}]
+
+
+def test_a_watch_symbol_dropped_as_the_stream_goes_down_asks_nothing_of_the_dead_connection(
+        tmp_path):
+    class Live(FakeMarketData):
+        """Like StreamSession: TICK requests need a live connection."""
+        live = False
+
+        def set_ticks(self, symbols, budget_reserve):
+            if not self.live:
+                raise MarketDataError("ticks need a live stream in sync")
+            return super().set_ticks(symbols, budget_reserve)
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Live())
+    rig.market.watch = {"WAT", "OLD"}
+    rig.market.tick()  # binds the listener
+    rig.source.live = True
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT", "OLD"}
+    rig.source.live = False
+    rig.source.transport(False, rig.now, "disconnected")
+    rig.market.watch = {"WAT"}  # OLD leaves in the same pass
+    rig.market.tick()
+    assert rig.store.journal(STREAM_ERROR) == []
+    rig.source.ticked = set()  # the provider holds nothing on a new connection
+    rig.source.live = True
+    rig.advance(1)
+    rig.source.transport(True, rig.now, "up again")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}
+
+
+def test_a_retry_wait_from_the_old_connection_does_not_carry_over(tmp_path):
+    rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.watch = {"WAT"}
+    rig.market.tick()  # binds the listener
+    rig.source.transport(True, rig.now, "up")
+    rig.source.ticks_refused = True
+    rig.market.tick()  # refused: trades off for stream_ticks_retry_seconds on this connection
+    rig.source.ticks_refused = False
+    rig.source.transport(False, rig.now, "disconnected")
+    rig.market.tick()
+    rig.advance(1)
+    rig.source.transport(True, rig.now, "up again")
+    rig.market.tick()
+    assert rig.source.ticked == {"WAT"}

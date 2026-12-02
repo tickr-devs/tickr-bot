@@ -54,6 +54,7 @@ class Recorder:
         self.transport: list = []
         self.notices: list = []
         self.trades: list = []
+        self.refused: list = []
 
     def on_quote(self, q):
         self.quotes.append(q)
@@ -66,6 +67,9 @@ class Recorder:
 
     def on_trade(self, t):
         self.trades.append(t)
+
+    def on_trade_refused(self, error):
+        self.refused.append(type(error).__name__)
 
 
 def session(limit=30, max_symbols=100):
@@ -753,15 +757,16 @@ def test_a_new_connection_holds_no_ticks_until_asked_again():
     assert s.set_ticks(["AAA"], 0) == (["AAA"], [])
 
 
-def test_a_bad_tick_is_an_error_and_the_stream_carries_on():
+def test_bad_ticks_are_counted_by_the_listener_never_one_error_each():
     s, _, errors, _ = ticks_session()
     rec = Recorder()
     s.subscribe(["AAA"], rec)
     s.on_connected()
     s.set_ticks(["AAA"], 0)
-    s.on_message("tick", tick(price=None))
+    for _ in range(500):
+        s.on_message("tick", tick(price=None))
     s.on_message("tick", tick())
-    assert [w for w, _ in errors] == ["tick"] and len(rec.trades) == 1 and s.up
+    assert errors == [] and len(rec.refused) == 500 and len(rec.trades) == 1 and s.up
 
 
 def test_held_ticks_count_against_the_symbol_cap():
@@ -793,3 +798,46 @@ def test_a_failed_tick_unsubscribe_stays_held():
     with pytest.raises(MarketDataError):
         s.set_ticks([], 0)
     assert s.held_ticks == {"AAA"}
+
+
+def test_a_failed_tick_subscribe_is_maybe_held_until_a_later_call_releases_it():
+    s, sent, _, _ = ticks_session(max_symbols=2)
+    rec = Recorder()
+    s.subscribe(["AAA", "BBB"], rec)
+    s.on_connected()
+    ok = s._send_ticks
+
+    def lost(subscribe, syms):
+        raise RuntimeError("timeout")  # the provider may have applied it
+
+    s.bind_ticks(lost)
+    with pytest.raises(MarketDataError):
+        s.set_ticks(["AAA"], 0)
+    s.on_message("tick", tick("AAA"))
+    assert rec.trades == [] and s.held_ticks == frozenset()  # never delivered
+    s.unsubscribe_optional(["AAA"], 0)  # its quote goes; the TICK slot may still be taken
+    with pytest.raises(SubscriptionLimit):
+        s.subscribe_optional(["CCC"], rec, 0)
+    s.bind_ticks(ok)
+    assert s.set_ticks([], 0) == ([], ["AAA"])  # released although never acknowledged
+    assert sent[-1] == ("tick-unsub", ["AAA"])
+    s.subscribe_optional(["CCC"], rec, 0)
+
+
+def test_a_tick_subscribe_that_raced_a_reconnect_is_maybe_held_on_the_new_connection():
+    s, sent, _, _ = ticks_session(max_symbols=2)
+    rec = Recorder()
+    s.subscribe(["AAA", "BBB"], rec)
+    s.on_connected()
+    ok = s._send_ticks
+
+    def reconnect_meanwhile(subscribe, syms):
+        s.on_disconnected("disconnected (rc=7)")
+        s.on_connected()
+        ok(subscribe, syms)
+
+    s.bind_ticks(reconnect_meanwhile)
+    with pytest.raises(MarketDataError, match="raced"):
+        s.set_ticks(["AAA"], 0)
+    s.bind_ticks(ok)
+    assert s.set_ticks([], 0) == ([], ["AAA"]) and sent[-1] == ("tick-unsub", ["AAA"])

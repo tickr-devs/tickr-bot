@@ -218,6 +218,11 @@ class QuoteListener(Protocol):
         """A TICK message of a symbol subscribed for trades (`MarketData.set_ticks`)."""
         ...
 
+    def on_trade_refused(self, error: Exception) -> None:
+        """A TICK message refused as malformed. Can come many times a second: count it, never
+        journal each one."""
+        ...
+
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Transport went up (connected and subscribed) or down (`detail` says why)."""
         ...

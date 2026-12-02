@@ -92,6 +92,9 @@ class StreamHealth:
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades are captured for research; they never decide health."""
 
+    def on_trade_refused(self, error: Exception) -> None:
+        """Refused trades are counted by the capture; they never decide health."""
+
     # -- queries
     def _state(self, symbol: str, now: datetime) -> StreamState:
         if symbol not in self._tracked:
@@ -143,3 +146,6 @@ class FanOut:
 
     def on_trade(self, trade: StreamTrade) -> None:
         self._each("trade", lambda listener: listener.on_trade(trade))
+
+    def on_trade_refused(self, error: Exception) -> None:
+        self._each("trade", lambda listener: listener.on_trade_refused(error))
