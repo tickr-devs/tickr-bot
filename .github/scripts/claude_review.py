@@ -13,7 +13,8 @@ shell, no network tools and no GitHub token; the OIDC request credentials are re
 environment before Claude starts.
 
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
-a summary, the line comments and the run's cost; the workflow posts it.
+a summary, the line comments, the ids of earlier comments the head fixes ("resolved") and the
+run's cost; the workflow posts it.
 
 The Claude API is reached through workload identity federation: the job's GitHub OIDC token,
 kept fresh in a file because it expires after five minutes, is exchanged by the SDK for a

@@ -88,6 +88,8 @@ jobs:
     timeout-minutes: 40
     outputs:
       verdict: ${{ steps.post.outputs.verdict }}
+      # JSON array of the ids of earlier line comments that this head fixes.
+      resolved: ${{ steps.post.outputs.resolved }}
     env:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
@@ -182,27 +184,48 @@ jobs:
           $(jq -r .summary "$result")
 
           <sub>.github/workflows/claude-review.yml · $turns turns · cost \$$cost</sub>"
-          # One review with every line comment. A comment on a line outside the diff makes GitHub
-          # refuse the whole review, so then the comments go into the body instead.
-          if ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
+          # On "changes", one review with every line comment; a comment on a line outside the diff
+          # makes GitHub refuse the whole review, so then the comments go into the body instead.
+          # An approval opens no threads: any notes go into the body.
+          inline_ok=false
+          [ "$verdict" = changes ] && inline_ok=true
+          if ! $inline_ok || ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
               '{commit_id: $sha, event: "COMMENT", body: $body,
                 comments: [$r[0].comments[] | {path, line, side: "RIGHT", body}]}' \
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent; then
             inline=$(jq -r '.comments[] | "- `\(.path):\(.line)`: \(.body)"' "$result")
+            # No notes: the body alone.
+            [ -n "$inline" ] || inline=""
             jq -n --arg body "$body"$'\n\n'"$inline" --arg sha "$HEAD_SHA" \
               '{commit_id: $sha, event: "COMMENT", body: $body}' \
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "resolved=$(jq -c '[.resolved[] | select(type == "number")]' "$result")" \
+            >> "$GITHUB_OUTPUT"
           echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+  claude-review-resolve:
+    # Resolves the threads of earlier comments that the reviewed head fixes. A separate job because
+    # resolving a review thread with the workflow token needs contents: write, which the review
+    # job does not get; this job checks nothing out and runs no third-party code. Only the first
+    # comment of an unresolved thread of this pull request, written by this workflow, gets its
+    # thread resolved and a reply naming the head; any other id is skipped.
+    needs: claude-pr-review
+    if: ${{ needs.claude-pr-review.result == 'success' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RESOLVED: ${{ needs.claude-pr-review.outputs.resolved }}
+    steps:
       - name: Resolve the fixed comments
-        # After the verdict is written, so a failure here never stops the queue job.
-        # Only the first comment of an unresolved thread of this pull request, written by this
-        # workflow, gets a reply naming the head and its thread resolved; any other id is skipped.
-        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
-        working-directory: review
         run: |
           threads=$(gh api graphql --paginate -F owner="${GH_REPO%/*}" -F name="${GH_REPO#*/}" \
             -F pr="$PR" -f query='query($owner: String!, $name: String!, $pr: Int!,
@@ -216,15 +239,20 @@ jobs:
               | select(.isResolved | not)
               | select(.comments.nodes[0].author.login == "github-actions")
               | "\(.comments.nodes[0].databaseId) \(.id)"')
-          jq -r '.resolved[]' "$REVIEW_DIR/result.json" | while read -r id; do
+          # Resolved first and replied to only then, so a refused resolve leaves the thread as it
+          # was and the next review can list it again.
+          jq -r 'unique | .[]' <<< "$RESOLVED" | while read -r id; do
             [[ "$id" =~ ^[0-9]+$ ]] || continue
             thread=$(awk -v id="$id" '$1 == id { print $2 }' <<< "$threads")
             [ -n "$thread" ] || continue
+            if ! gh api graphql -f thread="$thread" --silent -f query='mutation($thread: ID!) {
+              resolveReviewThread(input: {threadId: $thread}) { thread { id } } }'; then
+              echo "::warning::could not resolve the thread of comment $id"
+              continue
+            fi
             gh api -X POST "repos/$GH_REPO/pulls/$PR/comments/$id/replies" \
-              -f body="Fixed at $HEAD_SHA." --silent || continue
-            gh api graphql -f thread="$thread" --silent -f query='mutation($thread: ID!) {
-              resolveReviewThread(input: {threadId: $thread}) { thread { id } } }' \
-              || echo "::warning::could not resolve the thread of comment $id"
+              -f body="Fixed at $HEAD_SHA." --silent \
+              || echo "::warning::could not reply to comment $id"
           done
   claude-review-queue:
     # Acts on the verdict with the App: approves and queues an approved head, or dismisses the
