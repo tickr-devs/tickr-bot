@@ -1,0 +1,22 @@
+{
+  "active": true,
+  "content": {
+    "state": "open",
+    "day_pnl_cents": 4439,
+    "positions": [
+      {
+        "symbol": "SMMT",
+        "last": "12.34",
+        "stop": "11.90",
+        "target": null,
+        "unrealized_cents": -50,
+        "stop_verified": true
+      }
+    ],
+    "stops_confirmed_at": 1764604800,
+    "reason_code": null,
+    "alarm_symbol": null,
+    "status_at": 1764604801
+  },
+  "api_version": 1
+}

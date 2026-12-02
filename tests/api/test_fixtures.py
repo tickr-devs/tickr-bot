@@ -660,6 +660,13 @@ def documents() -> dict[str, object]:
                                     contract.AlertChannelCause.NO_PREFLIGHT)),
             alerts_api._kinds(Routing(frozenset())),
             "routing-file-unreadable: Expecting value: line 1 column 1 (char 0)"),
+        # GET /live-activity: the card last pushed, one position under a confirmed broker stop.
+        "live-activity-v1": contract.LiveActivityV1(True, contract.LiveActivityContentV1(
+            contract.LiveActivityState.OPEN, 4439, (contract.LiveActivityPositionV1(
+                "SMMT", Decimal("12.34"), Decimal("11.90"), None, -50, True),),
+            1764604800, None, None, 1764604801)),
+        # GET /live-activity while no card is live (flat, or none started yet).
+        "live-activity-v1.none": contract.LiveActivityV1(False, None),
         # GET /app-support: iOS builds below 12 and Mac builds below 7 must update.
         "app-support-v1": contract.AppSupportV1(min_build_ios=12, min_build_macos=7),
         # POST /push-token: the iPhone's TestFlight build registered; DELETE: nothing left.

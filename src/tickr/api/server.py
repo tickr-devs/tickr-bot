@@ -76,6 +76,7 @@ from tickr.api.contract import (
     CommandKind,
     ContractError,
     ErrorV1,
+    LiveActivityV1,
     PairedV1,
     PendingCommandsV1,
     QuotesResponseV1,
@@ -257,6 +258,8 @@ class ApiSettings:
     account_path: Path  # the bot's account-v1 file, served at GET /account
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
+    # the watchdog's Live Activity state file, served at GET /live-activity
+    live_activity_path: Path
     simulation: SimulationPaths  # inputs of the observers' simulated day results
     observer_trades_max_rows: int  # most simulated trades per observer at GET /observers
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
@@ -450,6 +453,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         account_path=data / api.account_file,
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
+        live_activity_path=data / cfg.live_activity.state_file,
         simulation=SimulationPaths.from_config(cfg),
         observer_trades_max_rows=api.observer_trades_max_rows,
         universe=DiscoverySettings.from_config(cfg),
@@ -807,6 +811,15 @@ class ApiServer(ThreadingHTTPServer):
             return ErrorV1("unavailable", f"quotes file is invalid ({safe_cause(exc)})")
         return QuotesResponseV1(served_at=self.clock(), quotes=quotes)
 
+    def live_activity_response(self) -> LiveActivityV1 | ErrorV1:
+        """The Live Activity the watchdog last pushed; an `unavailable` error when its state
+        file is invalid or unreadable."""
+        try:
+            return contract.read_live_activity(self.settings.live_activity_path)
+        except (ContractError, OSError) as exc:
+            return ErrorV1("unavailable",
+                           f"live activity state file is invalid ({safe_cause(exc)})")
+
     def start_bot(self) -> BotStartV1 | ErrorV1:
         """POST /commands/start-bot (api/botstart.py), one at a time across both listeners."""
         with self.start_lock:
@@ -1081,6 +1094,9 @@ PUSH_TOKEN = "/push-token"  # POST registers this device's APNs token, DELETE re
 # GET: the oldest app build per platform this bot serves (app-support-v1). Answered on the
 # remote port without a token, so an app can check before it signs in.
 APP_SUPPORT = "/app-support"
+# GET: the Live Activity the watchdog last pushed (live-activity-v1), for the iPhone app to show
+# the same card at once when it has none.
+LIVE_ACTIVITY = "/live-activity"
 # Every request of the apps names the app: "<platform> <marketing version> (<build>)", for
 # example "ios 1.2 (45)". Self-reported: it decides only whether the app is too old, never access.
 APP_HEADER = "Tickr-App"
@@ -1102,6 +1118,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/watching", "/performance", "/chart", "/jobs", "/system", "/journal", "/config",
               "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
+              LIVE_ACTIVITY,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -1616,6 +1633,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._account()
             elif path == "/quotes":
                 self._quotes()
+            elif path == LIVE_ACTIVITY:
+                self._live_activity()
             elif path == "/chart":
                 self._chart()
             elif path in COMMAND_ROUTES or path == START_BOT:
@@ -2562,6 +2581,19 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", safe_cause(exc))
             return
         self._json(200, day_events(self.server.settings.jobs.database, day))
+
+    def _live_activity(self) -> None:
+        """GET /live-activity: the Live Activity the watchdog last pushed (live-activity-v1)."""
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        result = self.server.live_activity_response()
+        if isinstance(result, ErrorV1):
+            self._error(result.error, result.cause)
+        else:
+            self._json(200, result)
 
     def _quotes(self) -> None:
         """GET /quotes: the newest quote of every symbol on the bot's stream (display only)."""

@@ -84,7 +84,8 @@ TOPIC_SUFFIX = ".push-type.liveactivity"
 PRIORITY_NOW = "10"
 PRIORITY_BUDGETED = "5"
 CENTS_PER_DOLLAR = 100
-STATE_VERSION = 1  # version of the state file's layout
+# Layout of the state file, which GET /live-activity reads too.
+STATE_VERSION = contract.LIVE_ACTIVITY_STATE_VERSION
 # The journaled cause of a start not sent: the app has registered no push-to-start token.
 NO_START_TOKEN = "no-start-token: the app has registered no activity_start token"
 NO_UPDATE_TOKEN = "no-update-token: the app has registered no activity_update token"
@@ -99,47 +100,16 @@ ANSWERING = "answering"  # key in the pushed events: unix seconds the bot_answer
 UNPROTECTED_FENCES = frozenset({Fence.UNPROTECTED, Fence.UNPROTECTED_TIMEOUT})
 
 
-class ActivityState(StrEnum):
-    OPEN = "open"
-    PAUSED = "paused"  # entries blocked by something that needs the owner (`EntryBlock.attention`)
-    ALARM = "alarm"  # a stop not confirmed while the bot alerts it, or the bot silent
-    FLAT = "flat"  # nothing open: the activity ends
+# The content-state's types live in the API contract, which GET /live-activity serves too.
+ActivityState = contract.LiveActivityState
+ActivityPosition = contract.LiveActivityPositionV1
+ContentState = contract.LiveActivityContentV1
 
 
 class Event(StrEnum):
     START = "start"
     UPDATE = "update"
     END = "end"
-
-
-@dataclass(frozen=True)
-class ActivityPosition:
-    symbol: str
-    last: Decimal | None  # the live bid, else the broker's last price; null while neither is read
-    stop: Decimal | None  # the protective stop's price; null while it has none
-    target: Decimal | None  # null: the bot has no profit target yet (backlog T13)
-    unrealized_cents: int | None  # at the live bid, else the broker's; null while neither is read
-    # true only while the broker shows this stop working (StopState.VERIFIED); the silent bot's
-    # footnote promises broker stops only when every row's is true
-    stop_verified: bool = False
-
-
-@dataclass(frozen=True)
-class ContentState:
-    """The activity's content-state, field for field as the iOS app decodes it (agreed with the
-    app, mockup v138). This dataclass is the one place its field set lives."""
-
-    state: ActivityState
-    day_pnl_cents: int  # the day's result as the apps show it: net of fees, gross until known
-    positions: tuple[ActivityPosition, ...]
-    stops_confirmed_at: int | None  # unix seconds of the last broker read with every stop verified
-    reason_code: str | None  # paused: the entry block's cause; alarm: the fence's reason code
-    # or bot_silent; open: bot_answering on the first update after a silence
-    alarm_symbol: str | None  # alarm: the position whose stop is not confirmed
-    status_at: int | None = None  # unix seconds the bot wrote the last status read fresh
-
-    def jsonable(self) -> dict[str, Any]:
-        return contract.to_jsonable(self)
 
 
 @dataclass(frozen=True)
