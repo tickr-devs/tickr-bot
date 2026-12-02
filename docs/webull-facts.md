@@ -258,7 +258,7 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
   against a bid near 13.7 stayed `SUBMITTED` with 0 filled for 30 s and was cancelled; the same order 4 minutes later
   filled at once at 13.76. A post-market exit cannot count on a fill within `[orders] max_exit_seconds`.
 - So no broker-side stop works outside the regular session: protection there is the bot's own (decisions.md
-  2026-11-16). A GTC CORE stop is accepted after the close; whether it survives to the next regular session and
+  2026-11-16 and 2026-12-02). A GTC CORE stop is accepted after the close; whether it survives to the next regular session and
   works there is UNPROVEN. Evidence: the Mac, `data/probes/2026-11-16/extended-000643/` (2026-11-16); the server,
   `data/probes/2026-12-02/extended-214637/` (2026-12-02).
 
