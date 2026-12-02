@@ -191,6 +191,7 @@ class SyncConfig:
     socket_dir: str
     socket_file: str
     reader_uid: int
+    reader_gid: int
     answer_timeout_seconds: int
     backlog: int
 

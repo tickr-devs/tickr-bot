@@ -25,10 +25,12 @@ def server(cfg, setup, tmp_path):
     folder = tmp_path / "sync"
     folder.mkdir()
     lines: list[str] = []
-    rules = replace(cfg.sync, enabled=True, socket_dir=str(folder), reader_uid=os.getuid())
+    rules = replace(cfg.sync, enabled=True, socket_dir=str(folder), reader_uid=os.getuid(),
+                    reader_gid=os.stat(folder).st_gid)
     built = syncsocket.SnapshotServer(rules, store, lines.append, lambda: NOW)
     built.lines = lines
-    return built
+    yield built
+    built.close()
 
 
 def ask(path) -> bytes:
@@ -94,6 +96,16 @@ def test_a_running_server_answers_and_stops(server):
     server.stop()
     thread.join(timeout=3)
     assert not thread.is_alive()
+    assert not server.path.exists()
+    with pytest.raises(FileNotFoundError):
+        ask(server.path)
+
+
+def test_a_socket_outside_the_reader_s_group_is_refused_and_removed(server):
+    server.rules = replace(server.rules, reader_gid=server.rules.reader_gid + 1)
+    with pytest.raises(syncsocket.SyncSocketError, match="setgid"):
+        server.bind()
+    assert not server.path.exists()
 
 
 def test_the_switch_is_off_and_the_socket_path_is_checked(cfg):
@@ -114,5 +126,7 @@ def test_the_uids_match_across_the_two_configs():
     auth = config.load(root / "config" / "auth.toml", root=root)
     image = (root / ".github" / "workflows" / "server-image.yml").read_text("utf-8")
     assert f'TICKR_UID: "{auth.sync.reader_uid}"' in image
+    assert f'TICKR_GID: "{auth.sync.reader_gid}"' in image
     bot = tomllib.loads((root / "config" / "bot.toml").read_text("utf-8"))
+    assert f'TICKR_AUTH_UID: "{bot["api"]["auth_sync_uid"]}"' in image
     assert bot["api"]["auth_sync_socket"] == f"{auth.sync.socket_dir}/{auth.sync.socket_file}"

@@ -221,7 +221,10 @@ backup).
 role), Live role, last change and oldest unacknowledged revoke event in one transaction, for the
 trading API's reconciliation. `tickr.auth.syncsocket` serves it while `[sync] enabled` (off):
 a Unix socket in `[sync] socket_dir`, mode 0660, in a host folder owned by tickr-auth's account
-with the API's group and mounted read-only into the API's container only. A connection is
+with the API's group and the setgid bit (2750), so the socket gets the API's group (`[sync]
+reader_gid`, checked after the bind; connecting needs write permission on the socket); the
+folder is mounted read-only into the API's container only. Stopping closes the listener and
+removes the socket. A connection is
 answered only when the kernel's `SO_PEERCRED` uid is `[sync] reader_uid` (the API's account);
 any other peer is closed without a byte and logged with its uid. Nothing is read from a
 connection: the peer gets one compact JSON snapshot and the connection ends, one at a time,

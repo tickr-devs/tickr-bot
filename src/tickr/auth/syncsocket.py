@@ -4,8 +4,11 @@ transport the API's reconciliation pulls from (tickr/api/authsocket.py there). O
 
 The socket is `[sync] socket_dir`/`socket_file`, created by this service with mode
 SOCKET_MODE (owner and group read/write, others nothing). The folder is the host's, owned by
-this service's account with the API's group, and mounted read-only into the API's container
-only, so only the API can reach it and nothing but this service can put a socket there.
+this service's account with the API's group and its setgid bit (2750), so the socket gets the
+API's group (`[sync] reader_gid`, checked after the bind: connecting needs write permission on
+the socket); it is mounted read-only into the API's container only, so only the API can reach
+it and nothing but this service can put a socket there. When the server stops, the listener
+is closed and the socket removed, so a later connect is refused at once.
 
 A connection is answered only when the kernel says its other end runs as `[sync] reader_uid`
 (the API's account, from `SO_PEERCRED`, not from anything the peer says); any other peer is
@@ -80,15 +83,32 @@ class SnapshotServer:
                 raise SyncSocketError(f"{self.path} exists and is not a socket")
             os.unlink(self.path)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        previous = os.umask(0o777 & ~SOCKET_MODE)  # created with SOCKET_MODE, never wider
         try:
-            listener.bind(str(self.path))
-        finally:
-            os.umask(previous)
-        os.chmod(self.path, SOCKET_MODE)
-        listener.listen(self.rules.backlog)
-        listener.settimeout(self.rules.answer_timeout_seconds)  # so stop() is seen between accepts
+            previous = os.umask(0o777 & ~SOCKET_MODE)  # created with SOCKET_MODE, never wider
+            try:
+                listener.bind(str(self.path))
+            finally:
+                os.umask(previous)
+            os.chmod(self.path, SOCKET_MODE)
+            # The API connects through the socket's group: the folder's setgid bit gives the
+            # socket the folder's group, which must be the API's.
+            if os.stat(self.path).st_gid != self.rules.reader_gid:
+                raise SyncSocketError(f"{self.path} is not in group {self.rules.reader_gid} "
+                                      f"(the folder needs that group and its setgid bit)")
+            listener.listen(self.rules.backlog)
+            listener.settimeout(self.rules.answer_timeout_seconds)  # stop() seen between accepts
+        except BaseException:
+            listener.close()
+            self.path.unlink(missing_ok=True)
+            raise
         self._listener = listener
+
+    def close(self) -> None:
+        """Close the listener and remove the socket, so a later connect is refused at once."""
+        if self._listener is not None:
+            self._listener.close()
+            self._listener = None
+            self.path.unlink(missing_ok=True)
 
     def answer_one(self) -> None:
         """Accept one connection (or time out) and answer it."""
@@ -113,13 +133,16 @@ class SnapshotServer:
                 self._log(f"auth sync: snapshot not delivered ({type(exc).__name__})\n")
 
     def run(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.answer_one()
-            except Exception as exc:  # noqa: BLE001 - the server survives; the type only is logged
-                self._log(f"auth sync: answer failed ({type(exc).__name__})\n")
-                # Never a busy loop on a broken socket.
-                self._stop.wait(self.rules.answer_timeout_seconds)
+        try:
+            while not self._stop.is_set():
+                try:
+                    self.answer_one()
+                except Exception as exc:  # noqa: BLE001 - survives; only the type is logged
+                    self._log(f"auth sync: answer failed ({type(exc).__name__})\n")
+                    # Never a busy loop on a broken socket.
+                    self._stop.wait(self.rules.answer_timeout_seconds)
+        finally:
+            self.close()
 
     def start(self) -> threading.Thread:
         self.bind()
