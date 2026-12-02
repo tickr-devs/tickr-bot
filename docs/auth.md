@@ -231,7 +231,9 @@ connection: the peer gets one compact JSON snapshot and the connection ends, one
 each within `[sync] answer_timeout_seconds`. The API's side (`tickr.api.authsocket`) checks
 that the socket's owner is `[api] auth_sync_uid` before reading, and refuses an answer over
 `[api] auth_sync_max_snapshot_bytes` or slower than `auth_sync_timeout_seconds` unparsed.
-Nothing polls it yet; the host folder and the two mounts come with the poller.
+Both containers mount the host folder (`/srv/tickr/auth/sync`, tickr-infra's): tickr-auth
+read-write at `[sync] socket_dir`, the API read-only at the folder of `[api] auth_sync_socket`;
+neither mount creates a missing folder. Nothing polls it yet.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
@@ -263,8 +265,8 @@ CI's docker-image job does the same for every pull request.
 `ops/auth/compose.yaml` is its own compose project (`tickr-auth`): the trading stack never
 depends on it, so with it stopped or failing the bot, its API and position protection keep
 running and only new sign-ins fail. Its memory, CPU and process limits are measured and
-commented there. The host's side (the account, its env file, its store folder, the firewall
-rules for its uid and the `/auth/v1` route) is tickr-infra's.
+commented there. The host's side (the account, its env file, its store folder, the snapshot
+socket folder, the firewall rules for its uid and the `/auth/v1` route) is tickr-infra's.
 
 ## Emailed code
 

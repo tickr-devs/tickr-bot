@@ -250,7 +250,10 @@ It writes:
 - `tickr-bot-start.path` and `tickr-bot-start.service`: the app's Start on the server (below,
   "Bot start on the server").
 - `limits.env`: `TICKR_BOT_EXIT_TIMEOUT`, `TICKR_API_MEMORY_LIMIT_MB`, `TICKR_CHART_FEED_ENV_VARIABLES`, `TICKR_TOKEN_DIR`, `TICKR_OTHER_TOKEN_DIR`, `TICKR_NIGHTLY_OUT`, `TICKR_NIGHTLY_SEED`,
-  `TICKR_DATA_HOST` and `TICKR_IMAGE` (below).
+  `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
+  socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
+  `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
+  group, and must exist before the API starts) and `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.
 

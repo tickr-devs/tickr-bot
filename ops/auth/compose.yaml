@@ -10,6 +10,9 @@
 #                           owned by tickr-auth), written by the host's tickr-secrets
 #   TICKR_AUTH_DATA_HOST    absolute path of its store folder (0700, owned by tickr-auth), on the
 #                           data disk and outside every folder the bot's containers mount
+#   TICKR_AUTH_SYNC_HOST    absolute path of the snapshot socket's folder (/srv/tickr/auth/sync:
+#                           2750, owner tickr-auth, group = the bot's), mounted at [sync]
+#                           socket_dir; the API mounts the same folder read-only
 name: tickr-auth
 
 services:
@@ -44,6 +47,11 @@ services:
       - type: bind
         source: ${TICKR_AUTH_DATA_HOST:?absolute path of the tickr-auth store folder}
         target: /app/data-auth
+      - type: bind
+        source: ${TICKR_AUTH_SYNC_HOST:?absolute path of the snapshot socket folder}
+        target: /run/tickr-auth-sync
+        bind:
+          create_host_path: false  # a missing folder refuses the start, never made root-owned
     restart: unless-stopped
     # Memory cap, MiB: measured 27 MiB serving idle and 56 MiB peak for a process running the two
     # Argon2id hashes [password] max_concurrent_hashes allows at once (19 MiB each); 192 leaves
