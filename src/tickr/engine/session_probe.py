@@ -386,7 +386,8 @@ class Probe:
             self.finish(name, cid, row, absent)
         return verdicts
 
-    def sell_acceptance(self, name: str, order_type: OrderType) -> str:
+    def sell_acceptance(self, name: str, order_type: OrderType,
+                        session: TradingSession) -> str:
         """A protective SELL stop far under the bid, holding the shares: accepted or not."""
         held = self.held()
         if held <= 0:
@@ -397,7 +398,7 @@ class Probe:
             raise ManualRefused(f"bid {quote.bid} leaves no room for a stop under it")
         limit = floor_tick(far * (1 - self.config.probe.extended_stop_limit_percent / PERCENT))
         cid = self._cid(name)
-        request = self.request(cid, Side.SELL, order_type, held, stop=far,
+        request = self.request(cid, Side.SELL, order_type, held, session=session, stop=far,
                                limit=limit if order_type is OrderType.STOP_LOSS_LIMIT else None)
         sent = self.place(name, request)
         if sent in (REFUSED, NOT_SENT):
@@ -551,7 +552,7 @@ def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder:
             summary["acceptance"] = acceptance = probe.acceptance(quote)
             summary["entry"] = probe.entry(probe.quote())
             sell = summary["sell-acceptance"] = {
-                name: probe.sell_acceptance(f"sell-{name}", order_type)
+                name: probe.sell_acceptance(f"sell-{name}", order_type, kind)
                 for name, order_type, kind in SELL_ACCEPTANCE_CASES}
             for name, order_type, kind in ACCEPTANCE_CASES:
                 if kind is not TradingSession.ALL:
