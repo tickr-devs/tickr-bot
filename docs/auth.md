@@ -219,7 +219,19 @@ release older than the store's schema refuses to open it (a rollback needs the m
 backup).
 `tickr.auth.sync.snapshot` reads every account's version, eligibility (active and a signing
 role), Live role, last change and oldest unacknowledged revoke event in one transaction, for the
-trading API's reconciliation; nothing serves it yet.
+trading API's reconciliation. `tickr.auth.syncsocket` serves it while `[sync] enabled` (off):
+a Unix socket in `[sync] socket_dir`, mode 0660, in a host folder owned by tickr-auth's account
+with the API's group and the setgid bit (2750), so the socket gets the API's group (`[sync]
+reader_gid`, checked after the bind; connecting needs write permission on the socket); the
+folder is mounted read-only into the API's container only. Stopping closes the listener and
+removes the socket. A connection is
+answered only when the kernel's `SO_PEERCRED` uid is `[sync] reader_uid` (the API's account);
+any other peer is closed without a byte and logged with its uid. Nothing is read from a
+connection: the peer gets one compact JSON snapshot and the connection ends, one at a time,
+each within `[sync] answer_timeout_seconds`. The API's side (`tickr.api.authsocket`) checks
+that the socket's owner is `[api] auth_sync_uid` before reading, and refuses an answer over
+`[api] auth_sync_max_snapshot_bytes` or slower than `auth_sync_timeout_seconds` unparsed.
+Nothing polls it yet; the host folder and the two mounts come with the poller.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

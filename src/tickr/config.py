@@ -286,6 +286,10 @@ class ApiConfig:
     auth_sync_checkpoint_file: str
     auth_sync_max_age_seconds: int
     auth_sync_live_max_age_seconds: int
+    auth_sync_socket: str
+    auth_sync_uid: int
+    auth_sync_timeout_seconds: int
+    auth_sync_max_snapshot_bytes: int
     web_session_enabled: bool
     web_origin: str
     web_signin_audience: str

@@ -646,6 +646,17 @@ auth_sync_max_age_seconds = 120
 # Seconds since the last applied complete snapshot after which Live confirmation is refused; at most
 # auth_sync_max_age_seconds; read by the api server (auth_sync_enabled).
 auth_sync_live_max_age_seconds = 30
+# Path inside the API's container of tickr-auth's snapshot socket (its [sync] socket_dir/socket_file; the folder is
+# mounted read-only into this container only); read by the api server (auth_sync_enabled).
+auth_sync_socket = "/run/tickr-auth-sync/snapshot.sock"
+# Numeric uid the snapshot socket's owner must run as (SO_PEERCRED; tickr-auth's account, 1501); any other owner is
+# refused before a byte is parsed; read by the api server (auth_sync_enabled).
+auth_sync_uid = 1501
+# Seconds one snapshot fetch may take, connect to last byte, below auth_sync_live_max_age_seconds; read by the api
+# server (auth_sync_enabled).
+auth_sync_timeout_seconds = 2
+# Bytes one snapshot may have (1 MiB); a larger answer is refused unparsed; read by the api server (auth_sync_enabled).
+auth_sync_max_snapshot_bytes = 1048576
 # Whether the tickr.bot site may sign a browser in on the remote port (POST /web/session, a cookie session,
 # api/websession.py); needs remote_signin_accounts; read by the api server at start.
 web_session_enabled = false

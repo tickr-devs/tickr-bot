@@ -186,6 +186,17 @@ class LimitsConfig:
 
 
 @dataclass(frozen=True)
+class SyncConfig:
+    enabled: bool
+    socket_dir: str
+    socket_file: str
+    reader_uid: int
+    reader_gid: int
+    answer_timeout_seconds: int
+    backlog: int
+
+
+@dataclass(frozen=True)
 class AuthConfig:
     server: ServerConfig
     store: StoreConfig
@@ -200,6 +211,7 @@ class AuthConfig:
     live: LiveConfig
     email: EmailConfig
     recovery: RecoveryConfig
+    sync: SyncConfig
     root: Path  # the repo root: relative paths in [store] are under it
 
     @property
@@ -220,6 +232,7 @@ MIN_HANDLE_BYTES = 16  # a WebAuthn user handle: random, at least 16 bytes (L3 s
 MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
 SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
+SUN_PATH_MAX = 107  # bytes of a Unix socket path (sockaddr_un.sun_path, 108 with its NUL)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
 
@@ -237,7 +250,7 @@ def parse(raw: dict[str, Any], root: Path) -> AuthConfig:
                 "secrets": SecretsConfig, "password": PasswordConfig, "totp": TotpConfig,
                 "pending": PendingConfig, "grant": GrantConfig, "limits": LimitsConfig,
                 "revoke": RevokeConfig, "live": LiveConfig, "email": EmailConfig,
-                "recovery": RecoveryConfig}
+                "recovery": RecoveryConfig, "sync": SyncConfig}
     extra = sorted(set(raw) - set(sections))
     if extra:
         raise ConfigError(f"unknown section [{extra[0]}]")
@@ -371,5 +384,11 @@ def _check(cfg: AuthConfig) -> None:
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")
+    if not cfg.sync.socket_dir.startswith("/") or cfg.sync.socket_dir.endswith("/"):
+        raise ConfigError("[sync] socket_dir: an absolute folder, no trailing /")
+    if "/" in cfg.sync.socket_file or cfg.sync.socket_file in (".", ".."):
+        raise ConfigError("[sync] socket_file: a plain file name")
+    if len(f"{cfg.sync.socket_dir}/{cfg.sync.socket_file}".encode()) > SUN_PATH_MAX:
+        raise ConfigError(f"[sync] socket_file: the socket path is over {SUN_PATH_MAX} bytes")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")
