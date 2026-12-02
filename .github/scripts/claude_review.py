@@ -4,10 +4,13 @@ Runs with the review root as its working directory: `head/` holds the pull reque
 commit (data only, never executed) and REVIEW_DIR the description, diff and trusted earlier
 comments written by the workflow's previous step. This script and the instructions file
 (REVIEW_INSTRUCTIONS) come from the base branch, so a pull request cannot change its own
-reviewer. Claude runs through the Claude Agent SDK with Read, Grep and Glob, each call checked
-by `allow_tool` to stay inside the review root, plus one tool that records a comment on a
-changed line. It has no shell, no network tools and no GitHub token; the OIDC
-request credentials are removed from the environment before Claude starts.
+reviewer. Claude runs through the Claude Agent SDK with Read, Grep and Glob, plus one tool that
+records a comment on a changed line. Every tool call passes the PreToolUse hook `guard_tool`,
+which denies anything but those tools and any path outside the review root; `allow_tool` repeats
+the check for calls the CLI would ask about. The workflow removes every symlink under head/
+before this runs, so a search that starts inside the root cannot walk out of it. Claude has no
+shell, no network tools and no GitHub token; the OIDC request credentials are removed from the
+environment before Claude starts.
 
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
 a summary, the line comments and the run's cost; the workflow posts it.
@@ -26,9 +29,12 @@ import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import Any
 
 from claude_agent_sdk import (
     ClaudeAgentOptions,
+    HookContext,
+    HookMatcher,
     PermissionResultAllow,
     PermissionResultDeny,
     ResultMessage,
@@ -37,7 +43,7 @@ from claude_agent_sdk import (
     query,
     tool,
 )
-from claude_review_paths import refusal
+from claude_review_paths import pre_tool_use, refusal
 
 # The model that reviews.
 MODEL = "claude-fable-5-2"
@@ -85,6 +91,20 @@ async def comment_on_line(args: dict[str, object]) -> dict[str, object]:
 
 # The review root (the working directory); the only place Claude may read.
 REVIEW_ROOT = Path.cwd().resolve()
+
+
+# The one tool that is not a file tool; it only records a comment in this process.
+COMMENT_TOOL = "mcp__review__comment_on_line"
+
+
+async def guard_tool(
+    hook_input: dict[str, Any], tool_use_id: str | None, context: HookContext
+) -> dict[str, Any]:
+    """Runs before every tool call. Denies a refused call; never allows, so that the CLI's own
+    rules and `allow_tool` still apply to the calls it lets through."""
+    return pre_tool_use(
+        hook_input["tool_name"], hook_input["tool_input"], REVIEW_ROOT, COMMENT_TOOL
+    )
 
 
 async def allow_tool(
@@ -139,8 +159,9 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         max_turns=MAX_TURNS,
         max_budget_usd=MAX_BUDGET_USD,
         tools=["Read", "Grep", "Glob"],
-        allowed_tools=["mcp__review__comment_on_line"],
+        allowed_tools=[COMMENT_TOOL],
         can_use_tool=allow_tool,
+        hooks={"PreToolUse": [HookMatcher(matcher=None, hooks=[guard_tool])]},
         mcp_servers={"review": create_sdk_mcp_server("review", tools=[comment_on_line])},
         output_format={"type": "json_schema", "schema": VERDICT_SCHEMA},
         setting_sources=[],

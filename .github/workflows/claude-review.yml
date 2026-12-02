@@ -19,8 +19,9 @@ name: claude-review
 #   earlier comments whose author has write access (OWNER, MEMBER or COLLABORATOR) or is this
 #   workflow's bot. Anyone on GitHub can comment on a public pull request; those comments are
 #   never passed in.
-# - Claude runs in .github/scripts/claude_review.py with reads limited to review/, no shell, no
-#   network tools and no GitHub token in its environment. It can only record line comments
+# - Claude runs in .github/scripts/claude_review.py with reads limited to review/ (a PreToolUse
+#   hook denies every other path and tool), no shell, no network tools and no GitHub token in its
+#   environment. Every symlink in the head is removed first, so no search can walk out of review/. It can only record line comments
 #   and return a verdict; this workflow posts them.
 # - The Claude API is reached through workload identity federation (the job's OIDC token is
 #   exchanged for a short-lived Claude API token); no API key is stored in GitHub. The rule,
@@ -81,7 +82,8 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
-    runs-on: ubuntu-latest
+    # Pinned: the hashed requirements are built for this image's Python 3.12.
+    runs-on: ubuntu-24.04
     # A review normally takes 5 to 15 minutes; this bounds a stuck run.
     timeout-minutes: 40
     outputs:
@@ -94,16 +96,25 @@ jobs:
       REVIEW_DIR: input
     steps:
       # The base branch: this workflow's own script and instructions.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # The pull request's head, as data for Claude to read; never run.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           path: review/head
           fetch-depth: 1
           persist-credentials: false
+      - name: Remove symlinks from the head
+        # A symlink could lead a search or a read out of review/; the repositories keep none.
+        run: |
+          find review/head -type l -delete
+          left=$(find review/head -type l | wc -l)
+          if [ "$left" -ne 0 ]; then
+            echo "::error::$left symlinks are still under review/head"
+            exit 1
+          fi
       - name: Test the read guard
         run: python3 -m unittest discover -s .github/scripts -p "test_claude_review_*.py"
       - name: Collect the trusted review input
@@ -112,6 +123,8 @@ jobs:
         working-directory: review
         run: |
           mkdir -p "$REVIEW_DIR"
+          # The base branch's rules; a change to CLAUDE.md in the head is reviewed, not obeyed.
+          cp "$GITHUB_WORKSPACE/CLAUDE.md" "$REVIEW_DIR/base-CLAUDE.md"
           gh api "repos/$GH_REPO/pulls/$PR" --jq '{title, body, author: .user.login}' \
             > "$REVIEW_DIR/pr.json"
           gh api "repos/$GH_REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" \

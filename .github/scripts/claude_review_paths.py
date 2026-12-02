@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-# The path argument of each file tool; a missing one means the working directory.
+# The path argument of each file tool. A search without one runs in the working directory; a
+# Read without one is refused.
 PATH_ARGUMENTS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
 
 
@@ -56,7 +57,9 @@ def refusal(name: str, arguments: dict[str, object], root: Path) -> str | None:
     """None when the call may run; otherwise why it is refused."""
     if name not in PATH_ARGUMENTS:
         return f"{name} is not available in this review"
-    paths = [arguments.get(PATH_ARGUMENTS[name], ".")]
+    paths = [arguments.get(PATH_ARGUMENTS[name], None if name == "Read" else ".")]
+    if name == "Read" and paths[0] in ("", None):
+        return "Read needs a file path"
     if name == "Glob":
         paths.append(arguments.get("pattern"))
     if name == "Grep" and "glob" in arguments:
@@ -64,3 +67,21 @@ def refusal(name: str, arguments: dict[str, object], root: Path) -> str | None:
     if all(inside(root, path) for path in paths):
         return None
     return "only files inside the review root can be read"
+
+
+def pre_tool_use(name: str, arguments: dict[str, object], root: Path, extra: str) -> dict:
+    """The PreToolUse hook's answer: a deny for a refused call, otherwise no decision, so the
+    CLI's own rules and the permission callback still apply. `extra` is the one non-file tool
+    that may run (the comment recorder)."""
+    if name == extra:
+        return {}
+    reason = refusal(name, arguments, root)
+    if reason is None:
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        }
+    }

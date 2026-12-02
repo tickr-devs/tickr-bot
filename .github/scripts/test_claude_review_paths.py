@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from claude_review_paths import refusal
+from claude_review_paths import pre_tool_use, refusal
 
 
 class RefusalTest(unittest.TestCase):
@@ -42,6 +42,8 @@ class RefusalTest(unittest.TestCase):
         self.assertFalse(self.allowed("Glob", pattern="../*"))
         self.assertFalse(self.allowed("Read", file_path=7))
         self.assertFalse(self.allowed("Read", file_path="~/.bashrc"))
+        self.assertFalse(self.allowed("Read"))
+        self.assertFalse(self.allowed("Read", file_path=""))
 
     def test_brace_alternatives_must_all_stay_inside(self) -> None:
         self.assertTrue(self.allowed("Glob", pattern="head/**/*.{py,toml}"))
@@ -51,6 +53,15 @@ class RefusalTest(unittest.TestCase):
         self.assertFalse(self.allowed("Glob", pattern="head/{a,{b,../../..}}/*"))
         self.assertFalse(self.allowed("Grep", pattern="x", glob="{/proc,x}/*"))
         self.assertFalse(self.allowed("Glob", pattern="{~,x}/*"))
+
+    def test_the_hook_only_denies(self) -> None:
+        denied = pre_tool_use("Read", {"file_path": "/proc/self/environ"}, self.root, "mcp__x")
+        self.assertEqual(denied["hookSpecificOutput"]["permissionDecision"], "deny")
+        inside = pre_tool_use("Read", {"file_path": "head/src/a.py"}, self.root, "mcp__x")
+        self.assertEqual(inside, {})
+        self.assertEqual(pre_tool_use("mcp__x", {"path": "/etc"}, self.root, "mcp__x"), {})
+        bash = pre_tool_use("Bash", {"command": "env"}, self.root, "mcp__x")
+        self.assertEqual(bash["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_other_tools_are_refused(self) -> None:
         for name in ("Bash", "Write", "Edit", "WebFetch", "WebSearch", "Task"):
