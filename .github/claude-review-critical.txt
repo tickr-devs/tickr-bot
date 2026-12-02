@@ -1,10 +1,10 @@
 # Paths whose changes are always reviewed by the critical-path model (CRITICAL_MODEL in
-# .github/scripts/claude_review.py), without a triage. Read from the base branch by the
-# claude-review workflow. One pattern per line, matched case-sensitively against every changed
-# path (old and new names); "*" also matches "/", so a folder pattern covers new files in it.
-# The list is a floor for the code where a mistake costs most, not a complete inventory: a pull
-# request that matches nothing is triaged by meaning, and the triage sends anything critical to
-# the same model. A new folder or file of such code gets a pattern in the pull request that adds it.
+# tickr-infra's .github/scripts/claude_review.py), without a triage. Read from the base branch by
+# the claude-review workflow. One pattern per line, matched case-sensitively against every changed
+# path (old and new names); "*" also matches "/", so a folder pattern covers new files in it. The
+# list is a floor for the code where a mistake costs most, not a complete inventory: a pull request
+# that matches nothing is triaged by meaning, and the triage sends anything critical to the same
+# model. A new folder or file of such code gets a pattern in the pull request that adds it.
 
 # Orders, stops, risk, reconciliation, the live loop and startup/recovery.
 src/tickr/broker/*

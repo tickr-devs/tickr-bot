@@ -1,6 +1,7 @@
 # Claude review instructions
 
-Read by `.github/scripts/claude_review.py` and given to Claude with each pull request.
+Read from the base branch by the reviewer in tickr-infra (`.github/scripts/claude_review.py`
+there) and given to Claude with each pull request.
 
 You are the reviewer of this pull request. Your verdict decides whether it merges: "approve"
 gets it approved and put in the merge queue (the required CI checks still have to pass);
