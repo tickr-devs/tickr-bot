@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tickr import config
+from tickr.api import authsocket
 from tickr.api import authsync as s
 from tickr.api.server import settings_from_config
 
@@ -313,7 +314,7 @@ def cfg(tmp_path):
 def test_the_switch_is_off_in_the_shipped_config_and_its_numbers_are_checked(cfg, tmp_path):
     assert settings_from_config(cfg).auth_sync is None
     on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
-    path, fresh = settings_from_config(on).auth_sync
+    path, fresh, source = settings_from_config(on).auth_sync
     assert path == tmp_path / cfg.run.data_dir / "auth-sync.json"
     assert fresh == s.Freshness(120, 30)
     for live, most in ((0, 120), (121, 120)):
@@ -384,3 +385,17 @@ def test_a_different_authority_at_the_provisioning_revision_conflicts(tmp_path):
     assert r.refused("1") == s.CONFLICT and s.load(path).distrusted == s.CONFLICT
     r2, _, _ = reconciler(tmp_path / "b", start())
     assert r2.snapshot(body(5, dict([OWNER, ADMIN]), lag=7)) is None
+
+
+def test_the_snapshot_source_comes_from_config_and_is_checked(cfg):
+    on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
+    *_, source = settings_from_config(on).auth_sync
+    assert source == authsocket.Source(Path("/run/tickr-auth-sync/snapshot.sock"), 1501, 2,
+                                       1048576)
+    for key, value in (("auth_sync_socket", "run/snapshot.sock"),
+                       ("auth_sync_socket", "/" + "x" * authsocket.SUN_PATH_MAX),
+                       ("auth_sync_uid", 0), ("auth_sync_max_snapshot_bytes", 0),
+                       ("auth_sync_timeout_seconds", cfg.api.auth_sync_live_max_age_seconds)):
+        bad = replace(cfg, api=replace(cfg.api, **{key: value}))
+        with pytest.raises(config.ConfigError, match=key):
+            settings_from_config(bad)

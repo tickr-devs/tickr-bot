@@ -49,6 +49,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit
 import tickr.version as running_code
 from tickr.api import (
     authlimit,
+    authsocket,
     authsync,
     contract,
     devices,
@@ -232,9 +233,9 @@ class ApiSettings:
     revocation_path: Path  # each account's revocation floor (api/revocation.py)
     revoke_port: int  # tickr-auth's loopback port for POST /internal/revoke; 0 = off
     revoke_token_hash_path: Path  # SHA-256 of tickr-auth's revoke bearer token
-    # Reconciliation with tickr-auth (api/authsync.py): its checkpoint file and freshness; None
-    # while [api] auth_sync_enabled is false.
-    auth_sync: tuple[Path, authsync.Freshness] | None
+    # Reconciliation with tickr-auth (api/authsync.py): its checkpoint file, freshness and where
+    # snapshots come from (api/authsocket.py); None while [api] auth_sync_enabled is false.
+    auth_sync: tuple[Path, authsync.Freshness, authsocket.Source] | None
     web: websession.WebRules | None  # the site's browser sessions; None while off
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
@@ -2818,17 +2819,31 @@ def _signin(cfg: Config) -> tuple[signin.Rules | None, signin.PublicKey | None]:
     return rules, key
 
 
-def _auth_sync(cfg: Config) -> tuple[Path, authsync.Freshness] | None:
-    """The checkpoint path and freshness, or None while `[api] auth_sync_enabled` is false."""
+def _auth_sync(cfg: Config) -> tuple[Path, authsync.Freshness, authsocket.Source] | None:
+    """The checkpoint path, freshness and snapshot source, or None while `[api]
+    auth_sync_enabled` is false."""
     api = cfg.api
     if not 0 < api.auth_sync_live_max_age_seconds <= api.auth_sync_max_age_seconds:
         raise ConfigError("[api] auth_sync_live_max_age_seconds must be positive and at most "
                           "auth_sync_max_age_seconds")
+    socket_path = Path(api.auth_sync_socket)
+    if not socket_path.is_absolute() or len(str(socket_path).encode()) > authsocket.SUN_PATH_MAX:
+        raise ConfigError(f"[api] auth_sync_socket must be an absolute path of at most "
+                          f"{authsocket.SUN_PATH_MAX} bytes")
+    for key in ("auth_sync_uid", "auth_sync_timeout_seconds", "auth_sync_max_snapshot_bytes"):
+        if getattr(api, key) <= 0:
+            raise ConfigError(f"[api] {key} must be positive")
+    if api.auth_sync_timeout_seconds >= api.auth_sync_live_max_age_seconds:
+        # A fetch that may take as long as the Live window could never keep Live confirmable.
+        raise ConfigError("[api] auth_sync_timeout_seconds must be below "
+                          "auth_sync_live_max_age_seconds")
     if not api.auth_sync_enabled:
         return None
     return (cfg.root / cfg.run.data_dir / api.auth_sync_checkpoint_file,
             authsync.Freshness(api.auth_sync_max_age_seconds,
-                               api.auth_sync_live_max_age_seconds))
+                               api.auth_sync_live_max_age_seconds),
+            authsocket.Source(socket_path, api.auth_sync_uid, api.auth_sync_timeout_seconds,
+                              api.auth_sync_max_snapshot_bytes))
 
 
 def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:

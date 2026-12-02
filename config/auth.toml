@@ -236,3 +236,20 @@ code_bytes = 16
 # Environment variable holding the HMAC keys of recovery code verifiers ("<version>:<base64 of 32 bytes>", newest last, like
 # [secrets]), apart from every other key; never printed; read by recovery when the switch is on.
 codes_key_variable = "TICKR_AUTH_RECOVERY_CODE_KEY"
+
+[sync]
+# Whether the authority snapshot is served to the trading API on a Unix socket (syncsocket.py); false = no socket is made;
+# read by the service at start.
+enabled = false
+# Folder of the socket inside this service's container: the host folder owned by this service's account with the API's
+# group, mounted read-only into the API's container only; read by syncsocket.
+socket_dir = "/run/tickr-auth-sync"
+# File name of the socket in socket_dir (the API's [api] auth_sync_socket names the same file); read by syncsocket.
+socket_file = "snapshot.sock"
+# Numeric uid of the trading API's account: the only peer answered (SO_PEERCRED); every other is closed unanswered and
+# logged; equals the bot image's TICKR_UID; read by syncsocket.
+reader_uid = 1500
+# Seconds one connection may take to be accepted and answered (and between checks for a stop); read by syncsocket.
+answer_timeout_seconds = 2
+# Connections the kernel may hold waiting while one is answered (listen backlog); read by syncsocket.
+backlog = 4

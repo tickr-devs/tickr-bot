@@ -50,6 +50,7 @@ from tickr.auth import (
     revoker,
     secretbox,
     server,
+    syncsocket,
 )
 from tickr.auth.store import Account, Store
 
@@ -125,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
             service.revoker = revoker.Revoker(cfg.revoke, store,
                                               revoker.token_from_environment(cfg.revoke))
             service.revoker.start()
+        if cfg.sync.enabled:
+            syncsocket.SnapshotServer(cfg.sync, store).start()
         server.serve(service)
         return 0
     if args.command == "add-account":

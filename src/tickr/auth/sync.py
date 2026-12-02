@@ -1,5 +1,5 @@
 """The authority snapshot the trading API pulls to reconcile its revocation state with this
-store (`tickr.api` there). Nothing serves it yet; the transport comes separately.
+store (`tickr.api` there), served on a Unix socket by `syncsocket` while `[sync] enabled`.
 
 One read transaction gives {"generation", "revision", "accounts": {id: {"version", "eligible",
 "live", "changed_revision", "oldest_undelivered_seconds"}}}: every account, including one that
