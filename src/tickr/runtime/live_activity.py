@@ -548,12 +548,12 @@ class Publisher:
     def _restarts(self, sent: Sent, unix: int) -> list[PushToken]:
         """The push-to-start tokens to start the live activity again on: those registered after
         the last start and after every activity_update token, and standing for `[live_activity]
-        restart_after_seconds`. Such a token comes from a fresh install of the app (its
-        sent-once memory went with the old install), and reinstalling ends the activity it
-        showed, so nothing shows the day there. A device still showing its activity registered
-        no new start token (and one that signs in again registers the activity's update token
-        right after it), so it is never started twice. Nothing while the state file has no
-        start time or the wait is 0."""
+        restart_after_seconds`. The app sends its push-to-start token at each launch and its
+        activity's update token right after it, in the same batch, while an activity shows;
+        a start token with no update token after it means no activity shows there (a
+        reinstall ended it, or none came back after it was swiped away). The wait covers an
+        update token that arrives a few seconds late, so a showing activity is never started
+        twice. Nothing while the state file has no start time or the wait is 0."""
         wait = self._live.restart_after_seconds
         if sent.started_at is None or wait == 0:
             return []
