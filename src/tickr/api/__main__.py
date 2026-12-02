@@ -54,6 +54,7 @@ from tickr.api.server import (
 )
 from tickr.chartfeed import FEED_NOT_READY, FeedSource
 from tickr.runtime.alerts import (
+    ALERT_TITLE,
     FEED,
     Alerter,
     AlertKind,
@@ -66,8 +67,6 @@ from tickr.runtime.alerts import (
 from tickr.runtime.push_tokens import StoreError
 
 SECONDS_PER_MINUTE = 60
-# Alert title prefix, the same as the runtime commands' (runtime/__main__.py TITLE).
-ALERT_TITLE = "Tickr"
 # The cause while the chart feed has not written its state yet (tickr.chartfeed).
 CHART_STARTING = FEED_NOT_READY
 

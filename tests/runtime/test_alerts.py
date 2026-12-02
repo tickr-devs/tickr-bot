@@ -299,7 +299,8 @@ def test_telegram_sends_one_https_post_and_never_retries():
     assert request.full_url == "https://api.telegram.org/bottoken-canary/sendMessage"
     assert request.get_method() == "POST" and timeout == 5.0
     assert json.loads(request.data) == {"chat_id": "chat-canary",
-                                        "text": "tickr: disk-low\n10 MB free"}
+                                        "text": "tickr: disk-low\n10 MB free",
+                                        "link_preview_options": {"is_disabled": True}}
 
 
 @pytest.mark.parametrize("answer, message", [

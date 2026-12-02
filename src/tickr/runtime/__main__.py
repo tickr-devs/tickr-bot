@@ -54,6 +54,7 @@ from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
 from tickr.runtime.alerts import (
+    ALERT_TITLE,
     TELEGRAM,
     Alerter,
     AlertKind,
@@ -83,7 +84,7 @@ from tickr.runtime.signals import (
 from tickr.runtime.supervisor import supervise
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 
-TITLE = "Tickr"
+TITLE = ALERT_TITLE
 SYSTEMD_TEMPLATE_DIR = Path("ops") / "systemd"
 # The server's file layout (docs/deploy-server.md): no clone; the folder of bot.toml,
 # compose.yaml and ports.env, and the env file the secrets unit writes (a path only, never read

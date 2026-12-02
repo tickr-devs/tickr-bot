@@ -167,6 +167,8 @@ class Notifier(Protocol):
 # Telegram Bot API protocol constants: the method, its JSON fields and the HTTPS scheme.
 TELEGRAM_SCHEME = "https"
 TELEGRAM_METHOD = "sendMessage"
+# No link preview: every alert names Tickr.bot, which Telegram would turn into a site card.
+TELEGRAM_NO_PREVIEW = {"is_disabled": True}
 HTTP_OK = 200
 Opener = Callable[[urllib.request.Request, float], Any]
 
@@ -229,7 +231,8 @@ class TelegramNotifier:
             raise NotifyError("telegram-missing: " + ", ".join(missing) + " not set")
         token = self._environ[self._config.bot_token_variable]
         body = json.dumps({"chat_id": self._environ[self._config.chat_id_variable],
-                           "text": f"{title}\n{text}"}).encode()
+                           "text": f"{title}\n{text}",
+                           "link_preview_options": TELEGRAM_NO_PREVIEW}).encode()
         url = f"{TELEGRAM_SCHEME}://{self._config.telegram_host}/bot{token}/{TELEGRAM_METHOD}"
         request = urllib.request.Request(url, data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
@@ -466,9 +469,12 @@ class Recipients(NamedTuple):
 # Told the names of the devices whose push tokens a sender just dropped because their sign-in
 # ended (`ApnsClient.devices`); `ended_to_feed` is the one used outside tests.
 EndedSink = Callable[[tuple[str, ...]], None]
+# The product name every alert title starts with (Telegram, push, the alerts feed): the one source
+# for the API, the runtime commands and `tickr run`. Internal names (package, services) stay Tickr.
+ALERT_TITLE = "Tickr.bot"
 # The feed line's title for an ended sign-in: the watchdog relays a feed line whose title ends
 # with " device-session" (`watchdog._relayed_text`), as the API's own device-session alerts.
-ENDED_TITLE = "Tickr: " + AlertKind.DEVICE_SESSION.value
+ENDED_TITLE = f"{ALERT_TITLE}: {AlertKind.DEVICE_SESSION.value}"
 
 
 def _ignore_ended(_names: tuple[str, ...]) -> None:
