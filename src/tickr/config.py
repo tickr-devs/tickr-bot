@@ -617,6 +617,16 @@ class LiveActivityConfig:
 
 
 @dataclass(frozen=True)
+class OffsiteAlarmConfig:
+    enabled: bool
+    file: str
+    refresh_seconds: int
+    push_title: str
+    push_body: str
+    telegram_text: str
+
+
+@dataclass(frozen=True)
 class EnvironmentConfig:
     trading_enabled: bool
     requires_owner_authorization: bool
@@ -668,6 +678,7 @@ class Config:
     runtime: RuntimeConfig
     alerts: AlertsConfig
     live_activity: LiveActivityConfig
+    offsite_alarm: OffsiteAlarmConfig
     market_data: MarketDataConfig
     chart: ChartConfig
     observers: ObserversConfig
@@ -704,6 +715,7 @@ _SECTIONS: dict[str, type] = {
     "runtime": RuntimeConfig,
     "alerts": AlertsConfig,
     "live_activity": LiveActivityConfig,
+    "offsite_alarm": OffsiteAlarmConfig,
     "market_data": MarketDataConfig,
     "chart": ChartConfig,
     "observers": ObserversConfig,
@@ -1199,6 +1211,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not alerts_cfg.push_tokens_file.strip():
         raise ConfigError("[alerts] push_tokens_file must name a file")
     check_live_activity(built["live_activity"], alerts_cfg)
+    check_offsite_alarm(built["offsite_alarm"])
     strategy: StrategySelection = built["strategy"]
     if strategy.active in strategy.observers:
         raise ConfigError("[strategy] the active strategy cannot also be an observer")
@@ -1226,6 +1239,17 @@ def check_sizing(sizing: SizingConfig, risk: RiskConfig, model: ModelConfig) -> 
     if not 0 < sizing.min_usd <= sizing.max_usd <= risk.position_notional_cap_usd:
         raise ConfigError("[confidence_sizing] min_usd and max_usd must satisfy "
                           "0 < min_usd <= max_usd <= [risk] position_notional_cap_usd")
+
+
+def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:
+    """[offsite_alarm]: a file and every text named, since the AWS function sends them as they
+    are and has no text of its own."""
+    texts = (offsite.file, offsite.push_title, offsite.push_body, offsite.telegram_text)
+    if not all(text.strip() for text in texts):
+        raise ConfigError("[offsite_alarm] file, push_title, push_body and telegram_text must "
+                          "not be empty")
+    if offsite.refresh_seconds <= 0:
+        raise ConfigError("[offsite_alarm] refresh_seconds must be above 0")
 
 
 def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:

@@ -29,7 +29,6 @@ import queue
 import re
 import socket
 import ssl
-import sys
 import threading
 import time
 import urllib.error
@@ -48,6 +47,7 @@ from tickr.runtime.push_tokens import (
     PushTokenStore,
     StoreError,
     short_hash,
+    stderr_note,
 )
 
 if TYPE_CHECKING:
@@ -510,13 +510,16 @@ class ApnsClient:
         self._clock = clock
         self._provider = ProviderToken(config, environ, clock)
 
-    def devices(self, kind: PushTokenKind) -> Recipients:
+    def devices(self, kind: PushTokenKind,
+                note: Callable[[str], None] | None = None) -> Recipients:
         """The live registered tokens of `kind`, in a stable order: the one place every APNs
         sender (alerts, Live Activity) takes its recipients from. Tokens whose device's sign-in
         has ended are left out and dropped from the store, and the devices whose tokens this
         call dropped are told to `ended` once; a failed drop or report is named in `failures`,
         the tokens are left out all the same. NotifyError while APNs is not set up
-        or the store cannot be read."""
+        or the store cannot be read. Tokens left out because their name is not current, and an
+        unreadable device list, are told to `note` (one line each, never a token), stderr by
+        default; a caller that looks often passes its own and says each once."""
         missing = apns_missing(self._config, self._environ)
         if missing or not apns_on(self._config, self._environ):
             raise NotifyError("apns-missing: " + ", ".join(missing or apns_names(self._config))
@@ -541,13 +544,13 @@ class ApnsClient:
                         failures.append(f"an ended sign-in not reported: {exc}")
         # Only the current holder of each name: a token of a sign-in that ended (its cleanup
         # still pending) or of an earlier holder of a reused name is never a recipient.
-        current = self._store.current(tokens)
+        current = self._store.current(tokens, note)
         left_out = sorted({short_hash(t.token) for k, t in tokens.items()
                            if k not in current and t.kind is kind})
         if left_out:
             # Visible in the log: a recipient whose name is held by another sign-in, or by none.
-            sys.stderr.write(f"push: {len(left_out)} token(s) not current, left out: "
-                             f"{', '.join(left_out)}\n")
+            (note or stderr_note)(f"push: {len(left_out)} token(s) not current, left out: "
+                              f"{', '.join(left_out)}")
         live = [token for _key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
         return Recipients(live, tuple(failures))

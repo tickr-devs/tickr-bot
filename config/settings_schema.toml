@@ -192,6 +192,7 @@ engineering_tables = [
   "runtime",
   "alerts",
   "live_activity",
+  "offsite_alarm",
   "chart",
   "parity",
 ]

@@ -1433,7 +1433,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`
   and `update` also `stale-date` = now + `stale_after_seconds` while `keepalive_seconds` is above
   0 (iOS marks the activity stale at that time unless another push came; the app then shows the
-  bot silent, also when the server itself is down); on `end` also `dismissal-date` =
+  last content in grey, "No update since", since Apple delays and coalesces priority `5` pushes
+  of a healthy bot too; a server that is down gets the red silent alarm from the off-server
+  alarm, docs/deploy-server.md); on `end` also `dismissal-date` =
   now + `end_linger_seconds` when that is above 0.
 - Keep-alive: with `keepalive_seconds` above 0, an activity with no push for that long gets the
   last pushed content again as an `update` at priority `5`: nothing on screen changes, only the

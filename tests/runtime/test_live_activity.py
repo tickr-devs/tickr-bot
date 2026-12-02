@@ -683,14 +683,15 @@ def test_only_the_watchdog_and_the_test_command_import_the_publisher():
                      if isinstance(node, ast.ImportFrom) and node.module else [])
             if any("live_activity" in name for name in names):
                 importers.append(path.relative_to(ROOT / "src" / "tickr").as_posix())
-    assert sorted(set(importers)) == ["runtime/__main__.py"]
+    # The off-server alarm's writer reads the silent alarm's codes; the watchdog alone loads it.
+    assert sorted(set(importers)) == ["runtime/__main__.py", "runtime/offsite.py"]
     source = (ROOT / "src" / "tickr" / "runtime" / "__main__.py").read_text("utf-8")
     functions = {n.name: n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.FunctionDef)}
     importing = {name for name, node in functions.items()
                  if any(isinstance(i, ast.ImportFrom) and any("live_activity" in a.name
                                                               for a in i.names)
                         for i in ast.walk(node))}
-    assert importing == {"_watchdog", "_live_activity_test"}  # imported inside these only
+    assert importing == {"_push_threads", "_live_activity_test"}  # imported inside these only
 
 
 def test_the_bot_never_loads_the_publisher():

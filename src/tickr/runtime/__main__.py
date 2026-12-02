@@ -44,6 +44,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import FrameType
+from typing import Any
 
 from tickr import config as config_module
 from tickr.api import contract
@@ -338,6 +339,28 @@ def _watchdog_stop(signum: int, frame: FrameType | None) -> None:
     raise WatchdogStopped(signal.Signals(signum).name)
 
 
+def _push_threads(cfg: config_module.Config,
+                  journal: Callable[[str, dict[str, Any]], None]) -> None:
+    """The watchdog's push threads: the Live Activity publisher and the off-server alarm's
+    writer, each while enabled, sharing one APNs client; with both off, no client, and an
+    earlier off-server alarm file is removed."""
+    # Imported only here: the bot's process never loads the Live Activity publisher or the
+    # off-server alarm's writer.
+    from tickr.runtime import live_activity, offsite
+    from tickr.runtime.alerts import ApnsClient, ended_to_feed
+    from tickr.runtime.push_tokens import PushTokenStore
+    if not (cfg.live_activity.enabled or cfg.offsite_alarm.enabled):
+        offsite.remove(cfg, journal)
+        return
+    store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
+                           cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file,
+                           cfg.root / cfg.run.data_dir / cfg.api.remote_revocation_file)
+    client = ApnsClient(cfg.alerts, store,
+                        ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
+    live_activity.start(cfg, client, journal, WATCHDOG_NOW)
+    offsite.start(cfg, client, journal, WATCHDOG_NOW)
+
+
 def _watchdog(config_path: Path) -> int:
     from tickr.cli import data_paths
 
@@ -363,17 +386,7 @@ def _watchdog(config_path: Path) -> int:
         sentinel.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION,
                     token_pending_text(cfg.environment.token_check_duration_seconds))
 
-    if cfg.live_activity.enabled:
-        # Imported only here: the bot's process never loads the Live Activity publisher.
-        from tickr.runtime import live_activity
-        from tickr.runtime.alerts import ApnsClient, ended_to_feed
-        from tickr.runtime.push_tokens import PushTokenStore
-        store = PushTokenStore(cfg.root / cfg.run.data_dir / cfg.alerts.push_tokens_file,
-                               cfg.root / cfg.run.data_dir / cfg.api.remote_devices_file,
-                               cfg.root / cfg.run.data_dir / cfg.api.remote_revocation_file)
-        client = ApnsClient(cfg.alerts, store,
-                            ended=ended_to_feed(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts)))
-        live_activity.start(cfg, client, journal.write, WATCHDOG_NOW)
+    _push_threads(cfg, journal.write)
     status_path = cfg.root / cfg.run.data_dir / cfg.api.status_file
     sentinel = watchdog.Sentinel(cfg, alerter=alerter, journal=journal, lock_path=lock_path,
                                  status_path=status_path, data_dir=cfg.root / cfg.run.data_dir,
