@@ -23,7 +23,7 @@ from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.contract import EntryBlock, Fence, Freshness, PushTokenKind, StopState
 from tickr.runtime import live_activity
-from tickr.runtime.alerts import APNS_PATH, ApnsClient
+from tickr.runtime.alerts import APNS_PATH, ApnsClient, Recipients
 from tickr.runtime.live_activity import ActivityState, Event, Publisher
 from tickr.runtime.push_tokens import PushToken, PushTokenStore
 
@@ -35,6 +35,7 @@ ALERT_TOKEN = "a1" * 32
 START_TOKEN = "c3" * 32
 UPDATE_TOKEN = "d4" * 32
 MAC_UPDATE_TOKEN = "e5" * 32
+SECOND_UPDATE_TOKEN = "f6" * 32
 TOPIC = "bot.tickr.ios.push-type.liveactivity"
 PENDING = replace(POSITION, stop=replace(POSITION.stop, state=StopState.PENDING))
 OTHER = replace(POSITION, symbol="EFGH", stop=replace(POSITION.stop, price=Decimal("7.5")))
@@ -607,6 +608,118 @@ def test_no_start_again_without_a_start_time_or_with_the_wait_at_0(cfg, store, e
     for _ in range(3):
         event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
         assert event is not Event.START
+
+
+def _restart_waiting(world) -> str:
+    """A live activity shown on the phone and on a second iPhone, then a new push-to-start token
+    of the phone with no update token after it (the app launched with no activity showing); the
+    token is returned."""
+    _started(world, POSITION)
+    world.store.register("second", PushToken(PushTokenKind.ACTIVITY_UPDATE, SECOND_UPDATE_TOKEN,
+                                             "development", "bot.tickr.ios", IOS, world.now.at))
+    world.now.at += timedelta(minutes=5)
+    token = "a7" * 32
+    _register(world, PushTokenKind.ACTIVITY_START, token, world.now.at)
+    return token
+
+
+def test_a_card_swiped_away_is_started_again_after_each_launch(world):
+    """The app sends its push-to-start token again at each launch with no activity showing: each
+    such registration gets one start."""
+    token = _restart_waiting(world)
+    wait = world.cfg.live_activity.restart_after_seconds
+    assert world.look(wait, positions=(POSITION,))[0] is Event.START
+    assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, token, world.now.at)  # swiped away, launched
+    event, calls = world.look(wait, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_an_update_due_goes_to_every_device_before_the_start_again(world):
+    """A change in the look where a restart stands goes to the update tokens of the devices that
+    still show the activity; the start follows on the next look."""
+    token = _restart_waiting(world)
+    wait = world.cfg.live_activity.restart_after_seconds
+    event, calls = world.look(wait, positions=(POSITION, OTHER))
+    assert event is Event.UPDATE
+    assert sorted(_token(c) for c in calls) == sorted([UPDATE_TOKEN, SECOND_UPDATE_TOKEN])
+    event, calls = world.look(1, positions=(POSITION, OTHER))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_the_bot_answering_again_goes_to_every_device_before_the_start_again(world):
+    """A restart that stood out its wait while the bot was silent waits for the priority 10
+    `bot_answering` update to the devices still showing the alarm."""
+    token = _restart_waiting(world)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE  # the silent alarm
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.UPDATE
+    assert sorted(_token(c) for c in calls) == sorted([UPDATE_TOKEN, SECOND_UPDATE_TOKEN])
+    assert _aps(calls[0])["content-state"]["reason_code"] == live_activity.BOT_ANSWERING
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_no_start_again_while_the_update_tokens_cannot_be_read(world, monkeypatch):
+    """An update-token read that failed is never taken as no update token."""
+    token = _restart_waiting(world)
+    client = world.publisher._client
+    devices = client.devices
+
+    def failing(kind):
+        if kind is PushTokenKind.ACTIVITY_UPDATE:
+            return Recipients([], ("push: device list unreadable",))
+        return devices(kind)
+
+    monkeypatch.setattr(client, "devices", failing)
+    wait = world.cfg.live_activity.restart_after_seconds
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    monkeypatch.setattr(client, "devices", devices)
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_the_recipients_are_read_only_for_a_start_token_not_yet_checked(
+        cfg, store, environ, monkeypatch):  # noqa: F811
+    """Between pushes the tokens are read quietly: the recipients' read, which drops ended
+    sign-ins and logs, runs only for a new start token, once for a token that is no recipient.
+    No keep-alive here, which reads its recipients as every push does."""
+    world = World(replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0)),
+                  store, environ)
+    _started(world, POSITION)
+    client = world.publisher._client
+    devices = client.devices
+    reads: list[PushTokenKind] = []
+    not_current = "a7" * 32
+
+    def counted(kind):
+        reads.append(kind)
+        found = devices(kind)
+        return Recipients([t for t in found.tokens if t.token != not_current], found.failures)
+
+    monkeypatch.setattr(client, "devices", counted)
+    wait = world.cfg.live_activity.restart_after_seconds
+    for _ in range(3):
+        world.look(wait, positions=(POSITION,))
+    assert reads == []
+    _register(world, PushTokenKind.ACTIVITY_START, not_current, world.now.at)
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    assert len(reads) == 2  # both kinds, once
+
+
+def test_a_negative_restart_wait_is_refused(tmp_path):
+    text = re.sub(r"(?m)^restart_after_seconds = \d+$", "restart_after_seconds = -1",
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="restart_after_seconds must be 0"):
+        config_module.load(_copy(tmp_path, text))
 
 
 def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa: F811

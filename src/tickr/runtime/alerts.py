@@ -552,6 +552,15 @@ class ApnsClient:
                 if token.kind is kind and not token.expired(now)]
         return Recipients(live, tuple(failures))
 
+    def registered(self) -> list[PushToken]:
+        """Every stored token as last registered, read with no side effect (nothing dropped,
+        reported or logged): for a cheap look between pushes. Not the recipients, which only
+        `devices` gives. NotifyError when the store cannot be read."""
+        try:
+            return list(self._store.read().values())
+        except StoreError as exc:
+            raise NotifyError(f"apns-store-unreadable: {exc}") from None
+
     def send(self, device: PushToken, payload: bytes, *, push_type: str, priority: str,
              topic_suffix: str = "") -> str | None:
         """One push to one device on topic `<bundle id><topic_suffix>`; the error text, or None
