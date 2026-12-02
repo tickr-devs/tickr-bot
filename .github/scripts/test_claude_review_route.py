@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import unittest
 
-from claude_review_route import critical_paths, load_patterns
+from claude_review_route import (
+    critical_paths,
+    decide_from_triage,
+    decide_without_triage,
+    load_patterns,
+)
 
 
 class LoadPatternsTest(unittest.TestCase):
@@ -41,6 +46,46 @@ class CriticalPathsTest(unittest.TestCase):
 
     def test_no_patterns_no_match(self) -> None:
         self.assertEqual(critical_paths(["src/tickr/store.py"], []), [])
+
+
+CRITICAL = "critical-model"
+DEFAULT = "default-model"
+
+
+class DecideWithoutTriageTest(unittest.TestCase):
+    def test_label_wins_over_everything(self) -> None:
+        self.assertEqual(decide_without_triage("true", [], CRITICAL),
+                         (CRITICAL, "label claude-review-critical"))
+
+    def test_critical_path(self) -> None:
+        self.assertEqual(decide_without_triage("false", ["src/a.py", "src/b.py"], CRITICAL),
+                         (CRITICAL, "changes a critical path (src/a.py)"))
+
+    def test_nothing_matched_leaves_it_to_the_triage(self) -> None:
+        self.assertIsNone(decide_without_triage("false", [], CRITICAL))
+
+    def test_unknown_label_value_is_refused(self) -> None:
+        for value in ("", "yes", "True", "1"):
+            with self.assertRaises(ValueError):
+                decide_without_triage(value, [], CRITICAL)
+
+
+class DecideFromTriageTest(unittest.TestCase):
+    def test_explicit_false_gives_the_default_model(self) -> None:
+        self.assertEqual(decide_from_triage({"critical": False, "reason": "docs"}, CRITICAL,
+                                            DEFAULT), (DEFAULT, "triage: docs"))
+
+    def test_true_gives_the_critical_model(self) -> None:
+        self.assertEqual(decide_from_triage({"critical": True, "reason": "stops"}, CRITICAL,
+                                            DEFAULT), (CRITICAL, "triage: stops"))
+
+    def test_anything_but_false_gives_the_critical_model(self) -> None:
+        for answer in ({}, {"critical": None}, {"critical": "false"}, {"critical": 0}):
+            self.assertEqual(decide_from_triage(answer, CRITICAL, DEFAULT)[0], CRITICAL)
+
+    def test_failed_triage_gives_the_critical_model(self) -> None:
+        self.assertEqual(decide_from_triage(None, CRITICAL, DEFAULT),
+                         (CRITICAL, "the triage failed"))
 
 
 if __name__ == "__main__":

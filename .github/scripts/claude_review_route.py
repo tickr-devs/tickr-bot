@@ -25,3 +25,32 @@ def critical_paths(paths: list[str], patterns: list[str]) -> list[str]:
     """The changed paths that match a pattern, in their order. Matching is case-sensitive and a
     "*" also matches "/", so "src/tickr/broker/*" covers every file below that folder."""
     return [path for path in paths if any(fnmatchcase(path, p) for p in patterns)]
+
+
+def decide_without_triage(
+    forced: str, matched: list[str], critical_model: str
+) -> tuple[str, str] | None:
+    """The model and the reason when no triage is needed: the label (forced is "true") or a
+    critical path. None when the triage decides. A forced value other than "true" or "false"
+    is refused."""
+    if forced not in ("true", "false"):
+        raise ValueError(f"REVIEW_FORCE_CRITICAL must be true or false, got {forced!r}")
+    if forced == "true":
+        return critical_model, "label claude-review-critical"
+    if matched:
+        return critical_model, f"changes a critical path ({matched[0]})"
+    return None
+
+
+def decide_from_triage(
+    answer: object, critical_model: str, default_model: str
+) -> tuple[str, str]:
+    """The model and the reason from the triage's structured answer, or None when the triage
+    failed. Only an answer whose `critical` is exactly False gives the default model; a failure,
+    True, a missing or non-boolean `critical` all give the critical model."""
+    if not isinstance(answer, dict):
+        return critical_model, "the triage failed"
+    reason = f"triage: {answer.get('reason')}"
+    if answer.get("critical") is False:
+        return default_model, reason
+    return critical_model, reason
