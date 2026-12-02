@@ -236,7 +236,13 @@ that the socket's owner is `[api] auth_sync_uid` before reading, and refuses an 
 `[api] auth_sync_max_snapshot_bytes` or slower than `auth_sync_timeout_seconds` unparsed.
 Both containers mount the host folder (`/srv/tickr/auth/sync`, tickr-infra's): tickr-auth
 read-write at `[sync] socket_dir`, the API read-only at the folder of `[api] auth_sync_socket`;
-neither mount creates a missing folder. Nothing polls it yet.
+neither mount creates a missing folder. While `[api] auth_sync_enabled` is true, the API
+fetches one snapshot every `[api] auth_sync_poll_seconds` (`tickr.api.authpoll`) and applies it
+to its checkpoint (`tickr.api.authsync`); only an applied snapshot renews freshness, and stderr
+gets one line per change of outcome (applied, or one cause). Each revoke event is applied to the
+checkpoint after the floor, and holds its account until a snapshot at or past its revision; a
+checkpoint that cannot be written answers `503` so tickr-auth sends the event again. Nothing
+refuses a request by the checkpoint yet: the gate comes separately.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
