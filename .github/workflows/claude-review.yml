@@ -21,8 +21,8 @@ name: claude-review
 #   never passed in.
 # - Claude runs in .github/scripts/claude_review.py with reads limited to review/ (a PreToolUse
 #   hook denies every other path and tool), no shell, no network tools and no GitHub token in its
-#   environment. Every symlink in the head is removed first, so no search can walk out of review/. It can only record line comments
-#   and return a verdict; this workflow posts them.
+#   environment. Every symlink in the head is removed first, so no search can walk out of
+#   review/. It can only record line comments and return a verdict; this workflow posts them.
 # - The Claude API is reached through workload identity federation (the job's OIDC token is
 #   exchanged for a short-lived Claude API token); no API key is stored in GitHub. The rule,
 #   service account, workspace and organization below are identifiers, not secrets: the rule
@@ -32,7 +32,8 @@ name: claude-review
 #   review has finished, in a separate job that runs no third-party Python. A queue entry or
 #   approval made with the workflow's own token would not start the queue's CI runs or count as a
 #   review. Without TICKR_MERGE_APP_ID that job fails and says so; nothing is queued.
-# - Turning auto-merge off needs contents: write, so it runs in its own job with no checkout.
+# - Turning auto-merge off and resolving review threads need contents: write, so each runs in
+#   its own job with no checkout and no third-party code.
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled]
@@ -194,8 +195,6 @@ jobs:
                 comments: [$r[0].comments[] | {path, line, side: "RIGHT", body}]}' \
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent; then
             inline=$(jq -r '.comments[] | "- `\(.path):\(.line)`: \(.body)"' "$result")
-            # No notes: the body alone.
-            [ -n "$inline" ] || inline=""
             jq -n --arg body "$body"$'\n\n'"$inline" --arg sha "$HEAD_SHA" \
               '{commit_id: $sha, event: "COMMENT", body: $body}' \
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent

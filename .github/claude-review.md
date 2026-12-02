@@ -57,5 +57,5 @@ to fix. Then finish with the structured output: `verdict`
 request does in one sentence, then each problem in one line, or "No problems found.").
 `resolved` lists the `id` of each earlier line comment by `github-actions[bot]` in the comments
 file that starts a thread (no `in_reply_to`) and whose problem this head fixes; the workflow
-resolves its thread (skipping threads already resolved) and replies to it. Leave out a comment that is only
-partly fixed, and leave the list empty when there is none.
+resolves its thread (skipping threads already resolved) and replies to it. Leave out a comment
+that is only partly fixed, and leave the list empty when there is none.
