@@ -2275,6 +2275,59 @@ class AppSupportV1:
     min_build_macos: int
     api_version: int = _const(API_VERSION)
 
+# ---------------------------------------------------------------- live activity
+
+
+class LiveActivityState(StrEnum):
+    OPEN = "open"
+    PAUSED = "paused"  # entries blocked by something that needs the owner (`EntryBlock.attention`)
+    ALARM = "alarm"  # a stop not confirmed while the bot alerts it, or the bot silent
+    FLAT = "flat"  # nothing open: the activity ends
+
+
+@dataclass(frozen=True)
+class LiveActivityPositionV1:
+    """One open position's row of the Live Activity."""
+
+    symbol: str
+    last: Decimal | None  # the live bid, else the broker's last price; null while neither is read
+    stop: Decimal | None  # the protective stop's price; null while it has none
+    target: Decimal | None  # null: the bot has no profit target yet (backlog T13)
+    unrealized_cents: int | None  # at the live bid, else the broker's; null while neither is read
+    # true only while the broker shows this stop working (StopState.VERIFIED); the silent bot's
+    # footnote promises broker stops only when every row's is true
+    stop_verified: bool = False
+
+
+@dataclass(frozen=True)
+class LiveActivityContentV1:
+    """The Live Activity's content-state, field for field as the iOS app decodes it (pushed over
+    APNs by runtime.live_activity, and served by GET /live-activity)."""
+
+    state: LiveActivityState
+    day_pnl_cents: int  # the day's result as the apps show it: net of fees, gross until known
+    positions: tuple[LiveActivityPositionV1, ...]
+    stops_confirmed_at: int | None  # unix seconds of the last broker read with every stop verified
+    reason_code: str | None  # paused: the entry block's cause; alarm: the fence's reason code
+    # or bot_silent; open: bot_answering on the first update after a silence
+    alarm_symbol: str | None  # alarm: the position whose stop is not confirmed
+    status_at: int | None = None  # unix seconds the bot wrote the last status read fresh
+
+    def jsonable(self) -> dict[str, Any]:
+        return to_jsonable(self)
+
+
+@dataclass(frozen=True)
+class LiveActivityV1:
+    """GET /live-activity: the Live Activity the watchdog last pushed, so the iPhone app can show
+    the same card at once when it has none (swiped away, or ended by a reinstall). `content` is
+    the last content-state pushed while an activity is live; null when none is live."""
+
+    active: bool
+    content: LiveActivityContentV1 | None
+    api_version: int = _const(API_VERSION)
+
+
 # ---------------------------------------------------------------- lab replay
 
 
@@ -3507,6 +3560,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "alerts-v1": AlertsV1,
     "push-token-v1": PushTokenV1,
     "app-support-v1": AppSupportV1,
+    "live-activity-v1": LiveActivityV1,
     "day-events-v1": DayEventsV1,
     "advisor-runs-v1": AdvisorRunsV1,
     "lab-replay-v1": LabReplayV1,
@@ -3853,6 +3907,28 @@ def write_quotes(path: Path | str, quotes: QuotesV1) -> None:
 def read_quotes(path: Path | str) -> QuotesV1:
     """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
     return loads(QuotesV1, Path(path).read_bytes())
+
+
+LIVE_ACTIVITY_STATE_VERSION = 1  # layout of the watchdog's Live Activity state file
+
+
+def read_live_activity(path: Path | str) -> LiveActivityV1:
+    """The Live Activity the watchdog last pushed, from its state file ([live_activity]
+    state_file: {"version", "active", "content", ...}): the content only while an activity is
+    live. No file: none live. Raises ContractError for any other layout, OSError when unreadable."""
+    try:
+        raw = parse_json(Path(path).read_bytes())
+    except FileNotFoundError:
+        return LiveActivityV1(False, None)
+    if not isinstance(raw, dict) or raw.get("version") != LIVE_ACTIVITY_STATE_VERSION:
+        raise ContractError("live activity state file: unknown layout")
+    active = raw.get("active")
+    if not isinstance(active, bool):
+        raise ContractError("live activity state file: active is not a boolean")
+    if not active:
+        return LiveActivityV1(False, None)
+    return LiveActivityV1(True, from_jsonable(LiveActivityContentV1, raw.get("content"),
+                                              "$.content"))
 
 
 def read_account(path: Path | str) -> AccountV1:

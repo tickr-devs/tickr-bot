@@ -306,6 +306,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/commands/receipt` | Header `Idempotency-Key`. `200` `command-receipt-v1`: what the `POST /commands/*` with that key was answered (`queued` true, `accepted` its `command-accepted-v1`), or `queued` false when no command was queued with it within its lifetime; writes nothing (see Idempotency-Key below). `400` without a well-formed key. |
 | GET | `/schema` | `200` all schemas by name. |
 | GET | `/app-support` | `200` `app-support-v1`: the oldest app build per platform this bot serves (see App builds below). On the remote port it needs no token. |
+| GET | `/live-activity` | `200` `live-activity-v1`: the Live Activity the watchdog last pushed (`active`, and while live its `content`, the content-state the app decodes), so the iPhone app can show the same card at once when it has none; `503` `unavailable` when the state file is invalid (see Live Activity below). |
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
@@ -1412,9 +1413,14 @@ build each platform may use; `0` is no minimum.
   Simulator and UI-test runs, and any other remote reader. Without it they get `409` too. To undo a mistake, lower it
   and restart the API.
 
-### Live Activity (pushed, not served)
+### Live Activity (pushed, and its last content served)
 
-The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activity.py`. On
+The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activity.py`. Its
+content-state types are `LiveActivityContentV1` in the contract. `GET /live-activity` serves what
+the watchdog last pushed (`live-activity-v1`, read from `[live_activity] state_file`): the app
+starts the same card at once when it opens with none on the phone, and the watchdog's pushes then
+update it through the new activity's token. While `enabled` is off it serves none, without
+reading the file, since no publisher runs to update or end it. On
 (`[live_activity] enabled = true`); config load refuses `enabled = true` while the
 `[alerts] apns_*_variable` name no variable or `app_bundle_id` is not one of `apns_topics`.
 
@@ -1467,7 +1473,7 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
   The normal content follows at the next change, or once the bot has answered for
   `watchdog_status_stale_seconds` again. The last push is kept in `[live_activity] state_file`,
   written before the push.
-- content-state (agreed with the app, mockup v138; `ContentState` is the one place it lives):
+- content-state (agreed with the app, mockup v138; `contract.LiveActivityContentV1` is the one place it lives):
   `state` (`open`, `paused` = an entry block with `attention`, `alarm` = a position's stop not
   verified while the bot alerts `unprotected-position`, `flat`); `day_pnl_cents` (the day's
   result as the apps show it: today's closed trades, `result_today_net_usd` or gross while
