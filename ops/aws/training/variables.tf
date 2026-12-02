@@ -151,3 +151,39 @@ variable "installers" {
     error_message = "installers: every sha256 must be 64 lowercase hex characters."
   }
 }
+
+variable "reaper_job" {
+  description = "Value of the tickr:job tag whose machines the reaper (reaper.tf) may terminate past their tickr:kill-at; also the only tag value its TerminateInstances permission allows. Read by the reaper function and its IAM policy."
+  type        = string
+  default     = "train"
+}
+
+variable "reaper_heartbeat_key" {
+  description = "Bucket key the reaper writes after every run (its time in epoch seconds, the machines it saw, terminated, found without a kill-at, and the end records it wrote); a launcher refuses to dispatch when it is stale. Read by the reaper function and its IAM policy."
+  type        = string
+  default     = "jobs/train/reaper-heartbeat"
+}
+
+variable "reaper_timeout_seconds" {
+  description = "Seconds one reaper run may take before Lambda stops it (it runs every minute, so under 60). Read by the reaper function."
+  type        = number
+  default     = 50
+}
+
+variable "reaper_log_days" {
+  description = "Days the reaper's CloudWatch log lines are kept. Read by its log group."
+  type        = number
+  default     = 7
+}
+
+variable "incomplete_upload_days" {
+  description = "Days after which the bucket aborts a multipart upload that never completed (its parts are billed until then). Read by the bucket's lifecycle rule."
+  type        = number
+  default     = 1
+}
+
+variable "pilot_boot_minutes" {
+  description = "Minutes after boot at which a machine of the pilot template (tickr-train-pilot) powers itself off unless its boot script has replaced that shutdown with the launch's exact cutoff: the guest-side bound that needs neither the reaper nor the boot script. Covers the wrapper's installs and the boot script's first lines (normally a few minutes). Read by the boot wrapper (its first line) through the pilot template."
+  type        = number
+  default     = 45
+}

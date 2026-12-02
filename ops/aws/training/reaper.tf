@@ -1,0 +1,194 @@
+# Cloud-side reaper of tagged training machines (reaper/reaper.py). A launcher that tags its
+# instances with tickr:kill-at (epoch seconds) at the fleet request gets a bound that needs no Mac,
+# no boot wrapper and no guest: every minute this function terminates a machine of the job past its
+# kill-at, records EC2's termination time of every ended machine of a dispatch as
+# <run>/dispatch/<token>.end (create-only) while EC2 still lists it, and writes a heartbeat. A
+# machine of the job without a valid kill-at is reported, never terminated on a guess.
+# Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
+# the Lambda free tier and otherwise about $0.10; logs kept reaper_log_days. Nothing else is billed.
+
+data "archive_file" "reaper" {
+  type        = "zip"
+  source_file = "${path.module}/reaper/reaper.py"
+  output_path = "${path.module}/.build/reaper.zip"
+}
+
+data "aws_iam_policy_document" "lambda_assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "reaper" {
+  name               = "tickr-training-reaper"
+  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+}
+
+data "aws_iam_policy_document" "reaper" {
+  statement {
+    sid       = "ListMachines"
+    actions   = ["ec2:DescribeInstances"]
+    resources = ["*"]
+  }
+  statement {
+    sid       = "EndOnlyTheJobsMachines"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["arn:${local.partition}:ec2:${var.region}:${local.account}:instance/*"]
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/tickr:job"
+      values   = [var.reaper_job]
+    }
+  }
+  statement {
+    sid     = "EndRecordsAndHeartbeat"
+    actions = ["s3:PutObject"]
+    resources = [
+      "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
+    ]
+  }
+  statement {
+    sid       = "OwnLogs"
+    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+    resources = ["${aws_cloudwatch_log_group.reaper.arn}:*"]
+  }
+}
+
+resource "aws_iam_role_policy" "reaper" {
+  name   = "reaper"
+  role   = aws_iam_role.reaper.id
+  policy = data.aws_iam_policy_document.reaper.json
+}
+
+resource "aws_cloudwatch_log_group" "reaper" {
+  name              = "/aws/lambda/tickr-training-reaper"
+  retention_in_days = var.reaper_log_days
+}
+
+resource "aws_lambda_function" "reaper" {
+  function_name                  = "tickr-training-reaper"
+  role                           = aws_iam_role.reaper.arn
+  runtime                        = "python3.13"
+  handler                        = "reaper.handler"
+  filename                       = data.archive_file.reaper.output_path
+  source_code_hash               = data.archive_file.reaper.output_base64sha256
+  memory_size                    = 128
+  timeout                        = var.reaper_timeout_seconds
+  reserved_concurrent_executions = 1
+  environment {
+    variables = {
+      REAPER_BUCKET        = aws_s3_bucket.research.id
+      REAPER_JOB           = var.reaper_job
+      REAPER_HEARTBEAT_KEY = var.reaper_heartbeat_key
+    }
+  }
+  depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]
+}
+
+resource "aws_cloudwatch_event_rule" "reaper" {
+  name                = "tickr-training-reaper"
+  description         = "Runs the training reaper every minute."
+  schedule_expression = "rate(1 minute)"
+}
+
+resource "aws_cloudwatch_event_target" "reaper" {
+  rule = aws_cloudwatch_event_rule.reaper.name
+  arn  = aws_lambda_function.reaper.arn
+}
+
+resource "aws_lambda_permission" "reaper" {
+  statement_id  = "EventBridgeSchedule"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.reaper.function_name
+  principal     = "events.amazonaws.com"
+  source_arn    = aws_cloudwatch_event_rule.reaper.arn
+}
+
+# Parts of a multipart upload that never completed (a machine lost mid-upload) are billed until
+# aborted; the bucket aborts them after this many days.
+resource "aws_s3_bucket_lifecycle_configuration" "research" {
+  bucket = aws_s3_bucket.research.id
+  rule {
+    id     = "abort-incomplete-uploads"
+    status = "Enabled"
+    filter {}
+    abort_incomplete_multipart_upload {
+      days_after_initiation = var.incomplete_upload_days
+    }
+  }
+}
+
+# The pilot's launch template: the train job's template with a short first shutdown. The boot
+# wrapper's first line is `shutdown -h +<pilot_boot_minutes>`, before any install; the job's boot
+# script replaces it with the launch's exact cutoff once it runs. So a machine whose guest never
+# gets that far powers off by itself even if the reaper is broken.
+resource "aws_launch_template" "pilot" {
+  name                                 = "tickr-train-pilot"
+  image_id                             = data.aws_ssm_parameter.ubuntu.value
+  instance_type                        = var.jobs["train"].instance_types[0]
+  instance_initiated_shutdown_behavior = "terminate"
+  update_default_version               = true
+
+  iam_instance_profile {
+    arn = aws_iam_instance_profile.machine.arn
+  }
+
+  network_interfaces {
+    associate_public_ip_address = true
+    security_groups             = [aws_security_group.machine.id]
+    delete_on_termination       = true
+  }
+
+  block_device_mappings {
+    device_name = "/dev/sda1"
+    ebs {
+      volume_size           = var.jobs["train"].disk_gb
+      volume_type           = "gp3"
+      throughput            = var.jobs["train"].disk_mbps
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  metadata_options {
+    http_tokens   = "required"
+    http_endpoint = "enabled"
+  }
+
+  user_data = base64encode(templatefile("${path.module}/user-data.sh", {
+    max_runtime_minutes = var.pilot_boot_minutes
+    bucket              = aws_s3_bucket.research.id
+    region              = var.region
+    job                 = "train"
+    job_script          = var.jobs["train"].script
+    group               = local.job_groups["train"]
+    max_failures        = var.job_max_failures
+    max_unreadable      = var.job_max_unreadable_checks
+    aws_cli_version     = var.installers.aws_cli_version
+    aws_cli_sha256      = var.installers.aws_cli_sha256
+    uv_version          = var.installers.uv_version
+    uv_wheel_url        = var.installers.uv_wheel_url
+    uv_sha256           = var.installers.uv_sha256
+  }))
+
+  tag_specifications {
+    resource_type = "instance"
+    tags = {
+      "tickr:role" = local.role_tag
+      "tickr:job"  = "train"
+      Name         = "tickr-train-pilot"
+    }
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags = {
+      "tickr:role" = local.role_tag
+    }
+  }
+}
