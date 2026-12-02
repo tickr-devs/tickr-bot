@@ -1793,6 +1793,11 @@ class WebullMarketData:
             return frozenset()
         return self._stream.held_ticks()
 
+    def tick_slots(self) -> frozenset[str]:
+        if self._stream is None:
+            return frozenset()
+        return self._stream.tick_slots()
+
 
 # --------------------------------------------------------------------------------------------
 # L1 quote stream (MQTT). Session logic is SDK-free and tested; SdkQuoteStream binds it to the SDK.
@@ -2032,6 +2037,8 @@ class QuoteStream(Protocol):
 
     def held_ticks(self) -> frozenset[str]: ...
 
+    def tick_slots(self) -> frozenset[str]: ...
+
 
 def quote_from_stream(result: Any, receipt_time: datetime) -> Quote | None:
     """SDK `QuoteResult` (basic{symbol, timestamp ms}, bids[], asks[] of {price, size}) -> Quote.
@@ -2172,6 +2179,13 @@ class StreamSession:
         with self._lock:
             return frozenset(self._ticks_sent)
 
+    @property
+    def tick_slots(self) -> frozenset[str]:
+        """Every symbol the provider may hold for TICK on this connection: `held_ticks` and
+        the maybe-held ones (a failed or raced subscribe), whose trades are not delivered."""
+        with self._lock:
+            return frozenset(self._ticks_sent | self._ticks_maybe)
+
     def bind_ticks(self, send_ticks: Callable[[bool, list[str]], None]) -> None:
         """`send_ticks(subscribe, symbols)`: the TICK subscribe or unsubscribe request."""
         self._send_ticks = send_ticks
@@ -2196,14 +2210,16 @@ class StreamSession:
                 stale = sorted((self._ticks_sent | self._ticks_maybe) - wanted)
                 pending = sorted(wanted - self._ticks_sent)
             if stale:
-                self._send_tick_request(False, stale, budget_reserve)
+                self._tick_budget(False, budget_reserve)
+                self._send_tick_request(False, stale)
                 with self._lock:
                     if self._generation == generation:
                         self._ticks_sent.difference_update(stale)
                         self._ticks_maybe.difference_update(stale)
             if pending:
+                self._tick_budget(True, budget_reserve)  # refused here: nothing was sent
                 try:
-                    self._send_tick_request(True, pending, budget_reserve)
+                    self._send_tick_request(True, pending)
                 except MarketDataError:
                     with self._lock:
                         if self._generation == generation:
@@ -2218,11 +2234,13 @@ class StreamSession:
                     self._ticks_maybe.difference_update(pending)
             return pending, stale
 
-    def _send_tick_request(self, subscribe: bool, symbols: list[str],
-                           budget_reserve: int) -> None:
+    def _tick_budget(self, subscribe: bool, budget_reserve: int) -> None:
         route = STREAM_SUBSCRIBE_PATH if subscribe else STREAM_UNSUBSCRIBE_PATH
         if not self._budget.can_take(route, budget_reserve + 1):
             raise MarketDataError(f"ticks {route}: request budget kept for required symbols")
+
+    def _send_tick_request(self, subscribe: bool, symbols: list[str]) -> None:
+        route = STREAM_SUBSCRIBE_PATH if subscribe else STREAM_UNSUBSCRIBE_PATH
         try:
             self._budget.take(route)
             self._send_ticks(subscribe, symbols)  # type: ignore[misc]
@@ -2581,6 +2599,9 @@ class SdkQuoteStream:
 
     def held_ticks(self) -> frozenset[str]:
         return self._session.held_ticks
+
+    def tick_slots(self) -> frozenset[str]:
+        return self._session.tick_slots
 
     def _run(self) -> None:
         """Connect and loop until stop(). Whenever the SDK loop ends (our deliberate

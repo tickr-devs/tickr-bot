@@ -841,3 +841,16 @@ def test_a_tick_subscribe_that_raced_a_reconnect_is_maybe_held_on_the_new_connec
         s.set_ticks(["AAA"], 0)
     s.bind_ticks(ok)
     assert s.set_ticks([], 0) == ([], ["AAA"]) and sent[-1] == ("tick-unsub", ["AAA"])
+
+
+def test_a_tick_subscribe_refused_by_the_budget_leaves_nothing_counted():
+    s, sent, _, _ = ticks_session(limit=3, max_symbols=2)
+    rec = Recorder()
+    s.subscribe(["AAA", "BBB"], rec)
+    s.on_connected()  # one subscribe request of three
+    with pytest.raises(MarketDataError, match="budget"):
+        s.set_ticks(["AAA"], 2)  # nothing sent: it cannot be held
+    assert s.tick_slots == frozenset()
+    s.unsubscribe_optional(["AAA"], 0)
+    s.subscribe_optional(["CCC"], rec, 0)  # the slot was never taken
+    assert not [x for x in sent if x[0] == "tick-unsub"]

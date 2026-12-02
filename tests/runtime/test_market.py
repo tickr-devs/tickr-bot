@@ -1215,3 +1215,33 @@ def test_a_retry_wait_from_the_old_connection_does_not_carry_over(tmp_path):
     rig.source.transport(True, rig.now, "up again")
     rig.market.tick()
     assert rig.source.ticked == {"WAT"}
+
+
+def test_a_tick_slot_a_failed_subscribe_may_hold_is_released_before_the_quote(tmp_path):
+    order: list[str] = []
+
+    class Lost(FakeMarketData):
+        lose = True
+
+        def set_ticks(self, symbols, budget_reserve):
+            order.append(f"ticks {sorted(symbols)}")
+            if self.lose:
+                self.ticks_maybe = set(symbols) & self.subscribed  # the answer was lost
+                raise MarketDataError("timeout")
+            return super().set_ticks(symbols, budget_reserve)
+
+        def unsubscribe_optional(self, symbols, budget_reserve):
+            order.append(f"unsubscribe {sorted(symbols)}")
+            super().unsubscribe_optional(symbols, budget_reserve)
+
+    rig = Rig(tmp_path, now=SATURDAY, source=Lost())
+    rig.market.watch = {"WAT"}
+    rig.market.tick()
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.ticked == set() and rig.source.tick_slots() == {"WAT"}
+    rig.source.lose = False
+    rig.market.watch = set()
+    rig.market.tick()
+    assert order == ["ticks ['WAT']", "ticks []", "unsubscribe ['WAT']"]
+    assert rig.source.tick_slots() == frozenset()

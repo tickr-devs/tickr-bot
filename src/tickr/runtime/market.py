@@ -562,7 +562,7 @@ class MarketRuntime:
         observed = self._observer_symbols(essential | candidates, bool(trading))
         desired = essential | candidates | observed
         removed = self.subscribed - desired
-        if self._ticks_connection() and removed & self.ticked:
+        if self._ticks_connection() and removed & self.source.tick_slots():
             # TICK goes first: a symbol still held for trades keeps its slot at the provider,
             # and a required subscribe in this same pass could then pass the cap (a 417 and a
             # reconnect).
@@ -628,8 +628,8 @@ class MarketRuntime:
         """One `set_ticks` when `wanted` differs from what is held; `ticked` then follows what
         the session really holds (a failed request may have done part of it), and a change is
         journaled once."""
-        if wanted == self.ticked:
-            return
+        if wanted == self.ticked and self.source.tick_slots() <= wanted:
+            return  # nothing to ask, and nothing unwanted may still take a slot
         md = self.config.market_data
         try:
             self.source.set_ticks(sorted(wanted), md.stream_reserved_subscribe_requests)

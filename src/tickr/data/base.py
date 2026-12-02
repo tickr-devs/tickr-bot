@@ -301,6 +301,11 @@ class MarketData(Protocol):
         outcome (a failed request may leave part of it done)."""
         ...
 
+    def tick_slots(self) -> frozenset[str]:
+        """`held_ticks` plus the symbols a failed or raced TICK subscribe may have left at the
+        provider: never delivered, but taking a slot until a `set_ticks` releases them."""
+        ...
+
 
 @runtime_checkable
 class ExtendedQuotes(Protocol):
@@ -339,6 +344,7 @@ class FakeMarketData:
         self._prints: dict[str, list[TradePrint]] = {}
         self.ticked: set[str] = set()
         self.ticks_refused = False
+        self.ticks_maybe: set[str] = set()  # tests: what a failed TICK subscribe may leave
         self._profiles: dict[str, list[InstrumentProfile]] = {}
         self._limits: dict[str, int] = {}
         self._bars_delay: Decimal | None = None
@@ -465,9 +471,14 @@ class FakeMarketData:
         if self.ticks_refused:
             raise MarketDataError("fake set_ticks refused")
         wanted = set(symbols) & self.subscribed
-        added, removed = sorted(wanted - self.ticked), sorted(self.ticked - wanted)
+        added = sorted(wanted - self.ticked)
+        removed = sorted((self.ticked | self.ticks_maybe) - wanted)
         self.ticked = wanted
+        self.ticks_maybe = set()
         return added, removed
 
     def held_ticks(self) -> frozenset[str]:
         return frozenset(self.ticked)
+
+    def tick_slots(self) -> frozenset[str]:
+        return frozenset(self.ticked | self.ticks_maybe)
