@@ -50,6 +50,8 @@ services:
       - type: bind
         source: ${TICKR_AUTH_SYNC_HOST:?absolute path of the snapshot socket folder}
         target: /run/tickr-auth-sync
+        bind:
+          create_host_path: false  # a missing folder refuses the start, never made root-owned
     restart: unless-stopped
     # Memory cap, MiB: measured 27 MiB serving idle and 56 MiB peak for a process running the two
     # Argon2id hashes [password] max_concurrent_hashes allows at once (19 MiB each); 192 leaves

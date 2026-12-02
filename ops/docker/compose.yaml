@@ -116,6 +116,8 @@ services:
         source: ${TICKR_AUTH_SYNC_HOST:?run render-systemd and load its limits.env}
         target: ${TICKR_AUTH_SYNC_MOUNT:?run render-systemd and load its limits.env}
         read_only: true
+        bind:
+          create_host_path: false  # a missing folder refuses the start, never made root-owned
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the

@@ -121,8 +121,8 @@ def _auth_sync_mount(config: Config) -> dict[str, str]:
     host = Path(config.api.auth_sync_host_dir)
     mount = Path(config.api.auth_sync_socket).parent
     for key, path in (("auth_sync_host_dir", host), ("auth_sync_socket", mount)):
-        if not path.is_absolute() or path == Path(path.anchor):
-            raise ConfigError(f"[api] {key} must be an absolute path below /")
+        if not path.is_absolute() or path == Path(path.anchor) or ".." in path.parts:
+            raise ConfigError(f"[api] {key} must be an absolute path below /, without ..")
     return {"TICKR_AUTH_SYNC_HOST": _safe("auth_sync_host_dir", str(host)),
             "TICKR_AUTH_SYNC_MOUNT": _safe("auth_sync_socket", str(mount))}
 

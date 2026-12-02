@@ -1235,14 +1235,27 @@ def test_the_api_mounts_tickr_auth_s_socket_folder_read_only_where_its_config_lo
     api = compose.split("\n  api:\n", 1)[1].split("\n  chart-feed:\n", 1)[0]
     assert ("source: ${TICKR_AUTH_SYNC_HOST:?run render-systemd and load its limits.env}\n"
             "        target: ${TICKR_AUTH_SYNC_MOUNT:?run render-systemd and load its "
-            "limits.env}\n        read_only: true\n") in api
+            "limits.env}\n        read_only: true\n        bind:\n"
+            "          create_host_path: false") in api
     assert compose.count("TICKR_AUTH_SYNC_HOST") == 1  # the API only, never a job or the bot
     auth = tomllib.loads((ROOT / "config" / "auth.toml").read_text("utf-8"))["sync"]
     assert values["TICKR_AUTH_SYNC_MOUNT"] == auth["socket_dir"]
     auth_compose = (ROOT / "ops" / "auth" / "compose.yaml").read_text("utf-8")
     assert f"target: {auth['socket_dir']}\n" in auth_compose
+    assert "target: /run/tickr-auth-sync\n        bind:\n          create_host_path: false" \
+        in auth_compose
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("auth_sync_host_dir", "auth/sync"), ("auth_sync_host_dir", "/"),
+    ("auth_sync_host_dir", "/.."), ("auth_sync_host_dir", "/srv/tickr/auth/sync/../../.."),
+    ("auth_sync_socket", "/snapshot.sock"), ("auth_sync_socket", "/run/../app/data/x.sock")])
+def test_a_socket_folder_that_is_not_a_plain_absolute_path_below_root_is_refused(config_path, key,
+                                                                                value):
     text = config_path.read_text("utf-8")
-    config_path.write_text(text.replace('auth_sync_host_dir = "/srv/tickr/auth/sync"',
-                                        'auth_sync_host_dir = "auth/sync"'), "utf-8")
-    with pytest.raises(config_module.ConfigError, match="auth_sync_host_dir"):
+    old = {"auth_sync_host_dir": 'auth_sync_host_dir = "/srv/tickr/auth/sync"',
+           "auth_sync_socket": 'auth_sync_socket = "/run/tickr-auth-sync/snapshot.sock"'}[key]
+    assert old in text
+    config_path.write_text(text.replace(old, f'{key} = "{value}"'), "utf-8")
+    with pytest.raises(config_module.ConfigError, match=key):
         systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
