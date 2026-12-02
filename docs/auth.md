@@ -188,8 +188,8 @@ The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered even
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
 marks it delivered only on 204. Each event carries the store's `generation` and the store
 revision of its change (`outbox.revision`, set in the change's transaction and never changed
-after; events queued before schema 11 got the revision of that migration, one step past their
-change). A failure is retried with the same event id, version and revision, the
+after; events queued before schema 11 got one step past the store's revision at that migration,
+so at or past their change). A failure is retried with the same event id, version and revision, the
 wait doubling from `retry_seconds` up to `max_retry_seconds`; the bot applies an event
 idempotently. While an account has an undelivered event, no grant is signed for it: sign-in
 answers 503 `revocation_pending`. At start the sender posts each account's newest event again

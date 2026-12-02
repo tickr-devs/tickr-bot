@@ -228,9 +228,10 @@ DROP TRIGGER revision_accounts_update;
 # Added in version 11: each revoke event carries the store revision of the change that queued it
 # (written by `advance` in that transaction, after the outbox row's own revision step), so the
 # trading API holds the account until it has applied a complete snapshot at or past it. A
-# revision, once set, never changes. Rows queued before this version get the revision of this
-# migration, one step past every change they could stand for (an event read as later than it
-# was only holds its account longer; never shorter).
+# revision, once set, never changes. Rows queued before this version get one step past the
+# store's revision at this migration, so at or past the change each stands for, possibly many
+# steps past it (an event read as later than it was only holds its account longer; never
+# shorter).
 SCHEMA_11 = """
 ALTER TABLE outbox ADD COLUMN revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0);
 UPDATE authority SET revision = revision + 1 WHERE EXISTS (SELECT 1 FROM outbox);

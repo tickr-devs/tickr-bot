@@ -16,7 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from tickr.api import devices, revocation, signin
+from tickr.api import authsocket, authsync, devices, revocation, signin
 from tickr.api import server as api_server
 from tickr.api.revoke import (
     CleanupPending,
@@ -280,6 +280,41 @@ def test_a_body_without_generation_and_revision_is_read_only_while_sync_is_off()
     assert parse_event(legacy, sync=False)
     assert not parse_event(legacy, sync=True)
     assert parse_event(BODY, sync=False) and parse_event(BODY, sync=True)
+
+
+LEGACY = {k: v for k, v in BODY.items() if k not in ("generation", "revision")}
+
+
+def test_a_body_without_generation_and_revision_is_applied_while_sync_is_off(
+        settings, revoker, provider):
+    server, listener = revoker
+    assert settings.auth_sync is None
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    assert post(listener, LEGACY)[0].status == 204
+    assert floors(settings).accounts == {ACCOUNT: 2}
+
+
+@pytest.fixture
+def synced_revoker(settings, serve, tmp_path):  # noqa: F811
+    synced = replace(settings, auth_sync=(
+        tmp_path / "checkpoint.json", authsync.Freshness(120, 30),
+        authsocket.Source(tmp_path / "snapshot.sock", 1501, 2, 1024)))
+    server = serve(synced)
+    synced.revoke_token_hash_path.write_text(
+        hashlib.sha256(SERVICE_TOKEN.encode()).hexdigest() + "\n", "ascii")
+    listener = _serve(RevokeServer(server))
+    yield synced, server, listener
+    listener.shutdown()
+    listener.server_close()
+
+
+def test_with_sync_on_only_the_full_body_is_applied(synced_revoker, provider):
+    synced, server, listener = synced_revoker
+    assert sign_in(server, grant(provider, sv=1))[0].status == 200
+    assert post(listener, LEGACY)[0].status == 400
+    assert floors(synced).accounts == {ACCOUNT: 1}
+    assert post(listener, BODY)[0].status == 204
+    assert floors(synced).accounts == {ACCOUNT: 2}
 
 
 def test_the_listener_answers_no_other_route(revoker):
