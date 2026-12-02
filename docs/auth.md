@@ -241,8 +241,18 @@ fetches one snapshot every `[api] auth_sync_poll_seconds` (`tickr.api.authpoll`)
 to its checkpoint (`tickr.api.authsync`); only an applied snapshot renews freshness, and stderr
 gets one line per change of outcome (applied, or one cause). Each revoke event is applied to the
 checkpoint after the floor, and holds its account until a snapshot at or past its revision; a
-checkpoint that cannot be written answers `503` so tickr-auth sends the event again. Nothing
-refuses a request by the checkpoint yet: the gate comes separately.
+checkpoint that cannot be written answers `503` so tickr-auth sends the event again.
+
+The gate (`_authority_refused` in `tickr.api.server`), also only while the switch is on: a
+sign-in (before its grant is spent), a refresh (before the refresh token is retired) and every
+request of a signed-in app or browser on the remote port ask the checkpoint first
+(`Reconciler.refused`). An account tickr-auth does not let sign in (`not_eligible`,
+`unknown_account`), or a sign-in made before sessions were bound to an account
+(`unbound_session`), gets `401`. Every other cause (`snapshot_stale`, `pending_snapshot`,
+`uninitialized`, `checkpoint_unreadable`, a block, a distrusted store) gets `503`: the app keeps
+its tokens and tries again, and nothing was spent. A paired device (no tickr.bot sign-in) and
+the local port are not gated. Live confirmation's own check (a snapshot fetched at confirm
+time) comes separately.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

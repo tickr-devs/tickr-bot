@@ -317,9 +317,8 @@ def test_with_sync_on_only_the_full_body_is_applied(synced_revoker, provider):
         assert remote_listener.reconciler is server.reconciler
     finally:
         remote_listener.server_close()
-    assert sign_in(server, grant(provider, sv=1))[0].status == 200
     assert post(listener, LEGACY)[0].status == 400
-    assert floors(synced).accounts == {ACCOUNT: 1}
+    assert floors(synced).accounts == {}
     assert post(listener, BODY)[0].status == 204
     assert floors(synced).accounts == {ACCOUNT: 2}
 
@@ -345,7 +344,6 @@ def test_with_sync_on_an_unwritable_checkpoint_withholds_204(synced_revoker, pro
         "generation": BODY["generation"], "revision": 4, "accounts": {}}))
     server.reconciler = authsync.Reconciler(synced.auth_sync.checkpoint,
                                             synced.auth_sync.freshness)
-    assert sign_in(server, grant(provider, sv=1))[0].status == 200
 
     def broken(path, checkpoint):
         raise OSError("disk full")
