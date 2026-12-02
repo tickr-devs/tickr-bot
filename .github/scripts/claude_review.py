@@ -12,9 +12,17 @@ before this runs, so a search that starts inside the root cannot walk out of it.
 shell, no network tools and no GitHub token; the OIDC request credentials are removed from the
 environment before Claude starts.
 
+The model is chosen first. A pull request with the label claude-review-critical
+(REVIEW_FORCE_CRITICAL) or one that changes a path listed in the base branch's
+critical-paths file (REVIEW_CRITICAL_PATHS) is reviewed by CRITICAL_MODEL. Any other is triaged
+by TRIAGE_MODEL, which reads the change with the same tools and says whether it touches
+trading-critical, sign-in, startup, secrets or review code; if it does, or the triage fails, the
+review is CRITICAL_MODEL's, otherwise DEFAULT_MODEL's. A wrong guess can only make the review
+stricter.
+
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
-a summary, the line comments, the ids of earlier comments the head fixes ("resolved") and the
-run's cost; the workflow posts it.
+a summary, the line comments, the ids of earlier comments the head fixes ("resolved"), the model
+and why it was chosen, and the run's cost; the workflow posts it.
 
 The Claude API is reached through workload identity federation: the job's GitHub OIDC token,
 kept fresh in a file because it expires after five minutes, is exchanged by the SDK for a
@@ -45,13 +53,23 @@ from claude_agent_sdk import (
     tool,
 )
 from claude_review_paths import pre_tool_use, refusal
+from claude_review_route import critical_paths, load_patterns
 
-# The model that reviews.
-MODEL = "claude-fable-5-2"
+# The model that reviews a pull request touching trading-critical, sign-in, startup, secrets or
+# review code.
+CRITICAL_MODEL = "claude-fable-5-2"
+# The model that reviews every other pull request.
+DEFAULT_MODEL = "claude-opus-5-5"
+# The model that decides, for a pull request outside the critical paths, which of the two reviews.
+TRIAGE_MODEL = "claude-opus-5-5"
 # Upper bound on model turns in one review (each tool call is a turn).
 MAX_TURNS = 80
 # Hard cap on the cost of one review, in US dollars; the SDK stops the run when it is reached.
 MAX_BUDGET_USD = 10.0
+# Upper bound on model turns in one triage.
+TRIAGE_MAX_TURNS = 20
+# Hard cap on the cost of one triage, in US dollars.
+TRIAGE_BUDGET_USD = 2.0
 # Seconds between OIDC token refreshes; GitHub's tokens expire after 300 seconds.
 TOKEN_REFRESH_SECONDS = 240
 # The audience the Claude API federation rule expects on the OIDC token.
@@ -68,6 +86,29 @@ VERDICT_SCHEMA = {
     "required": ["verdict", "summary", "resolved"],
     "additionalProperties": False,
 }
+
+TRIAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "critical": {"type": "boolean"},
+        "reason": {"type": "string"},
+    },
+    "required": ["critical", "reason"],
+    "additionalProperties": False,
+}
+
+TRIAGE_TASK = """Do not review this pull request yet; decide only which reviewer it needs.
+Read the diff, and the changed files where the diff alone is not enough. Answer `critical` true
+when the change touches, directly or through code it calls or is called by, any of: placing,
+cancelling or replacing orders; stops and position protection; risk limits; reconciliation with
+the broker; the broker client; the live trading loop; startup, shutdown and recovery; storage of
+orders, fills or positions; the Production barrier or the configuration it reads; sign-in,
+sessions, passkeys, tokens, permissions or any other authentication or authorization; secrets
+and their handling; the server, its image or deployment; the repository rules, CI or the review
+and merge workflows. When unsure, answer true. `reason` is one English sentence naming what
+decided it. The repository's own review instructions follow, for what is critical here.
+
+"""
 
 comments: list[dict[str, object]] = []
 
@@ -152,8 +193,8 @@ async def keep_token_fresh(path: Path, request_url: str, request_token: str) -> 
         write_token(path, token)
 
 
-async def review(review_dir: Path, instructions: str) -> dict[str, object]:
-    prompt = (
+def context(review_dir: Path) -> str:
+    return (
         f"Repository: {os.environ['GH_REPO']}\n"
         f"Pull request: #{os.environ['PR']}\n"
         f"Head commit: {os.environ['HEAD_SHA']}\n\n"
@@ -161,12 +202,19 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         f"earlier comments by trusted accounts in {review_dir}/comments.json. The head commit "
         "is checked out in head/; paths in the diff and in your line comments are relative to "
         "head/ (write them without the head/ prefix). Files outside the current directory "
-        "cannot be read.\n\n" + instructions
+        "cannot be read.\n\n"
     )
+
+
+async def ask(
+    model: str, prompt: str, schema: dict[str, Any], max_turns: int, budget_usd: float
+) -> ResultMessage:
+    """One Claude run with the read-only tools and the line-comment tool; returns its result,
+    or exits when the run fails or returns no structured output."""
     options = ClaudeAgentOptions(
-        model=MODEL,
-        max_turns=MAX_TURNS,
-        max_budget_usd=MAX_BUDGET_USD,
+        model=model,
+        max_turns=max_turns,
+        max_budget_usd=budget_usd,
         tools=["Read", "Grep", "Glob"],
         allowed_tools=[COMMENT_TOOL],
         can_use_tool=allow_tool,
@@ -175,7 +223,7 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
             "PreToolUse": [HookMatcher(matcher=None, hooks=[guard_tool], on_failure="block")]
         },
         mcp_servers={"review": create_sdk_mcp_server("review", tools=[comment_on_line])},
-        output_format={"type": "json_schema", "schema": VERDICT_SCHEMA},
+        output_format={"type": "json_schema", "schema": schema},
         setting_sources=[],
     )
     result: ResultMessage | None = None
@@ -185,14 +233,55 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
     if result is None:
         raise SystemExit("the review ended without a result")
     if result.is_error or not isinstance(result.structured_output, dict):
-        print(f"review failed: {result.subtype}; {result.errors or result.result}", file=sys.stderr)
+        print(f"run failed: {result.subtype}; {result.errors or result.result}", file=sys.stderr)
         raise SystemExit(1)
+    return result
+
+
+async def choose_model(review_dir: Path, instructions: str) -> tuple[str, str, float]:
+    """The reviewing model, why it was chosen, and the triage's cost in US dollars."""
+    forced = os.environ["REVIEW_FORCE_CRITICAL"].strip()
+    if forced not in ("true", "false"):
+        raise SystemExit(f"REVIEW_FORCE_CRITICAL must be true or false, got {forced!r}")
+    if forced == "true":
+        return CRITICAL_MODEL, "label claude-review-critical", 0.0
+    patterns = load_patterns(Path(os.environ["REVIEW_CRITICAL_PATHS"]).read_text("utf-8"))
+    changed = (review_dir / "files.txt").read_text("utf-8").splitlines()
+    matched = critical_paths(changed, patterns)
+    if matched:
+        return CRITICAL_MODEL, f"changes a critical path ({matched[0]})", 0.0
+    try:
+        triage = await ask(
+            TRIAGE_MODEL, context(review_dir) + TRIAGE_TASK + instructions, TRIAGE_SCHEMA,
+            TRIAGE_MAX_TURNS, TRIAGE_BUDGET_USD,
+        )
+    except SystemExit:
+        return CRITICAL_MODEL, "the triage failed", 0.0
+    finally:
+        # The triage may not leave comments; only the review's count.
+        comments.clear()
+    answer = triage.structured_output
+    cost = triage.total_cost_usd or 0.0
+    # ask() returns only a dict as structured output; anything but an explicit false is critical.
+    reason = f"triage: {answer.get('reason')}"
+    if answer.get("critical") is not False:
+        return CRITICAL_MODEL, reason, cost
+    return DEFAULT_MODEL, reason, cost
+
+
+async def review(review_dir: Path, instructions: str) -> dict[str, object]:
+    model, route, triage_cost = await choose_model(review_dir, instructions)
+    result = await ask(
+        model, context(review_dir) + instructions, VERDICT_SCHEMA, MAX_TURNS, MAX_BUDGET_USD
+    )
     return {
         "verdict": result.structured_output["verdict"],
         "summary": result.structured_output["summary"],
         "comments": comments,
         "resolved": result.structured_output["resolved"],
-        "cost_usd": result.total_cost_usd,
+        "model": model,
+        "route": route,
+        "cost_usd": (result.total_cost_usd or 0.0) + triage_cost,
         "turns": result.num_turns,
     }
 
@@ -212,7 +301,8 @@ async def main() -> None:
         refresher.cancel()
         token_file.unlink(missing_ok=True)
     (review_dir / "result.json").write_text(json.dumps(outcome))
-    print(f"verdict {outcome['verdict']}, {len(comments)} line comments, "
+    print(f"model {outcome['model']} ({outcome['route']}), "
+          f"verdict {outcome['verdict']}, {len(comments)} line comments, "
           f"{outcome['turns']} turns, cost ${outcome['cost_usd']}")
 
 

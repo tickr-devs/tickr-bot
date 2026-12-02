@@ -6,8 +6,11 @@ name: claude-review
 #
 # Runs on every push to a pull request (and when one is opened, reopened or marked ready for
 # review). Adding the label `claude-review` asks for one more pass on the same head; the label is
-# removed afterwards. Each run first turns auto-merge off, so a head pushed after an approval
-# never merges unreviewed; only an approval of that exact head turns it back on. A "changes"
+# removed afterwards. The label `claude-review-critical` stays on and makes every review of the
+# pull request use the critical-path model; it can only make the review stricter (see
+# .github/scripts/claude_review.py for how the model is chosen). Each run first turns auto-merge
+# off, so a head pushed after an approval never merges unreviewed; only an approval of that exact
+# head turns it back on. A "changes"
 # verdict also dismisses the App's earlier approvals. Drafts are skipped.
 #
 # Safety:
@@ -44,7 +47,9 @@ jobs:
     if: >-
       ${{ !github.event.pull_request.draft
       && github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+      && (github.event.action != 'labeled'
+          || contains(fromJSON('["claude-review", "claude-review-critical"]'),
+                      github.event.label.name)) }}
     # Auto-merge is turned off and on with contents and pull-requests write; nothing else runs here.
     permissions:
       contents: write
@@ -64,14 +69,16 @@ jobs:
             gh pr merge "$PR" --disable-auto
           fi
       - name: Remove the review request label
-        if: ${{ github.event.action == 'labeled' }}
+        if: ${{ github.event.action == 'labeled' && github.event.label.name == 'claude-review' }}
         run: gh api -X DELETE "repos/$GH_REPO/issues/$PR/labels/claude-review" --silent
   claude-pr-review:
     needs: claude-review-reset
     if: >-
       ${{ !github.event.pull_request.draft
       && github.event.pull_request.head.repo.full_name == github.repository
-      && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+      && (github.event.action != 'labeled'
+          || contains(fromJSON('["claude-review", "claude-review-critical"]'),
+                      github.event.label.name)) }}
     # One review per pull request at a time; a newer push cancels the review of the older head.
     # Set on the job, not the workflow, so that a skipped run (another label) cancels nothing.
     concurrency:
@@ -132,6 +139,9 @@ jobs:
             > "$REVIEW_DIR/pr.json"
           gh api "repos/$GH_REPO/pulls/$PR" -H "Accept: application/vnd.github.diff" \
             > "$REVIEW_DIR/diff.patch"
+          # Every changed path, with the old name of a renamed file, for the model choice.
+          gh api --paginate "repos/$GH_REPO/pulls/$PR/files?per_page=100" \
+            --jq '.[] | .filename, (.previous_filename // empty)' > "$REVIEW_DIR/files.txt"
           trusted='select(.author_association == "OWNER" or .author_association == "MEMBER"
             or .author_association == "COLLABORATOR" or .user.login == "github-actions[bot]")'
           {
@@ -161,6 +171,11 @@ jobs:
           # Outside review/, so Claude cannot read it.
           ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/claude-oidc/identity-token
           REVIEW_INSTRUCTIONS: ${{ github.workspace }}/.github/claude-review.md
+          # From the base branch: the paths that always get the critical-path model.
+          REVIEW_CRITICAL_PATHS: ${{ github.workspace }}/.github/claude-review-critical.txt
+          # "true" when the pull request carries the label claude-review-critical.
+          REVIEW_FORCE_CRITICAL: >-
+            ${{ contains(github.event.pull_request.labels.*.name, 'claude-review-critical') }}
         working-directory: review
         run: |
           mkdir -p -m 700 "$(dirname "$ANTHROPIC_IDENTITY_TOKEN_FILE")"
@@ -180,11 +195,13 @@ jobs:
           esac
           cost=$(jq -r .cost_usd "$result")
           turns=$(jq -r .turns "$result")
+          model=$(jq -r .model "$result")
+          route=$(jq -r .route "$result")
           body="**Claude review: $title** at $HEAD_SHA
 
           $(jq -r .summary "$result")
 
-          <sub>.github/workflows/claude-review.yml · $turns turns · cost \$$cost</sub>"
+          <sub>.github/workflows/claude-review.yml · $model ($route) · $turns turns · cost \$$cost</sub>"
           # On "changes", one review with every line comment; a comment on a line outside the diff
           # makes GitHub refuse the whole review, so then the comments go into the body instead.
           # An approval opens no threads: any notes go into the body.

@@ -1,0 +1,28 @@
+# Paths whose changes are always reviewed by the critical-path model (CRITICAL_MODEL in
+# .github/scripts/claude_review.py), without a triage. Read from the base branch by the
+# claude-review workflow. One pattern per line, matched case-sensitively against every changed
+# path (old and new names); "*" also matches "/", so a folder pattern covers new files in it.
+# A pull request that matches nothing is triaged by meaning, and the reviewer asks for a pattern
+# here when it finds trading-critical, sign-in or startup code that none covers.
+
+# Orders, stops, risk, reconciliation, the live loop and startup/recovery.
+src/tickr/broker/*
+src/tickr/engine/*
+src/tickr/live/*
+src/tickr/risk/*
+src/tickr/runtime/*
+src/tickr/store.py
+src/tickr/lock.py
+# The Production barrier and the limits it reads.
+src/tickr/config.py
+config/bot.toml
+# Sign-in and its configuration.
+src/tickr/auth/*
+config/auth.toml
+config/signin/*
+# The server: image, services and their secrets handling.
+Dockerfile
+ops/*
+# The rules and the review and release machinery.
+CLAUDE.md
+.github/*
