@@ -31,7 +31,7 @@ a new or changed schema's Swift model is pushed to that same branch, so both lan
 - One stage at a time (see `docs/spec-v1.md`, "Stages"). Work on a branch, open a pull request, keep PRs small (one reviewable idea).
 - CI must be green. Tests run in a couple of minutes; if they get slow, fix that first.
 - Trading-critical code (orders, stops, risk, reconciliation, storage, startup/recovery) needs an independent review before merge.
-- The `claude-review` workflow reviews every head of a non-draft pull request from a branch of this repository and, when it approves, approves and queues that head; threads never merge or queue their own pull requests.
+- The `claude-review` workflow reviews every head of a non-draft pull request from a branch of this repository and, when it approves, approves and queues that head; agent sessions never merge or queue their own pull requests.
 - No evidence packets, receipts, trackers or design tables. The PR description says what changed, how it was tested, and what is left.
 - Never weaken a test, raise a timeout or add a retry to make CI pass.
 - Code that talks to a real broker is verified against the Sandbox on the server (the bot runs nowhere else); cloud agents test against `broker/fake.py` and recorded responses in `tests/fixtures/`.
