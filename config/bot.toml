@@ -1585,7 +1585,7 @@ test_seconds = 60
 test_updates = 10
 # Title of the alert a start push carries (iOS starts an activity by push only with an alert that has a title and a
 # body); the product name, the same in every language; read by runtime.live_activity.
-start_alert_title = "tickr.bot"
+start_alert_title = "Tickr.bot"
 # Body of that alert, one short English line; without a body iOS logs "start without an alert configuration" and
 # drops the start; read by runtime.live_activity.
 start_alert_body = "Trading day started"
@@ -1606,11 +1606,11 @@ file = "offsite-alarm.json"
 # may be stale. Each write is one copy to the bucket by the heartbeat; read by runtime.offsite.
 refresh_seconds = 60
 # Title of the alert push the function sends to every device's alert token, time-sensitive; read by runtime.offsite.
-push_title = "tickr.bot server silent"
+push_title = "Tickr.bot server silent"
 # Body of that alert push, one short English line; read by runtime.offsite.
 push_body = "No heartbeat from the bot server: the bot can neither act nor report until it answers again."
 # Text of the Telegram message the function sends to [alerts] Telegram chat; read by runtime.offsite.
-telegram_text = "tickr.bot server silent: no heartbeat from the bot server. Check it in AWS."
+telegram_text = "Tickr.bot server silent: no heartbeat from the bot server. Check it in AWS."
 
 [chart]
 # Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the chart

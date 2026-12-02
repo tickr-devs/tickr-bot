@@ -167,7 +167,7 @@ class Notifier(Protocol):
 # Telegram Bot API protocol constants: the method, its JSON fields and the HTTPS scheme.
 TELEGRAM_SCHEME = "https"
 TELEGRAM_METHOD = "sendMessage"
-# No link preview: every alert names tickr.bot, which Telegram would turn into a site card.
+# No link preview: every alert names Tickr.bot, which Telegram would turn into a site card.
 TELEGRAM_NO_PREVIEW = {"is_disabled": True}
 HTTP_OK = 200
 Opener = Callable[[urllib.request.Request, float], Any]
@@ -471,7 +471,7 @@ class Recipients(NamedTuple):
 EndedSink = Callable[[tuple[str, ...]], None]
 # The product name every alert title starts with (Telegram, push, the alerts feed): the one source
 # for the API, the runtime commands and `tickr run`. Internal names (package, services) stay Tickr.
-ALERT_TITLE = "tickr.bot"
+ALERT_TITLE = "Tickr.bot"
 # The feed line's title for an ended sign-in: the watchdog relays a feed line whose title ends
 # with " device-session" (`watchdog._relayed_text`), as the API's own device-session alerts.
 ENDED_TITLE = f"{ALERT_TITLE}: {AlertKind.DEVICE_SESSION.value}"

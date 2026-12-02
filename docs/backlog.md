@@ -536,7 +536,7 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   addresses and the firewall rules; (2) an IAM principal limited to FromAddress signin@tickr.bot,
   with owner-run steps to create and rotate its key; (3) the activation pull request, with an
   independent review. Status: waiting on the owner (resume after the model is trained).
-- **W20** One product name for people: every text a person sees says "tickr.bot", not "Tickr";
+- **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
   Left: (1) bot alert titles shown in push and Telegram: `ALERT_TITLE` (api/__main__.py), `TITLE`
