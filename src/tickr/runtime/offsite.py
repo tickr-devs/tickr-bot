@@ -178,14 +178,17 @@ class Writer:
 
 
 def start(config: Config, client: ApnsClient, journal: Journal,
-          clock: Callable[[], datetime]) -> threading.Thread | None:
+          clock: Callable[[], datetime],
+          stop: threading.Event | None = None) -> threading.Thread | None:
     """The writer's daemon thread when `[offsite_alarm] enabled`; None otherwise, after removing
-    a file an earlier run left (the heartbeat would copy it on and the function send it)."""
+    a file an earlier run left (the heartbeat would copy it on and the function send it). The
+    thread runs until `stop` is set: the watchdog never sets it (the thread ends with the
+    process), a test does."""
     if not config.offsite_alarm.enabled:
         remove(config, journal)
         return None
     writer = Writer(config, client, journal, clock)
-    thread = threading.Thread(target=writer.run, args=(threading.Event(),),
+    thread = threading.Thread(target=writer.run, args=(stop or threading.Event(),),
                               name="offsite-alarm", daemon=True)
     thread.start()
     return thread

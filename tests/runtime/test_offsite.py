@@ -210,6 +210,18 @@ def test_a_device_left_out_is_journaled_once_by_its_hash(cfg, store, environ):  
     assert "f6" * 32 not in json.dumps(written(cfg))
 
 
+def test_a_device_of_a_refused_topic_is_journaled_once_and_left_out(cfg, store, environ):  # noqa: F811
+    store.register("other", PushToken(PushTokenKind.ALERT, "e7" * 32, "development",
+                                      "bot.tickr.other", IOS, AT))
+    journal: list = []
+    w = writer(cfg, store, environ, journal)
+    w.step()
+    w.step()
+    assert journal == [(offsite.RECORD, {"failures": [
+        f"device {short_hash('e7' * 32)} left out: topic-refused"]})]
+    assert "e7" * 32 not in json.dumps(written(cfg))
+
+
 def test_the_senders_notes_are_journaled_once_not_logged_each_look(cfg, store, environ, capsys):  # noqa: F811
     devices = cfg.root / cfg.run.data_dir / "devices.json"
     devices.write_text("{not json")
@@ -232,10 +244,17 @@ def test_start_runs_the_writer_and_a_disabled_one_removes_the_old_file(cfg, stor
     assert offsite.start(off, client, lambda record, body: None, Now()) is None
     assert not path.exists()
     assert offsite.start(off, client, lambda record, body: None, Now()) is None  # missing is fine
-    thread = offsite.start(cfg, client, lambda record, body: None, Now())
+    stop = threading.Event()
+    thread = offsite.start(cfg, client, lambda record, body: None, Now(), stop)
     assert thread is not None and thread.daemon
+    for _ in range(500):  # the first look writes the file at once; up to 5 s on a slow worker
+        if path.exists():
+            break
+        stop.wait(0.01)
+    stop.set()
     thread.join(timeout=5)
     assert path.exists()
+    assert not thread.is_alive()
 
 
 def test_a_failed_look_is_journaled_by_its_type_and_the_next_one_goes_on(cfg, store, environ):  # noqa: F811
