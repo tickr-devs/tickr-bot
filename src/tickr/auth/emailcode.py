@@ -20,8 +20,11 @@ transaction; `flows.Factors.totp_sign_in` finishes it. The code alone never yiel
 and checks that the code is still open, unexpired and at the account's version in the same
 transaction, then sends outside it. A sent mail is erased. A provider answer that may or may not
 have been taken (`MailUncertain`) leaves the claim to lapse, and the same sealed mail, with the
-same code, is tried again, at most `[email] max_sends` times. A mail that arrives after its code
-was superseded carries a code that no longer works.
+same code, is tried again, at most `[email] max_sends` times. `MailRefused` drops the mail.
+`MailBroken` (no mail can be sent now) gives the attempt back and keeps the claim, so the mail
+stays queued until the sender works again. A mail that arrives after its code was superseded
+carries a code that no longer works. The SES Mailer and the worker that drains the outbox are in
+`sesmail`.
 """
 
 from __future__ import annotations

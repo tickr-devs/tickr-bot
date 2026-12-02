@@ -104,8 +104,13 @@ def test_the_client_reads_nothing_ambient(rules, monkeypatch):
     monkeypatch.setenv("AWS_ENDPOINT_URL_SESV2", "https://attacker.invalid")
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     monkeypatch.setenv("AWS_MAX_ATTEMPTS", "5")
+    monkeypatch.setenv("AWS_CA_BUNDLE", "/nonexistent/ca.pem")
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "/nonexistent/ca.pem")
+    monkeypatch.setenv("AWS_USE_FIPS_ENDPOINT", "true")
+    monkeypatch.setenv("AWS_USE_DUALSTACK_ENDPOINT", "true")
     client = sesmail.make_client(rules, "AKIDEXAMPLE", "not-a-real-secret")
     assert client.meta.endpoint_url == f"https://email.{rules.ses_region}.amazonaws.com"
+    assert client._endpoint.http_session._verify is True  # noqa: SLF001
     assert client.meta.config.proxies == {}
     assert client.meta.config.retries["total_max_attempts"] == 1
     assert client.meta.config.connect_timeout == rules.ses_connect_timeout_seconds
@@ -142,6 +147,9 @@ def test_the_worker_drains_then_idles_and_waits_while_the_sender_is_broken(rules
     assert worker.step() == rules.broken_wait_seconds
     assert worker.step() == rules.broken_wait_seconds
     assert len(lines) == 1 and "sender not usable" in lines[0]  # reported once, no address
+    worker.outbox = _Outbox([False])  # nothing due proves nothing about the sender
+    assert worker.step() == rules.idle_seconds and len(lines) == 1
+    worker.outbox = _Outbox([True, False])
     assert worker.step() == rules.idle_seconds and "usable again" in lines[-1]
     worker.outbox = _Outbox([RuntimeError(TO)])
     assert worker.step() == rules.broken_wait_seconds and TO not in lines[-1]
@@ -163,8 +171,13 @@ def test_one_attempt_must_end_inside_its_claim_and_names_are_distinct(cfg):
                               ("ses_connect_timeout_seconds", 0, "above 0"),
                               ("idle_seconds", 0, "above 0"),
                               ("sender", "Sign In <signin@tickr.bot>", "sender"),
-                              ("ses_region", "us_east_1", "sender"),
+                              ("ses_region", "us_east_1", "ses_region"),
                               ("ses_secret_variable", raw["email"]["ses_key_id_variable"],
+                               "distinct"),
+                              ("ses_secret_variable", raw["recovery"]["codes_key_variable"],
+                               "distinct"),
+                              ("ses_secret_variable", raw["grant"]["key_variable"], "distinct"),
+                              ("ses_key_id_variable", raw["revoke"]["token_variable"],
                                "distinct")):
         bad = {**raw, "email": {**raw["email"], key: value}}
         with pytest.raises(config.ConfigError, match=cause):

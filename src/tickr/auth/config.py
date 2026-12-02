@@ -221,7 +221,7 @@ MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
 SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
-SECRET_VARIABLES = 5  # data key, verifier key, outbox key, SES key id, SES secret: all distinct
+SECRET_VARIABLES = 8  # data, verifier, outbox, codes, grant, revoke keys, SES id, SES secret
 
 
 def load(path: Path | str, root: Path | str | None = None) -> AuthConfig:
@@ -340,12 +340,10 @@ def _check(cfg: AuthConfig) -> None:
         # One attempt must end inside its claim, or a second sender could take the same mail.
         raise ConfigError("[email] ses_read_timeout_seconds: connect plus read below "
                           "claim_seconds")
-    if not SENDER.fullmatch(cfg.email.sender) or not REGION.fullmatch(cfg.email.ses_region):
-        raise ConfigError("[email] sender: one plain address; ses_region: an AWS region name")
-    if len({cfg.email.ses_key_id_variable, cfg.email.ses_secret_variable,
-            cfg.email.verifier_key_variable, cfg.email.outbox_key_variable,
-            cfg.secrets.data_key_variable}) != SECRET_VARIABLES:
-        raise ConfigError("[email] ses_key_id_variable: five distinct secret variables")
+    if not SENDER.fullmatch(cfg.email.sender):
+        raise ConfigError("[email] sender: one plain address")
+    if not REGION.fullmatch(cfg.email.ses_region):
+        raise ConfigError("[email] ses_region: an AWS region name")
     if cfg.email.enabled:
         # The sender (sesmail) is built and tested offline, but turning real sign-in mail on is
         # its own reviewed change with working credentials and transport, so configuration
@@ -359,6 +357,11 @@ def _check(cfg: AuthConfig) -> None:
                                            cfg.email.verifier_key_variable,
                                            cfg.email.outbox_key_variable):
         raise ConfigError("[recovery] codes_key_variable: its own key variable")
+    if len({cfg.email.ses_key_id_variable, cfg.email.ses_secret_variable,
+            cfg.email.verifier_key_variable, cfg.email.outbox_key_variable,
+            cfg.secrets.data_key_variable, cfg.recovery.codes_key_variable,
+            cfg.grant.key_variable, cfg.revoke.token_variable}) != SECRET_VARIABLES:
+        raise ConfigError("[email] ses_key_id_variable: every secret variable distinct")
     if cfg.recovery.enabled:
         # The secret's handoff from the operator to the verified owner is not built yet.
         raise ConfigError("[recovery] enabled: the approval handoff is not available yet")

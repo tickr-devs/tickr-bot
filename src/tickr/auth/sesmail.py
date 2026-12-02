@@ -79,8 +79,12 @@ def make_client(rules: EmailConfig, key_id: str, secret: str) -> Any:
         proxies={},
         ignore_configured_endpoint_urls=True,
         tcp_keepalive=False,
+        use_fips_endpoint=False,
+        use_dualstack_endpoint=False,
     )
-    return session.create_client(SERVICE, region_name=rules.ses_region,
+    # verify=True pins the bundled trust store: AWS_CA_BUNDLE / REQUESTS_CA_BUNDLE are read
+    # only when verify is left unset.
+    return session.create_client(SERVICE, region_name=rules.ses_region, verify=True,
                                  aws_access_key_id=key_id, aws_secret_access_key=secret,
                                  config=config)
 
@@ -142,6 +146,7 @@ class Worker:
         """Send what is due; the seconds to wait before the next step."""
         try:
             while self.outbox.send_one(self.mailer):
+                self._recovered()
                 if self._stop.is_set():
                     return 0
         except MailBroken as exc:
@@ -152,10 +157,13 @@ class Worker:
         except Exception as exc:  # noqa: BLE001 - the worker survives; the type only is logged
             self._log(f"auth mail: send failed ({type(exc).__name__})\n")
             return self.rules.broken_wait_seconds
+        return self.rules.idle_seconds
+
+    def _recovered(self) -> None:
+        """A mail was accepted: only that proves the sender works again."""
         if self._broken:
             self._log("auth mail: sender usable again\n")
             self._broken = False
-        return self.rules.idle_seconds
 
     def run(self) -> None:
         while not self._stop.is_set():

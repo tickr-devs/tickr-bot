@@ -176,7 +176,7 @@ proof_lifetime_seconds = 60
 
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a
-# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load while no mail sender exists; read by the server.
+# TOTP code finishes the sign-in, so it also needs [totp] enabled; false = 404. Refused at load until mail activation (egress and IAM principal) lands; read by the server.
 enabled = false
 # Digits of one emailed code, 6 to 9 (NIST SP 800-63B-4 asks for at least 6); read by emailcode.
 code_digits = 6
