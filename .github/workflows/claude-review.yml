@@ -21,8 +21,8 @@ name: claude-review
 #   never passed in.
 # - Claude runs in .github/scripts/claude_review.py with reads limited to review/ (a PreToolUse
 #   hook denies every other path and tool), no shell, no network tools and no GitHub token in its
-#   environment. Every symlink in the head is removed first, so no search can walk out of review/. It can only record line comments
-#   and return a verdict; this workflow posts them.
+#   environment. Every symlink in the head is removed first, so no search can walk out of
+#   review/. It can only record line comments and return a verdict; this workflow posts them.
 # - The Claude API is reached through workload identity federation (the job's OIDC token is
 #   exchanged for a short-lived Claude API token); no API key is stored in GitHub. The rule,
 #   service account, workspace and organization below are identifiers, not secrets: the rule
@@ -32,7 +32,8 @@ name: claude-review
 #   review has finished, in a separate job that runs no third-party Python. A queue entry or
 #   approval made with the workflow's own token would not start the queue's CI runs or count as a
 #   review. Without TICKR_MERGE_APP_ID that job fails and says so; nothing is queued.
-# - Turning auto-merge off needs contents: write, so it runs in its own job with no checkout.
+# - Turning auto-merge off and resolving review threads need contents: write, so each runs in
+#   its own job with no checkout and no third-party code.
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, labeled]
@@ -88,6 +89,8 @@ jobs:
     timeout-minutes: 40
     outputs:
       verdict: ${{ steps.post.outputs.verdict }}
+      # JSON array of the ids of earlier line comments that this head fixes.
+      resolved: ${{ steps.post.outputs.resolved }}
     env:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
@@ -138,7 +141,8 @@ jobs:
               --jq ".[] | $trusted | {author: .user.login, at: .created_at, body}"
             gh api --paginate "repos/$GH_REPO/pulls/$PR/comments?per_page=100" \
               --jq ".[] | $trusted
-              | {author: .user.login, at: .created_at, path, line: (.line // .original_line), body}"
+              | {id, in_reply_to: .in_reply_to_id, author: .user.login, at: .created_at, path,
+                line: (.line // .original_line), body}"
           } | jq -s 'sort_by(.at)' > "$REVIEW_DIR/comments.json"
       - name: Install the Claude Agent SDK
         # Every package pinned by version and hash (regenerate with
@@ -181,9 +185,12 @@ jobs:
           $(jq -r .summary "$result")
 
           <sub>.github/workflows/claude-review.yml · $turns turns · cost \$$cost</sub>"
-          # One review with every line comment. A comment on a line outside the diff makes GitHub
-          # refuse the whole review, so then the comments go into the body instead.
-          if ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
+          # On "changes", one review with every line comment; a comment on a line outside the diff
+          # makes GitHub refuse the whole review, so then the comments go into the body instead.
+          # An approval opens no threads: any notes go into the body.
+          inline_ok=false
+          [ "$verdict" = changes ] && inline_ok=true
+          if ! $inline_ok || ! jq -n --arg body "$body" --arg sha "$HEAD_SHA" --slurpfile r "$result" \
               '{commit_id: $sha, event: "COMMENT", body: $body,
                 comments: [$r[0].comments[] | {path, line, side: "RIGHT", body}]}' \
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent; then
@@ -193,7 +200,59 @@ jobs:
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "resolved=$(jq -c '[.resolved[] | select(type == "number")]' "$result")" \
+            >> "$GITHUB_OUTPUT"
           echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
+  claude-review-resolve:
+    # Resolves the threads of earlier comments that the reviewed head fixes. A separate job because
+    # resolving a review thread with the workflow token needs contents: write, which the review
+    # job does not get; this job checks nothing out and runs no third-party code. Only the first
+    # comment of an unresolved thread of this pull request, written by this workflow, gets its
+    # thread resolved and a reply naming the head; any other id is skipped.
+    needs: claude-pr-review
+    if: ${{ needs.claude-pr-review.result == 'success' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      RESOLVED: ${{ needs.claude-pr-review.outputs.resolved }}
+    steps:
+      - name: Resolve the fixed comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          threads=$(gh api graphql --paginate -F owner="${GH_REPO%/*}" -F name="${GH_REPO#*/}" \
+            -F pr="$PR" -f query='query($owner: String!, $name: String!, $pr: Int!,
+              $endCursor: String) {
+              repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
+                reviewThreads(first: 100, after: $endCursor) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes { id isResolved comments(first: 1) {
+                    nodes { databaseId author { login } } } } } } } }' \
+            --jq '.data.repository.pullRequest.reviewThreads.nodes[]
+              | select(.isResolved | not)
+              | select(.comments.nodes[0].author.login == "github-actions")
+              | "\(.comments.nodes[0].databaseId) \(.id)"')
+          # Resolved first and replied to only then, so a refused resolve leaves the thread as it
+          # was and the next review can list it again.
+          jq -r 'unique | .[]' <<< "$RESOLVED" | while read -r id; do
+            [[ "$id" =~ ^[0-9]+$ ]] || continue
+            thread=$(awk -v id="$id" '$1 == id { print $2 }' <<< "$threads")
+            [ -n "$thread" ] || continue
+            if ! gh api graphql -f thread="$thread" --silent -f query='mutation($thread: ID!) {
+              resolveReviewThread(input: {threadId: $thread}) { thread { id } } }'; then
+              echo "::warning::could not resolve the thread of comment $id"
+              continue
+            fi
+            gh api -X POST "repos/$GH_REPO/pulls/$PR/comments/$id/replies" \
+              -f body="Fixed at $HEAD_SHA." --silent \
+              || echo "::warning::could not reply to comment $id"
+          done
   claude-review-queue:
     # Acts on the verdict with the App: approves and queues an approved head, or dismisses the
     # App's earlier approvals after "changes". A separate job: no checkout, no third-party Python,

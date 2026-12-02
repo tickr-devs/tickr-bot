@@ -13,7 +13,8 @@ shell, no network tools and no GitHub token; the OIDC request credentials are re
 environment before Claude starts.
 
 The result, written to REVIEW_DIR/result.json, is the verdict ("approve" or "changes"),
-a summary, the line comments and the run's cost; the workflow posts it.
+a summary, the line comments, the ids of earlier comments the head fixes ("resolved") and the
+run's cost; the workflow posts it.
 
 The Claude API is reached through workload identity federation: the job's GitHub OIDC token,
 kept fresh in a file because it expires after five minutes, is exchanged by the SDK for a
@@ -61,8 +62,10 @@ VERDICT_SCHEMA = {
     "properties": {
         "verdict": {"type": "string", "enum": ["approve", "changes"]},
         "summary": {"type": "string"},
+        # Ids of this workflow's earlier line comments that the head now fixes.
+        "resolved": {"type": "array", "items": {"type": "integer"}},
     },
-    "required": ["verdict", "summary"],
+    "required": ["verdict", "summary", "resolved"],
     "additionalProperties": False,
 }
 
@@ -188,6 +191,7 @@ async def review(review_dir: Path, instructions: str) -> dict[str, object]:
         "verdict": result.structured_output["verdict"],
         "summary": result.structured_output["summary"],
         "comments": comments,
+        "resolved": result.structured_output["resolved"],
         "cost_usd": result.total_cost_usd,
         "turns": result.num_turns,
     }
