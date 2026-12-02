@@ -4,18 +4,21 @@ refresh and every request of a signed-in device follow tickr-auth's authority ch
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import replace
 
 import pytest
 
 from tickr.api import authpoll, authsocket, authsync, devices
+from tickr.api.server import make_server
 
-from .test_authsync import FRESH, Clock
-from .test_remote import remote
+from .test_authsync import FRESH
+from .test_authsync import Clock as MonoClock
+from .test_remote import NOW, paired, remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
 from .test_revocation import settings as settings  # noqa: F401
-from .test_server import doc
+from .test_server import Clock, doc, request
 from .test_session import NAME, refresh
 from .test_session import alerts as alerts  # noqa: F401
 from .test_session import serve as serve  # noqa: F401
@@ -37,7 +40,7 @@ def gated(settings, serve, tmp_path):  # noqa: F811
                                  authsocket.Source(tmp_path / "s.sock", 1501, 2, 1024), 20)
     server = serve(replace(settings, auth_sync=sync))
     authsync.save(sync.checkpoint, authsync.first(json.loads(snapshot(5))))
-    clock = Clock()
+    clock = MonoClock()
     server.reconciler = authsync.Reconciler(sync.checkpoint, FRESH, clock)
     assert server.reconciler.snapshot(snapshot(5)) is None
     return server, clock
@@ -65,7 +68,7 @@ def test_without_a_checkpoint_no_grant_is_spent(settings, serve, provider, tmp_p
     assert resp.status == 503 and authsync.UNINITIALIZED in doc(payload)["cause"]
     # Provisioned later, the same grant still works: the refusal spent nothing.
     authsync.save(sync.checkpoint, authsync.first(json.loads(snapshot(5))))
-    server.reconciler = authsync.Reconciler(sync.checkpoint, FRESH, Clock())
+    server.reconciler = authsync.Reconciler(sync.checkpoint, FRESH, MonoClock())
     assert server.reconciler.snapshot(snapshot(5)) is None
     assert sign_in(server, token)[0].status == 200
 
@@ -125,3 +128,63 @@ def test_an_unbound_sign_in_is_401_while_sync_is_on(gated, provider, settings): 
     settings.devices_path.write_text(devices.render((unbound,)), "ascii")
     resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
     assert resp.status == 401 and "unbound_session" in doc(payload)["cause"]
+
+
+def test_a_snapshot_that_raises_the_version_ends_older_sign_ins_without_an_event(
+        gated, provider):  # noqa: F811
+    server, _ = gated
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    # tickr-auth moved the account to version 2; its revoke event never arrived.
+    assert server.reconciler.snapshot(snapshot(6, version=2)) is None
+    resp, payload = remote(server, "GET", "/status", token=answer["access_token"])
+    assert resp.status == 401 and authsync.VERSION_BEHIND in doc(payload)["cause"]
+    assert resp.getheader("WWW-Authenticate") == "Bearer"
+    resp, _ = refresh(server, answer["refresh_token"])
+    assert resp.status == 401 and resp.getheader("WWW-Authenticate") is None
+    resp, _ = sign_in(server, grant(provider, sv=1), name="Mac")
+    assert resp.status == 401 and resp.getheader("WWW-Authenticate") is None
+    assert sign_in(server, grant(provider, sv=2), name="Mac")[0].status == 200
+
+
+def test_a_device_may_always_sign_out_and_drop_its_push_token(gated, provider):  # noqa: F811
+    server, clock = gated
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    clock.now += FRESH.max_age_seconds + 1
+    assert remote(server, "GET", "/status", token=answer["access_token"])[0].status == 503
+    resp, payload = remote(server, "DELETE", "/push-token", token=answer["access_token"])
+    assert resp.status == 200 and doc(payload)["registered"] is False
+    assert remote(server, "DELETE", "/session", token=answer["access_token"])[0].status == 204
+    assert NAME not in stored_names(server)
+
+
+def test_an_unbound_sign_in_cannot_refresh_while_sync_is_on(gated, provider, settings):  # noqa: F811
+    server, _ = gated
+    answer = doc(sign_in(server, grant(provider, sv=1))[1])
+    device = stored(settings)[NAME]
+    unbound = replace(device, session=replace(device.session, account=None, client=None,
+                                              security_version=None))
+    settings.devices_path.write_text(devices.render((unbound,)), "ascii")
+    resp, payload = refresh(server, answer["refresh_token"])
+    assert resp.status == 401 and "unbound_session" in doc(payload)["cause"]
+    assert stored(settings)[NAME] == unbound  # nothing written: the refresh token still stands
+
+
+def stored_names(server):
+    return {d.name for d in devices.parse(server.settings.devices_path.read_text("ascii"))}
+
+
+def test_a_paired_device_and_the_local_port_are_not_gated(settings, serve, tmp_path):  # noqa: F811
+    sync = authpoll.SyncSettings(tmp_path / "auth-sync.json", FRESH,
+                                 authsocket.Source(tmp_path / "s.sock", 1501, 2, 1024), 20)
+    synced = replace(settings, auth_sync=sync)
+    server = serve(synced, now=NOW)
+    assert server.reconciler is not None  # no checkpoint: every account would be refused
+    token = paired(server, synced)
+    assert remote(server, "GET", "/status", token=token)[0].status == 200
+    local = make_server(synced, Clock(NOW))
+    try:
+        threading.Thread(target=local.serve_forever, args=(0.01,), daemon=True).start()
+        assert request(local, "GET", "/status")[0].status == 200
+    finally:
+        local.shutdown()
+        local.server_close()

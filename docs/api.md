@@ -139,9 +139,11 @@ While `[api] auth_sync_enabled` is true, `POST /session` (before the grant is sp
 `POST /session/refresh` (before the refresh token is retired) and every bearer or browser request
 on the remote port of a tickr.bot sign-in first ask tickr-auth's authority checkpoint
 (docs/auth.md, the gate): `401 unauthorized` when the account may not sign in
-(`not_eligible`, `unknown_account`) or the sign-in is not bound to an account
-(`unbound_session`), `503 unavailable` for every other cause (stale, pending, uninitialized,
-unreadable, blocked, distrusted). The cause is named in `cause`; nothing is spent on a refusal.
+(`not_eligible`, `unknown_account`), the sign-in or grant is below the account's known security
+version (`version_behind`) or the sign-in is not bound to an account (`unbound_session`),
+`503 unavailable` for every other cause (stale, pending, uninitialized, unreadable, blocked,
+distrusted). The cause is named in `cause`; nothing is spent on a refusal. `DELETE /session`,
+`DELETE /push-token` and `POST /web/session/end` are never gated.
 
 `POST /session/refresh` (remote port only, no bearer token): body exactly
 `{"refresh_token": "<token>"}`. `200` with a new `session-v1`: both tokens are new, and the

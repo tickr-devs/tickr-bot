@@ -186,7 +186,7 @@ PAIR_ROUTE = "/pair"  # POST on the remote port only: redeem the one-time pairin
 # an account reconciliation can check.
 UNBOUND_SESSION = "unbound_session"
 AUTHORITY_SIGNS_OUT = frozenset({authsync.NOT_ELIGIBLE, authsync.UNKNOWN_ACCOUNT,
-                                 UNBOUND_SESSION})
+                                 authsync.VERSION_BEHIND, UNBOUND_SESSION})
 SESSION_ROUTE = "/session"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
@@ -1123,6 +1123,10 @@ APP_HEADER_VALUE = re.compile(r"^(?P<platform>[a-z]+) [0-9]+(\.[0-9]+)* \((?P<bu
 # What a too-old app may still do: read the minimum, sign out, and keep or drop its push token.
 APP_FLOOR_EXEMPT = frozenset({("GET", APP_SUPPORT), ("DELETE", SESSION_ROUTE),
                               ("POST", PUSH_TOKEN), ("DELETE", PUSH_TOKEN)})
+# What a signed-in device may always do whatever the authority checkpoint says: give access up
+# (sign out, drop its push token). Nothing here grants anything.
+AUTHORITY_EXEMPT = frozenset({("DELETE", SESSION_ROUTE), ("DELETE", PUSH_TOKEN),
+                              ("POST", websession.END_ROUTE)})
 _ERROR_CODES = {
     "forbidden_host": 403, "forbidden_origin": 403, "not_found": 404,
     "method_not_allowed": 405, "length_required": 411, "payload_too_large": 413,
@@ -1410,8 +1414,9 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "the access token has expired; renew it at POST "
                         "/session/refresh", challenge)
             return False
-        if device.session is not None and self._authority_refused(device.session,
-                                                                  device.session.account):
+        if device.session is not None and self._authority_refused(
+                device.session, device.session.account, device.session.security_version,
+                challenge):
             return False
         self.device_name = device.name
         self.device_sha = device.sha256
@@ -1422,7 +1427,8 @@ class Handler(BaseHTTPRequestHandler):
         self.device_family = None if device.session is None else device.session.family
         return True
 
-    def _authority_refused(self, session: devices.Session | None, account: str | None) -> bool:
+    def _authority_refused(self, session: devices.Session | None, account: str | None,
+                           version: int | None, challenge: dict[str, str] | None = None) -> bool:
         """The reconciliation gate (api/authsync.py) for a sign-in, refresh or request of a
         tickr-auth account: True, and the request answered, when the checkpoint refuses
         `account` now. `session` None with an account is a sign-in being redeemed; a session
@@ -1430,16 +1436,23 @@ class Handler(BaseHTTPRequestHandler):
         cannot vouch for. A paired device (no session, no account) is not a tickr-auth sign-in
         and is never gated. Off (no reconciler) gates nothing. A cause that only time or an
         operator clears is 503 (the app keeps its tokens and tries again); an account tickr-auth
-        does not let sign in, or an unbound sign-in, is 401."""
+        does not let sign in, a security version below the one it holds for the account
+        (`version`: the session's or grant's), or an unbound sign-in, is 401, with `challenge`
+        (the bearer routes' header; None for a cookie or a credential in the body). A signed-in
+        device may always give access up (`AUTHORITY_EXEMPT`)."""
         reconciler = self.server.reconciler
         if reconciler is None or (session is None and account is None):
             return False
-        cause = UNBOUND_SESSION if account is None else reconciler.refused(account)
+        if session is not None and (self.command, self._path()) in AUTHORITY_EXEMPT:
+            return False
+        cause = UNBOUND_SESSION if account is None else reconciler.refused(account,
+                                                                           version=version)
         if cause is None:
             return False
-        error = "unauthorized" if cause in AUTHORITY_SIGNS_OUT else "unavailable"
-        self._error(error, f"sign-in authority refuses this account now ({cause})",
-                    {"WWW-Authenticate": "Bearer"} if error == "unauthorized" else None)
+        unauthorized = cause in AUTHORITY_SIGNS_OUT
+        self._error("unauthorized" if unauthorized else "unavailable",
+                    f"sign-in authority refuses this account now ({cause})",
+                    challenge if unauthorized else None)
         return True
 
     def _web_guard(self, web: websession.WebRules) -> bool:
@@ -1510,8 +1523,8 @@ class Handler(BaseHTTPRequestHandler):
         if sessions.access_expired(device, now):
             self._error("unauthorized", "the browser session has ended; sign in on the site")
             return False
-        if device.session is not None and self._authority_refused(device.session,
-                                                                  device.session.account):
+        if device.session is not None and self._authority_refused(
+                device.session, device.session.account, device.session.security_version):
             return False
         self.device_name = device.name
         self.device_sha = device.sha256
@@ -2201,7 +2214,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", exc.cause)
             return None
         # Before the grant is spent: a refusal here leaves it unused.
-        if self._authority_refused(None, checked.account):
+        if self._authority_refused(None, checked.account, checked.security_version or 0):
             return None
         try:
             used = _used_grants(settings.signin_used_path, now)
@@ -2383,8 +2396,9 @@ class Handler(BaseHTTPRequestHandler):
             return None, False
         device = next(d for d in renewed if d.sha256 == devices.digest(issued.access_token))
         # Before anything is written: a refusal here leaves the presented refresh token live.
-        if self._authority_refused(device.session, None if device.session is None
-                                   else device.session.account):
+        session = device.session
+        if self._authority_refused(session, None if session is None else session.account,
+                                   None if session is None else session.security_version):
             return None, False
         # One write retires the presented token and records the new one, before the answer.
         _write_private(settings.devices_path, devices.render(renewed))

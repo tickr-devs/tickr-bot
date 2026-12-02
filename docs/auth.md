@@ -246,12 +246,16 @@ checkpoint that cannot be written answers `503` so tickr-auth sends the event ag
 The gate (`_authority_refused` in `tickr.api.server`), also only while the switch is on: a
 sign-in (before its grant is spent), a refresh (before the refresh token is retired) and every
 request of a signed-in app or browser on the remote port ask the checkpoint first
-(`Reconciler.refused`). An account tickr-auth does not let sign in (`not_eligible`,
-`unknown_account`), or a sign-in made before sessions were bound to an account
-(`unbound_session`), gets `401`. Every other cause (`snapshot_stale`, `pending_snapshot`,
+(`Reconciler.refused`, with the session's or grant's security version). An account tickr-auth
+does not let sign in (`not_eligible`, `unknown_account`), a sign-in or grant below the highest
+version the checkpoint learned for the account, from a snapshot or an event
+(`version_behind`: a late or lost revoke event cannot keep it alive), or a sign-in made before
+sessions were bound to an account (`unbound_session`), gets `401` (with a Bearer challenge on
+bearer routes only). Every other cause (`snapshot_stale`, `pending_snapshot`,
 `uninitialized`, `checkpoint_unreadable`, a block, a distrusted store) gets `503`: the app keeps
-its tokens and tries again, and nothing was spent. A paired device (no tickr.bot sign-in) and
-the local port are not gated. Live confirmation's own check (a snapshot fetched at confirm
+its tokens and tries again, and nothing was spent. Giving access up is never gated: a signed-in
+device may always sign out (`DELETE /session`, `POST /web/session/end`) and drop its push token.
+A paired device (no tickr.bot sign-in) and the local port are not gated. Live confirmation's own check (a snapshot fetched at confirm
 time) comes separately.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
