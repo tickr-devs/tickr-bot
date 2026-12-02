@@ -96,6 +96,8 @@ jobs:
     timeout-minutes: 40
     outputs:
       verdict: ${{ steps.post.outputs.verdict }}
+      # The reviewing model's family name (from its id), shown in the approval.
+      model_name: ${{ steps.post.outputs.model_name }}
       # JSON array of the ids of earlier line comments that this head fixes.
       resolved: ${{ steps.post.outputs.resolved }}
     env:
@@ -197,7 +199,10 @@ jobs:
           turns=$(jq -r .turns "$result")
           model=$(jq -r .model "$result")
           route=$(jq -r .route "$result")
-          body="**Claude review: $title** at $HEAD_SHA
+          # The family name of the model id, capitalised: claude-opus-5-5 gives Opus.
+          [[ "$model" =~ ^claude-([a-z]+)- ]] || { echo "unknown model: $model"; exit 1; }
+          model_name="${BASH_REMATCH[1]^}"
+          body="**Claude review ($model_name): $title** at $HEAD_SHA
 
           $(jq -r .summary "$result")
 
@@ -217,6 +222,7 @@ jobs:
               | gh api "repos/$GH_REPO/pulls/$PR/reviews" --input - --silent
           fi
           echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+          echo "model_name=$model_name" >> "$GITHUB_OUTPUT"
           echo "resolved=$(jq -c '[.resolved[] | select(type == "number")]' "$result")" \
             >> "$GITHUB_OUTPUT"
           echo "Claude review: $title at $HEAD_SHA, cost \$$cost" >> "$GITHUB_STEP_SUMMARY"
@@ -286,6 +292,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       PR: ${{ github.event.pull_request.number }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      MODEL_NAME: ${{ needs.claude-pr-review.outputs.model_name }}
       VERDICT: ${{ needs.claude-pr-review.outputs.verdict }}
       APP_ID: ${{ vars.TICKR_MERGE_APP_ID }}
     steps:
@@ -329,5 +336,5 @@ jobs:
             exit 0
           fi
           gh api "repos/$GH_REPO/pulls/$PR/reviews" -f event=APPROVE -f commit_id="$HEAD_SHA" \
-            -f body="Approved by Claude review at $HEAD_SHA." --silent
+            -f body="Approved by Claude review ($MODEL_NAME) at $HEAD_SHA." --silent
           gh pr merge "$PR" --auto --match-head-commit "$HEAD_SHA"
