@@ -632,7 +632,8 @@ Kept for the record; ids are never reused.
   (R17, T13). The pure rule `src/tickr/risk/trailing.py` and `[trailing_stop]` (off, never in the
   loop) go with R28's cleanup; the replace facts (V1, F5) stay in `docs/webull-facts.md`.
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop placed GTC instead
-  of DAY. Status: dropped (2026-11-28): Webull refuses every stop outside the regular session
+  of DAY. Status: dropped (2026-11-28): outside the regular session Webull refuses every DAY and
+  every session-ALL stop and accepts a GTC CORE stop, which could act only in the regular session (unproven)
   (`docs/webull-facts.md` F7), so a GTC stop protects nothing pre- or post-market; nothing is held
   overnight, and X4's hand-over gives each regular session its DAY stop.
 - **O4** Turn off "Use Tailscale DNS" on the Mac: after a Wi-Fi drop the bot is blind for about a
