@@ -102,6 +102,14 @@ def fill_entry_and_close(world: World) -> None:
         world.broker.fill(cid, Decimal(1), world.bid)
 
 
+def fill_near_sell_stops(world: World, order_type: OrderType) -> None:
+    """The market reaches a SELL stop one tick under the bid, never the far acceptance one."""
+    for o in world.broker.open_orders():
+        if (o.side is Side.SELL and o.order_type is order_type and o.stop_price is not None
+                and o.stop_price >= world.bid - Decimal("0.05")):
+            world.broker.fill(o.client_order_id, Decimal(1), world.bid - Decimal("0.02"))
+
+
 def test_check_time_only_in_extended_sessions_with_room_left() -> None:
     assert sp.check_time(CFG, CALENDAR, POST_TIME)[0] == sp.POST
     pre = datetime(2026, 11, 17, 10, 0, tzinfo=UTC)  # 05:00 ET
@@ -155,8 +163,7 @@ def test_unfilled_entry_is_cancelled_and_nothing_is_triggered(tmp_path: Path) ->
 def test_refused_stop_type_is_not_trigger_tested(tmp_path: Path) -> None:
     def market(world: World) -> None:
         fill_entry_and_close(world)
-        for cid in world.working(Side.SELL, OrderType.STOP_LOSS_LIMIT):
-            world.broker.fill(cid, Decimal(1), world.bid - Decimal("0.02"))
+        fill_near_sell_stops(world, OrderType.STOP_LOSS_LIMIT)
 
     world = World(tmp_path, market)
     world.broker.script("refuse")  # the first order: BUY STOP_LOSS session ALL
@@ -295,10 +302,13 @@ def test_a_fill_detail_never_showed_stops_before_any_sell(tmp_path: Path) -> Non
 def test_positions_lagging_the_entry_fill_are_waited_for(tmp_path: Path) -> None:
     world = World(tmp_path, fill_entry_and_close)
     world.lag_positions(6)
-    world.broker.script("refuse", "refuse", "refuse")  # no stop type: straight to the close
+    # no stop type, BUY or SELL: straight to the close
+    world.broker.script("refuse", "refuse", "refuse", "ack", "refuse")
     code, summary = world.run()
     assert summary["entry"] == sp.FILLED
-    assert [(r.order_type, r.quantity) for r in _sells(world)] == [(OrderType.LIMIT, 1)]
+    assert summary["sell-acceptance"] == {"stop-limit-all": sp.REFUSED}
+    assert [(r.order_type, r.quantity) for r in _sells(world)] == [
+        (OrderType.STOP_LOSS_LIMIT, 1), (OrderType.LIMIT, 1)]  # the refused one, the close
     assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
 
 
@@ -323,7 +333,8 @@ def test_positions_lagging_a_triggered_stop_send_no_second_sell(tmp_path: Path) 
     code, summary = world.run()
     assert summary["trigger-stop-all"].startswith(sp.TRIGGERED)
     assert summary["trigger-stop-limit-all"] == sp.NOT_TESTED
-    assert len(_sells(world)) == 1
+    far, trigger = _sells(world)  # the far acceptance stop-limit, then one trigger stop
+    assert far.order_type is OrderType.STOP_LOSS_LIMIT and trigger.order_type is OrderType.STOP_LOSS
     assert code == sp.EXIT_ANSWERED
 
 
@@ -336,3 +347,23 @@ def test_a_quote_older_than_the_entry_rule_but_within_the_probe_limit_is_used(
     _, summary = world.run()
     assert "not live" not in str(summary.get("stopped"))
     assert world.broker.sent  # the probe went ahead
+
+
+def test_a_protective_sell_stop_limit_is_asked_while_holding_and_then_trigger_tested(
+        tmp_path: Path) -> None:
+    """The BUY stop-limit above the price is refused (as on 2026-11-16); the SELL one far under
+    the bid is asked on its own, and once accepted its trigger is tested."""
+    def market(world: World) -> None:
+        fill_entry_and_close(world)
+        fill_near_sell_stops(world, OrderType.STOP_LOSS_LIMIT)
+
+    world = World(tmp_path, market)
+    world.broker.script("refuse", "refuse", "refuse")  # every BUY acceptance stop
+    code, summary = world.run()
+    assert summary["sell-acceptance"] == {"stop-limit-all": "accepted (SUBMITTED)"}
+    far = next(r for r in world.broker.sent if r.side is Side.SELL)
+    assert far.order_type is OrderType.STOP_LOSS_LIMIT and far.session is TradingSession.ALL
+    assert far.stop_price == Decimal("8.00") and far.limit_price == Decimal("7.84")
+    assert summary["trigger-stop-all"] == sp.NOT_TESTED
+    assert summary["trigger-stop-limit-all"].startswith(sp.TRIGGERED)
+    assert summary["close"] == sp.CLOSED and code == sp.EXIT_ANSWERED
