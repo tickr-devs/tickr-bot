@@ -1542,6 +1542,12 @@ stale_after_seconds = 300
 # Seconds the ended activity stays on the Lock Screen after the day goes flat (aps.dismissal-date = end time plus
 # this); 0 = no dismissal-date, the system default applies; read by runtime.live_activity.
 end_linger_seconds = 0
+# Seconds a push-to-start token registered after the live activity's start (and after every activity_update token)
+# must stand before the watchdog starts the activity again on it: the app sends that token at a launch with no activity
+# showing (a reinstall ended it, or it was swiped away), so the start repeats after each such launch. The wait lets
+# the app register a showing activity's update token first (seconds after the start token); 0 = never start again
+# while an activity is live; read by runtime.live_activity.
+restart_after_seconds = 30
 # File that keeps the last state pushed (and whether an activity is live), relative to [run] data_dir, so a restarted
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.

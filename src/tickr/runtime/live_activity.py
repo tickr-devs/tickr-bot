@@ -22,6 +22,12 @@ registered its token, or every token answered gone: 410 or BadDeviceToken) is no
 either: the next look pushes the change once a token is there, compared with what the phone last
 received. Any other failure keeps it marked sent, never pushed again.
 
+Reinstalling the app, or swiping the activity away, ends it on the phone while the state file
+still says one is live. The app's next launch with no activity showing registers its push-to-start
+token again. Once that registration has stood for `[live_activity] restart_after_seconds` with no
+activity_update token registered after it, and no end or update is due, the activity is started
+again on that token only, once per registration (`_restarts`).
+
 What it pushed is written to `[live_activity] state_file` before the push, so a restarted
 watchdog neither starts a second activity nor repeats an event. Each push is one attempt per
 device, never retried (`alerts.ApnsClient`); a 410 or BadDeviceToken drops that token. A status
@@ -263,6 +269,9 @@ class Sent:
     events: dict[str, Any]
     content: dict[str, Any]
     sent_at: int
+    # Unix seconds of the last start pushed; None in a state file written before it was kept
+    # (such an activity is never started again by `_restarts`).
+    started_at: int | None = None
 
 
 def _prices(content: dict[str, Any]) -> dict[str, Any]:
@@ -302,6 +311,9 @@ class Publisher:
         # first keep-alive after one may come early, with content already shown.
         self._kept_at: int | None = None
         self._kept_outcome: str | None = None
+        # The push-to-start registrations (token, time) last checked for a restart that started
+        # nothing (`_restarts`): not read again until another one stands.
+        self._checked: frozenset[tuple[str, datetime]] = frozenset()
         # The session calendar, read on first need while the bot is silent; None until read.
         self._calendar: SessionCalendar | None = None
         # When the bot wrote the last status read fresh (unix seconds): since then it is silent.
@@ -323,8 +335,9 @@ class Publisher:
             raw = json.loads(self._state_path.read_text("utf-8"))
             if raw.get("version") != STATE_VERSION:
                 raise ValueError("version")
+            started = raw.get("started_at")
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
-                        int(raw["sent_at"]))
+                        int(raw["sent_at"]), None if started is None else int(started))
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -335,7 +348,8 @@ class Publisher:
     def _save(self, sent: Sent) -> None:
         contract.write_atomic(self._state_path, json.dumps(
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
-             "content": sent.content, "sent_at": sent.sent_at}, sort_keys=True))
+             "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at},
+            sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
         """The status file when fresh; a readable one also sets when the bot last wrote it."""
@@ -394,6 +408,7 @@ class Publisher:
         answering = None if sent is None else sent.events.get(ANSWERING)
         before = None if sent is None else {
             k: v for k, v in sent.events.items() if k != ANSWERING}
+        restart: list[PushToken] = []
         if not active:
             if content.state is ActivityState.FLAT:
                 return None
@@ -412,11 +427,15 @@ class Publisher:
         elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
+        elif answering is None and (restart := self._restarts(sent, unix)):
+            # Only when no end or update is due, nor the update that clears `bot_answering`:
+            # those go to every update token first, and the start follows on a later look.
+            event = Event.START
         elif keepalive > 0 and unix - max(sent.sent_at, self._kept_at or 0) >= keepalive:
             return self._keepalive(sent, unix)
         else:
             return None
-        devices, failures = self._recipients(event)
+        devices, failures = (restart, []) if restart else self._recipients(event)
         if event is Event.START and not devices:
             # Nothing can start an activity: it stays not live, and the next look tries again.
             cause = "; ".join(failures) or NO_START_TOKEN
@@ -438,7 +457,8 @@ class Publisher:
         if event is Event.START:
             self._no_start = None
         self._no_update = None
-        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix)
+        started = unix if event is Event.START else (None if sent is None else sent.started_at)
+        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix, started)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
@@ -496,7 +516,7 @@ class Publisher:
         self._no_silent = None
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
-        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix)
+        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix, sent.started_at)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
@@ -531,6 +551,37 @@ class Publisher:
         except CalendarRefused as refused:
             closed = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
             return False if refused.cause in closed else None
+
+    def _restarts(self, sent: Sent, unix: int) -> list[PushToken]:
+        """The push-to-start tokens to start the live activity again on: those registered after
+        the last start and after every activity_update token, and standing for `[live_activity]
+        restart_after_seconds`. The app sends its push-to-start token at each launch with no
+        activity showing, and an activity's update token as soon as one shows; a start token
+        with no update token after it means no activity shows there (a reinstall ended it, or
+        it was swiped away and the app could not start it again itself). So it is started again
+        after every such launch, once per registration. The wait covers an update token that
+        arrives a few seconds late, so a showing activity is never started twice.
+
+        Nothing while the state file has no start time or the wait is 0. The timing comes from
+        one quiet read of the stored tokens (`ApnsClient.registered`), every update token
+        counted; the start goes only to those of them the device list says are current
+        (`ApnsClient.held`), checked once per registration. Nothing, and nothing marked
+        checked, while either cannot be read: an unknown is never taken as no update token."""
+        wait = self._live.restart_after_seconds
+        if sent.started_at is None or wait == 0:
+            return []
+        try:
+            stored = {k: t for k, t in self._client.registered().items()
+                      if t.bundle_id == self._live.app_bundle_id}
+            waiting = _restartable(list(stored.values()), sent.started_at, unix, wait)
+            if waiting <= self._checked:
+                return []
+            held = self._client.held(stored)
+        except NotifyError:
+            return []
+        self._checked = waiting
+        return [t for t in held if t.kind is PushTokenKind.ACTIVITY_START
+                and (t.token, t.registered_at) in waiting]
 
     def _recipients(self, event: Event) -> tuple[list[PushToken], list[str]]:
         """The app's tokens for `event`'s kind (start: push-to-start; update, end: the live
@@ -637,3 +688,14 @@ def test_activity(config: Config, client: ApnsClient, clock: Callable[[], dateti
         if not reached[0]:
             return False
     return all(reached)
+
+
+def _restartable(tokens: list[PushToken], started_at: int, unix: int,
+                 wait: int) -> frozenset[tuple[str, datetime]]:
+    """The push-to-start registrations among `tokens` newer than `started_at` and than every
+    activity_update token among them, standing for `wait` seconds at `unix`."""
+    after = max([started_at, *(_unix(t.registered_at) for t in tokens
+                               if t.kind is PushTokenKind.ACTIVITY_UPDATE)])
+    return frozenset((t.token, t.registered_at) for t in tokens
+                     if t.kind is PushTokenKind.ACTIVITY_START
+                     and after < _unix(t.registered_at) <= unix - wait)

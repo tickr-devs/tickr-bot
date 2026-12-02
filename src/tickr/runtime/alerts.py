@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from tickr.api.contract import PushTokenKind
 from tickr.config import AlertsConfig
 from tickr.runtime.push_tokens import (
+    Key,
     PushToken,
     PushTokenStore,
     StoreError,
@@ -554,6 +555,30 @@ class ApnsClient:
         live = [token for _key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
         return Recipients(live, tuple(failures))
+
+    def registered(self) -> dict[Key, PushToken]:
+        """Every stored token as last registered, read with no side effect (nothing dropped,
+        reported or logged): for a cheap look between pushes. NotifyError when the store cannot
+        be read."""
+        try:
+            return self._store.read()
+        except StoreError as exc:
+            raise NotifyError(f"apns-store-unreadable: {exc}") from None
+
+    def held(self, tokens: dict[Key, PushToken]) -> list[PushToken]:
+        """Those of `tokens` (from `registered`) whose device's sign-in holds them now and that
+        have not expired, read with no side effect; NotifyError while the device list cannot be
+        read (never the local app's alone, as `devices` falls back to) or APNs is not set up."""
+        missing = apns_missing(self._config, self._environ)
+        if missing or not apns_on(self._config, self._environ):
+            raise NotifyError("apns-missing: " + ", ".join(missing or apns_names(self._config))
+                              + " not set")
+        now = datetime.fromtimestamp(self._clock(), UTC)
+        try:
+            held = self._store.held(tokens)
+        except StoreError as exc:
+            raise NotifyError(f"apns-store-unreadable: {exc}") from None
+        return [t for _key, t in sorted(held.items()) if not t.expired(now)]
 
     def send(self, device: PushToken, payload: bytes, *, push_type: str, priority: str,
              topic_suffix: str = "") -> str | None:

@@ -23,7 +23,7 @@ from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.contract import EntryBlock, Fence, Freshness, PushTokenKind, StopState
 from tickr.runtime import live_activity
-from tickr.runtime.alerts import APNS_PATH, ApnsClient
+from tickr.runtime.alerts import APNS_PATH, ApnsClient, NotifyError
 from tickr.runtime.live_activity import ActivityState, Event, Publisher
 from tickr.runtime.push_tokens import PushToken, PushTokenStore
 
@@ -35,6 +35,7 @@ ALERT_TOKEN = "a1" * 32
 START_TOKEN = "c3" * 32
 UPDATE_TOKEN = "d4" * 32
 MAC_UPDATE_TOKEN = "e5" * 32
+SECOND_UPDATE_TOKEN = "f6" * 32
 TOPIC = "bot.tickr.ios.push-type.liveactivity"
 PENDING = replace(POSITION, stop=replace(POSITION.stop, state=StopState.PENDING))
 OTHER = replace(POSITION, symbol="EFGH", stop=replace(POSITION.stop, price=Decimal("7.5")))
@@ -527,6 +528,244 @@ def test_a_restarted_publisher_neither_starts_again_nor_repeats(world):
     assert world.look(positions=(POSITION,)) == (None, [])
     event, _ = world.look()
     assert event is Event.END
+
+
+def _register(world, kind, token, at) -> None:
+    world.store.register("phone", PushToken(kind, token, "development", "bot.tickr.ios", IOS, at))
+
+
+def _started(world, *positions):
+    """A live activity started now, with its update token registered just after the start, as the
+    app does: the tokens' times follow the test clock."""
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
+    event, _ = world.look(positions=positions)
+    assert event is Event.START
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, UPDATE_TOKEN, world.now.at)
+
+
+def test_a_reinstalled_app_gets_the_days_activity_started_again(world):
+    """Reinstalling the app ends its activity; the fresh install registers a new push-to-start
+    token. Once it has stood `restart_after_seconds` with no update token after it, one start goes
+    to that token only, at priority 10, and never again for it."""
+    _started(world, POSITION)
+    wait = world.cfg.live_activity.restart_after_seconds
+    world.now.at += timedelta(minutes=5)
+    new_start = "a7" * 32
+    _register(world, PushTokenKind.ACTIVITY_START, new_start, world.now.at)
+    assert world.look(wait - 1, positions=(POSITION,))[0] is not Event.START  # not long enough
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [new_start]
+    assert calls[0][2]["apns-priority"] == "10"
+    assert _aps(calls[0])["event"] == "start"
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["started_at"] == int(world.now.at.timestamp())
+    world.publisher = world.new_publisher()  # also across a restart of the watchdog
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+
+
+def test_an_app_that_registers_its_activitys_update_token_is_not_started_again(world):
+    """A device that signs in again sends its push-to-start token and then its running activity's
+    update token, seconds apart: the activity still shows, so no second start."""
+    _started(world, POSITION)
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at)
+    world.look(positions=(POSITION,))
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, "b8" * 32, world.now.at)
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
+def test_a_push_to_start_waiting_for_its_update_token_is_not_started_again(world):
+    """Right after a start the new activity's update token may take minutes to arrive: the start
+    token is not newer than the start, so the wait goes on as before."""
+    _register(world, PushTokenKind.ACTIVITY_START, START_TOKEN, world.now.at)
+    world.store.remove("phone", PushTokenKind.ACTIVITY_UPDATE)
+    world.store.remove("local", PushTokenKind.ACTIVITY_UPDATE)
+    world.look(1, positions=(PENDING,))
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
+@pytest.mark.parametrize("why", ["no start time", "off"])
+def test_no_start_again_without_a_start_time_or_with_the_wait_at_0(cfg, store, environ, why):  # noqa: F811
+    if why == "off":
+        cfg = replace(cfg, live_activity=replace(cfg.live_activity, restart_after_seconds=0))
+    world = World(cfg, store, environ)
+    _started(world, POSITION)
+    if why == "no start time":  # a state file written before the start time was kept
+        path = world.data / cfg.live_activity.state_file
+        state = json.loads(path.read_text())
+        del state["started_at"]
+        path.write_text(json.dumps(state))
+        world.publisher = world.new_publisher()
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, "a7" * 32, world.now.at)
+    for _ in range(3):
+        event, _ = world.look(world.cfg.live_activity.restart_after_seconds, positions=(POSITION,))
+        assert event is not Event.START
+
+
+def _restart_waiting(world) -> str:
+    """A live activity shown on the phone and on a second iPhone, then a new push-to-start token
+    of the phone with no update token after it (the app launched with no activity showing); the
+    token is returned."""
+    _started(world, POSITION)
+    world.store.register("second", PushToken(PushTokenKind.ACTIVITY_UPDATE, SECOND_UPDATE_TOKEN,
+                                             "development", "bot.tickr.ios", IOS, world.now.at))
+    world.now.at += timedelta(minutes=5)
+    token = "a7" * 32
+    _register(world, PushTokenKind.ACTIVITY_START, token, world.now.at)
+    return token
+
+
+def test_a_card_swiped_away_is_started_again_after_each_launch(world):
+    """The app sends its push-to-start token again at each launch with no activity showing: each
+    such registration gets one start."""
+    token = _restart_waiting(world)
+    wait = world.cfg.live_activity.restart_after_seconds
+    assert world.look(wait, positions=(POSITION,))[0] is Event.START
+    assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    world.now.at += timedelta(minutes=5)
+    _register(world, PushTokenKind.ACTIVITY_START, token, world.now.at)  # swiped away, launched
+    event, calls = world.look(wait, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_an_update_due_goes_to_every_device_before_the_start_again(world):
+    """A change in the look where a restart stands goes to the update tokens of the devices that
+    still show the activity; the start follows on the next look."""
+    token = _restart_waiting(world)
+    wait = world.cfg.live_activity.restart_after_seconds
+    event, calls = world.look(wait, positions=(POSITION, OTHER))
+    assert event is Event.UPDATE
+    assert sorted(_token(c) for c in calls) == sorted([UPDATE_TOKEN, SECOND_UPDATE_TOKEN])
+    event, calls = world.look(1, positions=(POSITION, OTHER))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_the_bot_answering_again_goes_to_every_device_before_the_start_again(world):
+    """A restart that stood out its wait while the bot was silent waits for the priority 10
+    `bot_answering` update to the devices still showing the alarm."""
+    token = _restart_waiting(world)
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE  # the silent alarm
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.UPDATE
+    assert sorted(_token(c) for c in calls) == sorted([UPDATE_TOKEN, SECOND_UPDATE_TOKEN])
+    assert _aps(calls[0])["content-state"]["reason_code"] == live_activity.BOT_ANSWERING
+    assert world.look(1, positions=(POSITION,)) == (None, [])  # the answering window: no start
+    event, calls = world.look(world.cfg.runtime.watchdog_status_stale_seconds,
+                              positions=(POSITION,))
+    assert event is Event.UPDATE  # the update that clears the reason, to every device
+    assert sorted(_token(c) for c in calls) == sorted([UPDATE_TOKEN, SECOND_UPDATE_TOKEN])
+    assert _aps(calls[0])["content-state"]["reason_code"] is None
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_no_start_again_while_the_device_list_cannot_be_read(world):
+    """While the device list is unreadable nothing is started (`devices` would push to the local
+    app's tokens alone, and an update token left out is never taken as none), and the
+    registration is not marked checked: once the list reads again, the start goes out."""
+    token = _restart_waiting(world)
+    unreadable = world.data / "devices-unreadable.json"
+    unreadable.write_text("not json", "ascii")
+    world.store.devices_path = unreadable
+    wait = world.cfg.live_activity.restart_after_seconds
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    world.store.devices_path = None
+    event, calls = world.look(1, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+
+
+def test_the_device_list_is_read_only_for_a_start_token_not_yet_checked(
+        cfg, store, environ, monkeypatch):  # noqa: F811
+    """Between pushes only the stored tokens are read, quietly; the device list only for a new
+    start registration, once for one that is no recipient. No keep-alive here, which reads its
+    recipients as every push does."""
+    world = World(replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0)),
+                  store, environ)
+    _started(world, POSITION)
+    client = world.publisher._client
+    held = client.held
+    reads: list[int] = []
+    not_current = "a7" * 32
+
+    def counted(tokens):
+        reads.append(len(tokens))
+        return [t for t in held(tokens) if t.token != not_current]
+
+    monkeypatch.setattr(client, "held", counted)
+    monkeypatch.setattr(client, "devices", lambda kind: pytest.fail("devices read"))
+    wait = world.cfg.live_activity.restart_after_seconds
+    for _ in range(3):
+        world.look(wait, positions=(POSITION,))
+    assert reads == []
+    _register(world, PushTokenKind.ACTIVITY_START, not_current, world.now.at)
+    for _ in range(3):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    assert len(reads) == 1
+
+
+def test_a_restart_goes_only_to_a_current_unexpired_sign_in(cfg, store, environ, monkeypatch):  # noqa: F811
+    """With a real device list: of three start registrations that stood out the wait, only the
+    one whose name its device still holds gets the start; one whose name another sign-in now
+    holds, and one whose sign-in expired, get none. The list is read once for them."""
+    held, taken = "1" * 32, "2" * 32
+    devices = cfg.root / cfg.run.data_dir / "devices-list.json"
+    devices.parent.mkdir(parents=True, exist_ok=True)
+    devices.write_text(json.dumps({"devices": [
+        {"name": "phone", "session": None},
+        {"name": "other", "session": {"family": taken}},
+        {"name": "late", "session": {"family": held}}]}), "ascii")
+    store.devices_path = devices
+    world = World(replace(cfg, live_activity=replace(cfg.live_activity, keepalive_seconds=0)),
+                  store, environ)
+    token = _restart_waiting(world)
+    other, late = "b1" * 32, "b2" * 32
+    store.register("other", PushToken(PushTokenKind.ACTIVITY_START, other, "development",
+                                      "bot.tickr.ios", IOS, world.now.at, family=held))
+    store.register("late", PushToken(PushTokenKind.ACTIVITY_START, late, "development",
+                                     "bot.tickr.ios", IOS, world.now.at,
+                                     expires_at=datetime(2000, 1, 1, tzinfo=UTC), family=held))
+    holders = store.holders
+    reads: list[int] = []
+
+    def counted():
+        reads.append(1)
+        return holders()
+
+    monkeypatch.setattr(store, "holders", counted)
+    wait = world.cfg.live_activity.restart_after_seconds
+    event, calls = world.look(wait, positions=(POSITION,))
+    assert event is Event.START
+    assert [_token(c) for c in calls] == [token]
+    for _ in range(2):
+        assert world.look(wait, positions=(POSITION,))[0] is not Event.START
+    assert len(reads) == 1
+
+
+def test_the_quiet_reads_refuse_while_apns_is_not_set_up(cfg, store):
+    client = ApnsClient(cfg.alerts, store, {}, Wire(), Clock())
+    with pytest.raises(NotifyError, match="apns-missing"):
+        client.held(store.read())
+
+
+def test_a_negative_restart_wait_is_refused(tmp_path):
+    text = re.sub(r"(?m)^restart_after_seconds = \d+$", "restart_after_seconds = -1",
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="restart_after_seconds must be 0"):
+        config_module.load(_copy(tmp_path, text))
 
 
 def test_a_gone_token_is_dropped_and_never_retried(cfg, store, environ):  # noqa: F811
