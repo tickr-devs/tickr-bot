@@ -104,7 +104,7 @@ class _Ticks:
     attempted_at: float | None = None  # monotonic seconds of the last sent read, any outcome
     answered_at: float | None = None  # monotonic seconds of the last read that covered its span
     given: tuple[TradePrint, ...] = ()  # the prints of the last answered read not given before
-    newest: datetime | None = None  # the newest print seen (liveness)
+    newest: TradePrint | None = None  # the newest print seen (liveness, and recovery)
     answered: int = 0
     failed: int = 0
     gaps: int = 0
@@ -126,7 +126,7 @@ def new_prints(prints: Sequence[TradePrint], after: datetime, inclusive: bool,
 
 def covers(prints: Sequence[TradePrint], count: int, since: datetime) -> bool:
     """Whether an answer reaches back past `since`: a page shorter than asked is taken to hold
-    every print there is (unproven: a probe on the enable list); a full one must hold a print
+    every print there is (UNPROVEN, docs/webull-facts.md Q1); a full one must hold a print
     strictly before `since` (more prints of `since`'s millisecond may lie beyond the page)."""
     return len(prints) < count or min(p.time for p in prints) < since
 
@@ -205,9 +205,13 @@ class ExtendedWatchFeed:
         if ticks is None:
             return WatchQuote(found.quote, symbol_alive(found, now, liveness), found.last_price,
                               found.last_trade_time)
-        alive = symbol_alive(ExtendedQuote(found.quote, None, ticks.newest), now, liveness)
+        newest = ticks.newest
+        alive = symbol_alive(ExtendedQuote(found.quote, None,
+                                           None if newest is None else newest.time),
+                             now, liveness)
         return WatchQuote(found.quote, alive,
-                          prints=tuple((p.price, p.time) for p in ticks.given))
+                          prints=tuple((p.price, p.time) for p in ticks.given),
+                          newest_print=None if newest is None else (newest.price, newest.time))
 
     def _read_ticks(self, handed: Mapping[str, datetime], mono: float) -> None:
         for symbol, at in handed.items():
@@ -245,10 +249,13 @@ class ExtendedWatchFeed:
             ticks.attempted_at = mono
             covered = covers(prints, count, ticks.covered_to)
             ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive, ticks.at_edge)
-            ticks.inclusive = False
             if prints:
-                newest = max(p.time for p in prints)
-                ticks.newest = newest if ticks.newest is None else max(ticks.newest, newest)
+                ticks.inclusive = False  # an empty first read keeps the open inclusive
+                # the newest print; of several in its millisecond, the lowest (conservative)
+                top = max(prints, key=lambda p: (p.time, -p.price))
+                if ticks.newest is None or top.time >= ticks.newest.time:
+                    ticks.newest = top
+                newest = top.time
                 if newest > ticks.covered_to:
                     ticks.covered_to, ticks.at_edge = newest, 0
                 ticks.at_edge = max(ticks.at_edge,

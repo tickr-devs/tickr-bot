@@ -23,6 +23,7 @@ from tickr.runtime.extended_watch import (
     WATCH_READ_FAILED,
     ExtendedWatchFeed,
     answer_refusal,
+    regular_open,
 )
 from tickr.store import Store
 from tickr.types import ExtendedQuote, Quote, TradePrint
@@ -335,3 +336,36 @@ def test_a_symbol_leaving_the_handed_watch_journals_its_measure(rig: Rig) -> Non
     [summary] = journal(rig, TICKS_SUMMARY)
     assert summary == {"symbol": "ABC", "answered": 2, "failed": 0, "gaps": 0,
                        "longest_between_seconds": 7.0}
+
+
+def test_an_empty_first_read_keeps_the_open_inclusive(tmp_path: Path) -> None:
+    opened = NOW - timedelta(seconds=60)
+    r = Rig(tmp_path)
+    r.feed.regular_open = lambda _at: opened
+    r.market.set_quote(quote(age=1))
+    r.feed.refresh(["ABC"], {"ABC": HANDED})  # no regular print yet
+    r.market.set_prints("ABC", [TradePrint(D("9.60"), opened)])
+    r.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert given(r) == ["9.60"]
+    r.store.close()
+
+
+def test_an_open_after_the_hand_over_starts_from_the_hand_over(tmp_path: Path) -> None:
+    r = Rig(tmp_path)
+    r.feed.regular_open = lambda _at: HANDED + timedelta(seconds=5)
+    r.market.set_quote(quote(age=1))
+    r.market.set_prints("ABC", prints(("9.60", 29), ("9.70", 20)))  # 1 s after the hand-over
+    r.feed.refresh(["ABC"], {"ABC": HANDED})
+    assert given(r) == ["9.60", "9.70"]
+    r.store.close()
+
+
+def test_regular_open_comes_from_the_calendar_or_is_unknown() -> None:
+    from tickr.runtime import service
+
+    assert regular_open(None, NOW) is None
+    calendar = service.load_calendar(CFG)
+    day = calendar.day_at(NOW)
+    assert regular_open(calendar, NOW) == day.regular_open
+    far = NOW + timedelta(days=3650)  # outside the calendar's coverage: refused, unknown
+    assert regular_open(calendar, far) is None

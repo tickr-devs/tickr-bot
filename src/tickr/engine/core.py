@@ -2104,7 +2104,8 @@ class Engine:
             last_trade_time=seen.last_trade_time if seen is not None and seen.feed_alive
             else None,
             # A ticks read's prints are trades seen, whatever their age: never gated on liveness.
-            prints=() if seen is None else seen.prints)
+            prints=() if seen is None else seen.prints,
+            newest_print=None if seen is None else seen.newest_print)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:

@@ -755,6 +755,6 @@ def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_boo
     rig.engine.watch_quote = lambda s: replace(book(s), prints=tuple(cross))
     rig.run(4)
     [verdict] = rig.verdicts(t)
-    assert verdict["verdict"] == "breach" and "newest trade 9.70" in verdict["cause"]
+    assert verdict["verdict"] == "breach" and "lowest of 2 new prints 9.70" in verdict["cause"]
     assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
         "watched-stop-breach"]
