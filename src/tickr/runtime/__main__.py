@@ -368,8 +368,7 @@ def _watchdog(config_path: Path) -> int:
     cfg = config_module.load(config_path)
     jobtimes.check_timings(cfg)
     database, lock_path = data_paths(cfg)
-    journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file,
-                               WATCHDOG_NOW)
+    journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file)
     notifier = default_notifier(cfg.alerts,
                                 feed=feed_path(cfg.root, cfg.run.data_dir, cfg.alerts),
                                 data_dir=cfg.root / cfg.run.data_dir,

@@ -35,10 +35,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--backtest-data", type=Path,
                         help="its data folder (fetched minutes), required with --backtest")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
-    parser.add_argument("--research-settings", type=Path, default=None,
-                        help="research settings (default: research.toml beside --config)")
-    parser.add_argument("--replay-settings", type=Path, default=None,
-                        help="replay settings (default: replay.toml beside --config)")
+    parser.add_argument("--research-settings", type=Path, default=Path("config/research.toml"))
+    parser.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"))
     parser.add_argument("--notes", type=Path,
                         help="text file the model also reads, e.g. ideas already rejected")
     parser.add_argument("--strategy-folder", help="folder under strategies/ (default: active)")
@@ -55,10 +53,9 @@ def main(argv: Sequence[str] | None = None, client_factory=AnthropicClient) -> i
         parser.error("--backtest-data goes with --backtest")
     try:
         cfg = config_module.load(args.config)
-        replay_path = config_module.beside(args.config, args.replay_settings, "replay.toml")
         notes = args.notes.read_text("utf-8") if args.notes else ""
         if args.backtest is not None:
-            replay = load_settings(replay_path, cfg.market_data.history_sessions)
+            replay = load_settings(args.replay_settings, cfg.market_data.history_sessions)
             result = run_backtest_advisor(cfg, args.backtest, args.backtest_data,
                                           client_factory(cfg.advisor), replay, datetime.now(UTC),
                                           folder=args.strategy_folder, out_dir=args.out,
@@ -69,9 +66,8 @@ def main(argv: Sequence[str] | None = None, client_factory=AnthropicClient) -> i
                 cfg,
                 days,
                 client_factory(cfg.advisor),
-                load_research_settings(
-                    config_module.beside(args.config, args.research_settings, "research.toml")),
-                load_settings(replay_path, cfg.market_data.history_sessions),
+                load_research_settings(args.research_settings),
+                load_settings(args.replay_settings, cfg.market_data.history_sessions),
                 datetime.now(UTC),
                 folder=args.strategy_folder,
                 out_dir=args.out,

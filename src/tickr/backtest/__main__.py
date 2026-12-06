@@ -112,10 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m tickr.backtest",
                                      description="SIMULATED backtest over past gainers.")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
-    parser.add_argument("--settings", type=Path, default=None,
-                        help="backtest settings (default: backtest.toml beside --config)")
-    parser.add_argument("--replay-settings", type=Path, default=None,
-                        help="replay settings (default: replay.toml beside --config)")
+    parser.add_argument("--settings", type=Path, default=Path("config/backtest.toml"))
+    parser.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"))
     sub = parser.add_subparsers(dest="step", required=True)
     for name, needs_window in (("fetch-universe", False), ("fetch-daily", True),
                                ("select", True), ("fetch-minutes", False), ("fetch-all", True)):
@@ -155,10 +153,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         cfg = config.load(args.config)
-        settings = load_settings(config.beside(args.config, args.settings, "backtest.toml"))
+        settings = load_settings(args.settings)
         replay_settings = load_replay_settings(
-            config.beside(args.config, args.replay_settings, "replay.toml"),
-            cfg.market_data.history_sessions)
+            args.replay_settings, cfg.market_data.history_sessions)
         out: Path = args.out
         if args.step == "run":
             from tickr.backtest.run import run_backtest

@@ -381,9 +381,10 @@ previous release's image and environment, and with them its alerts and the Live 
 publisher, until its next timer run. A stopped watchdog is left to its timer, which creates it
 from the new `limits.env`. When compose cannot say whether it runs (`watchdog-state-unknown`) or
 the recreate fails (`watchdog-not-recreated`), it refuses (exit 1) as above: the files are in
-place and the database is migrated, but systemd is not reloaded; deploy again. So does a
-recreated watchdog whose Docker restart policy is not `unless-stopped`
-(`watchdog-restart-policy`). Last it reloads systemd and enables the timers,
+place and the database is migrated, but systemd is not reloaded; deploy again. After the
+recreate it reads the container again: `watchdog-state-unknown` also when that read fails,
+`watchdog-not-running` when the recreated watchdog has already ended or is restarting, and
+`watchdog-restart-policy` when its Docker restart policy is not `unless-stopped`. Last it reloads systemd and enables the timers,
 `tickr-bot-restart.path`, `tickr-bot-start.path`, the API, the chart feed and the watchdog's
 start at boot (`TICKR_SERVICE_USER`, default `tickr`, is the units' `User=`), and refuses
 (`watchdog-not-enabled`, exit 1, the release already installed) unless systemd then reports

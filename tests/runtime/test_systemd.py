@@ -398,16 +398,21 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '      [ -z "$state" ] || [ "$state" = running ] || rm -f "$ctr" ;;\n'
         f'    *" -p tickr --profile jobs ps --status running -q watchdog")\n'
         '      [ -z "${WATCHDOG_PS_FAILS:-}" ] || exit 1\n'
+        f'      [ ! -f {tmp_path}/watchdog-image ] \\\n'
+        '        || [ -z "${WATCHDOG_PS2_FAILS:-}" ] || exit 1\n'
         f'      grep -qx running {tmp_path}/watchdog-container 2>/dev/null && echo 4567cdef ;;\n'
         f'    *" -p tickr --profile jobs up -d watchdog")\n'
         '      [ -z "${WATCHDOG_UP_FAILS:-}" ] || exit 1\n'
         f'      grep -qx running {tmp_path}/watchdog-container || exit 1\n'
-        f'      grep -m1 "^TICKR_IMAGE=" "$3" > {tmp_path}/watchdog-image ;;\n'
+        f'      grep -m1 "^TICKR_IMAGE=" "$3" > {tmp_path}/watchdog-image\n'
+        '      [ -z "${WATCHDOG_GONE_AFTER_UP:-}" ] \\\n'
+        f'        || echo exited > {tmp_path}/watchdog-container ;;\n'
         '    *) exit 1 ;;\n'
         '  esac\n'
         '  exit 0\n'
         'fi\n'
         'if [ "$1 $2 $3 $4" = "inspect -f {{.HostConfig.RestartPolicy.Name}} 4567cdef" ]; then\n'
+        '  [ -z "${WATCHDOG_INSPECT_FAILS:-}" ] || exit 1\n'
         '  echo "${WATCHDOG_POLICY-unless-stopped}"; exit 0\n'
         'fi\n'
         '[ "$1" = run ] || exit 1\n'
@@ -797,6 +802,9 @@ def test_deploy_script_leaves_a_stopped_watchdog_to_its_timer(tmp_path):
 @pytest.mark.parametrize(("extra", "cause"), [
     ({"WATCHDOG_PS_FAILS": "1"}, "watchdog-state-unknown"),
     ({"WATCHDOG_UP_FAILS": "1"}, "watchdog-not-recreated"),
+    ({"WATCHDOG_PS2_FAILS": "1"}, "watchdog-state-unknown"),
+    ({"WATCHDOG_INSPECT_FAILS": "1"}, "watchdog-state-unknown"),
+    ({"WATCHDOG_GONE_AFTER_UP": "1"}, "watchdog-not-running"),
     ({"WATCHDOG_POLICY": "no"}, "watchdog-restart-policy"),
     ({"WATCHDOG_POLICY": ""}, "watchdog-restart-policy")])
 def test_deploy_script_refuses_when_the_watchdog_cannot_be_read_or_recreated(tmp_path, extra,
@@ -1298,10 +1306,27 @@ def test_every_single_file_bind_refuses_a_missing_source_instead_of_making_a_fol
     done = _compose_config("--format", "json", **COMPOSE_VALUES, TICKR_IMAGE=IMAGE)
     assert done.returncode == 0, done.stderr
     files = {COMPOSE_VALUES["TICKR_CONFIG_HOST"], COMPOSE_VALUES["TICKR_ENV_FILE_HOST"]}
+    assert _file_binds(json.loads(done.stdout), files) >= 8  # bot.toml everywhere, env in jobs
+    auth_values = {"TICKR_AUTH_IMAGE": IMAGE, "TICKR_AUTH_UID": "1501",
+                   "TICKR_AUTH_CONFIG_HOST": "/srv/tickr/auth/etc/auth.toml",
+                   "TICKR_AUTH_ENV_HOST": "/run/tickr-auth/env",
+                   "TICKR_AUTH_DATA_HOST": "/srv/tickr/auth/data",
+                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync"}
+    auth = subprocess.run(
+        ["docker", "compose", "-f", str(ROOT / "ops" / "auth" / "compose.yaml"), "config",
+         "--format", "json"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/nonexistent", **auth_values})
+    assert auth.returncode == 0, auth.stderr
+    assert _file_binds(json.loads(auth.stdout), {auth_values["TICKR_AUTH_CONFIG_HOST"],
+                                                 auth_values["TICKR_AUTH_ENV_HOST"]}) == 2
+
+
+def _file_binds(project: dict, files: set[str]) -> int:
+    """How many binds of `files` the compose project has; each must refuse a missing source."""
     seen = 0
-    for name, service in json.loads(done.stdout)["services"].items():
+    for name, service in project["services"].items():
         for volume in service.get("volumes", []):
             if volume["type"] == "bind" and volume["source"] in files:
                 seen += 1
                 assert volume.get("bind", {}).get("create_host_path") is False, (name, volume)
-    assert seen >= 8  # bot.toml in every service, the env file in every job and chart-feed
+    return seen

@@ -879,14 +879,6 @@ def check_extended_sessions(session: SessionConfig) -> None:
         raise ConfigError("[session] extended_exit_slow_after_attempts must be at least 1")
 
 
-def beside(config_path: Path, given: Path | None, name: str) -> Path:
-    """The settings file `given` on the command line, else the file `name` in the folder of
-    the bot config `config_path`. The settings files sit next to bot.toml (config/), so a tool
-    started from any working folder (the server image runs its jobs in /app/data) finds the
-    ones of the bot config it was given, never a file relative to where it was started."""
-    return given if given is not None else config_path.parent / name
-
-
 def load(path: Path | str, root: Path | str | None = None) -> Config:
     """Load and validate `config/bot.toml`. `root` is the repo root for relative paths."""
     path = Path(path)
