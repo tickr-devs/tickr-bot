@@ -17,10 +17,12 @@ on its own socket (`[api] auth_sync_enroll_socket`), never by the poller. It ref
 asking while no deployment id is installed or a file is already at the checkpoint's path (a
 claim is never spent for nothing), sends {"format", "deployment", "recipient"} with the socket's
 deadline and outside every lock, checks that the answer is bound to this deployment and
-recipient, and installs its snapshot. tickr-auth commits the claim before it answers, so once a
-request is sent the claim may be spent: any failure after that (no answer, an answer out of
-shape, a refused install) is reported with the claim as possibly or certainly used, and is
-resolved through recovery, never by asking again.
+recipient, and installs its snapshot. tickr-auth commits the claim before it answers, so each
+refusal carries what it did to the claim (`claim_state`): untouched when nothing left this
+side or tickr-auth refused before claiming (run again once the cause is fixed); possibly or
+certainly spent after that (no answer, an answer out of shape, `already_enrolled`, a refused
+install), resolved through recovery, never by asking again; `checkpoint_not_durable` installed
+the checkpoint, so only its folder sync is left to check.
 """
 
 from __future__ import annotations

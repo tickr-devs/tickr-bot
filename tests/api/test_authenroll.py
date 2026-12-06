@@ -1,6 +1,6 @@
 """The API's enrollment (api/authprovision.py `enroll`, `python -m tickr.api auth-sync-enroll`):
 nothing is asked while the request could not succeed, the answer must be bound to this
-deployment and recipient, and every failure after the request names the claim as spent."""
+deployment and recipient, and every refusal says what it did to the claim."""
 
 from __future__ import annotations
 

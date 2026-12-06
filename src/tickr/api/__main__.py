@@ -12,8 +12,10 @@ nothing secret is printed.
 
 `auth-sync-enroll` asks tickr-auth, once, for this API's enrollment and installs its snapshot as
 the first authority checkpoint (api/authprovision.py `enroll`). It prints only the outcome and
-tickr-auth's claim id (not secret); a failure after the request names the claim as possibly
-spent: never run it again then, resolve it through recovery (docs/auth.md).
+tickr-auth's claim id (not secret), and each refusal says what it did to the claim: nothing
+spent (run it again once the cause is fixed), possibly or certainly spent (never run it again;
+resolve it through recovery, docs/auth.md), or `checkpoint_not_durable` (installed: check the
+file and sync its folder).
 
 With `[chart] webull_enabled` GET /chart reads its bars through the chart feed process
 (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Webull client: this
