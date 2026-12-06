@@ -516,7 +516,7 @@ above); the `--settings` file may leave it out, because only the repository's ow
 for it.
 What-if and `decide` use `config/replay.toml`, so they fill and replay exactly like the replay. Every
 report also rounds to its `output_decimal_places` (`--replay-settings` with `--config`, default
-`config/replay.toml`): that number has one home.
+`replay.toml` in the folder of `--config`): that number has one home.
 
 Exit code 2 and `research refused: <cause>` on any bad input; nothing is guessed.
 

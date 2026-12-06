@@ -64,7 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--strategy", required=True, help="strategy module exposing create()")
     parser.add_argument("--values", type=Path, required=True, help="strategy.toml for create()")
     parser.add_argument(
-        "--settings", type=Path, default=Path("config/replay.toml"), help="replay settings TOML"
+        "--settings", type=Path, default=None,
+        help="replay settings TOML (default: replay.toml beside --config)"
     )
     parser.add_argument(
         "--config",
@@ -81,7 +82,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         settings = load_settings(
-            args.settings, config.load(args.config).market_data.history_sessions
+            config.beside(args.config, args.settings, "replay.toml"),
+            config.load(args.config).market_data.history_sessions,
         )
         clock_for = session_clock(args.config)
         factory = strategy_factory(args.strategy, args.values)
