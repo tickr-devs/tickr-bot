@@ -116,23 +116,31 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dro
     }
     pending = dict(prev_pending)
 
-    def ended(iid, tags, inst, t=None):
-        """A terminated instance: confirm it, store its end receipt when it names a dispatch."""
-        hb["confirmed"].append(iid)
-        pending.pop(iid, None)
+    def ended(iid, tags, inst, t=None, unseen=False):
+        """An ended instance: store its end receipt when it names a dispatch, then confirm it.
+        An id EC2 no longer lists (unseen) is confirmed only once its receipt is stored."""
         run, tok = tags.get("tickr:run", ""), tags.get("tickr:dispatch", "")
         if t is None:
             t = termination_time(inst.get("StateTransitionReason", ""))
-        if not (RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok)) or t is None:
-            return  # no dispatch to record it for, or no time: nothing is guessed
-        key = f"{run}/dispatch/{tok}.end"
-        try:  # create-only: a receipt stored already is never rewritten
-            body = end_receipt(iid, run, tok, t)
-            s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
-            hb["ends_written"].append(key)
-        except Exception as e:
-            if code_of(e) not in ("PreconditionFailed", "ConditionalRequestConflict"):
-                hb["errors"].append(f"end {key}: {code_of(e)}")
+        stored = False
+        if RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok) and t is not None:
+            key = f"{run}/dispatch/{tok}.end"
+            try:  # create-only: a receipt stored already is never rewritten
+                body = end_receipt(iid, run, tok, t)
+                s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+                hb["ends_written"].append(key)
+                stored = True
+            except Exception as e:
+                if code_of(e) in ("PreconditionFailed", "ConditionalRequestConflict"):
+                    stored = True
+                else:
+                    hb["errors"].append(f"end {key}: {code_of(e)}")
+        if unseen and not stored:
+            return  # its only record would be lost: it stays pending
+        hb["confirmed"].append(iid)
+        pending.pop(iid, None)
+        if unseen:
+            hb["ended_unseen"].append(iid)
 
     def terminate(iid, tags, why):
         pending[iid] = {
@@ -192,17 +200,15 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dro
             continue
         if inst is None:
             ack = pending[iid].get("ack")
-            if isinstance(ack, int) and now >= ack + dropped:
+            if type(ack) is int and now >= ack + dropped:
                 # EC2 had put this exact id into shutting-down (a one-way state) and has since
-                # dropped it: it ended; its receipt time is that acknowledgement, never later.
+                # dropped it: it ended. Its receipt time is that acknowledgement: EC2's own
+                # transition time, or the moment the terminate call returned (no earlier than
+                # the transition). Instance billing stops at shutting-down; the launcher's ledger
+                # adds its END_SLACK once for the root disk's deletion, so the charge errs high.
                 p = pending[iid]
-                ended(
-                    iid,
-                    {"tickr:run": p.get("run", ""), "tickr:dispatch": p.get("token", "")},
-                    {},
-                    ack,
-                )
-                hb["ended_unseen"].append(iid)
+                tg = {"tickr:run": p.get("run", ""), "tickr:dispatch": p.get("token", "")}
+                ended(iid, tg, {}, ack, unseen=True)
             continue  # otherwise not listed is no evidence: it stays pending for a person
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
         if inst["State"]["Name"] == "terminated":
@@ -229,13 +235,17 @@ def handler(event, context, ec2=None, s3=None, now=None):
         ec2, s3 = ec2 or boto3.client("ec2"), s3 or boto3.client("s3")
     prev_pending, prev_ok = {}, True
     try:
-        prev = json.loads(s3.get_object(Bucket=bucket, Key=hb_key)["Body"].read())
-        prev_pending = prev.get("pending") or {}
-        if not isinstance(prev_pending, dict):
-            prev_pending, prev_ok = {}, False
-    except Exception as e:
-        if code_of(e) not in ("NoSuchKey", "404"):
-            prev_ok = False
+        # Listed first: only a listing tells "no heartbeat yet" from "unreadable" (a GET of a
+        # missing key may answer 403). "None yet" only when the listing holds no such key; the
+        # GET then reads only a listed key, and any error makes the pass write no heartbeat.
+        r = s3.list_objects_v2(Bucket=bucket, Prefix=hb_key, MaxKeys=1)
+        if any(o.get("Key") == hb_key for o in r.get("Contents") or []):
+            prev = json.loads(s3.get_object(Bucket=bucket, Key=hb_key)["Body"].read())
+            prev_pending = prev.get("pending")
+            if not isinstance(prev_pending, dict):
+                prev_pending, prev_ok = {}, False
+    except Exception:
+        prev_ok = False
     t = int(now if now is not None else time.time())
     hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok, dropped)
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")

@@ -79,22 +79,32 @@ class FakeEC2:
 
 
 class FakeS3:
-    def __init__(self, fail_get=False):
+    def __init__(self, fail_get=False, fail_list=False, fail_put=()):
         self.objects, self.puts, self.fail_get = {}, [], fail_get
+        self.fail_list, self.fail_put = fail_list, set(fail_put)
 
     def put_object(self, Bucket, Key, Body, IfNoneMatch=None):
         assert Bucket == "b"
         self.puts.append(Key)
+        if Key in self.fail_put:
+            raise ClientError("InternalError")
         if IfNoneMatch == "*" and Key in self.objects:
             raise ClientError("PreconditionFailed")
         self.objects[Key] = Body
+
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys):
+        assert Bucket == "b"
+        if self.fail_list:
+            raise ClientError("AccessDenied")
+        ks = sorted(k for k in self.objects if k.startswith(Prefix))[:MaxKeys]
+        return {"Contents": [{"Key": k} for k in ks]} if ks else {"KeyCount": 0}
 
     def get_object(self, Bucket, Key):
         assert Bucket == "b"
         if self.fail_get:
             raise ClientError("AccessDenied")
         if Key not in self.objects:
-            raise ClientError("NoSuchKey")
+            raise ClientError("AccessDenied")  # S3 without list permission answers 403
         body = self.objects[Key]
 
         class B:
@@ -292,9 +302,45 @@ def test_a_failed_listing_page_makes_the_pass_incomplete(env):
 
 def test_an_unreadable_last_heartbeat_writes_no_heartbeat(env):
     ec2, s3 = FakeEC2([inst("i-a", "running", kill_at="1")]), FakeS3(fail_get=True)
+    s3.objects[HB] = b'{"pending": {}}'
+    with pytest.raises(RuntimeError):
+        run(ec2, s3)
+    assert ec2.terminated == ["i-a"] and s3.objects[HB] == b'{"pending": {}}'
+
+
+def test_an_unlistable_heartbeat_writes_no_heartbeat(env):
+    ec2, s3 = FakeEC2([inst("i-a", "running", kill_at="1")]), FakeS3(fail_list=True)
     with pytest.raises(RuntimeError):
         run(ec2, s3)
     assert ec2.terminated == ["i-a"] and HB not in s3.objects
+
+
+def test_the_first_pass_writes_a_heartbeat_though_a_get_of_it_would_answer_403(env):
+    ec2, s3 = FakeEC2([]), FakeS3()  # the fake answers 403 to a GET of a missing key
+    hb = run(ec2, s3)
+    assert hb["complete"] and hb["errors"] == [] and HB in s3.objects
+
+
+def test_an_id_closed_by_the_outage_rule_stays_pending_until_its_receipt_is_stored(env):
+    tok = "xs1-e1-a1-fleet-r4"
+    key = RUN + "/dispatch/" + tok + ".end"
+    ec2 = FakeEC2([inst("i-d", "running", kill_at=str(NOW), run=RUN, token=tok)])
+    s3 = FakeS3(fail_put={key})
+    run(ec2, s3)
+    ec2.hidden = {"i-d"}
+    hb = run(ec2, s3, NOW + 2 * 3600)
+    assert list(hb["pending"]) == ["i-d"] and hb["confirmed"] == [] and key not in s3.objects
+    s3.fail_put = set()
+    hb = run(ec2, s3, NOW + 2 * 3600 + 60)
+    assert hb["pending"] == {} and hb["ended_unseen"] == ["i-d"] and key in s3.objects
+
+
+def test_a_non_integer_acknowledgement_is_no_evidence(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    p = {"run": RUN, "token": "xs1-e1-a1-fleet-r5", "why": "x", "since": NOW, "ack": True}
+    s3.objects[HB] = json.dumps({"pending": {"i-e": p}}).encode()
+    hb = run(ec2, s3, NOW + 10**6)
+    assert list(hb["pending"]) == ["i-e"] and hb["confirmed"] == []
 
 
 def test_an_end_receipt_is_written_once(env):
