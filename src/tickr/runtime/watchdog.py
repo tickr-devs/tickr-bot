@@ -110,6 +110,7 @@ STATE_FAILED = "watchdog-state-failed"
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
+LOGGED_AT = "logged_at"  # journal field: when the line was written (UTC)
 UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
 BYTES_PER_MB = 1024 * 1024  # unit factor
 # Calendar answers that mean "no session today" (exit without an alert, like preflight).
@@ -304,14 +305,20 @@ def not_running(config: Config, lock_path: Path, status_path: Path,
 class Journal:
     """JSON lines to stdout and to the watchdog's own file (never the bot's database). Two
     threads write it (the watchdog's loop and the Live Activity publisher), so each line is
-    written whole under one lock: lines never interleave on stdout or in the file."""
+    written whole under one lock: lines never interleave on stdout or in the file. Every line
+    carries `logged_at` (UTC, ISO 8601), also the records whose body has no time of its own
+    (a start, a day without a session, a stop, the Live Activity publisher's), so a day's rows
+    can be counted from the file alone."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+                 ) -> None:
         self.path = path
+        self._clock = clock
         self._lock = threading.Lock()
 
     def write(self, record: str, body: dict[str, Any]) -> None:
-        line = json.dumps({"record": record, **body}, sort_keys=True, default=str)
+        line = json.dumps({"record": record, **body, LOGGED_AT: self._clock().isoformat()},
+                          sort_keys=True, default=str)
         with self._lock:
             print(line, flush=True)
             try:
