@@ -26,11 +26,15 @@ APPLIED = "applied"  # the outcome logged when a snapshot is applied
 @dataclass(frozen=True)
 class SyncSettings:
     """`[api] auth_sync_*`: the checkpoint file, how fresh it must be, where snapshots come
-    from and how often they are fetched."""
+    from and how often they are fetched, and what the explicit enrollment asks
+    (api/authprovision.py `enroll`; never the poller)."""
     checkpoint: Path
     freshness: authsync.Freshness
     source: authsocket.Source
     poll_seconds: int
+    enroll: authsocket.Source | None = None  # the enrollment socket, same peer and bounds
+    deployment: str = authsocket.NO_DEPLOYMENT  # this deployment's id, "none" until installed
+    recipient: str = authsocket.RECIPIENT  # the logical recipient this API enrolls as
 
 
 class Poller:

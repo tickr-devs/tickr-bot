@@ -315,7 +315,9 @@ still recorded (in the bot's journal, the watchdog's journal, or the job log for
 
 Every process that alerts (bot, supervisor, preflight, watchdog, API) also appends one JSON line
 per alert, `{"at", "title", "text"}`, to `data/alerts.jsonl` (`[alerts] feed_file` under
-`[run] data_dir`; the title holds the kind, as in the Telegram message). A Claude session
+`[run] data_dir`; the title holds the kind, as in the Telegram message). A `device-session` line
+of a sign-in also has `"device"`, the public family id of that sign-in, which the watchdog's relay
+reads to leave that sign-in's own app out of the push. A Claude session
 (the live-bot monitor) waits on that file in the background and wakes at the first new line, so
 the project chat hears of a crash within seconds, not only the owner's phone:
 
@@ -355,7 +357,10 @@ signed out for a reused refresh token is either a copy of that token in use, or 
 answer to its own refresh (a dropped connection); sign in again on the device, and if it happens
 again without a network fault, treat it as a stolen token. It cannot be switched off and goes to
 the alerts feed; the watchdog relays each one to Telegram, marked `RELAYED from the API:` with the
-API's time (`runtime/watchdog.py`, `Sentinel.relay`). The push sender (bot or watchdog) writes
+API's time (`runtime/watchdog.py`, `Sentinel.relay`), and pushes it to every app but the sign-in
+that just happened (the feed line's `device`, that sign-in's public family id): the push tokens
+it registered get no notification of what it did itself, while the owner's other devices,
+a later sign-in under the same name, and Telegram still get it. The push sender (bot or watchdog) writes
 the same kind of line when a signed-in device stopped refreshing and its push tokens are dropped
 ("signed out: it stopped refreshing"): that device gets no alerts until it signs in again; it is
 expected for a device you no longer use, and needs nothing else.

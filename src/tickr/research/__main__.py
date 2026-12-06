@@ -61,14 +61,14 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--out", type=Path, required=True, help="output directory")
 
     def places_source(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"),
+        p.add_argument("--replay-settings", type=Path, default=None,
                        help="replay settings TOML (output_decimal_places for the reports)")
         p.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                        help="bot config: its [market_data] history_sessions goes to the replay "
                        "settings; the outcomes calendar gives each day's regular close")
 
     def clock(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"),
+        p.add_argument("--replay-settings", type=Path, default=None,
                        help="replay settings TOML (fill model)")
         p.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                        help="bot config: [session] offsets and the calendar give each day's clock")
@@ -415,6 +415,8 @@ def _run(args: argparse.Namespace) -> dict:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if hasattr(args, "replay_settings"):
+        args.replay_settings = bot_config.beside(args.config, args.replay_settings, "replay.toml")
     try:
         check_command(args.command, COMMANDS)
         summary = _run(args)

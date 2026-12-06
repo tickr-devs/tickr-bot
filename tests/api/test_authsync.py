@@ -393,11 +393,19 @@ def test_the_snapshot_source_comes_from_config_and_is_checked(cfg):
     source = settings_from_config(on).auth_sync.source
     assert source == authsocket.Source(Path("/run/tickr-auth-sync/snapshot.sock"), 1501, 2,
                                        1048576)
+    enroll = settings_from_config(on).auth_sync
+    assert enroll.enroll == replace(source, path=Path("/run/tickr-auth-sync/enroll.sock"))
+    assert (enroll.deployment, enroll.recipient) == ("none", "api")
     for key, value in (("auth_sync_socket", "run/snapshot.sock"),
                        ("auth_sync_socket", "/" + "x" * authsocket.SUN_PATH_MAX),
                        ("auth_sync_uid", 0), ("auth_sync_max_snapshot_bytes", 0),
                        ("auth_sync_timeout_seconds", cfg.api.auth_sync_live_max_age_seconds),
                        ("auth_sync_poll_seconds", 0),
+                       ("auth_sync_enroll_socket", "/run/tickr-auth-sync/snapshot.sock"),
+                       ("auth_sync_enroll_socket", "/run/other/enroll.sock"),
+                       ("auth_sync_enroll_socket", "run/enroll.sock"),
+                       ("auth_sync_deployment", ""), ("auth_sync_deployment", "A" * 32),
+                       ("auth_sync_recipient", "web"),
                        ("auth_sync_poll_seconds", cfg.api.auth_sync_live_max_age_seconds
                         - cfg.api.auth_sync_timeout_seconds)):
         bad = replace(cfg, api=replace(cfg.api, **{key: value}))

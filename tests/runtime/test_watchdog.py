@@ -946,6 +946,23 @@ def test_device_session_lines_of_the_api_are_relayed_once(cfg, tmp_path):
     assert recorder2.shown == []
 
 
+def test_a_relayed_line_keeps_the_device_it_is_about(cfg, tmp_path, monkeypatch):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, _ = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    seen = []
+    monkeypatch.setattr(guard._alerter, "alert",
+                        lambda kind, text, origin=None: seen.append(origin) or
+                        Alerter.alert(guard._alerter, kind, text, origin))
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"at": "a", "title": "Tickr sandbox device-session",
+                                 "text": "device 'mac' signed in", "device": "a1" * 16}) + "\n")
+    feed_line(path, "device-session", "device 'old' signed out")
+    guard.relay()
+    assert seen == ["a1" * 16, None]
+
+
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):
     path = feed(cfg)
     guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
@@ -1133,3 +1150,16 @@ def test_an_unreadable_trade_window_still_alerts_the_bot_down(cfg, tmp_path, mon
     guard, recorder = make(ext, Clock(POST_EVENING), None, tmp_path, runs)
     guard.bot_check(POST_EVENING)
     assert runs.calls == [] and "bot-down-with-open-trade" in kinds(recorder)
+
+
+def test_every_journal_line_carries_the_time_it_was_written(tmp_path):
+    # Records without a time of their own (a start, a day without a session, a stop, the Live
+    # Activity publisher's) still count under their day.
+    at = datetime(2026, 12, 5, 13, 0, tzinfo=UTC)
+    journal = watchdog.Journal(tmp_path / "watchdog.jsonl", lambda: at)
+    journal.write(watchdog.START, {"no_session": "weekend"})
+    journal.write(watchdog.STOPPED, {"signal": "SIGTERM"})
+    rows = records(tmp_path / "watchdog.jsonl")
+    assert [r[watchdog.LOGGED_AT] for r in rows] == [at.isoformat()] * 2
+    assert rows[0] == {"record": watchdog.START, "no_session": "weekend",
+                       watchdog.LOGGED_AT: at.isoformat()}

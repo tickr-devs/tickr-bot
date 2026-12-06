@@ -60,7 +60,10 @@
 # nothing is enabled); (5d) recreate a running watchdog container from the new release
 # (`docker compose up -d watchdog`, still under the lock; a stopped one is left to its timer;
 # watchdog-state-unknown, watchdog-not-recreated: systemd is then not reloaded and nothing is
-# enabled), and reload systemd; (6) enable the timers, the restart and start request watches, the API, the chart feed and the watchdog's start at boot. The bot is
+# enabled; a recreated one that is not running: watchdog-not-running, or whose restart policy
+# is not unless-stopped: watchdog-restart-policy),
+# and reload systemd; (6) enable the timers, the restart and start request watches, the API, the chart feed and the watchdog's start at boot; (7) refuse unless
+# systemd then reports tickr-watchdog.service enabled (watchdog-not-enabled). The bot is
 # never started or stopped here.
 #
 # Overrides (names only): TICKR_UNITS_DIR (default /etc/systemd/system), TICKR_SYSTEMCTL
@@ -356,6 +359,24 @@ if [ -n "$watchdog" ] && ! bot_compose "$etc/limits.env" up -d watchdog; then
   echo "refused: watchdog-not-recreated: the running watchdog could not be recreated from the new release (read the docker line above); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2
   exit 1
 fi
+# The recreated watchdog must carry Docker's restart policy unless-stopped (compose.yaml), so a
+# crash or an out-of-memory kill restarts it at once instead of leaving no safety check.
+if [ -n "$watchdog" ]; then
+  if ! watchdog=$(bot_compose "$etc/limits.env" ps --status running -q watchdog) \
+      || { [ -n "$watchdog" ] \
+           && ! policy=$("$docker" inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$watchdog"); }; then
+    echo "refused: watchdog-state-unknown: the recreated watchdog container cannot be read (read the docker line above); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted; deploy again" >&2
+    exit 1
+  fi
+  if [ -z "$watchdog" ]; then
+    echo "refused: watchdog-not-running: the recreated watchdog is not running (ended or restarting: read docker logs tickr-watchdog-1); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted" >&2
+    exit 1
+  fi
+  if [ "$policy" != unless-stopped ]; then
+    echo "refused: watchdog-restart-policy: the recreated watchdog's restart policy is '$policy', not unless-stopped (compose.yaml); the new units, ports.env and limits.env are in place and the database is migrated, but systemd was not reloaded and nothing was enabled or restarted" >&2
+    exit 1
+  fi
+fi
 exec 9<&-  # release the compose lock
 "$systemctl" daemon-reload
 "$systemctl" enable tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
@@ -364,4 +385,11 @@ exec 9<&-  # release the compose lock
 "$systemctl" start tickr-preflight.timer tickr-bot.timer tickr-watchdog.timer tickr-nightly-fetch.timer \
   tickr-bot-restart.path tickr-bot-start.path
 "$systemctl" restart tickr-api.service tickr-chart-feed.service
+# (7) The watchdog's start at boot: Docker's own restart at boot can come before the env file
+# exists and is then refused (compose.yaml, "Missing host files"); this unit starts it after
+# tickr-secrets.service. Enabled above; refuse unless systemd says so.
+if [ "$("$systemctl" is-enabled tickr-watchdog.service 2>/dev/null || true)" != enabled ]; then
+  echo "refused: watchdog-not-enabled: tickr-watchdog.service is not enabled after the deploy, so no watchdog would start after a reboot (the release is installed and running; run: systemctl enable tickr-watchdog.service)" >&2
+  exit 1
+fi
 echo "deployed: release image of $commit; units installed in $units_dir, ports.env and limits.env in $etc"

@@ -79,6 +79,28 @@ def test_universe_refuses_a_repeated_pagination_key(tmp_path):
                              no_sleep, quiet)
 
 
+def test_universe_pages_to_the_end_of_a_long_list(tmp_path):
+    count = 150
+    pages = {None if i == 0 else f"k{i}": InstrumentPage(
+        (row(f"S{i:03d}"),), f"k{i + 1}" if i + 1 < count else None) for i in range(count)}
+    source = FakeHistory(pages, {}, {})
+    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, no_sleep, quiet)
+    assert source.requests == count
+    assert len(kept) == count
+
+
+def test_universe_refuses_a_list_that_brings_nothing_new(tmp_path):
+    pages = {None: InstrumentPage((row("AAA"),), "k1"), "k1": InstrumentPage((row("AAA"),), "k2"),
+             "k2": InstrumentPage((row("BBB"),), None)}
+    with pytest.raises(BacktestError, match="not advancing"):
+        fetch.fetch_universe(FakeHistory(pages, {}, {}), cfg(), SETTINGS, tmp_path,
+                             no_sleep, quiet)
+    empty = {None: InstrumentPage((), "k1"), "k1": InstrumentPage((row("AAA"),), None)}
+    with pytest.raises(BacktestError, match="not advancing"):
+        fetch.fetch_universe(FakeHistory(empty, {}, {}), cfg(), SETTINGS, tmp_path,
+                             no_sleep, quiet)
+
+
 def test_patiently_waits_for_the_budget():
     waits: list[float] = []
     calls = iter([BudgetExhausted("/bars", "window full", 2.5), "ok"])

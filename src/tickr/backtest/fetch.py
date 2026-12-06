@@ -144,21 +144,28 @@ def fetch_universe(source: HistorySource, cfg: Config, settings: BacktestSetting
     rows: list[InstrumentLike] = []
     for sub_category in cfg.market_data.allowed_security_types:
         seen_keys: set[str] = set()
+        seen_ids: set[str] = set()
         key: str | None = None
-        for page_number in range(1, settings.instrument_max_pages + 1):
+        page_number = 0
+        # Paged to the end, however long the list is. A list that never ends shows itself as a
+        # page that brings no instrument not seen before, or a key that comes back: refused.
+        while True:
+            page_number += 1
             current = key
             page = patiently(lambda t=sub_category, k=current: source.instruments(t, k), sleep, log)
-            rows.extend(page.rows)
             log(f"instruments {sub_category} page {page_number}: {len(page.rows)} rows")
+            new_ids = {r.instrument_id for r in page.rows} - seen_ids
+            rows.extend(page.rows)
             key = page.next_key
             if key is None:
                 break
             if key in seen_keys:
                 raise BacktestError(f"instrument pagination key repeated on page {page_number}")
+            if not new_ids:
+                raise BacktestError(f"instrument list not advancing: page {page_number} brought "
+                                    f"no new instrument and named a next page")
             seen_keys.add(key)
-        else:
-            raise BacktestError(f"instrument list did not end within "
-                                f"{settings.instrument_max_pages} pages")
+            seen_ids |= new_ids
     kept: dict[str, list[InstrumentLike]] = {}
     refused: list[dict[str, Any]] = []
     for row in rows:

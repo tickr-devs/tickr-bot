@@ -73,6 +73,7 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
         work.db.execute("DROP TABLE authority")
         work.db.execute("ALTER TABLE accounts DROP COLUMN changed_revision")
         work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
+        work.db.execute("DROP TABLE enrollments")
         work.db.execute("PRAGMA user_version = 8")
     store.open()
     first = store.read().authority()
@@ -90,6 +91,7 @@ def _back_to_version_10(store):
     with store.ceremony() as work:
         work.db.execute("DROP TRIGGER outbox_revision_fixed")
         work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
+        work.db.execute("DROP TABLE enrollments")
         work.db.execute("PRAGMA user_version = 10")
 
 

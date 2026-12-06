@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-SCHEMA_VERSION = 11  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 12  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -239,6 +239,23 @@ UPDATE outbox SET revision = (SELECT revision FROM authority);
 CREATE TRIGGER outbox_revision_fixed BEFORE UPDATE OF revision ON outbox
 WHEN OLD.revision != 0 BEGIN SELECT RAISE(ABORT, 'an event revision never changes'); END;
 """
+# Added in version 12: the one-time enrollment of each recipient of the authority (the trading
+# API's checkpoint), claimed in the transaction that renders its first snapshot and committed
+# before that snapshot is sent. A claim is never changed or removed here: a lost answer leaves
+# it claimed, so a second first-use authorization is never issued (recovery is its own step).
+SCHEMA_12 = """
+CREATE TABLE enrollments (
+  recipient TEXT PRIMARY KEY CHECK (length(recipient) > 0),
+  deployment TEXT NOT NULL CHECK (length(deployment) > 0),
+  claim TEXT NOT NULL UNIQUE,
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  claimed_at TEXT NOT NULL
+);
+CREATE TRIGGER enrollments_fixed BEFORE UPDATE ON enrollments
+BEGIN SELECT RAISE(ABORT, 'an enrollment never changes'); END;
+CREATE TRIGGER enrollments_kept BEFORE DELETE ON enrollments
+BEGIN SELECT RAISE(ABORT, 'an enrollment is never removed'); END;
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -252,7 +269,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               7: SCHEMA_8,
               8: SCHEMA_9,
               9: SCHEMA_10,
-              10: SCHEMA_11}
+              10: SCHEMA_11,
+              11: SCHEMA_12}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -472,6 +490,19 @@ class Ceremony:
             "SELECT a.id, a.role, a.active, a.security_version, a.changed_revision, "
             "(SELECT MIN(created_at) FROM outbox o WHERE o.account_id = a.id "
             "AND o.delivered_at IS NULL) FROM accounts a ORDER BY a.id")]
+
+    def enrollment(self, recipient: str) -> tuple[str, str, int, str] | None:
+        """The recipient's enrollment claim: (deployment, claim, revision, claimed_at), or
+        None when it was never enrolled."""
+        row = self.db.execute("SELECT deployment, claim, revision, claimed_at FROM enrollments "
+                              "WHERE recipient = ?", (recipient,)).fetchone()
+        return None if row is None else (str(row[0]), str(row[1]), int(row[2]), str(row[3]))
+
+    def claim_enrollment(self, recipient: str, deployment: str, claim: str, revision: int,
+                         now: datetime) -> None:
+        """Record the recipient's one enrollment (a second raises sqlite3.IntegrityError)."""
+        self.db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?, ?)",
+                        (recipient, deployment, claim, revision, now.isoformat()))
 
     def newest_events(self) -> list[Event]:
         """Each account's newest event, delivered or not (sent again at every start, so a
