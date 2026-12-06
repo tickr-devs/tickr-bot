@@ -459,11 +459,12 @@ def _never_critical(_kind: str) -> bool:
 
 
 class Recipients(NamedTuple):
-    """`ApnsClient.devices`: the tokens to push to, and what went wrong on the way (never a
-    token)."""
+    """`ApnsClient.devices`: the tokens to push to, what went wrong on the way (never a
+    token), and whether live tokens of the spared device were left out."""
 
     tokens: list[PushToken]
     failures: tuple[str, ...]
+    spared: bool = False
 
 
 # Told the names of the devices whose push tokens a sender just dropped because their sign-in
@@ -518,7 +519,8 @@ class ApnsClient:
         self._provider = ProviderToken(config, environ, clock)
 
     def devices(self, kind: PushTokenKind,
-                note: Callable[[str], None] | None = None) -> Recipients:
+                note: Callable[[str], None] | None = None,
+                spare: str | None = None) -> Recipients:
         """The live registered tokens of `kind`, in a stable order: the one place every APNs
         sender (alerts, Live Activity) takes its recipients from. Tokens whose device's sign-in
         has ended are left out and dropped from the store, and the devices whose tokens this
@@ -526,7 +528,9 @@ class ApnsClient:
         the tokens are left out all the same. NotifyError while APNs is not set up
         or the store cannot be read. Tokens left out because their name is not current, and an
         unreadable device list, are told to `note` (one line each, never a token), stderr by
-        default; a caller that looks often passes its own and says each once."""
+        default; a caller that looks often passes its own and says each once. The tokens of
+        device `spare` (a device name), if given, are left out too: the device an alert is
+        about, which needs no push telling it what it just did itself."""
         missing = apns_missing(self._config, self._environ)
         if missing or not apns_on(self._config, self._environ):
             raise NotifyError("apns-missing: " + ", ".join(missing or apns_names(self._config))
@@ -558,9 +562,10 @@ class ApnsClient:
             # Visible in the log: a recipient whose name is held by another sign-in, or by none.
             (note or stderr_note)(f"push: {len(left_out)} token(s) not current, left out: "
                               f"{', '.join(left_out)}")
-        live = [token for _key, token in sorted(current.items())
+        live = [(key[0], token) for key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
-        return Recipients(live, tuple(failures))
+        return Recipients([token for name, token in live if name != spare], tuple(failures),
+                          any(name == spare for name, _ in live))
 
     def registered(self) -> dict[Key, PushToken]:
         """Every stored token as last registered, read with no side effect (nothing dropped,
@@ -646,9 +651,11 @@ class ApnsNotifier:
     def notify(self, title: str, text: str) -> None:
         self.notify_kind(None, title, text)
 
-    def notify_kind(self, kind: str | None, title: str, text: str) -> None:
+    def notify_kind(self, kind: str | None, title: str, text: str,
+                    origin: str | None = None) -> None:
+        """Push to every live device but `origin`, the device the alert is about."""
         try:
-            self._push(kind, title, text)
+            self._push(kind, title, text, origin)
         except NotifyError:
             raise
         except Exception as exc:  # noqa: BLE001 - a push failure never breaks the caller
@@ -656,8 +663,12 @@ class ApnsNotifier:
             # `from None` drops the chain.
             raise NotifyError(f"apns failed: {type(exc).__name__}") from None
 
-    def _push(self, kind: str | None, title: str, text: str) -> None:
-        devices, dropped = self._client.devices(PushTokenKind.ALERT)
+    def _push(self, kind: str | None, title: str, text: str, origin: str | None) -> None:
+        devices, dropped, spared = self._client.devices(PushTokenKind.ALERT, spare=origin)
+        if not devices and spared and not dropped:
+            # The only live device is the one the alert is about: nobody else to tell.
+            raise NoRecipient("apns-no-other-device: only the device this alert is about "
+                              "has a live push token")
         with self._empty_lock:
             if not devices:
                 if dropped:
@@ -689,9 +700,13 @@ class FeedNotifier:
         self._path = path
         self._clock = clock or _utc_now
 
-    def notify(self, title: str, text: str) -> None:
-        line = json.dumps({"at": self._clock().isoformat(), "title": title, "text": text},
-                          sort_keys=True) + "\n"
+    def notify(self, title: str, text: str, origin: str | None = None) -> None:
+        """One line; `origin`, the device the alert is about, is kept as its `device` so the
+        watchdog's relay leaves that device out of the push."""
+        fields = {"at": self._clock().isoformat(), "title": title, "text": text}
+        if origin is not None:
+            fields["device"] = origin
+        line = json.dumps(fields, sort_keys=True) + "\n"
         try:
             with self._path.open("a", encoding="utf-8") as handle:
                 handle.write(line)
@@ -743,16 +758,20 @@ class Channels:
 
     def send(self, title: str, text: str, done: Done,
              skip: frozenset[str] = frozenset(),
-             kind: str | None = None) -> list[tuple[str, str | None]]:
+             kind: str | None = None,
+             origin: str | None = None) -> list[tuple[str, str | None]]:
         """Start the background channels, run the others, all but those named in `skip`;
         (name, error or None) of the ones run in this thread. `kind` (an AlertKind value)
-        reaches the channels that use it (the app push groups and ranks by it)."""
+        reaches the channels that use it (the app push groups and ranks by it), and so does
+        `origin`, the name of the device the alert is about (the push leaves it out, the feed
+        records it)."""
         self._threads = [t for t in self._threads if t.is_alive()]
         for name, channel in self._background:
             if name in skip:
                 continue
             try:
-                self._threads.append(self._spawn(_once(channel, name, kind, title, text, done)))
+                self._threads.append(self._spawn(_once(channel, name, kind, title, text, done,
+                                                       origin)))
             except Exception as exc:  # noqa: BLE001 - a thread that cannot start
                 # Reported like any failed send, so the caller never raises into the bot's
                 # loop and never waits for an outcome that cannot come.
@@ -762,7 +781,7 @@ class Channels:
             if name in skip:
                 continue
             try:
-                _deliver(channel, kind, title, text)
+                _deliver(channel, kind, title, text, origin)
             except NoRecipient:
                 continue  # nobody to send to, already reported: no result
             except NotifyError as exc:
@@ -788,18 +807,21 @@ def _ignore(_name: str, _error: str | None, _quiet: bool = False) -> None:
     return None
 
 
-def _deliver(channel: Notifier, kind: str | None, title: str, text: str) -> None:
+def _deliver(channel: Notifier, kind: str | None, title: str, text: str,
+             origin: str | None = None) -> None:
     if isinstance(channel, ApnsNotifier):
-        channel.notify_kind(kind, title, text)
+        channel.notify_kind(kind, title, text, origin)
+    elif isinstance(channel, FeedNotifier):
+        channel.notify(title, text, origin)
     else:
         channel.notify(title, text)
 
 
 def _once(channel: Notifier, name: str, kind: str | None, title: str, text: str,
-          done: Done) -> Callable[[], None]:
+          done: Done, origin: str | None = None) -> Callable[[], None]:
     def run() -> None:
         try:
-            _deliver(channel, kind, title, text)
+            _deliver(channel, kind, title, text, origin)
         except NoRecipient as exc:
             done(name, str(exc), quiet=True)
         except NotifyError as exc:
@@ -925,7 +947,10 @@ class Alerter:
         self._done: queue.SimpleQueue[tuple[AlertKind, str, str, str | None, bool]] = \
             queue.SimpleQueue()
 
-    def alert(self, kind: AlertKind, text: str) -> AlertOutcome:
+    def alert(self, kind: AlertKind, text: str, origin: str | None = None) -> AlertOutcome:
+        """Show `kind` with `text` on every channel. `origin` names the device the alert is
+        about (a device that just signed in or paired): the push leaves it out, since it
+        needs no notification of what it did itself, and the feed records it."""
         if not isinstance(kind, AlertKind):
             raise TypeError(f"kind must be an AlertKind, got {kind!r}")
         now = self._clock()
@@ -952,7 +977,7 @@ class Alerter:
             self._sending[key] = len(pending)
         try:
             results = self._channels.send(f"{self._title}: {kind.value}", text, done, skip,
-                                          kind=kind.value)
+                                          kind=kind.value, origin=origin)
         except BaseException:
             # No outcome will follow for sends that never started: the alert must not stay
             # suppressed until the process restarts.

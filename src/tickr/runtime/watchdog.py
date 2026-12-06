@@ -65,6 +65,8 @@ continuously: its timer starts it at `watchdog_start_local`):
   check reads the feed's new lines (from the offset kept in the state file; a first run starts
   at the end, a shorter file from its start) and alerts every `device-session` line again, its
   text marked `RELAYED` so the copy the watchdog's own alert adds to the feed is never relayed.
+  A line that names the device it is about (`device`: one that just signed in or paired) is
+  pushed to every app but that one, which needs no notification of what it did itself.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -324,9 +326,10 @@ RELAY_OFFSET = "relay_offset"  # state-file key: bytes of the alerts feed alread
 RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never relayed again
 
 
-def _relayed_text(raw: bytes) -> str | None:
-    """The text the watchdog relays for a feed line: the API's `device-session`, never its own
-    copy; None for any other line, or one that is not JSON."""
+def _relayed_text(raw: bytes) -> tuple[str, str | None] | None:
+    """The text the watchdog relays for a feed line, the API's `device-session` (never its own
+    copy), with the name of the device it is about (its `device`, None without one); None for
+    any other line, or one that is not JSON."""
     try:
         line = json.loads(raw)
     except ValueError:
@@ -338,8 +341,10 @@ def _relayed_text(raw: bytes) -> str | None:
         return None
     if not title.endswith(f" {AlertKind.DEVICE_SESSION.value}") or text.startswith(RELAYED):
         return None
+    device = line.get("device")
     # The API's time keeps two same-text sign-ins apart (the alerter drops a repeat of a text).
-    return f"{text} (at {at})" if isinstance(at, str) else text
+    return (f"{text} (at {at})" if isinstance(at, str) else text,
+            device if isinstance(device, str) else None)
 
 
 def mark_running(path: Path, now: datetime, journal: Journal, sentinel: Sentinel) -> None:
@@ -439,9 +444,9 @@ class Sentinel:
         except OSError as exc:
             self.journal.write(STATE_FAILED, {"write": type(exc).__name__})
 
-    def alert(self, kind: AlertKind, text: str) -> None:
+    def alert(self, kind: AlertKind, text: str, origin: str | None = None) -> None:
         self.alerted = True
-        self.journal.write(ALERT, self._alerter.alert(kind, text).journal_body())
+        self.journal.write(ALERT, self._alerter.alert(kind, text, origin).journal_body())
 
     def alert_once(self, field: str, key: str, kind: AlertKind, text: str) -> None:
         """Alert unless this finding (`key`) was already alerted, by this process or by an
@@ -491,9 +496,10 @@ class Sentinel:
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
         self._remember(RELAY_OFFSET, offset + complete)
         for raw in chunk[:complete].splitlines():
-            text = _relayed_text(raw)
-            if text is not None:
-                self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {text}")
+            relayed = _relayed_text(raw)
+            if relayed is not None:
+                # The device the line is about gets no push of it: it did that itself.
+                self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {relayed[0]}", relayed[1])
 
     # --- the bot ---------------------------------------------------------------------------
 

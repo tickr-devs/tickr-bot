@@ -221,7 +221,7 @@ def test_an_alert_whose_thread_cannot_start_is_reported_and_sent_again_next_time
 
 def test_a_send_that_raises_leaves_no_alert_marked_as_sending():
     class Broken(Channels):
-        def send(self, title, text, done, skip=frozenset(), kind=None):
+        def send(self, title, text, done, skip=frozenset(), kind=None, origin=None):
             raise RuntimeError("boom")
 
     alerter = Alerter(CONFIG, "Tickr", Broken((), ((TELEGRAM, Recorder()),)), Clock())

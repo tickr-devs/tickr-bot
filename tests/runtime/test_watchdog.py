@@ -946,6 +946,23 @@ def test_device_session_lines_of_the_api_are_relayed_once(cfg, tmp_path):
     assert recorder2.shown == []
 
 
+def test_a_relayed_line_keeps_the_device_it_is_about(cfg, tmp_path, monkeypatch):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, _ = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    seen = []
+    monkeypatch.setattr(guard._alerter, "alert",
+                        lambda kind, text, origin=None: seen.append(origin) or
+                        Alerter.alert(guard._alerter, kind, text, origin))
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"at": "a", "title": "Tickr sandbox device-session",
+                                 "text": "device 'mac' signed in", "device": "mac"}) + "\n")
+    feed_line(path, "device-session", "device 'old' signed out")
+    guard.relay()
+    assert seen == ["mac", None]
+
+
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):
     path = feed(cfg)
     guard, recorder = sentinel(cfg, Clock(AT), tmp_path)

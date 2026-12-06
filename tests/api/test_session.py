@@ -20,7 +20,7 @@ from tickr import config
 from tickr.api import contract, devices, stepup
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.config import ConfigError
-from tickr.runtime.alerts import Alerter
+from tickr.runtime.alerts import Alerter, FeedNotifier
 from tickr.runtime.push_tokens import StoreError, parse_registration
 
 from .test_remote import REMOTE, _serve, remote, with_remote_hosts
@@ -93,6 +93,20 @@ def test_a_grant_buys_a_token_pair_that_reads_the_bot(settings, serve, alerts):
     ((title, text),) = alerts.shown
     assert title.endswith("device-session") and f"'{NAME}' signed in" in text
     assert token not in text and GRANTS["tokens"]["valid"] not in text
+
+
+def test_the_sign_in_alert_names_its_device_so_its_own_app_gets_no_push(
+        settings, serve, tmp_path):
+    """The feed line of a sign-in carries the device that signed in; the watchdog relays it to
+    every app but that one (runtime/watchdog.py `relay`)."""
+    server = serve(settings)
+    path = tmp_path / "feed.jsonl"
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    server.alerter = Alerter(cfg.alerts, "Tickr", FeedNotifier(path))
+    assert sign_in(server)[0].status == 200
+    server.alerter.flush()
+    (line,) = [json.loads(raw) for raw in path.read_text("utf-8").splitlines()]
+    assert line["device"] == NAME and f"'{NAME}' signed in" in line["text"]
 
 
 def test_a_grant_buys_one_token_only_across_a_restart(settings, serve):

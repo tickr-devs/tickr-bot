@@ -1837,22 +1837,25 @@ class Handler(BaseHTTPRequestHandler):
                 "device (docs/operations.md, risk-command-used)")
         self._send_alert(AlertKind.RISK_COMMAND_USED, text)
 
-    def _device_session_alert(self, what: str) -> None:
-        """One `device-session` alert: a device signed in or out (never a token or grant)."""
+    def _device_session_alert(self, what: str, origin: str | None = None) -> None:
+        """One `device-session` alert: a device signed in or out (never a token or grant).
+        `origin` is the device that just signed in or paired: its own app gets no push of it
+        (the alert names it to the owner's other devices and Telegram)."""
         if self.server.alerter is None:
             return
         self._send_alert(AlertKind.DEVICE_SESSION, (
             f"{what} on the remote port at {contract.format_time(self.server.clock())}; if this "
-            "was not you, revoke the device (docs/operations.md, device-session)"))
+            "was not you, revoke the device (docs/operations.md, device-session)"), origin)
 
-    def _send_alert(self, kind: AlertKind, text: str) -> None:
-        """Raise `kind`, journal-only failures to the log; never raises."""
+    def _send_alert(self, kind: AlertKind, text: str, origin: str | None = None) -> None:
+        """Raise `kind`, journal-only failures to the log; never raises. `origin`: the device
+        the alert is about, left out of the push (`Alerter.alert`)."""
         alerter = self.server.alerter
         if alerter is None:
             return
         try:
             with self.server.alert_lock:
-                outcomes = [alerter.alert(kind, text), *alerter.completed()]
+                outcomes = [alerter.alert(kind, text, origin), *alerter.completed()]
             for outcome in outcomes:
                 body = outcome.journal_body()
                 if body["error"]:
@@ -2076,7 +2079,7 @@ class Handler(BaseHTTPRequestHandler):
             self._refuse(PAIR_ROUTE_KIND, refused)
         elif token is not None:
             if left:  # tokens dropped (or not), then the alert, then the answer
-                self._device_session_alert(f"device {name!r} paired{left}")
+                self._device_session_alert(f"device {name!r} paired{left}", name)
             self._json(200, PairedV1(token=token))
 
     def _redeem_locked(self, code: str) -> tuple[str, str, str] | None:
@@ -2184,7 +2187,8 @@ class Handler(BaseHTTPRequestHandler):
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
             key = ", step-up key registered" if step_up_key is not None else ""
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
-                                       f"(account {account!r}, app {client!r}{key}){left}")
+                                       f"(account {account!r}, app {client!r}{key}){left}",
+                                       body["name"])
             self._json(200, self._session_answer(issued, step_up_key is not None))
 
     def _session_answer(self, issued: sessions.Issued, step_up_key: bool) -> SessionV1:
