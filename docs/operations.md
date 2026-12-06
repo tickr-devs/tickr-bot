@@ -523,8 +523,10 @@ broker stop while it works (the stop was cancelled before the close was sent).
 2. If the order is still working, let it work or cancel it in the app. If it ends (filled,
    cancelled, expired), the bot sees it: filled closes the trade; otherwise the bot puts a stop
    back on what is still held and sends no other close.
-3. When you have looked, `tickr clear-fence exit-not-filled:<trade>`. If the trade is still
-   open, the bot then sends one new closing order.
+3. If the order fills (late, or by your hand in the app) and the broker then holds none of the
+   trade, the trade closes and the fence clears itself: entries resume without a command.
+4. If shares are still held, the fence stays. When you have looked,
+   `tickr clear-fence exit-not-filled:<trade>`: the bot then sends one new closing order.
 
 ### `flatten-after-close`
 
@@ -545,10 +547,12 @@ stop with exit 4 and print the fence.
    close; after that the position has no broker-side stop.
 2. Close it in the Webull app (extended hours, or at the next open), or place your own stop
    for the next session.
-3. The fence does not clear itself, so nothing is sold at the next open on its own. If you
-   want the bot to close the trade instead, `tickr clear-fence market-closed:<trade>`
-   during the regular session: the bot then sends one closing order. Cleared outside the
-   session, the fence is set again at once with the same alert.
+3. While shares are held the fence does not clear itself, so nothing is sold at the next open
+   on its own. Once the broker holds none of the trade (its stop filled, or you sold it in the
+   app), the trade closes and the fence clears itself. If you want the bot to close the trade
+   instead, `tickr clear-fence market-closed:<trade>` during the regular session: the bot then
+   sends one closing order. Cleared outside the session, the fence is set again at once with
+   the same alert.
 
 ## Watchdog
 
