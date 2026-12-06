@@ -150,6 +150,23 @@ def test_the_refusal_sticks_into_the_next_session_until_the_operator_clears_it(t
     assert bot.engine.trade(t).state is TradeState.CLOSED
 
 
+def test_the_refusal_clears_itself_once_the_trade_is_closed_at_the_broker(tmp_path):
+    """The shares held past the cutoff are sold by the trade's own broker stop: once Detail
+    and positions show the trade closed, market-closed no longer blocks entries."""
+    bot, t = late_start(tmp_path, MONDAY, MONDAY_CLOSE + timedelta(minutes=5))
+    bot.run(3)
+    name = f"{Fence.MARKET_CLOSED}:{t}"
+    assert name in bot.engine.fences()
+    (stop,) = bot.stops()
+    bot.broker.fill(stop.client_order_id, D(2), D("9.80"))
+    bot.run(5)
+    assert bot.engine.trade(t).state is TradeState.CLOSED
+    assert name not in bot.engine.fences()
+    # Only the end of the test's service run blocks entries now.
+    assert set(bot.engine.entry_fences("XYZ")) == {str(Fence.SHUTTING_DOWN)}
+    assert bot.markets() == []  # nothing was sold by the bot outside the session
+
+
 def test_a_start_between_the_flatten_time_and_the_close_still_flattens(tmp_path):
     day = CALENDAR.day_at(MONDAY)
     flatten = day.before_close(CFG.session.flatten_minutes_before_close)

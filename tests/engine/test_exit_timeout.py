@@ -158,3 +158,31 @@ def test_the_limit_counts_from_the_journaled_send_across_a_restart(tmp_path):
     rig.watch.check()
     assert rig.fenced(t)
     assert len(rig.closes()) == 1
+
+
+def test_a_late_fill_closes_the_trade_and_clears_the_fence_so_entries_resume(tmp_path):
+    """The fence waits on a close that may still sell; once Detail shows it filled and the
+    positions read holds nothing, the trade is closed and entries are no longer blocked."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    assert rig.fenced(t) and rig.engine.entry_fences("XYZ")
+    kinds = [r.body["kind"] for r in rig.store.journal(ALERT)]
+    assert AlertKind.EXIT_NOT_FILLED in kinds  # the owner was told while it waited
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert not rig.fenced(t)
+    assert rig.store.journal("fence-cleared", f"{Fence.EXIT_NOT_FILLED}:{t}")
+    assert rig.engine.entry_fences("XYZ") == {}
+    assert len(rig.closes()) == 1  # still never resent
+
+
+def test_a_stuck_close_with_shares_still_held_keeps_the_fence(tmp_path):
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.cancel(rig.closes()[0])  # ended unfilled: the shares are still held
+    rig.run(6)
+    assert rig.engine.trade(t).state is not TradeState.CLOSED
+    assert rig.fenced(t)  # only the operator, or a close of the trade, clears it
