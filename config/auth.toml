@@ -257,3 +257,19 @@ reader_gid = 1500
 answer_timeout_seconds = 2
 # Connections the kernel may hold waiting while one is answered (listen backlog); read by syncsocket.
 backlog = 4
+# Whether the one-time enrollment of the trading API is answered on its own socket (syncsocket.EnrollServer); false =
+# no enrollment socket is made. Refused at start while true until the operator record outside both backup sets exists;
+# read by the service at start.
+enrollment_enabled = false
+# File name of the enrollment socket in socket_dir, never socket_file: an ordinary snapshot read never enrolls; read by
+# syncsocket.
+enroll_socket_file = "enroll.sock"
+# This deployment's id (32 lowercase hex digits, 16 random bytes): an enrollment request must name it, and the answer
+# carries it; "none" = no deployment installed, every enrollment refused; read by syncsocket.
+deployment = "none"
+# The logical recipient of the authority (the trading API; Paper and Live share it): an enrollment request must name it
+# and it is enrolled once; read by syncsocket.
+recipient = "api"
+# Bytes of an enrollment request the socket reads at most (a small JSON object); a longer one is refused unanswered;
+# read by syncsocket.
+max_request_bytes = 512
