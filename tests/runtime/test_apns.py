@@ -199,31 +199,47 @@ def test_one_push_per_device_to_the_host_of_its_environment(store, environ):
     assert len({_jwt(headers) for _, _, headers, _ in wire.calls}) == 1
 
 
-def test_the_device_an_alert_is_about_gets_no_push_of_it(store, environ, tmp_path):
+FAMILY_A, FAMILY_B = "a1" * 16, "b2" * 16  # two sign-ins' public ids (Session.family)
+
+
+def test_the_sign_in_an_alert_is_about_gets_no_push_of_it(store, environ, tmp_path):
     """A device that just signed in is told nothing of its own sign-in; the others are, and
-    the feed line keeps its name for the watchdog's relay."""
+    the feed line keeps that sign-in for the watchdog's relay."""
+    store.register("phone", replace(store.read()[("phone", ALERT)], family=FAMILY_A))
     wire = Wire()
     feed = tmp_path / "alerts.jsonl"
     channels = Channels((), ((PUSH, notifier(store, environ, wire)),
                              ("feed", FeedNotifier(feed))), spawn=lambda run: _Inline(run))
     alerter = Alerter(CONFIG, "Tickr", channels)
-    alerter.alert(AlertKind.DEVICE_SESSION, "device 'phone' signed in", "phone")
+    alerter.alert(AlertKind.DEVICE_SESSION, "device 'phone' signed in", FAMILY_A)
     assert [o.delivery for o in alerter.completed()] == [Delivery.SHOWN, Delivery.SHOWN]
     assert [path for _, path, _, _ in wire.calls] == [APNS_PATH + MAC_TOKEN]
     line = json.loads(feed.read_text("utf-8"))
-    assert line["device"] == "phone"
+    assert line["device"] == FAMILY_A
     assert watchdog._relayed_text(feed.read_bytes()) == (
-        f"device 'phone' signed in (at {line['at']})", "phone")
+        f"device 'phone' signed in (at {line['at']})", FAMILY_A)
 
 
-def test_an_alert_about_the_only_device_pushes_nothing_and_is_no_failure(tmp_path, environ):
+def test_a_later_sign_in_under_the_same_name_is_still_told(store, environ):
+    """The name changed hands before the alert went out (a stolen grant signed in as 'phone',
+    then the owner signed in again as 'phone'): the owner's phone is pushed the alert about
+    the first sign-in, since only that sign-in's own tokens are spared."""
+    store.register("phone", replace(store.read()[("phone", ALERT)], family=FAMILY_B))
+    wire = Wire()
+    notifier(store, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_A)
+    assert sorted(path for _, path, _, _ in wire.calls) == [APNS_PATH + IOS_TOKEN,
+                                                            APNS_PATH + MAC_TOKEN]
+
+
+def test_an_alert_about_the_only_sign_in_pushes_nothing_and_is_no_failure(tmp_path, environ):
     only = PushTokenStore(tmp_path / "data" / "only.json")
-    only.register("phone", PushToken(ALERT, IOS_TOKEN, "development", "bot.tickr.ios", IOS, AT))
+    only.register("phone", PushToken(ALERT, IOS_TOKEN, "development", "bot.tickr.ios", IOS, AT,
+                                     family=FAMILY_A))
     wire = Wire()
     with pytest.raises(NoRecipient, match="apns-no-other-device"):
-        notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", "phone")
+        notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_A)
     assert wire.calls == []
-    notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", "tablet")
+    notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_B)
     assert [path for _, path, _, _ in wire.calls] == [APNS_PATH + IOS_TOKEN]
 
 

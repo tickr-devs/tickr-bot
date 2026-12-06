@@ -95,10 +95,10 @@ def test_a_grant_buys_a_token_pair_that_reads_the_bot(settings, serve, alerts):
     assert token not in text and GRANTS["tokens"]["valid"] not in text
 
 
-def test_the_sign_in_alert_names_its_device_so_its_own_app_gets_no_push(
+def test_the_sign_in_alert_names_its_sign_in_so_its_own_app_gets_no_push(
         settings, serve, tmp_path):
-    """The feed line of a sign-in carries the device that signed in; the watchdog relays it to
-    every app but that one (runtime/watchdog.py `relay`)."""
+    """The feed line of a sign-in carries that sign-in's family (never only the name, which can
+    change hands); the watchdog relays it to every app but that sign-in's."""
     server = serve(settings)
     path = tmp_path / "feed.jsonl"
     cfg = config.load(ROOT / "config" / "bot.toml")
@@ -106,7 +106,13 @@ def test_the_sign_in_alert_names_its_device_so_its_own_app_gets_no_push(
     assert sign_in(server)[0].status == 200
     server.alerter.flush()
     (line,) = [json.loads(raw) for raw in path.read_text("utf-8").splitlines()]
-    assert line["device"] == NAME and f"'{NAME}' signed in" in line["text"]
+    family = stored_family(settings)
+    assert line["device"] == family and f"'{NAME}' signed in" in line["text"]
+
+
+def stored_family(settings):
+    (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
+    return device.session.family
 
 
 def test_a_grant_buys_one_token_only_across_a_restart(settings, serve):

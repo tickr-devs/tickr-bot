@@ -65,8 +65,9 @@ continuously: its timer starts it at `watchdog_start_local`):
   check reads the feed's new lines (from the offset kept in the state file; a first run starts
   at the end, a shorter file from its start) and alerts every `device-session` line again, its
   text marked `RELAYED` so the copy the watchdog's own alert adds to the feed is never relayed.
-  A line that names the device it is about (`device`: one that just signed in or paired) is
-  pushed to every app but that one, which needs no notification of what it did itself.
+  A line that names the sign-in it is about (`device`: the family of one that just signed in)
+  is pushed to every app but the tokens that sign-in registered, which needs no notification
+  of what it did itself; a later sign-in under the same name is still pushed to.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -328,8 +329,8 @@ RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never r
 
 def _relayed_text(raw: bytes) -> tuple[str, str | None] | None:
     """The text the watchdog relays for a feed line, the API's `device-session` (never its own
-    copy), with the name of the device it is about (its `device`, None without one); None for
-    any other line, or one that is not JSON."""
+    copy), with the sign-in it is about (its `device`, a `Session.family`; None without one);
+    None for any other line, or one that is not JSON."""
     try:
         line = json.loads(raw)
     except ValueError:
@@ -498,7 +499,7 @@ class Sentinel:
         for raw in chunk[:complete].splitlines():
             relayed = _relayed_text(raw)
             if relayed is not None:
-                # The device the line is about gets no push of it: it did that itself.
+                # The sign-in the line is about gets no push of it: it did that itself.
                 self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {relayed[0]}", relayed[1])
 
     # --- the bot ---------------------------------------------------------------------------

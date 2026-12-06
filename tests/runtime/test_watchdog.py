@@ -957,10 +957,10 @@ def test_a_relayed_line_keeps_the_device_it_is_about(cfg, tmp_path, monkeypatch)
                         Alerter.alert(guard._alerter, kind, text, origin))
     with path.open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"at": "a", "title": "Tickr sandbox device-session",
-                                 "text": "device 'mac' signed in", "device": "mac"}) + "\n")
+                                 "text": "device 'mac' signed in", "device": "a1" * 16}) + "\n")
     feed_line(path, "device-session", "device 'old' signed out")
     guard.relay()
-    assert seen == ["mac", None]
+    assert seen == ["a1" * 16, None]
 
 
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):

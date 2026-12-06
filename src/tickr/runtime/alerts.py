@@ -460,7 +460,7 @@ def _never_critical(_kind: str) -> bool:
 
 class Recipients(NamedTuple):
     """`ApnsClient.devices`: the tokens to push to, what went wrong on the way (never a
-    token), and whether live tokens of the spared device were left out."""
+    token), and whether live tokens of the spared sign-in were left out."""
 
     tokens: list[PushToken]
     failures: tuple[str, ...]
@@ -528,9 +528,10 @@ class ApnsClient:
         the tokens are left out all the same. NotifyError while APNs is not set up
         or the store cannot be read. Tokens left out because their name is not current, and an
         unreadable device list, are told to `note` (one line each, never a token), stderr by
-        default; a caller that looks often passes its own and says each once. The tokens of
-        device `spare` (a device name), if given, are left out too: the device an alert is
-        about, which needs no push telling it what it just did itself."""
+        default; a caller that looks often passes its own and says each once. The tokens
+        registered by sign-in `spare` (a `Session.family`), if given, are left out too: the
+        sign-in an alert is about, which needs no push telling it what it just did itself.
+        Matched by sign-in, never by name, so a later holder of the same name is still told."""
         missing = apns_missing(self._config, self._environ)
         if missing or not apns_on(self._config, self._environ):
             raise NotifyError("apns-missing: " + ", ".join(missing or apns_names(self._config))
@@ -562,10 +563,11 @@ class ApnsClient:
             # Visible in the log: a recipient whose name is held by another sign-in, or by none.
             (note or stderr_note)(f"push: {len(left_out)} token(s) not current, left out: "
                               f"{', '.join(left_out)}")
-        live = [(key[0], token) for key, token in sorted(current.items())
+        live = [token for _key, token in sorted(current.items())
                 if token.kind is kind and not token.expired(now)]
-        return Recipients([token for name, token in live if name != spare], tuple(failures),
-                          any(name == spare for name, _ in live))
+        mine = [token for token in live if spare is not None and token.family == spare]
+        return Recipients([token for token in live if token not in mine], tuple(failures),
+                          bool(mine))
 
     def registered(self) -> dict[Key, PushToken]:
         """Every stored token as last registered, read with no side effect (nothing dropped,
@@ -653,7 +655,8 @@ class ApnsNotifier:
 
     def notify_kind(self, kind: str | None, title: str, text: str,
                     origin: str | None = None) -> None:
-        """Push to every live device but `origin`, the device the alert is about."""
+        """Push to every live device but the tokens of sign-in `origin`, the one the alert is
+        about."""
         try:
             self._push(kind, title, text, origin)
         except NotifyError:
@@ -666,8 +669,8 @@ class ApnsNotifier:
     def _push(self, kind: str | None, title: str, text: str, origin: str | None) -> None:
         devices, dropped, spared = self._client.devices(PushTokenKind.ALERT, spare=origin)
         if not devices and spared and not dropped:
-            # The only live device is the one the alert is about: nobody else to tell.
-            raise NoRecipient("apns-no-other-device: only the device this alert is about "
+            # The only live device is the sign-in the alert is about: nobody else to tell.
+            raise NoRecipient("apns-no-other-device: only the sign-in this alert is about "
                               "has a live push token")
         with self._empty_lock:
             if not devices:
@@ -691,8 +694,9 @@ class ApnsNotifier:
 
 
 class FeedNotifier:
-    """Appends one JSON line per alert ({at, title, text}) to the alerts feed file, so whatever
-    waits on that file (a Claude session) learns of the alert at once. Every process
+    """Appends one JSON line per alert ({at, title, text}, plus `device` when the alert is about
+    one sign-in) to the alerts feed file, so whatever waits on that file (a Claude session)
+    learns of the alert at once. Every process
     that alerts appends to the same file; one short `write` in append mode per line. Raises
     NotifyError when the file cannot be written (a full disk, a missing folder)."""
 
@@ -701,8 +705,9 @@ class FeedNotifier:
         self._clock = clock or _utc_now
 
     def notify(self, title: str, text: str, origin: str | None = None) -> None:
-        """One line; `origin`, the device the alert is about, is kept as its `device` so the
-        watchdog's relay leaves that device out of the push."""
+        """One line; `origin`, the sign-in the alert is about (`Session.family`, a public id),
+        is kept as its `device` so the watchdog's relay leaves that sign-in's tokens out of the
+        push."""
         fields = {"at": self._clock().isoformat(), "title": title, "text": text}
         if origin is not None:
             fields["device"] = origin
@@ -764,7 +769,7 @@ class Channels:
         (name, error or None) of the ones run in this thread. `kind` (an AlertKind value)
         reaches the channels that use it (the app push groups and ranks by it), and so does
         `origin`, the name of the device the alert is about (the push leaves it out, the feed
-        records it)."""
+        records it). It is a sign-in (`Session.family`), never a name."""
         self._threads = [t for t in self._threads if t.is_alive()]
         for name, channel in self._background:
             if name in skip:
@@ -948,9 +953,10 @@ class Alerter:
             queue.SimpleQueue()
 
     def alert(self, kind: AlertKind, text: str, origin: str | None = None) -> AlertOutcome:
-        """Show `kind` with `text` on every channel. `origin` names the device the alert is
-        about (a device that just signed in or paired): the push leaves it out, since it
-        needs no notification of what it did itself, and the feed records it."""
+        """Show `kind` with `text` on every channel. `origin` is the sign-in the alert is
+        about (`Session.family` of a device that just signed in): the push leaves out the
+        tokens that sign-in registered, since it needs no notification of what it did itself,
+        and the feed records it."""
         if not isinstance(kind, AlertKind):
             raise TypeError(f"kind must be an AlertKind, got {kind!r}")
         now = self._clock()
