@@ -202,6 +202,28 @@ def test_a_delayed_sweep_still_terminates_and_records(env):
     assert hb["requested"] == ["i-late"] and hb["time"] == NOW + 3 * 3600 and hb["complete"]
 
 
+def test_a_late_visible_machine_beside_an_unrelated_one_after_a_missed_sweep(env):
+    tok = "xs1-e1-a1-fleet-r1"
+    mine = inst("i-mine", "running", kill_at=str(NOW), run=RUN, token=tok)
+    other = inst("i-other", "running", owner=None, kill_at=str(NOW), token=tok)
+    ec2, s3 = FakeEC2([mine, other], hidden={"i-mine"}), FakeS3()
+    hb = run(ec2, s3, NOW + 3 * 3600)  # missed passes; the machine is not listed yet
+    assert ec2.terminated == [] and hb["foreign"] == ["i-other"] and hb["pending"] == {}
+    assert not [k for k in s3.objects if k.endswith(".end")]  # an empty listing is no end
+    ec2.hidden = set()
+    hb = run(ec2, s3, NOW + 3 * 3600 + 60)  # it becomes visible: only it is acted upon
+    assert ec2.terminated == ["i-mine"] and list(hb["pending"]) == ["i-mine"]
+    assert hb["foreign"] == ["i-other"]
+    mine["State"]["Name"] = "terminated"
+    mine["StateTransitionReason"] = "User initiated (2027-01-15 11:01:00 GMT)"
+    hb = run(ec2, s3, NOW + 3 * 3600 + 120)  # the end receipt only once EC2 shows it terminated
+    assert hb["pending"] == {} and hb["confirmed"] == ["i-mine"]
+    assert s3.objects[RUN + "/dispatch/" + tok + ".end"] == reaper.end_receipt(
+        "i-mine", RUN, tok, NOW + 3 * 3600 + 60
+    )
+    assert ec2.terminated == ["i-mine"]
+
+
 def test_a_pilot_machine_without_a_valid_kill_at_gets_the_fallback_from_its_launch(env):
     bad = ["", "soon", "-5", "²", "１２"]
     ms = [inst(f"i-{n}", "running", kill_at=v or None) for n, v in enumerate(bad)]
