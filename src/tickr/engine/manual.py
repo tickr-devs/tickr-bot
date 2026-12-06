@@ -158,7 +158,9 @@ def run_until_closed(engine: Engine, *, sleep: Callable[[float], None],
                 notify(f"needs the operator: {name}: {cause}")
         waiting = [t.trade_id for t in trades
                    if any(f"{f}:{t.trade_id}" in fences for f in CLOSE_WAITS)
-                   and f"{Fence.UNPROTECTED}:{t.trade_id}" not in fences]
+                   and f"{Fence.UNPROTECTED}:{t.trade_id}" not in fences
+                   and not any(o.leg is Leg.EXIT and o.live
+                               for o in engine.orders(t.trade_id))]
         if len(waiting) == len(trades):
             return waiting
         for trade in trades:

@@ -1944,7 +1944,19 @@ class Engine:
         self._watched_until_protected(
             trade, [o for o in self.orders(trade.trade_id) if o.leg is Leg.STOP], expected)
         trade = self.trade(trade.trade_id)
-        self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits))
+        self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits)
+                               - self._close_selling(trade))
+
+    def _close_selling(self, trade: TradeRow) -> Decimal:
+        """Shares a working close of the whole trade still sells: released from their stop on
+        purpose (the teardown cancels the stop just before the close), so protection is not
+        owed for them, as for a partial sale. A close that does not fill in time is caught by
+        `_watch_exit` (exit-not-filled, which alerts) and its shares get a stop again once it
+        ends, so the unprotected fence and its alert stay for shares nothing is selling."""
+        if trade.reducing:
+            return ZERO  # `_reduce_pending` counts the partial sale's shares
+        return sum((o.open_quantity for o in self.orders(trade.trade_id)
+                    if o.leg is Leg.EXIT and o.live), ZERO)
 
     # --- bot-watched stop (extended hours, design v2.1 section 3) ----------------------------
 

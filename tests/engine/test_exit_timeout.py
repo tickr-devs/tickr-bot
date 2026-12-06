@@ -106,8 +106,8 @@ def test_a_close_not_filled_in_time_fences_alerts_and_sends_nothing_more(tmp_pat
     assert Fence.EXIT_NOT_FILLED in OPERATOR_FENCES
     kinds = [r.body["kind"] for r in rig.store.journal(ALERT)]
     assert kinds.count(AlertKind.EXIT_NOT_FILLED) == 1  # once while it stays set
-    # The shares in the working close have no stop: that alerts on its own (existing rule).
-    assert set(kinds) <= {AlertKind.EXIT_NOT_FILLED, AlertKind.UNPROTECTED_POSITION}
+    # The shares a working close sells are not owed a stop: the stuck close is the one alert.
+    assert kinds == [AlertKind.EXIT_NOT_FILLED]
     (cause,) = [c for n, c in rig.engine.fences().items() if n.startswith("exit-not-filled")]
     assert rig.closes()[0] in cause and "nothing more is sent" in cause
 
@@ -186,3 +186,35 @@ def test_a_stuck_close_with_shares_still_held_keeps_the_fence(tmp_path):
     rig.run(6)
     assert rig.engine.trade(t).state is not TradeState.CLOSED
     assert rig.fenced(t)  # only the operator, or a close of the trade, clears it
+
+
+def test_a_slow_planned_close_raises_no_unprotected_alert(tmp_path):
+    """The teardown cancels the stop just before the close: while that close works and is
+    within max_exit_seconds, nothing alerts and no unprotected fence is set."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    while rig.now() - datetime.fromisoformat(
+            rig.store.journal("order-attempted", rig.closes()[0])[0].at_utc) < timedelta(
+            seconds=LIMIT - 2 * POLL):
+        rig.run(1)
+        assert f"{Fence.UNPROTECTED}:{t}" not in rig.engine.fences()
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert rig.store.journal(ALERT) == []
+
+
+def test_a_stuck_close_that_ended_alerts_unprotected_until_its_stop_is_back(tmp_path):
+    """Shares nothing sells are owed a stop again: once the stuck close ended, the
+    unprotected fence returns until the stop is verified."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.cancel(rig.closes()[0])
+    seen = False
+    for _ in range(6):
+        rig.run(1)
+        seen = seen or f"{Fence.UNPROTECTED}:{t}" in rig.engine.fences()
+    assert seen
+    assert rig.stops_working() == D(2)
+    assert f"{Fence.UNPROTECTED}:{t}" not in rig.engine.fences()
