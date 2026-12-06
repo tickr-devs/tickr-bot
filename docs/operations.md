@@ -525,8 +525,10 @@ broker stop while it works (the stop was cancelled before the close was sent).
    back on what is still held and sends no other close.
 3. If the bot's own order fills late and the broker then holds none of the trade, the trade
    closes and the fence clears itself: entries resume without a command. A sale by hand in the
-   app is not the bot's order: the trade stays open with `quantity-mismatch:<trade>`, and this
-   fence and the entry block stay until you resolve the trade.
+   app is not the bot's order: the trade stays open with `quantity-mismatch:<trade>` (the broker
+   holds fewer shares than the trade), and this fence and the entry block stay. No command
+   closes such a trade today (`resolve-order` refuses a trade with no live order), so to get
+   entries back do not sell by hand: clear the fence and let the bot send the close.
 4. If shares are still held, the fence stays. When you have looked,
    `tickr clear-fence exit-not-filled:<trade>`: the bot then sends one new closing order.
 
@@ -547,13 +549,15 @@ stop with exit 4 and print the fence.
 
 1. Open the Webull app: the position and its stop. The stop is a DAY order and expires at the
    close; after that the position has no broker-side stop.
-2. Close it in the Webull app (extended hours, or at the next open), or place your own stop
-   for the next session.
+2. Place your own stop for the next session if the position must stay protected overnight. A
+   sale by hand in the app (extended hours, or at the next open) does not close the bot's trade:
+   it stays open with `quantity-mismatch:<trade>` (the broker holds fewer shares than the
+   trade), the fence and the entry block stay, and no command closes such a trade today
+   (`resolve-order` refuses a trade with no live order). Sell by hand only if you accept that.
 3. While shares are held the fence does not clear itself, so nothing is sold at the next open
    on its own. Once the trade's own broker stop has sold its shares, the trade closes and the
-   fence clears itself. A sale by hand in the app does not close the trade (it stays open with
-   `quantity-mismatch:<trade>`), so the fence stays then. If you want the bot to close the trade
-   instead, `tickr clear-fence market-closed:<trade>` during the regular session: the bot then
+   fence clears itself. To have the bot close the trade and get entries back,
+   `tickr clear-fence market-closed:<trade>` during the regular session: the bot then
    sends one closing order. Cleared outside the session, the fence is set again at once with
    the same alert.
 
