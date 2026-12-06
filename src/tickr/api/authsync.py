@@ -84,6 +84,8 @@ STALE = "snapshot_stale"  # no complete snapshot applied recently enough
 UNREADABLE = "checkpoint_unreadable"  # the file could not be read or written
 CONFLICT = "snapshot_conflict"  # two different authorities at one complete revision
 VERSION_BEHIND = "version_behind"  # a sign-in or grant below the account's known version
+FETCH_FAILED = "snapshot_fetch_failed"  # Live: the snapshot at confirm time could not be read
+MALFORMED = "snapshot_malformed"  # a fetched snapshot out of shape
 CAUSE = re.compile(r"[a-z_]{1,32}")  # a stored cause, one of the names above (fullmatch)
 
 
@@ -247,7 +249,7 @@ def loads(text: str | bytes) -> Any:
                           parse_float=_finite)
     except SnapshotError:
         raise  # its own cause (a key written twice, NaN or Infinity), not renamed
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested past the parser's depth
         raise SnapshotError("not one JSON document") from None
 
 
@@ -422,6 +424,25 @@ class Reconciler:
             if self._applied_at is None or self._clock() - self._applied_at > limit:
                 return STALE
             return None
+
+    def live_refused(self, account: str, version: int,
+                     fetch: Callable[[], str | bytes]) -> str | None:
+        """The check at the moment Live is confirmed: one snapshot fetched now (`fetch`, the
+        socket round trip with its own deadline, called outside this lock) and applied, then
+        `refused(account, live=True, version=version)`. A fetch that fails, or a snapshot that
+        is not applied, refuses Live with its cause (`FETCH_FAILED`, `MALFORMED` or the
+        snapshot's), whatever an earlier snapshot said: Live never rests on a cached answer."""
+        try:
+            text = fetch()
+        except Exception:  # noqa: BLE001 - any failed pull keeps Live off
+            return FETCH_FAILED
+        try:
+            cause = self.snapshot(text)
+        except SnapshotError:
+            return MALFORMED
+        if cause is not None:
+            return cause
+        return self.refused(account, live=True, version=version)
 
     def _store(self, new: Checkpoint) -> bool:
         if new == self._checkpoint:

@@ -403,3 +403,38 @@ def test_the_snapshot_source_comes_from_config_and_is_checked(cfg):
         bad = replace(cfg, api=replace(cfg.api, **{key: value}))
         with pytest.raises(config.ConfigError, match=key):
             settings_from_config(bad)
+
+
+def test_live_is_checked_on_a_snapshot_fetched_at_confirm_time(tmp_path):
+    r, clock, _ = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    assert r.refused("1", live=True) is None  # the cached answer would allow Live
+
+    def failing():
+        raise OSError("socket gone")
+
+    # A failed pull keeps Live off whatever the last snapshot said.
+    assert r.live_refused("1", 1, failing) == s.FETCH_FAILED
+    assert r.live_refused("1", 1, lambda: "{not json") == s.MALFORMED
+    assert r.live_refused("1", 1, lambda: "[" * 100_000) == s.MALFORMED  # nested too deep
+    assert r.live_refused("1", 1, lambda: body(5, dict([OWNER, ADMIN]))) == s.SNAPSHOT_OLDER
+    # The owner role lost since the last poll: refused at once, no event needed.
+    demoted = ("1", (1, True, False, 7))
+    assert r.live_refused("1", 1, lambda: body(7, dict([demoted, ADMIN]))) == s.NOT_ELIGIBLE
+    restored = ("1", (2, True, True, 8))
+    assert r.live_refused("1", 1, lambda: body(8, dict([restored, ADMIN]))) == s.VERSION_BEHIND
+    assert r.live_refused("1", 2, lambda: body(9, dict([restored, ADMIN]))) is None
+    assert r.live_refused("2", 1, lambda: body(10, dict([restored, ADMIN]))) == s.NOT_ELIGIBLE
+    # An applied snapshot still renews freshness for everything else.
+    clock.now += 200
+    assert r.refused("1") == s.STALE
+    assert r.live_refused("1", 2, lambda: body(11, dict([restored, ADMIN]))) is None
+    assert r.refused("1") is None
+
+
+def test_a_checkpoint_file_nested_too_deep_is_unreadable_not_a_crash(tmp_path):
+    path = tmp_path / "auth-sync.json"
+    path.write_text("[" * 100_000, "ascii")
+    with pytest.raises(s.SnapshotError):
+        s.load(path)
+    assert s.Reconciler(path, FRESH, Clock()).refused("1") == s.UNREADABLE

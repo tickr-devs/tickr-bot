@@ -33,7 +33,7 @@ def poller(tmp_path, answers):
 def test_an_applied_snapshot_renews_freshness_and_failures_do_not(tmp_path):
     p, r, lines = poller(tmp_path, [
         authsocket.FetchError(authsocket.UNREACHABLE), body(6, dict([OWNER, ADMIN])),
-        body(7, dict([OWNER, ADMIN])), "{not json", authsocket.FetchError(authsocket.TIMEOUT),
+        body(7, dict([OWNER, ADMIN])), "[" * 100_000, authsocket.FetchError(authsocket.TIMEOUT),
         authsocket.FetchError(authsocket.TIMEOUT), body(4, dict([OWNER, ADMIN]))])
     assert p.poll_once() == authsocket.UNREACHABLE and r.refused("1") == s.STALE
     assert p.poll_once() is None and r.refused("1") is None

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from tickr.api import authsocket, authsync
 
-MALFORMED = "snapshot_malformed"  # the text was fetched from tickr-auth but is out of shape
+MALFORMED = authsync.MALFORMED  # the text was fetched from tickr-auth but is out of shape
 APPLIED = "applied"  # the outcome logged when a snapshot is applied
 
 
