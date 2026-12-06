@@ -21,7 +21,8 @@
             "code": "reconcile_not_recorded",
             "params": {}
           }
-        ]
+        ],
+        "own_symbols": []
       },
       "result_net_usd": "0",
       "session": "half"
@@ -46,7 +47,8 @@
             "code": "reconcile_not_recorded",
             "params": {}
           }
-        ]
+        ],
+        "own_symbols": []
       },
       "result_net_usd": "0",
       "session": "none"
@@ -71,7 +73,8 @@
             "code": "reconcile_not_recorded",
             "params": {}
           }
-        ]
+        ],
+        "own_symbols": []
       },
       "result_net_usd": "0",
       "session": "none"
@@ -96,7 +99,8 @@
             "code": "reconcile_not_recorded",
             "params": {}
           }
-        ]
+        ],
+        "own_symbols": []
       },
       "result_net_usd": "0",
       "session": "regular"
@@ -121,7 +125,8 @@
             "code": "reconcile_not_recorded",
             "params": {}
           }
-        ]
+        ],
+        "own_symbols": []
       },
       "result_net_usd": "0",
       "session": null
