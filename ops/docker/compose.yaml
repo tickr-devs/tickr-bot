@@ -29,8 +29,9 @@
 # `create_host_path: false`. Without it compose hands the bind to Docker in the short form, and
 # Docker makes a missing source a root-owned empty FOLDER. At boot Docker restarts the
 # `unless-stopped` services (chart-feed, watchdog) before tickr-secrets.service has written the
-# env file on the tmpfs /run (tickr-infra orders Docker after it, but a failed secrets read still
-# lets Docker start): a folder in its place would make tickr-secrets fail and no job could
+# env file on the tmpfs /run (tickr-infra's docker-tickr.conf orders Docker after
+# tickr-secrets.service; a server without that drop-in, or a failed secrets read, still lets
+# Docker start first): a folder in its place would make tickr-secrets fail and no job could
 # start. With it such an early start is refused, and the units (After= tickr-secrets.service)
 # start those services once the file exists. ops/auth/compose.yaml does the same.
 
