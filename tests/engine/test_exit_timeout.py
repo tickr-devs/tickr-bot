@@ -8,10 +8,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
+
 from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
-from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, TradeState
+from tickr.engine.core import CLEARED_BY_CLOSE, OPERATOR_FENCES, Engine, Fence, Leg, TradeState
 from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.runtime.watch import ALERT, Watch
 from tickr.store import Store
@@ -186,3 +188,38 @@ def test_a_stuck_close_with_shares_still_held_keeps_the_fence(tmp_path):
     rig.run(6)
     assert rig.engine.trade(t).state is not TradeState.CLOSED
     assert rig.fenced(t)  # only the operator, or a close of the trade, clears it
+
+
+@pytest.mark.parametrize("fence", CLEARED_BY_CLOSE)
+def test_a_start_clears_the_fence_of_a_trade_closed_before_it_cleared_itself(tmp_path, fence):
+    """A database where the trade closed while its fence stayed (the close path of an
+    earlier version): the next start clears it, journals it and sends nothing."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    name = f"{fence}:{t}"
+    with rig.store.transaction():  # as an earlier version left it
+        rig.store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) "
+                          "VALUES (?, 'stale', '2026-12-04T00:00:00+00:00', 0)", (name,))
+    sent = len(rig.broker.sent)
+    cleared = len(rig.store.journal("fence-cleared", name))
+    rig.store.close()
+    rig.open()
+    rig.engine.recover()
+    assert name not in rig.engine.fences()
+    assert len(rig.store.journal("fence-cleared", name)) == cleared + 1
+    assert rig.engine.entry_fences("XYZ") == {}
+    assert len(rig.broker.sent) == sent
+
+
+def test_a_start_keeps_the_fence_of_a_trade_still_open(tmp_path):
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.store.close()
+    rig.open()
+    rig.engine.recover()
+    assert rig.fenced(t)
