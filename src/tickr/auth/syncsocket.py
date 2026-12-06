@@ -35,6 +35,7 @@ import stat
 import struct
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -53,7 +54,7 @@ REQUEST_FIELDS = frozenset({"format", "deployment", "recipient"})
 
 # Causes an enrollment request is refused with (never with request data).
 BAD_REQUEST = "bad_request"  # not one bounded JSON object of the request format
-NO_DEPLOYMENT = "no_deployment"  # [sync] deployment is empty here
+NO_DEPLOYMENT = "no_deployment"  # [sync] deployment is "none": no deployment id installed
 WRONG_DEPLOYMENT = "wrong_deployment"
 WRONG_RECIPIENT = "wrong_recipient"
 ALREADY_ENROLLED = "already_enrolled"
@@ -207,17 +208,26 @@ class EnrollServer(SnapshotServer):
         self._send(conn, {"format": ENROLLMENT_FORMAT, "refused": cause}, "refusal")
 
     def _request(self, conn: socket.socket) -> dict[str, object] | None:
-        """The peer's request, read until it closes its side, or None when it is not one
-        bounded JSON object."""
+        """The peer's request, read until it closes its side, all of it within one
+        `answer_timeout_seconds` from now; None when it is not one bounded JSON object in time
+        (a peer that trickles or never closes its side holds the thread no longer)."""
         limit = self.rules.max_request_bytes
+        deadline = time.monotonic() + self.rules.answer_timeout_seconds
         received = bytearray()
         try:
-            while chunk := conn.recv(limit + 1 - len(received)):
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                conn.settimeout(left)
+                chunk = conn.recv(limit + 1 - len(received))
+                if not chunk:
+                    break
                 received += chunk
                 if len(received) > limit:
                     return None
             document = json.loads(received.decode("utf-8"))
-        except (OSError, ValueError, RecursionError):
+        except (OSError, ValueError, RecursionError):  # TimeoutError is an OSError
             return None
         return document if isinstance(document, dict) else None
 

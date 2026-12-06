@@ -270,6 +270,6 @@ deployment = "none"
 # The logical recipient of the authority (the trading API; Paper and Live share it): an enrollment request must name it
 # and it is enrolled once; read by syncsocket.
 recipient = "api"
-# Bytes of an enrollment request the socket reads at most (a small JSON object); a longer one is refused unanswered;
-# read by syncsocket.
+# Bytes of an enrollment request the socket reads at most (a small JSON object); a longer one is refused with
+# bad_request and nothing is claimed; read by syncsocket.
 max_request_bytes = 512

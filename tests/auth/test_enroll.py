@@ -7,6 +7,8 @@ import json
 import os
 import socket
 import sqlite3
+import threading
+import time
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -96,13 +98,33 @@ def test_a_request_out_of_shape_or_for_another_target_is_refused_unclaimed(serve
     assert enroll.lines == [f"auth sync: enrollment refused ({cause})\n"]
 
 
-def test_an_oversized_request_is_refused_unclaimed(servers):
+def test_an_oversized_request_is_refused_with_bad_request_unclaimed(servers):
     enroll, _, store = servers
+    answer = ask(enroll, b" " * (enroll.rules.max_request_bytes + 1))
+    assert answer == {"format": sync.ENROLLMENT_FORMAT, "refused": syncsocket.BAD_REQUEST}
+    assert store.read().enrollment("api") is None
+
+
+@pytest.mark.parametrize("trickle", [False, True])
+def test_a_peer_that_never_closes_or_trickles_is_refused_within_the_timeout(servers, trickle):
+    enroll, _, store = servers
+    enroll.rules = replace(enroll.rules, answer_timeout_seconds=1)
+    body = request()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(str(enroll.path))
-        conn.sendall(b" " * (enroll.rules.max_request_bytes + 100))
-        conn.shutdown(socket.SHUT_WR)
-        enroll.answer_one()
+        if not trickle:
+            conn.sendall(body)  # complete, but its side stays open
+        worker = threading.Thread(target=enroll.answer_one)
+        started = time.monotonic()
+        worker.start()
+        for byte in body if trickle else b"":
+            if not worker.is_alive():
+                break
+            conn.send(bytes([byte]))
+            time.sleep(0.05)  # each byte well inside one recv timeout
+        worker.join(5)
+        elapsed = time.monotonic() - started
+    assert not worker.is_alive() and elapsed < 3
     assert store.read().enrollment("api") is None
     assert enroll.lines == [f"auth sync: enrollment refused ({syncsocket.BAD_REQUEST})\n"]
 
