@@ -2937,6 +2937,15 @@ class Engine:
                 self._handed_since[t.trade_id] = datetime.fromisoformat(handed[-1].at_utc)
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
+        # A CLEARED_BY_CLOSE fence whose trade was closed by a version that did not clear it
+        # then: its trade's close already proved the broker holds none of it.
+        with self.store.transaction():
+            for fence in CLEARED_BY_CLOSE:
+                for row in self.store.query(
+                        "SELECT t.trade_id FROM fences f JOIN trades t "
+                        "ON f.name = ? || ':' || t.trade_id WHERE t.state = ?",
+                        (str(fence), TradeState.CLOSED)):
+                    self._unfence_row(fence, row["trade_id"])
         # Only rows a crash can leave half done: never attempted, attempted without an answer,
         # or a cancel requested without one (not the closed history, backlog T17). An order the
         # operator resolved (`resolve_order`) is settled: recovering it would set a fence no read
