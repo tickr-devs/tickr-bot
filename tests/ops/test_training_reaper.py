@@ -79,18 +79,29 @@ class FakeEC2:
 
 
 class FakeS3:
-    def __init__(self, fail_get=False, fail_list=False, fail_put=()):
+    def __init__(self, fail_get=False, fail_list=False, fail_put=(), conflict_put=()):
         self.objects, self.puts, self.fail_get = {}, [], fail_get
-        self.fail_list, self.fail_put = fail_list, set(fail_put)
+        self.fail_list, self.fail_put, self.conflict_put = (
+            fail_list,
+            set(fail_put),
+            set(conflict_put),
+        )
+        self.etags, self.n = {}, 0
 
-    def put_object(self, Bucket, Key, Body, IfNoneMatch=None):
+    def put_object(self, Bucket, Key, Body, IfNoneMatch=None, IfMatch=None):
         assert Bucket == "b"
         self.puts.append(Key)
         if Key in self.fail_put:
             raise ClientError("InternalError")
+        if Key in self.conflict_put:
+            raise ClientError("ConditionalRequestConflict")  # 409: a concurrent conditional write
         if IfNoneMatch == "*" and Key in self.objects:
             raise ClientError("PreconditionFailed")
-        self.objects[Key] = Body
+        seeded = '"seeded"' if Key in self.objects else None  # an object a test placed directly
+        if IfMatch is not None and self.etags.get(Key, seeded) != IfMatch:
+            raise ClientError("PreconditionFailed")
+        self.n += 1
+        self.objects[Key], self.etags[Key] = Body, f'"v{self.n}"'
 
     def list_objects_v2(self, Bucket, Prefix, MaxKeys):
         assert Bucket == "b"
@@ -111,7 +122,7 @@ class FakeS3:
             def read(self):
                 return body
 
-        return {"Body": B()}
+        return {"Body": B(), "ETag": self.etags.get(Key, '"seeded"')}
 
 
 def inst(iid, state, job="train", owner="pilot", kill_at=None, run=None, token=None, reason=""):
@@ -140,7 +151,6 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_OWNER", "pilot")
     monkeypatch.setenv("REAPER_HEARTBEAT_KEY", HB)
     monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
-    monkeypatch.setenv("REAPER_DROPPED_AFTER", str(FALLBACK))
 
 
 def run(ec2, s3, now=NOW):
@@ -240,17 +250,19 @@ def test_a_late_visible_machine_beside_an_unrelated_one_after_a_missed_sweep(env
     assert ec2.terminated == ["i-mine"]
 
 
-def test_a_pending_id_the_reaper_never_saw_terminated_after_a_long_outage(env):
+def test_an_acknowledged_id_that_vanishes_is_no_evidence_and_stays_pending(env):
     tok = "xs1-e1-a1-fleet-r1"
     a = inst("i-a", "running", kill_at=str(NOW), run=RUN, token=tok)
     ec2, s3 = FakeEC2([a]), FakeS3()
     hb = run(ec2, s3)  # terminate accepted: EC2 answers shutting-down for this exact id
     assert hb["pending"]["i-a"]["ack"] == NOW
-    ec2.hidden = {"i-a"}  # the reaper is down for hours; EC2 drops the ended instance
-    hb = run(ec2, s3, NOW + 4 * 3600)
-    key = RUN + "/dispatch/" + tok + ".end"
-    assert hb["pending"] == {} and hb["confirmed"] == ["i-a"] and hb["ended_unseen"] == ["i-a"]
-    assert s3.objects[key] == reaper.end_receipt("i-a", RUN, tok, NOW)  # never later than ack
+    ec2.hidden = {"i-a"}  # the reaper is down for hours; EC2 drops the instance unseen
+    for k in (4, 8, 48):  # elapsed time plus absence never ends it: no receipt, no backdated time
+        hb = run(ec2, s3, NOW + k * 3600)
+        assert (
+            list(hb["pending"]) == ["i-a"] and hb["vanished"] == ["i-a"] and hb["confirmed"] == []
+        )
+    assert RUN + "/dispatch/" + tok + ".end" not in s3.objects
 
 
 def test_a_pending_id_without_an_acknowledged_shutdown_stays_for_a_person(env):
@@ -321,18 +333,72 @@ def test_the_first_pass_writes_a_heartbeat_though_a_get_of_it_would_answer_403(e
     assert hb["complete"] and hb["errors"] == [] and HB in s3.objects
 
 
-def test_an_id_closed_by_the_outage_rule_stays_pending_until_its_receipt_is_stored(env):
+def test_a_terminated_machine_stays_pending_until_its_receipt_is_durable(env):
     tok = "xs1-e1-a1-fleet-r4"
     key = RUN + "/dispatch/" + tok + ".end"
-    ec2 = FakeEC2([inst("i-d", "running", kill_at=str(NOW), run=RUN, token=tok)])
+    t = "User initiated (2027-01-15 08:00:10 GMT)"
+    ec2 = FakeEC2([inst("i-d", "terminated", kill_at=str(NOW), run=RUN, token=tok, reason=t)])
     s3 = FakeS3(fail_put={key})
-    run(ec2, s3)
-    ec2.hidden = {"i-d"}
+    hb = run(ec2, s3)  # EC2 shows it terminated at NOW + 10; the receipt write fails
+    assert hb["pending"]["i-d"]["terminated_at"] == NOW + 10 and hb["confirmed"] == []
+    ec2.hidden = {"i-d"}  # EC2 stops listing it before the receipt is durable
     hb = run(ec2, s3, NOW + 2 * 3600)
-    assert list(hb["pending"]) == ["i-d"] and hb["confirmed"] == [] and key not in s3.objects
+    assert list(hb["pending"]) == ["i-d"] and key not in s3.objects and hb["vanished"] == []
     s3.fail_put = set()
-    hb = run(ec2, s3, NOW + 2 * 3600 + 60)
-    assert hb["pending"] == {} and hb["ended_unseen"] == ["i-d"] and key in s3.objects
+    hb = run(ec2, s3, NOW + 2 * 3600 + 60)  # written from the time EC2 showed, never a later one
+    assert hb["pending"] == {} and hb["ended_unseen"] == ["i-d"]
+    assert s3.objects[key] == reaper.end_receipt("i-d", RUN, tok, NOW + 10)
+
+
+def test_a_409_on_the_receipt_is_retried_not_taken_as_stored(env):
+    tok = "xs1-e1-a1-fleet-r6"
+    key = RUN + "/dispatch/" + tok + ".end"
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2([inst("i-f", "terminated", run=RUN, token=tok, reason=t)])
+    s3 = FakeS3(conflict_put={key})
+    hb = run(ec2, s3)
+    assert list(hb["pending"]) == ["i-f"] and key not in s3.objects
+    assert hb["errors"] == [f"end {key}: ConditionalRequestConflict"]
+    s3.conflict_put = set()
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["pending"] == {} and hb["confirmed"] == ["i-f"] and key in s3.objects
+
+
+def test_a_412_counts_only_when_the_stored_receipt_is_the_same_bytes(env):
+    tok = "xs1-e1-a1-fleet-r7"
+    key = RUN + "/dispatch/" + tok + ".end"
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2([inst("i-g", "terminated", run=RUN, token=tok, reason=t)])
+    s3 = FakeS3()
+    s3.objects[key] = reaper.end_receipt("i-g", RUN, tok, NOW)  # the launcher wrote it first
+    hb = run(ec2, s3)
+    assert hb["pending"] == {} and hb["confirmed"] == ["i-g"] and hb["errors"] == []
+    s3b = FakeS3()
+    s3b.objects[key] = reaper.end_receipt("i-other", RUN, tok, NOW - 999)  # foreign bytes
+    hb = run(FakeEC2([inst("i-g", "terminated", run=RUN, token=tok, reason=t)]), s3b)
+    assert list(hb["pending"]) == ["i-g"] and hb["confirmed"] == []
+    assert hb["errors"] == [f"end {key}: exists with other bytes"]
+
+
+def test_an_overlapping_pass_writes_no_heartbeat_and_drops_no_pending_id(env):
+    a = inst("i-h", "running", kill_at=str(NOW), run=RUN, token="xs1-e1-a1-fleet-r8")
+    ec2, s3 = FakeEC2([a]), FakeS3()
+    run(ec2, s3)  # first heartbeat: i-h pending
+    before = s3.objects[HB]
+    real_get = s3.get_object
+
+    def get_then_other_pass_writes(Bucket, Key):
+        o = real_get(Bucket, Key)
+        if Key == HB:  # another pass writes its heartbeat after this pass read the old one
+            s3.n += 1
+            s3.objects[HB] = before.replace(b'"pending"', b'"pending_other"', 0)
+            s3.etags[HB] = f'"v{s3.n}"'
+        return o
+
+    s3.get_object = get_then_other_pass_writes
+    with pytest.raises(ClientError):
+        run(ec2, s3, NOW + 60)
+    assert s3.objects[HB] == before  # the other pass's heartbeat stands; this one wrote nothing
 
 
 def test_a_non_integer_acknowledgement_is_no_evidence(env):
@@ -373,6 +439,8 @@ def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
     s3 = FakeS3()
     hb = run(ec2, s3)
     assert hb["ends_written"] == [] and list(s3.objects) == [HB]
+    # a dispatch machine EC2 shows terminated without a time keeps its receipt obligation
+    assert list(hb["pending"]) == ["i-notime"] and "names no termination time" in hb["errors"][0]
 
 
 def test_the_parsers():
@@ -394,9 +462,69 @@ def test_the_iam_policy_limits_the_reaper():
         "s3:ListBucket",
         "s3:PutObject",
     ]
+    assert "reserved_concurrent_executions = var.reaper_reserved_concurrency" in tf
+    variables = (ROOT / "ops/aws/training/variables.tf").read_text()
+    assert "condition     = var.reaper_reserved_concurrency == 1" in variables
+    assert "dropped_after" not in tf + variables
     term = policy.split('sid       = "EndOnlyThePilotsMachines"', 1)[1].split("statement {", 1)[0]
     assert 'variable = "ec2:ResourceTag/tickr:job"' in term
     assert 'variable = "ec2:ResourceTag/tickr:owner"' in term
     assert "/dispatch/*.end" in policy and "secret" not in tf.lower()
     lst = policy.split('sid       = "TellAMissingHeartbeat"', 1)[1].split("statement {", 1)[0]
     assert 'variable = "s3:prefix"' in lst and "values   = [var.reaper_heartbeat_key]" in lst
+
+
+def test_the_lifecycle_rules_are_off_by_default_and_scoped_to_the_pilots_prefixes():
+    tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
+    variables = (ROOT / "ops/aws/training/variables.tf").read_text()
+    res = tf.split('resource "aws_s3_bucket_lifecycle_configuration" "research" {', 1)[1]
+    res = res.split("\n}\n", 1)[0]
+    assert "count  = var.pilot_lifecycle_rules_checked ? 1 : 0" in res
+    assert "filter {}" not in res and "prefix = rule.value" in res
+    checked = variables.split('variable "pilot_lifecycle_rules_checked" {', 1)[1].split("}", 1)[0]
+    assert "default     = false" in checked
+    assert '["l1/search/", "scripts/l1/", "jobs/train/"]' in variables
+
+
+def test_the_lifecycle_printer_only_reads(tmp_path):
+    import subprocess
+
+    script = ROOT / "ops/aws/training/s3-lifecycle-read.sh"
+    text = script.read_text()
+    assert "put-bucket-lifecycle" not in text and "delete-bucket-lifecycle" not in text
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    log = tmp_path / "calls.txt"
+    stub = bin_ / "aws"
+    nolc = "echo 'An error occurred (NoSuchLifecycleConfiguration)' >&2; exit 254"
+    rules = 'echo \'{"Rules": [{"ID": "keep"}, {"ID": "x"}]}\''
+    denied = "echo 'An error occurred (AccessDenied) arn 123456789012' >&2; exit 254"
+    cases = {
+        "none": (nolc, 0, "NO LIFECYCLE CONFIGURATION"),
+        "rules": (rules, 0, "HAS A LIFECYCLE CONFIGURATION (2 rule(s))"),
+        "denied": (denied, 2, "NOT READ"),
+    }
+    for name, (lc, rc, want) in cases.items():
+        stub.write_text(
+            "#!/bin/bash\n"
+            f'echo "$*" >> "{log}"\n'
+            'case "$1 $2" in\n'
+            '  "sts get-caller-identity") echo 123456789012 ;;\n'
+            f'  "s3api get-bucket-lifecycle-configuration") {lc} ;;\n'
+            "  *) exit 99 ;;\n"
+            "esac\n"
+        )
+        stub.chmod(0o755)
+        r = subprocess.run(
+            ["bash", str(script)],
+            capture_output=True,
+            text=True,
+            env={"PATH": f"{bin_}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        )
+        assert r.returncode == rc and want in r.stdout, (name, r.stdout, r.stderr)
+        assert "123456789012" not in r.stdout + r.stderr
+    calls = log.read_text().split("\n")
+    assert {c.split(" ")[0] + " " + c.split(" ")[1] for c in calls if c} == {
+        "sts get-caller-identity",
+        "s3api get-bucket-lifecycle-configuration",
+    }

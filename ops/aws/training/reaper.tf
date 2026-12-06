@@ -3,9 +3,10 @@
 # a bound that needs no Mac, no boot wrapper and no guest. Every minute this function terminates a
 # machine with both tags past its kill-at (or, without a valid kill-at, past its launch time +
 # reaper_fallback_seconds, reported as a fault), tracks every requested or failed termination by
-# id until EC2 shows it terminated (or, once EC2 acknowledged it as shutting-down, no longer lists
-# it reaper_dropped_after_seconds later), records an end receipt of every ended machine of a dispatch as
-# <run>/dispatch/<token>.end (create-only) and writes a heartbeat. Train machines without the
+# id until EC2 shows it terminated and its end receipt is durable (an id that vanishes without
+# EC2 ever showing it terminated stays pending for a person), records an end receipt of every
+# ended machine of a dispatch as <run>/dispatch/<token>.end (create-only, an existing one read
+# back) and writes a heartbeat conditionally on the version it read. Train machines without the
 # owner tag are listed and left alone; IAM lets it terminate only machines with both tags.
 # Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
 # the Lambda free tier and otherwise about $0.10, plus the heartbeat: one S3 LIST and one PUT a
@@ -55,9 +56,14 @@ data "aws_iam_policy_document" "reaper" {
     }
   }
   statement {
-    sid       = "ReadItsLastHeartbeat"
-    actions   = ["s3:GetObject"]
-    resources = ["${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}"]
+    # The heartbeat it reads first, and an end receipt that already exists (a 412 counts only
+    # when the stored bytes are exactly the receipt it meant to write).
+    sid     = "ReadItsLastHeartbeatAndExistingEndRecords"
+    actions = ["s3:GetObject"]
+    resources = [
+      "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
+      "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
+    ]
   }
   statement {
     # Without s3:ListBucket, S3 answers a GET of a missing key with 403 AccessDenied instead of
@@ -115,7 +121,6 @@ resource "aws_lambda_function" "reaper" {
       REAPER_HEARTBEAT_KEY    = var.reaper_heartbeat_key
       REAPER_OWNER            = var.reaper_owner
       REAPER_FALLBACK_SECONDS = tostring(var.reaper_fallback_seconds)
-      REAPER_DROPPED_AFTER    = tostring(var.reaper_dropped_after_seconds)
     }
   }
   depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]
@@ -141,15 +146,26 @@ resource "aws_lambda_permission" "reaper" {
 }
 
 # Parts of a multipart upload that never completed (a machine lost mid-upload) are billed until
-# aborted; the bucket aborts them after this many days.
+# aborted. One rule per prefix the pilot writes aborts them after incomplete_upload_days. S3 keeps
+# ONE lifecycle configuration per bucket and this resource REPLACES it whole, so it is created only
+# when pilot_lifecycle_rules_checked is true: set that only after s3-lifecycle-read.sh (this folder) printed
+# that the bucket has no lifecycle configuration. If it printed rules, they must first be added to
+# this resource (a separate change), or they would be deleted. With the default (false) this
+# resource does not exist and no lifecycle rule of the bucket is touched.
 resource "aws_s3_bucket_lifecycle_configuration" "research" {
+  count  = var.pilot_lifecycle_rules_checked ? 1 : 0
   bucket = aws_s3_bucket.research.id
-  rule {
-    id     = "abort-incomplete-uploads"
-    status = "Enabled"
-    filter {}
-    abort_incomplete_multipart_upload {
-      days_after_initiation = var.incomplete_upload_days
+  dynamic "rule" {
+    for_each = var.pilot_upload_prefixes
+    content {
+      id     = "abort-incomplete-uploads-${replace(trimsuffix(rule.value, "/"), "/", "-")}"
+      status = "Enabled"
+      filter {
+        prefix = rule.value
+      }
+      abort_incomplete_multipart_upload {
+        days_after_initiation = var.incomplete_upload_days
+      }
     }
   }
 }

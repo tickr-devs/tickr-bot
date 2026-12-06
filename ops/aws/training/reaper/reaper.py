@@ -9,25 +9,33 @@ sets both on the instance in the fleet request; the IAM policy allows terminatio
   terminated at its EC2 launch time + FALLBACK seconds (a defined short bound, never "never");
 - a termination that was requested or failed is tracked by its exact id, pass after pass, until EC2
   shows that instance terminated (the ids live in the heartbeat, which the next pass reads first).
-  When EC2 acknowledged it as shutting-down (the terminate answer, or the listing; a one-way state)
-  and, DROPPED_AFTER seconds later, no longer lists it, it ended: its receipt carries the
-  acknowledgement time. A tracked id never acknowledged stays pending: only a person clears it;
+  Only EC2 showing that exact id terminated, with its termination time, ends it. An id that was
+  acknowledged as shutting-down and is then no longer listed is NOT ended: it is reported as
+  vanished and stays pending (its dispatch keeps its full reservation) until a person finds
+  positive evidence of its end. Elapsed time plus absence is never evidence;
 - for every terminated one that carries tickr:run and tickr:dispatch, an end receipt is stored as
-  <run>/dispatch/<dispatch>.end, written only when absent. Its bytes are
+  <run>/dispatch/<dispatch>.end, written only when absent. The machine stays pending, with the
+  termination time EC2 showed, until that receipt is durable: a 409 (a conflicting concurrent
+  write) is retried at the next pass; a 412 (an object exists) counts only when the stored bytes
+  are exactly the intended receipt, and other bytes stay an error for a person. Its bytes are
   {"instance", "run", "terminated_at", "token"} as sorted JSON and a newline: the run, token and
   instance it binds and EC2's termination time from StateTransitionReason, with no slack added.
   The launcher writes the same bytes from the same fields, so two writers can only write equal
   bytes.
 
 An instance with the job tag but without the owner tag is listed as foreign and left alone.
-Every run ends with the heartbeat object. Its "complete" is true only when the listing of every
-page succeeded; a launcher must not rely on an incomplete pass. When the previous heartbeat (which
-holds the tracked ids) cannot be read, the pass still terminates what is due but writes no
-heartbeat, so the old one, with its tracked ids, stays and grows stale.
+Every run ends with the heartbeat object, written conditionally on the version this pass read
+(If-Match its ETag, or If-None-Match when there was none), so an overlapping pass can never drop
+the pending ids another pass wrote: the later writer fails and writes nothing. The function runs
+with a reserved concurrency of 1 (reaper.tf); the apply stops when the account cannot reserve it.
+Its "complete" is true only when the listing of every page succeeded; a launcher must not rely
+on an incomplete pass. When the previous heartbeat (which holds the tracked ids) cannot be read,
+the pass still terminates what is due but writes no heartbeat, so the old one, with its tracked
+ids, stays and grows stale.
 
-Configuration comes from six named environment variables set by reaper.tf: REAPER_BUCKET,
-REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS and
-REAPER_DROPPED_AFTER. Nothing else of the environment is read.
+Configuration comes from five named environment variables set by reaper.tf: REAPER_BUCKET,
+REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY and REAPER_FALLBACK_SECONDS. Nothing else of the
+environment is read.
 """
 
 from __future__ import annotations
@@ -97,7 +105,7 @@ def by_id(ec2, iid: str) -> dict | None:
     return r[0]["Instances"][0] if r and r[0]["Instances"] else None
 
 
-def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dropped) -> dict:
+def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> dict:
     """One pass. -> the heartbeat."""
     hb: dict = {
         "time": now,
@@ -112,31 +120,51 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dro
         "foreign": [],
         "ends_written": [],
         "ended_unseen": [],
+        "vanished": [],
         "errors": [] if prev_ok else ["the previous heartbeat could not be read"],
     }
     pending = dict(prev_pending)
 
+    def receipt(key, body) -> bool:
+        """Store one end receipt create-only. -> True only when exactly these bytes are durable."""
+        try:
+            s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
+            hb["ends_written"].append(key)
+            return True
+        except Exception as e:
+            c = code_of(e)
+            if c not in ("PreconditionFailed", "412"):  # 409 and every other error: retried
+                hb["errors"].append(f"end {key}: {c}")
+                return False
+        try:  # 412: an object exists; it counts only when it is these exact bytes
+            have = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception as e:
+            hb["errors"].append(f"end {key}: exists, unreadable: {code_of(e)}")
+            return False
+        if have != body:
+            hb["errors"].append(f"end {key}: exists with other bytes")
+            return False
+        return True
+
     def ended(iid, tags, inst, t=None, unseen=False):
-        """An ended instance: store its end receipt when it names a dispatch, then confirm it.
-        An id EC2 no longer lists (unseen) is confirmed only once its receipt is stored."""
+        """An instance EC2 showed terminated (now, or at an earlier pass that recorded its time):
+        store its end receipt when it names a dispatch, then confirm it. Until the receipt is
+        durable the id stays pending with that time, so the next pass writes it again."""
         run, tok = tags.get("tickr:run", ""), tags.get("tickr:dispatch", "")
         if t is None:
             t = termination_time(inst.get("StateTransitionReason", ""))
-        stored = False
-        if RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok) and t is not None:
-            key = f"{run}/dispatch/{tok}.end"
-            try:  # create-only: a receipt stored already is never rewritten
-                body = end_receipt(iid, run, tok, t)
-                s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
-                hb["ends_written"].append(key)
-                stored = True
-            except Exception as e:
-                if code_of(e) in ("PreconditionFailed", "ConditionalRequestConflict"):
-                    stored = True
-                else:
-                    hb["errors"].append(f"end {key}: {code_of(e)}")
-        if unseen and not stored:
-            return  # its only record would be lost: it stays pending
+        if RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok):
+            if t is None:
+                hb["errors"].append(f"end {iid}: terminated, but EC2 names no termination time")
+                stored = False
+            else:
+                stored = receipt(f"{run}/dispatch/{tok}.end", end_receipt(iid, run, tok, t))
+            if not stored:  # the receipt obligation stays with the id
+                p = pending.setdefault(iid, {"why": "end receipt not stored", "since": now})
+                p.update({"run": run, "token": tok})
+                if t is not None:
+                    p["terminated_at"] = t
+                return
         hb["confirmed"].append(iid)
         pending.pop(iid, None)
         if unseen:
@@ -199,17 +227,18 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dro
             hb["errors"].append(f"tracked {iid}: {code_of(e)}")
             continue
         if inst is None:
-            ack = pending[iid].get("ack")
-            if type(ack) is int and now >= ack + dropped:
-                # EC2 had put this exact id into shutting-down (a one-way state) and has since
-                # dropped it: it ended. Its receipt time is that acknowledgement: EC2's own
-                # transition time, or the moment the terminate call returned (no earlier than
-                # the transition). Instance billing stops at shutting-down; the launcher's ledger
-                # adds its END_SLACK once for the root disk's deletion, so the charge errs high.
-                p = pending[iid]
+            p = pending[iid]
+            ta = p.get("terminated_at")
+            if type(ta) is int:
+                # EC2 showed this exact id terminated at ta at an earlier pass; only its receipt
+                # was not durable then: written again from that evidence
                 tg = {"tickr:run": p.get("run", ""), "tickr:dispatch": p.get("token", "")}
-                ended(iid, tg, {}, ack, unseen=True)
-            continue  # otherwise not listed is no evidence: it stays pending for a person
+                ended(iid, tg, {}, ta, unseen=True)
+            else:
+                # not listed is no evidence, even after an acknowledged shutdown: it stays
+                # pending (the dispatch keeps its reservation) and is reported for a person
+                hb["vanished"].append(iid)
+            continue
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
         if inst["State"]["Name"] == "terminated":
             ended(iid, tags, inst)
@@ -228,32 +257,37 @@ def handler(event, context, ec2=None, s3=None, now=None):
         os.environ["REAPER_HEARTBEAT_KEY"],
         int(os.environ["REAPER_FALLBACK_SECONDS"]),
     )
-    dropped = int(os.environ["REAPER_DROPPED_AFTER"])
     if ec2 is None or s3 is None:
         import boto3
 
         ec2, s3 = ec2 or boto3.client("ec2"), s3 or boto3.client("s3")
-    prev_pending, prev_ok = {}, True
+    prev_pending, prev_ok, etag = {}, True, None
     try:
         # Listed first: only a listing tells "no heartbeat yet" from "unreadable" (a GET of a
         # missing key may answer 403). "None yet" only when the listing holds no such key; the
         # GET then reads only a listed key, and any error makes the pass write no heartbeat.
         r = s3.list_objects_v2(Bucket=bucket, Prefix=hb_key, MaxKeys=1)
         if any(o.get("Key") == hb_key for o in r.get("Contents") or []):
-            prev = json.loads(s3.get_object(Bucket=bucket, Key=hb_key)["Body"].read())
+            o = s3.get_object(Bucket=bucket, Key=hb_key)
+            etag = o["ETag"]
+            prev = json.loads(o["Body"].read())
             prev_pending = prev.get("pending")
             if not isinstance(prev_pending, dict):
                 prev_pending, prev_ok = {}, False
     except Exception:
         prev_ok = False
     t = int(now if now is not None else time.time())
-    hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok, dropped)
+    hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok)
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")
-    keys += ("unbounded", "errors")
+    keys += ("unbounded", "vanished", "errors")
     print(json.dumps({k: hb[k] for k in keys}, sort_keys=True))
     if not prev_ok:
         # The tracked ids of the last heartbeat are unknown: writing a new one would drop them.
         # The old heartbeat stays, grows stale, and the launcher refuses until a pass reads it.
         raise RuntimeError("the previous heartbeat could not be read; no heartbeat written")
-    s3.put_object(Bucket=bucket, Key=hb_key, Body=(json.dumps(hb, sort_keys=True) + "\n").encode())
+    # Conditional on the version this pass read: a pass that overlapped another one and lost
+    # writes nothing (it raises), so no pending id written by the other pass is dropped.
+    cond = {"IfMatch": etag} if etag else {"IfNoneMatch": "*"}
+    body = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    s3.put_object(Bucket=bucket, Key=hb_key, Body=body, **cond)
     return hb

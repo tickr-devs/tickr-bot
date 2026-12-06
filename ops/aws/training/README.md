@@ -235,31 +235,45 @@ wrapper and no job script:
   `tickr:kill-at`. Without a valid kill-at the machine is a fault: it is listed as unbounded and
   terminated `reaper_fallback_seconds` (3600) after its EC2 launch time. A requested or failed
   termination stays in the heartbeat's `pending` by instance id, and is sent again each pass,
-  until EC2 shows that machine terminated. If EC2 had acknowledged it as shutting-down (a one-way
-  state) and no longer lists it `reaper_dropped_after_seconds` (3600) later, for example after a
-  long outage of the reaper, it ended: its receipt carries the acknowledgement time. A tracked id
-  that EC2 never acknowledged stays pending and the launcher refuses; only a person clears it,
+  until EC2 shows that machine terminated and its end receipt is durable. Only EC2 showing that
+  exact id terminated, with its time, ends it: an id that EC2 no longer lists (even one it had
+  acknowledged as shutting-down, for example after a long outage of the reaper) is reported under
+  `vanished` and stays pending, so its dispatch keeps its full reservation and the launcher
+  refuses; only a person clears it,
   after finding positive evidence of its end (CloudTrail's TerminateInstances answer for that id,
   or the console), by removing the id from the heartbeat's `pending` while the schedule is
   disabled, and writing the dispatch's end receipt from that evidence. For every ended machine with a run and a dispatch tag
   it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of the
-  instance, run, token and EC2's termination time, with no slack added. Launcher releases that read
+  instance, run, token and EC2's termination time, with no slack added. A 409 is retried at the
+  next pass; on a 412 the stored object is read and counts only if it is exactly that receipt
+  (other bytes stay an error for a person). Until then the id stays pending with the time EC2
+  showed, so the receipt is written again even after EC2 stops listing the machine. Launcher releases that read
   a bare number there must not be used with this reaper: they cannot compute their ledger from a
   receipt, and they do not set the owner tag, so the reaper would leave their machines alone. The heartbeat
   (`jobs/train/reaper-heartbeat`) says whether the listing of every page succeeded (`complete`).
   A pass that cannot read the last heartbeat writes none, so the tracked ids are never dropped
-  and the heartbeat grows stale;
+  and the heartbeat grows stale. The heartbeat is written conditionally on the version the pass
+  read (If-Match), and the function has a reserved concurrency of exactly 1 with no fallback: if
+  the account cannot reserve it, the apply stops;
 - `tickr-train-pilot` is the train template whose wrapper powers the machine off
   `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
   shutdown with the launch's cutoff.
 
-The bucket also aborts multipart uploads that never completed after `incomplete_upload_days`.
+**Lifecycle rules: off by default.** S3 keeps one lifecycle configuration per bucket and the
+Terraform resource replaces it whole, so it is created only when `pilot_lifecycle_rules_checked`
+is true. First run the read-only `s3-lifecycle-read.sh` (this folder), which prints the
+research bucket's current lifecycle configuration and changes nothing. If it prints "no lifecycle
+configuration", set `pilot_lifecycle_rules_checked = true`: one rule per `pilot_upload_prefixes`
+(`l1/search/`, `scripts/l1/`, `jobs/train/`) aborts unfinished multipart uploads there after
+`incomplete_upload_days`, and nothing else. If it prints rules, those rules must first be added
+to this resource in a separate change; until then the variable stays false and the launcher counts
+unfinished uploads under its prefixes at every paste instead.
 Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
 otherwise about $0.10 a month; each pass lists the heartbeat key and writes the heartbeat, one S3
 LIST and one PUT a minute, each 43,800 x $0.005 per 1000 = about $0.22 a month, plus one GET a
 minute (about $0.02); plus a few MB of logs kept `reaper_log_days`. About $0.55 a month in all. The
-template and the lifecycle rule cost nothing. The lifecycle configuration is the bucket's only one:
-Terraform replaces any rule set on the bucket outside it.
+template and the lifecycle rule cost nothing. With `pilot_lifecycle_rules_checked` false, the
+apply creates no lifecycle resource.
 
 After apply, as the owner:
 

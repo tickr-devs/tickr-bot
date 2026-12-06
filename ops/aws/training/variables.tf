@@ -188,22 +188,32 @@ variable "reaper_fallback_seconds" {
   default     = 3600
 }
 
-variable "reaper_dropped_after_seconds" {
-  description = "Seconds after EC2 acknowledged a tracked machine as shutting-down (a one-way state) after which the reaper accepts that EC2 no longer listing it means it ended (EC2 lists terminated instances for about an hour); its end receipt then carries the acknowledgement time. A tracked machine never acknowledged stays pending for a person. Read by the reaper function."
-  type        = number
-  default     = 3600
-}
-
 variable "reaper_reserved_concurrency" {
-  description = "Runs of the reaper that may execute at once (1: one pass at a time). -1 sets no reservation: use it when the apply fails with InvalidParameterValueException because the account's unreserved concurrency would fall below its minimum (accounts at the lowest Lambda concurrency limit). Overlapping passes are safe: terminating twice is harmless and end records are create-only. Read by the reaper function."
+  description = "Runs of the reaper that may execute at once: exactly 1 (one pass at a time). There is no fallback: if the account cannot reserve it (InvalidParameterValueException, unreserved concurrency below its minimum), the apply stops and the pilot does not start. Its heartbeat write is also conditional on the version read, so an overlap writes nothing rather than drop pending ids. Read by the Lambda function resource."
   type        = number
   default     = 1
+  validation {
+    condition     = var.reaper_reserved_concurrency == 1
+    error_message = "The reaper runs with a reserved concurrency of exactly 1."
+  }
 }
 
 variable "incomplete_upload_days" {
-  description = "Days after which the bucket aborts a multipart upload that never completed (its parts are billed until then). Read by the bucket's lifecycle rule."
+  description = "Days after which the bucket aborts a multipart upload that never completed under one of pilot_upload_prefixes (its parts are billed until then). Read by the bucket's lifecycle rules, which exist only when pilot_lifecycle_rules_checked is true."
   type        = number
   default     = 1
+}
+
+variable "pilot_upload_prefixes" {
+  description = "Key prefixes the pilot writes (runs and checkpoints, its scripts, the control objects and boot logs): the only prefixes whose unfinished multipart uploads the lifecycle rules abort. Read by the bucket's lifecycle rules."
+  type        = list(string)
+  default     = ["l1/search/", "scripts/l1/", "jobs/train/"]
+}
+
+variable "pilot_lifecycle_rules_checked" {
+  description = "True only after ops/aws/training/s3-lifecycle-read.sh showed that the research bucket has NO lifecycle configuration: the lifecycle resource replaces the bucket's whole configuration, so it is created only then. False (default): no lifecycle resource, nothing of the bucket's lifecycle is touched. Read by the lifecycle resource's count."
+  type        = bool
+  default     = false
 }
 
 variable "pilot_boot_minutes" {
