@@ -255,8 +255,12 @@ bearer routes only). Every other cause (`snapshot_stale`, `pending_snapshot`,
 `uninitialized`, `checkpoint_unreadable`, a block, a distrusted store) gets `503`: the app keeps
 its tokens and tries again, and nothing was spent. Giving access up is never gated: a signed-in
 device may always sign out (`DELETE /session`, `POST /web/session/end`) and drop its push token.
-A paired device (no tickr.bot sign-in) and the local port are not gated. Live confirmation's own check (a snapshot fetched at confirm
-time) comes separately.
+Live confirmation never rests on a cached answer: `Reconciler.live_refused(account, version,
+fetch)` fetches one snapshot at confirm time (the socket round trip with its own deadline,
+outside the checkpoint lock), applies it, and then asks with `live` and the session's version.
+A failed pull (`snapshot_fetch_failed`), a body out of shape (`snapshot_malformed`) or a
+snapshot that is not applied keeps Live off, and so does a lost owner role or a version behind
+the account's, with no event needed. The Live-on route calls it once it exists.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
