@@ -381,10 +381,15 @@ previous release's image and environment, and with them its alerts and the Live 
 publisher, until its next timer run. A stopped watchdog is left to its timer, which creates it
 from the new `limits.env`. When compose cannot say whether it runs (`watchdog-state-unknown`) or
 the recreate fails (`watchdog-not-recreated`), it refuses (exit 1) as above: the files are in
-place and the database is migrated, but systemd is not reloaded; deploy again. Last it reloads systemd and enables the timers,
-`tickr-bot-restart.path`, `tickr-bot-start.path` and the API (`TICKR_SERVICE_USER`, default
-`tickr`, is the units' `User=`). It never starts or stops the bot. Not yet run on a real
-server.
+place and the database is migrated, but systemd is not reloaded; deploy again. So does a
+recreated watchdog whose Docker restart policy is not `unless-stopped`
+(`watchdog-restart-policy`). Last it reloads systemd and enables the timers,
+`tickr-bot-restart.path`, `tickr-bot-start.path`, the API, the chart feed and the watchdog's
+start at boot (`TICKR_SERVICE_USER`, default `tickr`, is the units' `User=`), and refuses
+(`watchdog-not-enabled`, exit 1, the release already installed) unless systemd then reports
+`tickr-watchdog.service` enabled: after a reboot that unit is what starts the watchdog, because
+Docker's own early start of it is refused while the env file does not exist yet (compose.yaml,
+"Missing host files"). It never starts or stops the bot.
 
 The data folder was a named Docker volume (`tickr-data`) before the restart unit; it is now the
 host folder `DATA`. No server ever ran on that volume (this deploy was never run on a real
