@@ -63,7 +63,8 @@ def sweep(ec2, s3, bucket: str, job: str, now: int) -> dict:
         hb["seen"].append({"id": iid, "state": state, "kill_at": tags.get("tickr:kill-at")})
         if state in LIVE:
             ka = tags.get("tickr:kill-at", "")
-            if not ka.isdigit():
+            # ASCII digits only: str.isdigit() also accepts superscripts and other scripts
+            if not (ka.isascii() and ka.isdigit()):
                 hb["unbounded"].append(iid)
                 continue
             if now >= int(ka):

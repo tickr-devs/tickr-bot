@@ -5,7 +5,8 @@
 # <run>/dispatch/<token>.end (create-only) while EC2 still lists it, and writes a heartbeat. A
 # machine of the job without a valid kill-at is reported, never terminated on a guess.
 # Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
-# the Lambda free tier and otherwise about $0.10; logs kept reaper_log_days. Nothing else is billed.
+# the Lambda free tier and otherwise about $0.10, plus the heartbeat, one S3 PUT a minute (about $0.22);
+# logs kept reaper_log_days. About $0.30 a month in all. Nothing else is billed.
 
 data "archive_file" "reaper" {
   type        = "zip"
@@ -79,7 +80,7 @@ resource "aws_lambda_function" "reaper" {
   source_code_hash               = data.archive_file.reaper.output_base64sha256
   memory_size                    = 128
   timeout                        = var.reaper_timeout_seconds
-  reserved_concurrent_executions = 1
+  reserved_concurrent_executions = var.reaper_reserved_concurrency
   environment {
     variables = {
       REAPER_BUCKET        = aws_s3_bucket.research.id

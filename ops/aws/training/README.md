@@ -239,8 +239,10 @@ request with `tickr:kill-at` (epoch seconds: its money cutoff plus grace), `tick
 
 The bucket also aborts multipart uploads that never completed after `incomplete_upload_days`.
 Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
-otherwise about $0.10 a month, plus a few MB of logs kept `reaper_log_days`. The template and the
-lifecycle rule cost nothing.
+otherwise about $0.10 a month; its heartbeat is one S3 PUT a minute, 43,800 x $0.005 per 1000 =
+about $0.22 a month; plus a few MB of logs kept `reaper_log_days`. About $0.30 a month in all. The
+template and the lifecycle rule cost nothing. The lifecycle configuration is the bucket's only one:
+Terraform replaces any rule set on the bucket outside it.
 
 After apply, as the owner:
 

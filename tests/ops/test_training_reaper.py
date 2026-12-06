@@ -116,16 +116,26 @@ def test_a_missing_or_unparseable_kill_at_is_reported_never_terminated(env):
                 inst("i-none", "running"),
                 inst("i-bad", "running", kill_at="soon"),
                 inst("i-neg", "running", kill_at="-5"),
+                inst("i-sup", "running", kill_at="\u00b2"),
+                inst("i-wide", "running", kill_at="\uff11\uff12"),
             ]
         ),
         FakeS3(),
     )
     hb = run(ec2, s3)
-    assert ec2.terminated == [] and hb["unbounded"] == ["i-none", "i-bad", "i-neg"]
+    assert ec2.terminated == [] and hb["unbounded"] == [
+        "i-none",
+        "i-bad",
+        "i-neg",
+        "i-sup",
+        "i-wide",
+    ]
     assert json.loads(s3.objects["jobs/train/reaper-heartbeat"])["unbounded"] == [
         "i-none",
         "i-bad",
         "i-neg",
+        "i-sup",
+        "i-wide",
     ]
 
 

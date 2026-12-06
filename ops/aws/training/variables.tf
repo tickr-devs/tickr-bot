@@ -176,6 +176,12 @@ variable "reaper_log_days" {
   default     = 7
 }
 
+variable "reaper_reserved_concurrency" {
+  description = "Runs of the reaper that may execute at once (1: one pass at a time). -1 sets no reservation: use it when the apply fails with InvalidParameterValueException because the account's unreserved concurrency would fall below its minimum (accounts at the lowest Lambda concurrency limit). Overlapping passes are safe: terminating twice is harmless and end records are create-only. Read by the reaper function."
+  type        = number
+  default     = 1
+}
+
 variable "incomplete_upload_days" {
   description = "Days after which the bucket aborts a multipart upload that never completed (its parts are billed until then). Read by the bucket's lifecycle rule."
   type        = number
