@@ -13,9 +13,6 @@ gainer_change_percent = 5.0
 # is set high enough not to bind; pool_cap.csv and the report show any session where it did; count; read by
 # backtest/universe.py.
 max_pool_per_day = 2000
-# Most instrument-list pages read before refusing (guards a pagination key that never ends); count; read by
-# backtest/fetch.py.
-instrument_max_pages = 100
 # Most M1 pages per symbol and contiguous run of sessions before that run is recorded incomplete (1200 bars per page
 # is about three sessions); count; read by backtest/fetch.py.
 minute_max_pages_per_run = 40

@@ -19,7 +19,6 @@ from tickr.backtest.errors import BacktestError
 KEYS = frozenset({
     "gainer_change_percent",
     "max_pool_per_day",
-    "instrument_max_pages",
     "minute_max_pages_per_run",
     "symbols_per_wave",
     "workers",
@@ -44,7 +43,6 @@ KEYS = frozenset({
 class BacktestSettings:
     gainer_change_percent: Decimal
     max_pool_per_day: int
-    instrument_max_pages: int
     minute_max_pages_per_run: int
     symbols_per_wave: int
     workers: int
@@ -92,7 +90,6 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
     return BacktestSettings(
         gainer_change_percent=_number("gainer_change_percent", table["gainer_change_percent"]),
         max_pool_per_day=_count("max_pool_per_day", table["max_pool_per_day"], 1),
-        instrument_max_pages=_count("instrument_max_pages", table["instrument_max_pages"], 1),
         minute_max_pages_per_run=_count(
             "minute_max_pages_per_run", table["minute_max_pages_per_run"], 1),
         symbols_per_wave=_count("symbols_per_wave", table["symbols_per_wave"], 1),
