@@ -1837,22 +1837,26 @@ class Handler(BaseHTTPRequestHandler):
                 "device (docs/operations.md, risk-command-used)")
         self._send_alert(AlertKind.RISK_COMMAND_USED, text)
 
-    def _device_session_alert(self, what: str) -> None:
-        """One `device-session` alert: a device signed in or out (never a token or grant)."""
+    def _device_session_alert(self, what: str, origin: str | None = None) -> None:
+        """One `device-session` alert: a device signed in or out (never a token or grant).
+        `origin` is the sign-in (`Session.family`, a public id) the alert is about: the push
+        tokens that sign-in registers get no push of it, while the owner's other devices,
+        including a later sign-in under the same name, and Telegram do."""
         if self.server.alerter is None:
             return
         self._send_alert(AlertKind.DEVICE_SESSION, (
             f"{what} on the remote port at {contract.format_time(self.server.clock())}; if this "
-            "was not you, revoke the device (docs/operations.md, device-session)"))
+            "was not you, revoke the device (docs/operations.md, device-session)"), origin)
 
-    def _send_alert(self, kind: AlertKind, text: str) -> None:
-        """Raise `kind`, journal-only failures to the log; never raises."""
+    def _send_alert(self, kind: AlertKind, text: str, origin: str | None = None) -> None:
+        """Raise `kind`, journal-only failures to the log; never raises. `origin`: the sign-in
+        the alert is about, left out of the push (`Alerter.alert`)."""
         alerter = self.server.alerter
         if alerter is None:
             return
         try:
             with self.server.alert_lock:
-                outcomes = [alerter.alert(kind, text), *alerter.completed()]
+                outcomes = [alerter.alert(kind, text, origin), *alerter.completed()]
             for outcome in outcomes:
                 body = outcome.journal_body()
                 if body["error"]:
@@ -2174,7 +2178,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     result = self._sign_in_locked(body["grant"], body["name"], step_up_key)
                     if result is not None:
-                        issued, account, client, left, _ = result
+                        issued, account, client, left, _, family = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
         if refused is not None:
@@ -2184,7 +2188,8 @@ class Handler(BaseHTTPRequestHandler):
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
             key = ", step-up key registered" if step_up_key is not None else ""
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
-                                       f"(account {account!r}, app {client!r}{key}){left}")
+                                       f"(account {account!r}, app {client!r}{key}){left}",
+                                       family)
             self._json(200, self._session_answer(issued, step_up_key is not None))
 
     def _session_answer(self, issued: sessions.Issued, step_up_key: bool) -> SessionV1:
@@ -2198,10 +2203,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def _sign_in_locked(self, grant: str, name: str, step_up_key: str | None,
                         web: websession.WebRules | None = None
-                        ) -> tuple[Any, str, str, str, str] | None:
+                        ) -> tuple[Any, str, str, str, str, str | None] | None:
         """`_sign_in` (or, with `web`, `_web_sign_in`) under the pairing locks: the new token
         pair (for the site: the cookie secret), the grant's account and app,
-        `drop_push_tokens`' clause for the name, and the device name; or None once refused."""
+        `drop_push_tokens`' clause for the name, the device name and the new sign-in's family
+        (`Session.family`); or None once refused."""
         settings = self.server.settings
         rules = settings.signin_rules if web is None else web.signin
         if rules is None or settings.signin_key is None:
@@ -2271,7 +2277,8 @@ class Handler(BaseHTTPRequestHandler):
             left += drop_push_tokens(settings, other)
         if swept:  # the owner learns of every sign-in this one removed, not only its own
             left += f"; ended the sign-in of {', '.join(repr(o) for o in swept)}"
-        return issued, checked.account, checked.client, left, name
+        family = None if device.session is None else device.session.family
+        return issued, checked.account, checked.client, left, name, family
 
     def _web_sign_in(self, web: websession.WebRules) -> None:
         """POST /web/session with {"grant": "<grant for a web client>"} from the site's origin:
@@ -2300,7 +2307,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if result is None:
             return
-        secret, account, client, left, name = result
+        secret, account, client, left, name, _ = result
         self._device_session_alert(f"browser {name!r} signed in on the site (account "
                                    f"{account!r}, app {client!r}){left}")
         self._send(200, contract.dumps({"device": name, "idle_seconds": web.idle_seconds,

@@ -1484,6 +1484,8 @@ fence_alert_after_seconds = 30
 # Alerts feed: one JSON line per alert ({at, title, text}) appended by every process that alerts (bot, supervisor,
 # preflight, watchdog, API), relative to [run] data_dir; a Claude session waits on it so the project learns
 # of an alert within seconds, not only the owner's phone (docs/operations.md "Alerts"); read by runtime.alerts.
+# A sign-in's device-session line also has device, that sign-in's public family id: the watchdog's relay reads
+# it to leave that sign-in's own push tokens out of the push.
 feed_file = "alerts.jsonl"
 # Owner's alert routing: which alert kinds go to which channel (Telegram, push), a JSON file
 # relative to [run] data_dir written by PUT /alerts/routing; a preference, never a trading setting. Missing or
