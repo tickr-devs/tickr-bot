@@ -225,14 +225,22 @@ on the bot server may print anything secret.
 ## Reaper and pilot template (`reaper.tf`)
 
 A launcher that sends a fleet request with `tickr-train-pilot` tags each instance in that same
-request with `tickr:kill-at` (epoch seconds: its money cutoff plus grace), `tickr:run` and
-`tickr:dispatch`. Two bounds then hold with no Mac, no wrapper and no job script:
+request with `tickr:job=train`, `tickr:owner=<reaper_owner>`, `tickr:kill-at` (epoch seconds: its
+money cutoff plus grace), `tickr:run` and `tickr:dispatch`. Two bounds then hold with no Mac, no
+wrapper and no job script:
 
-- the Lambda `tickr-training-reaper` runs every minute and terminates any `tickr:job=train`
-  machine past its `tickr:kill-at`. It never terminates a machine without a valid `tickr:kill-at`;
-  it lists it as unbounded in its heartbeat (`jobs/train/reaper-heartbeat`), and the launcher then
-  refuses to dispatch. For every ended machine with a run and a dispatch tag it stores EC2's
-  termination time as `<run>/dispatch/<dispatch>.end` (create-only) while EC2 still lists it;
+- the Lambda `tickr-training-reaper` runs every minute. It acts only on machines with both
+  `tickr:job=train` and `tickr:owner` (IAM allows termination only with both); other train
+  machines are listed as foreign and left alone. It terminates such a machine past its
+  `tickr:kill-at`. Without a valid kill-at the machine is a fault: it is listed as unbounded and
+  terminated `reaper_fallback_seconds` (3600) after its EC2 launch time. A requested or failed
+  termination stays in the heartbeat's `pending` by instance id, and is sent again each pass,
+  until EC2 shows that machine terminated. For every ended machine with a run and a dispatch tag
+  it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of the
+  instance, run, token and EC2's termination time, with no slack added. The heartbeat
+  (`jobs/train/reaper-heartbeat`) says whether the listing of every page succeeded (`complete`).
+  A pass that cannot read the last heartbeat writes none, so the tracked ids are never dropped
+  and the heartbeat grows stale;
 - `tickr-train-pilot` is the train template whose wrapper powers the machine off
   `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
   shutdown with the launch's cutoff.

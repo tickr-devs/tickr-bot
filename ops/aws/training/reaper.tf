@@ -1,9 +1,11 @@
-# Cloud-side reaper of tagged training machines (reaper/reaper.py). A launcher that tags its
-# instances with tickr:kill-at (epoch seconds) at the fleet request gets a bound that needs no Mac,
-# no boot wrapper and no guest: every minute this function terminates a machine of the job past its
-# kill-at, records EC2's termination time of every ended machine of a dispatch as
-# <run>/dispatch/<token>.end (create-only) while EC2 still lists it, and writes a heartbeat. A
-# machine of the job without a valid kill-at is reported, never terminated on a guess.
+# Cloud-side reaper of the pilot's training machines (reaper/reaper.py). A launcher that tags its
+# instances with tickr:job, tickr:owner and tickr:kill-at (epoch seconds) at the fleet request gets
+# a bound that needs no Mac, no boot wrapper and no guest. Every minute this function terminates a
+# machine with both tags past its kill-at (or, without a valid kill-at, past its launch time +
+# reaper_fallback_seconds, reported as a fault), tracks every requested or failed termination by
+# id until EC2 shows it terminated, records an end receipt of every ended machine of a dispatch as
+# <run>/dispatch/<token>.end (create-only) and writes a heartbeat. Train machines without the
+# owner tag are listed and left alone; IAM lets it terminate only machines with both tags.
 # Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
 # the Lambda free tier and otherwise about $0.10, plus the heartbeat, one S3 PUT a minute (about $0.22);
 # logs kept reaper_log_days. About $0.30 a month in all. Nothing else is billed.
@@ -36,7 +38,7 @@ data "aws_iam_policy_document" "reaper" {
     resources = ["*"]
   }
   statement {
-    sid       = "EndOnlyTheJobsMachines"
+    sid       = "EndOnlyThePilotsMachines"
     actions   = ["ec2:TerminateInstances"]
     resources = ["arn:${local.partition}:ec2:${var.region}:${local.account}:instance/*"]
     condition {
@@ -44,6 +46,16 @@ data "aws_iam_policy_document" "reaper" {
       variable = "ec2:ResourceTag/tickr:job"
       values   = [var.reaper_job]
     }
+    condition {
+      test     = "StringEquals"
+      variable = "ec2:ResourceTag/tickr:owner"
+      values   = [var.reaper_owner]
+    }
+  }
+  statement {
+    sid       = "ReadItsLastHeartbeat"
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}"]
   }
   statement {
     sid     = "EndRecordsAndHeartbeat"
@@ -83,9 +95,11 @@ resource "aws_lambda_function" "reaper" {
   reserved_concurrent_executions = var.reaper_reserved_concurrency
   environment {
     variables = {
-      REAPER_BUCKET        = aws_s3_bucket.research.id
-      REAPER_JOB           = var.reaper_job
-      REAPER_HEARTBEAT_KEY = var.reaper_heartbeat_key
+      REAPER_BUCKET           = aws_s3_bucket.research.id
+      REAPER_JOB              = var.reaper_job
+      REAPER_HEARTBEAT_KEY    = var.reaper_heartbeat_key
+      REAPER_OWNER            = var.reaper_owner
+      REAPER_FALLBACK_SECONDS = tostring(var.reaper_fallback_seconds)
     }
   }
   depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]
@@ -180,9 +194,10 @@ resource "aws_launch_template" "pilot" {
   tag_specifications {
     resource_type = "instance"
     tags = {
-      "tickr:role" = local.role_tag
-      "tickr:job"  = "train"
-      Name         = "tickr-train-pilot"
+      "tickr:role"  = local.role_tag
+      "tickr:job"   = "train"
+      "tickr:owner" = var.reaper_owner
+      Name          = "tickr-train-pilot"
     }
   }
 

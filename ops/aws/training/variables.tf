@@ -176,6 +176,18 @@ variable "reaper_log_days" {
   default     = 7
 }
 
+variable "reaper_owner" {
+  description = "Value of the tickr:owner tag that marks a machine as the pilot launcher's: the reaper acts only on machines with it and tickr:job, and IAM allows termination only with both. The launcher (pilot.sh) sets the same value on the instance in its fleet request. Read by the reaper function, its IAM policy and the pilot template."
+  type        = string
+  default     = "pilot"
+}
+
+variable "reaper_fallback_seconds" {
+  description = "Seconds after its EC2 launch time at which the reaper terminates a pilot machine whose tickr:kill-at is missing or invalid (the template's first shutdown is pilot_boot_minutes; this adds a reserve). Read by the reaper function."
+  type        = number
+  default     = 3600
+}
+
 variable "reaper_reserved_concurrency" {
   description = "Runs of the reaper that may execute at once (1: one pass at a time). -1 sets no reservation: use it when the apply fails with InvalidParameterValueException because the account's unreserved concurrency would fall below its minimum (accounts at the lowest Lambda concurrency limit). Overlapping passes are safe: terminating twice is harmless and end records are create-only. Read by the reaper function."
   type        = number

@@ -1,8 +1,10 @@
-"""Cloud-side reaper of tagged training machines (ops/aws/training/reaper/reaper.py).
+"""Cloud-side reaper of the pilot's training machines (ops/aws/training/reaper/reaper.py).
 
-Run offline against in-memory EC2 and S3 stand-ins: it terminates only the job's machines past
-their tickr:kill-at, never one without a valid kill-at (reported instead), records EC2's
-termination time of an ended dispatch create-only, and always writes its heartbeat.
+Run offline against in-memory EC2 and S3 stand-ins. It acts only on machines with both the job
+and the owner tag: past kill-at, or without a valid kill-at past launch + fallback, they are
+terminated; a requested or failed termination stays tracked by id until EC2 shows the machine
+terminated; end receipts bind run, token and instance and are create-only; a pass whose listing
+failed says so; a pass that cannot read the last heartbeat writes none.
 """
 
 import importlib.util
@@ -19,6 +21,8 @@ spec.loader.exec_module(reaper)
 
 NOW = 1_800_000_000
 RUN = "l1/search/45dc0627/run/search-plan-xs1-p1"
+HB = "jobs/train/reaper-heartbeat"
+FALLBACK = 3600
 
 
 class ClientError(Exception):
@@ -28,8 +32,9 @@ class ClientError(Exception):
 
 
 class FakeEC2:
-    def __init__(self, instances, fail_terminate=False):
-        self.instances, self.terminated, self.fail_terminate = instances, [], fail_terminate
+    def __init__(self, instances, fail_terminate=0, fail_page=None, hidden=()):
+        self.instances, self.terminated = instances, []
+        self.fail_terminate, self.fail_page, self.hidden = fail_terminate, fail_page, set(hidden)
 
     def get_paginator(self, name):
         assert name == "describe_instances"
@@ -38,29 +43,39 @@ class FakeEC2:
         class P:
             def paginate(self, Filters):
                 assert Filters == [{"Name": "tag:tickr:job", "Values": ["train"]}]
-                yield {
-                    "Reservations": [
-                        {
-                            "Instances": [
-                                i
-                                for i in ec2.instances
-                                if {"Key": "tickr:job", "Value": "train"} in i.get("Tags", [])
-                            ]
-                        }
-                    ]
-                }
+                mine = [
+                    i
+                    for i in ec2.instances
+                    if {"Key": "tickr:job", "Value": "train"} in i.get("Tags", [])
+                    and i["InstanceId"] not in ec2.hidden
+                ]
+                for n, i in enumerate(mine):  # one instance a page
+                    if ec2.fail_page == n:
+                        raise ClientError("RequestLimitExceeded")
+                    yield {"Reservations": [{"Instances": [i]}]}
 
         return P()
 
+    def describe_instances(self, InstanceIds):
+        (iid,) = InstanceIds
+        found = [i for i in self.instances if i["InstanceId"] == iid and iid not in self.hidden]
+        if not found:
+            raise ClientError("InvalidInstanceID.NotFound")
+        return {"Reservations": [{"Instances": found}]}
+
     def terminate_instances(self, InstanceIds):
         if self.fail_terminate:
+            self.fail_terminate -= 1
             raise ClientError("UnauthorizedOperation")
         self.terminated.extend(InstanceIds)
+        for i in self.instances:
+            if i["InstanceId"] in InstanceIds:
+                i["State"]["Name"] = "shutting-down"
 
 
 class FakeS3:
-    def __init__(self):
-        self.objects, self.puts = {}, []
+    def __init__(self, fail_get=False):
+        self.objects, self.puts, self.fail_get = {}, [], fail_get
 
     def put_object(self, Bucket, Key, Body, IfNoneMatch=None):
         assert Bucket == "b"
@@ -69,10 +84,29 @@ class FakeS3:
             raise ClientError("PreconditionFailed")
         self.objects[Key] = Body
 
+    def get_object(self, Bucket, Key):
+        assert Bucket == "b"
+        if self.fail_get:
+            raise ClientError("AccessDenied")
+        if Key not in self.objects:
+            raise ClientError("NoSuchKey")
+        body = self.objects[Key]
 
-def inst(iid, state, job="train", kill_at=None, run=None, token=None, reason=""):
+        class B:
+            def read(self):
+                return body
+
+        return {"Body": B()}
+
+
+def inst(iid, state, job="train", owner="pilot", kill_at=None, run=None, token=None, reason=""):
     tags = [{"Key": "tickr:job", "Value": job}]
-    for k, v in (("tickr:kill-at", kill_at), ("tickr:run", run), ("tickr:dispatch", token)):
+    for k, v in (
+        ("tickr:owner", owner),
+        ("tickr:kill-at", kill_at),
+        ("tickr:run", run),
+        ("tickr:dispatch", token),
+    ):
         if v is not None:
             tags.append({"Key": k, "Value": v})
     return {
@@ -80,6 +114,7 @@ def inst(iid, state, job="train", kill_at=None, run=None, token=None, reason="")
         "State": {"Name": state},
         "Tags": tags,
         "StateTransitionReason": reason,
+        "LaunchTime": "2027-01-15T07:00:00+00:00",  # NOW - 3600
     }
 
 
@@ -87,11 +122,13 @@ def inst(iid, state, job="train", kill_at=None, run=None, token=None, reason="")
 def env(monkeypatch):
     monkeypatch.setenv("REAPER_BUCKET", "b")
     monkeypatch.setenv("REAPER_JOB", "train")
-    monkeypatch.setenv("REAPER_HEARTBEAT_KEY", "jobs/train/reaper-heartbeat")
+    monkeypatch.setenv("REAPER_OWNER", "pilot")
+    monkeypatch.setenv("REAPER_HEARTBEAT_KEY", HB)
+    monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
 
 
-def run(ec2, s3):
-    return reaper.handler({}, None, ec2=ec2, s3=s3, now=NOW)
+def run(ec2, s3, now=NOW):
+    return reaper.handler({}, None, ec2=ec2, s3=s3, now=now)
 
 
 def test_a_machine_past_its_kill_at_is_terminated_and_one_before_it_is_not(env):
@@ -106,45 +143,98 @@ def test_a_machine_past_its_kill_at_is_terminated_and_one_before_it_is_not(env):
         FakeS3(),
     )
     hb = run(ec2, s3)
-    assert ec2.terminated == ["i-old", "i-boot"] and hb["terminated"] == ["i-old", "i-boot"]
+    assert ec2.terminated == ["i-old", "i-boot"] and hb["requested"] == ["i-old", "i-boot"]
+    assert (
+        hb["complete"] is True and hb["pages"] == 3 and sorted(hb["pending"]) == ["i-boot", "i-old"]
+    )
 
 
-def test_a_missing_or_unparseable_kill_at_is_reported_never_terminated(env):
+def test_a_requested_termination_is_tracked_until_ec2_shows_it_terminated(env):
+    m = inst("i-old", "running", kill_at="1", run=RUN, token="t1")
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    assert "i-old" in run(ec2, s3)["pending"]
+    hb = run(ec2, s3, NOW + 60)  # shutting-down: still pending, not sent again
+    assert "i-old" in hb["pending"] and ec2.terminated == ["i-old"]
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "User (2027-01-15 08:01:00 GMT)"
+    hb = run(ec2, s3, NOW + 120)
+    assert hb["pending"] == {} and hb["confirmed"] == ["i-old"]
+    assert json.loads(s3.objects[RUN + "/dispatch/t1.end"]) == {
+        "instance": "i-old",
+        "run": RUN,
+        "terminated_at": NOW + 60,
+        "token": "t1",
+    }
+
+
+def test_a_failed_termination_keeps_the_liability_open_and_is_sent_again(env):
+    ec2, s3 = FakeEC2([inst("i-x", "running", kill_at="1")], fail_terminate=2), FakeS3()
+    hb = run(ec2, s3)
+    assert hb["failed"] == ["i-x"] and "i-x" in hb["pending"] and ec2.terminated == []
+    assert hb["errors"] == ["terminate i-x: UnauthorizedOperation"] and HB in s3.objects
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["failed"] == ["i-x"] and hb["pending"]["i-x"]["since"] == NOW
+    hb = run(ec2, s3, NOW + 120)
+    assert hb["requested"] == ["i-x"] and "i-x" in hb["pending"] and ec2.terminated == ["i-x"]
+
+
+def test_a_tracked_machine_the_listing_no_longer_shows_is_read_by_its_id(env):
+    m = inst("i-x", "running", kill_at="1", run=RUN, token="t2")
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    ec2.hidden = {"i-x"}  # gone from the listing and from a read by id: no evidence
+    hb = run(ec2, s3, NOW + 60)
+    assert "i-x" in hb["pending"] and hb["confirmed"] == []
+    ec2.hidden = set()
+    ec2.instances = [m]
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "User (2027-01-15 08:00:30 GMT)"
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:job"]  # read by its id only
+    hb = run(ec2, s3, NOW + 120)
+    assert (
+        hb["pending"] == {}
+        and hb["confirmed"] == ["i-x"]
+        and RUN + "/dispatch/t2.end" in s3.objects
+    )
+
+
+def test_a_delayed_sweep_still_terminates_and_records(env):
+    ec2, s3 = FakeEC2([inst("i-late", "running", kill_at=str(NOW))]), FakeS3()
+    hb = run(ec2, s3, NOW + 3 * 3600)  # the schedule missed three hours
+    assert hb["requested"] == ["i-late"] and hb["time"] == NOW + 3 * 3600 and hb["complete"]
+
+
+def test_a_pilot_machine_without_a_valid_kill_at_gets_the_fallback_from_its_launch(env):
+    bad = ["", "soon", "-5", "²", "１２"]
+    ms = [inst(f"i-{n}", "running", kill_at=v or None) for n, v in enumerate(bad)]
+    ec2, s3 = FakeEC2(ms), FakeS3()
+    hb = run(ec2, s3, NOW - 1)  # launch + 3599 s: reported, not yet terminated
+    assert hb["unbounded"] == [f"i-{n}" for n in range(5)] and ec2.terminated == []
+    hb = run(ec2, s3, NOW)  # launch + FALLBACK
+    assert ec2.terminated == [f"i-{n}" for n in range(5)] and hb["unbounded"] == hb["requested"]
+
+
+def test_an_unrelated_train_machine_is_left_alone(env):
     ec2, s3 = (
-        FakeEC2(
-            [
-                inst("i-none", "running"),
-                inst("i-bad", "running", kill_at="soon"),
-                inst("i-neg", "running", kill_at="-5"),
-                inst("i-sup", "running", kill_at="\u00b2"),
-                inst("i-wide", "running", kill_at="\uff11\uff12"),
-            ]
-        ),
+        FakeEC2([inst("i-other", "running", owner=None), inst("i-auto", "running", owner="auto")]),
         FakeS3(),
     )
-    hb = run(ec2, s3)
-    assert ec2.terminated == [] and hb["unbounded"] == [
-        "i-none",
-        "i-bad",
-        "i-neg",
-        "i-sup",
-        "i-wide",
-    ]
-    assert json.loads(s3.objects["jobs/train/reaper-heartbeat"])["unbounded"] == [
-        "i-none",
-        "i-bad",
-        "i-neg",
-        "i-sup",
-        "i-wide",
-    ]
+    hb = run(ec2, s3, NOW + 10**6)
+    assert ec2.terminated == [] and hb["foreign"] == ["i-other", "i-auto"] and hb["unbounded"] == []
 
 
-def test_another_jobs_machine_is_not_seen():
-    ec2 = FakeEC2([inst("i-labels", "running", job="labels", kill_at="1")])
-    assert reaper.sweep(ec2, FakeS3(), "b", "train", NOW)["seen"] == []
+def test_a_failed_listing_page_makes_the_pass_incomplete(env):
+    ec2 = FakeEC2([inst("i-a", "running", kill_at="1"), inst("i-b", "running")], fail_page=1)
+    hb = run(ec2, FakeS3())
+    assert hb["complete"] is False and hb["errors"] == ["listing: RequestLimitExceeded"]
 
 
-def test_an_ended_dispatch_gets_its_end_record_once_with_ec2s_time(env):
+def test_an_unreadable_last_heartbeat_writes_no_heartbeat(env):
+    ec2, s3 = FakeEC2([inst("i-a", "running", kill_at="1")]), FakeS3(fail_get=True)
+    with pytest.raises(RuntimeError):
+        run(ec2, s3)
+    assert ec2.terminated == ["i-a"] and HB not in s3.objects
+
+
+def test_an_end_receipt_is_written_once(env):
     t = "User initiated (2027-01-15 08:00:00 GMT)"
     ec2, s3 = (
         FakeEC2(
@@ -154,9 +244,8 @@ def test_an_ended_dispatch_gets_its_end_record_once_with_ec2s_time(env):
     )
     hb = run(ec2, s3)
     key = RUN + "/dispatch/xs1-e1-a1-fleet-r1.end"
-    assert (
-        hb["ends_written"] == [key] and s3.objects[key] == b"1800000000\n"
-    )  # 2027-01-15 08:00:00 UTC
+    assert hb["ends_written"] == [key]
+    assert s3.objects[key] == reaper.end_receipt("i-a", RUN, "xs1-e1-a1-fleet-r1", NOW)
     hb2 = run(ec2, s3)
     assert hb2["ends_written"] == [] and hb2["errors"] == [] and s3.puts.count(key) == 2
 
@@ -169,27 +258,18 @@ def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
             inst("i-norun", "terminated", token="t2", reason=ok),
             inst("i-badrun", "terminated", run="../x", token="t3", reason=ok),
             inst("i-badtok", "terminated", run=RUN, token="a/b", reason=ok),
+            inst("i-foreign", "terminated", owner=None, run=RUN, token="t4", reason=ok),
         ]
     )
     s3 = FakeS3()
     hb = run(ec2, s3)
-    assert hb["ends_written"] == [] and list(s3.objects) == ["jobs/train/reaper-heartbeat"]
+    assert hb["ends_written"] == [] and list(s3.objects) == [HB]
 
 
-def test_a_failed_terminate_is_reported_and_the_heartbeat_still_written(env):
-    ec2, s3 = FakeEC2([inst("i-x", "running", kill_at="1")], fail_terminate=True), FakeS3()
-    hb = run(ec2, s3)
-    assert (
-        hb["terminated"] == []
-        and hb["errors"] == ["terminate i-x: ClientError"]
-        and "jobs/train/reaper-heartbeat" in s3.objects
-    )
-
-
-def test_the_termination_time_parser():
+def test_the_parsers():
     assert reaper.termination_time("User initiated (1970-01-01 00:01:40 GMT)") == 100
     assert reaper.termination_time("Server.SpotInstanceTermination") is None
-    assert reaper.termination_time("") is None
+    assert reaper.epoch("1970-01-01T00:01:40.000Z") == 100 and reaper.epoch("soon") is None
 
 
 def test_the_iam_policy_limits_the_reaper():
@@ -200,7 +280,10 @@ def test_the_iam_policy_limits_the_reaper():
         "ec2:TerminateInstances",
         "logs:CreateLogStream",
         "logs:PutLogEvents",
+        "s3:GetObject",
         "s3:PutObject",
     ]
-    assert 'variable = "ec2:ResourceTag/tickr:job"' in policy
+    term = policy.split('sid       = "EndOnlyThePilotsMachines"', 1)[1].split("statement {", 1)[0]
+    assert 'variable = "ec2:ResourceTag/tickr:job"' in term
+    assert 'variable = "ec2:ResourceTag/tickr:owner"' in term
     assert "/dispatch/*.end" in policy and "secret" not in tf.lower()
