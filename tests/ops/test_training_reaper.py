@@ -71,6 +71,11 @@ class FakeEC2:
         for i in self.instances:
             if i["InstanceId"] in InstanceIds:
                 i["State"]["Name"] = "shutting-down"
+        return {
+            "TerminatingInstances": [
+                {"InstanceId": x, "CurrentState": {"Name": "shutting-down"}} for x in InstanceIds
+            ]
+        }
 
 
 class FakeS3:
@@ -125,6 +130,7 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_OWNER", "pilot")
     monkeypatch.setenv("REAPER_HEARTBEAT_KEY", HB)
     monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
+    monkeypatch.setenv("REAPER_DROPPED_AFTER", str(FALLBACK))
 
 
 def run(ec2, s3, now=NOW):
@@ -222,6 +228,41 @@ def test_a_late_visible_machine_beside_an_unrelated_one_after_a_missed_sweep(env
         "i-mine", RUN, tok, NOW + 3 * 3600 + 60
     )
     assert ec2.terminated == ["i-mine"]
+
+
+def test_a_pending_id_the_reaper_never_saw_terminated_after_a_long_outage(env):
+    tok = "xs1-e1-a1-fleet-r1"
+    a = inst("i-a", "running", kill_at=str(NOW), run=RUN, token=tok)
+    ec2, s3 = FakeEC2([a]), FakeS3()
+    hb = run(ec2, s3)  # terminate accepted: EC2 answers shutting-down for this exact id
+    assert hb["pending"]["i-a"]["ack"] == NOW
+    ec2.hidden = {"i-a"}  # the reaper is down for hours; EC2 drops the ended instance
+    hb = run(ec2, s3, NOW + 4 * 3600)
+    key = RUN + "/dispatch/" + tok + ".end"
+    assert hb["pending"] == {} and hb["confirmed"] == ["i-a"] and hb["ended_unseen"] == ["i-a"]
+    assert s3.objects[key] == reaper.end_receipt("i-a", RUN, tok, NOW)  # never later than ack
+
+
+def test_a_pending_id_without_an_acknowledged_shutdown_stays_for_a_person(env):
+    a = inst("i-b", "running", kill_at=str(NOW), run=RUN, token="xs1-e1-a1-fleet-r2")
+    ec2, s3 = FakeEC2([a], fail_terminate=1), FakeS3()
+    hb = run(ec2, s3)  # the terminate fails: no acknowledgement
+    assert hb["failed"] == ["i-b"] and "ack" not in hb["pending"]["i-b"]
+    ec2.hidden = {"i-b"}
+    for k in range(1, 4):  # not listed, never acknowledged: no evidence, it stays pending
+        hb = run(ec2, s3, NOW + k * 3600)
+        assert list(hb["pending"]) == ["i-b"] and hb["confirmed"] == []
+    assert not [k for k in s3.objects if k.endswith(".end")]
+
+
+def test_a_listed_shutting_down_machine_acknowledges_with_ec2s_time(env):
+    a = inst("i-c", "running", kill_at=str(NOW), run=RUN, token="xs1-e1-a1-fleet-r3")
+    ec2, s3 = FakeEC2([a], fail_terminate=1), FakeS3()
+    run(ec2, s3)
+    a["State"]["Name"] = "shutting-down"
+    a["StateTransitionReason"] = "User initiated (2027-01-15 08:00:30 GMT)"
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["pending"]["i-c"]["ack"] == NOW + 30
 
 
 def test_a_pilot_machine_without_a_valid_kill_at_gets_the_fallback_from_its_launch(env):

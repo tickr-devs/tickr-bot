@@ -188,6 +188,12 @@ variable "reaper_fallback_seconds" {
   default     = 3600
 }
 
+variable "reaper_dropped_after_seconds" {
+  description = "Seconds after EC2 acknowledged a tracked machine as shutting-down (a one-way state) after which the reaper accepts that EC2 no longer listing it means it ended (EC2 lists terminated instances for about an hour); its end receipt then carries the acknowledgement time. A tracked machine never acknowledged stays pending for a person. Read by the reaper function."
+  type        = number
+  default     = 3600
+}
+
 variable "reaper_reserved_concurrency" {
   description = "Runs of the reaper that may execute at once (1: one pass at a time). -1 sets no reservation: use it when the apply fails with InvalidParameterValueException because the account's unreserved concurrency would fall below its minimum (accounts at the lowest Lambda concurrency limit). Overlapping passes are safe: terminating twice is harmless and end records are create-only. Read by the reaper function."
   type        = number

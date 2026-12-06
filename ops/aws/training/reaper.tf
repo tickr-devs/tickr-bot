@@ -3,7 +3,8 @@
 # a bound that needs no Mac, no boot wrapper and no guest. Every minute this function terminates a
 # machine with both tags past its kill-at (or, without a valid kill-at, past its launch time +
 # reaper_fallback_seconds, reported as a fault), tracks every requested or failed termination by
-# id until EC2 shows it terminated, records an end receipt of every ended machine of a dispatch as
+# id until EC2 shows it terminated (or, once EC2 acknowledged it as shutting-down, no longer lists
+# it reaper_dropped_after_seconds later), records an end receipt of every ended machine of a dispatch as
 # <run>/dispatch/<token>.end (create-only) and writes a heartbeat. Train machines without the
 # owner tag are listed and left alone; IAM lets it terminate only machines with both tags.
 # Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
@@ -113,6 +114,7 @@ resource "aws_lambda_function" "reaper" {
       REAPER_HEARTBEAT_KEY    = var.reaper_heartbeat_key
       REAPER_OWNER            = var.reaper_owner
       REAPER_FALLBACK_SECONDS = tostring(var.reaper_fallback_seconds)
+      REAPER_DROPPED_AFTER    = tostring(var.reaper_dropped_after_seconds)
     }
   }
   depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]

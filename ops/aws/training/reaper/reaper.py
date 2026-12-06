@@ -8,7 +8,10 @@ sets both on the instance in the fleet request; the IAM policy allows terminatio
 - a live one with a missing or invalid tickr:kill-at is a fault: it is reported as unbounded and
   terminated at its EC2 launch time + FALLBACK seconds (a defined short bound, never "never");
 - a termination that was requested or failed is tracked by its exact id, pass after pass, until EC2
-  shows that instance terminated (the ids live in the heartbeat, which the next pass reads first);
+  shows that instance terminated (the ids live in the heartbeat, which the next pass reads first).
+  When EC2 acknowledged it as shutting-down (the terminate answer, or the listing; a one-way state)
+  and, DROPPED_AFTER seconds later, no longer lists it, it ended: its receipt carries the
+  acknowledgement time. A tracked id never acknowledged stays pending: only a person clears it;
 - for every terminated one that carries tickr:run and tickr:dispatch, an end receipt is stored as
   <run>/dispatch/<dispatch>.end, written only when absent. Its bytes are
   {"instance", "run", "terminated_at", "token"} as sorted JSON and a newline: the run, token and
@@ -22,9 +25,9 @@ page succeeded; a launcher must not rely on an incomplete pass. When the previou
 holds the tracked ids) cannot be read, the pass still terminates what is due but writes no
 heartbeat, so the old one, with its tracked ids, stays and grows stale.
 
-Configuration comes from five named environment variables set by reaper.tf: REAPER_BUCKET,
-REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY and REAPER_FALLBACK_SECONDS. Nothing else of the
-environment is read.
+Configuration comes from six named environment variables set by reaper.tf: REAPER_BUCKET,
+REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS and
+REAPER_DROPPED_AFTER. Nothing else of the environment is read.
 """
 
 from __future__ import annotations
@@ -36,6 +39,7 @@ import re
 import time
 
 LIVE = ("pending", "running", "stopping", "stopped")
+GONE = ("shutting-down", "terminated")  # states an instance never leaves except to terminated
 RUN_RE = re.compile(r"l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 WHEN_RE = re.compile(r"\((\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) GMT\)")
@@ -93,7 +97,7 @@ def by_id(ec2, iid: str) -> dict | None:
     return r[0]["Instances"][0] if r and r[0]["Instances"] else None
 
 
-def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> dict:
+def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok, dropped) -> dict:
     """One pass. -> the heartbeat."""
     hb: dict = {
         "time": now,
@@ -107,16 +111,18 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
         "unbounded": [],
         "foreign": [],
         "ends_written": [],
+        "ended_unseen": [],
         "errors": [] if prev_ok else ["the previous heartbeat could not be read"],
     }
     pending = dict(prev_pending)
 
-    def ended(iid, tags, inst):
+    def ended(iid, tags, inst, t=None):
         """A terminated instance: confirm it, store its end receipt when it names a dispatch."""
         hb["confirmed"].append(iid)
         pending.pop(iid, None)
         run, tok = tags.get("tickr:run", ""), tags.get("tickr:dispatch", "")
-        t = termination_time(inst.get("StateTransitionReason", ""))
+        if t is None:
+            t = termination_time(inst.get("StateTransitionReason", ""))
         if not (RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok)) or t is None:
             return  # no dispatch to record it for, or no time: nothing is guessed
         key = f"{run}/dispatch/{tok}.end"
@@ -136,8 +142,11 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
             "since": pending.get(iid, {}).get("since", now),
         }
         try:
-            ec2.terminate_instances(InstanceIds=[iid])
+            r = ec2.terminate_instances(InstanceIds=[iid]) or {}
             hb["requested"].append(iid)
+            for x in r.get("TerminatingInstances") or []:
+                if x.get("InstanceId") == iid and x.get("CurrentState", {}).get("Name") in GONE:
+                    pending[iid].setdefault("ack", now)  # EC2 put it in shutting-down: one-way
         except Exception as e:  # the id stays pending: the next pass tries again
             hb["failed"].append(iid)
             hb["errors"].append(f"terminate {iid}: {code_of(e)}")
@@ -158,6 +167,9 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
             continue
         if state == "terminated":
             ended(iid, tags, inst)
+        elif state == "shutting-down" and iid in pending:
+            t = termination_time(inst.get("StateTransitionReason", ""))
+            pending[iid].setdefault("ack", t if t is not None else now)
         elif state in LIVE:
             ka = tags.get("tickr:kill-at", "")
             if iid in pending:  # requested earlier and still live: sent again
@@ -179,7 +191,19 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
             hb["errors"].append(f"tracked {iid}: {code_of(e)}")
             continue
         if inst is None:
-            continue  # not listed: no evidence; it stays pending
+            ack = pending[iid].get("ack")
+            if isinstance(ack, int) and now >= ack + dropped:
+                # EC2 had put this exact id into shutting-down (a one-way state) and has since
+                # dropped it: it ended; its receipt time is that acknowledgement, never later.
+                p = pending[iid]
+                ended(
+                    iid,
+                    {"tickr:run": p.get("run", ""), "tickr:dispatch": p.get("token", "")},
+                    {},
+                    ack,
+                )
+                hb["ended_unseen"].append(iid)
+            continue  # otherwise not listed is no evidence: it stays pending for a person
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
         if inst["State"]["Name"] == "terminated":
             ended(iid, tags, inst)
@@ -198,6 +222,7 @@ def handler(event, context, ec2=None, s3=None, now=None):
         os.environ["REAPER_HEARTBEAT_KEY"],
         int(os.environ["REAPER_FALLBACK_SECONDS"]),
     )
+    dropped = int(os.environ["REAPER_DROPPED_AFTER"])
     if ec2 is None or s3 is None:
         import boto3
 
@@ -212,7 +237,7 @@ def handler(event, context, ec2=None, s3=None, now=None):
         if code_of(e) not in ("NoSuchKey", "404"):
             prev_ok = False
     t = int(now if now is not None else time.time())
-    hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok)
+    hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok, dropped)
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")
     keys += ("unbounded", "errors")
     print(json.dumps({k: hb[k] for k in keys}, sort_keys=True))

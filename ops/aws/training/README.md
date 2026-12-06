@@ -235,9 +235,17 @@ wrapper and no job script:
   `tickr:kill-at`. Without a valid kill-at the machine is a fault: it is listed as unbounded and
   terminated `reaper_fallback_seconds` (3600) after its EC2 launch time. A requested or failed
   termination stays in the heartbeat's `pending` by instance id, and is sent again each pass,
-  until EC2 shows that machine terminated. For every ended machine with a run and a dispatch tag
+  until EC2 shows that machine terminated. If EC2 had acknowledged it as shutting-down (a one-way
+  state) and no longer lists it `reaper_dropped_after_seconds` (3600) later, for example after a
+  long outage of the reaper, it ended: its receipt carries the acknowledgement time. A tracked id
+  that EC2 never acknowledged stays pending and the launcher refuses; only a person clears it,
+  after finding positive evidence of its end (CloudTrail's TerminateInstances answer for that id,
+  or the console), by removing the id from the heartbeat's `pending` while the schedule is
+  disabled, and writing the dispatch's end receipt from that evidence. For every ended machine with a run and a dispatch tag
   it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of the
-  instance, run, token and EC2's termination time, with no slack added. The heartbeat
+  instance, run, token and EC2's termination time, with no slack added. Launcher releases that read
+  a bare number there must not be used with this reaper: they cannot compute their ledger from a
+  receipt, and they do not set the owner tag, so the reaper would leave their machines alone. The heartbeat
   (`jobs/train/reaper-heartbeat`) says whether the listing of every page succeeded (`complete`).
   A pass that cannot read the last heartbeat writes none, so the tracked ids are never dropped
   and the heartbeat grows stale;
