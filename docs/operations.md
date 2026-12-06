@@ -493,8 +493,9 @@ measured (`fill_to_observed_seconds` is null). Only the first fill of a trade is
 checks the latest broker reads (positions and open orders read after the flatten time, never
 our records alone) and journals one `day-end` row per trading day: `broker_flat`,
 `own_positions`, `own_open_orders`, `trades_today`, `trades_closed`, `open_trades`, `agree`
-(broker positions and open orders equal what our records expect, nothing foreign) and
-`day_clean`. If the reads failed, `broker_read` is false and `day_clean` is null: the day is
+(broker positions in our trades' symbols and our open orders equal what our records expect;
+a manual position or order is the owner's and left out) and `day_clean` (none of our
+positions or orders left, `agree`, and no trade open; `broker_flat` is a fact only). If the reads failed, `broker_read` is false and `day_clean` is null: the day is
 not counted as clean. Preflight refuses a grace not above `[orders] reconcile_interval_seconds`.
 The row is in the journal only; `status.json` (status-v1) has no field for it, because v1
 refuses unknown keys and adding one would be a version 2.

@@ -741,9 +741,10 @@ the cause.
   (`BUY`/`SELL`; `MARKET`/`LIMIT`/`STOP_LOSS`; `ACCEPTED`, `PARTIALLY_FILLED`, ...). `ours` is
   true when the client order id is one of the bot's own. `limit_price` is the broker's, read on
   LIMIT rows only (null on every other type).
-- `matches_records` is true only when the broker's positions equal what the bot's open trades
-  expect and its open orders are exactly the bot's live orders (the same test as the day-end
-  record), AND no fence says otherwise: foreign position or order, quantity mismatch,
+- `matches_records` is true only when the broker's positions in the symbols of the bot's open
+  trades equal what those trades expect and its open orders that are the bot's are exactly the
+  bot's live orders (the same test as the day-end record; a manual position or order is the
+  owner's and left out, docs/decisions.md), AND no fence says otherwise: quantity mismatch,
   resurrected, unknown send outcome, order missing, unknown order status, over-protected.
   `mismatch` lists those fences' causes (`name: cause; ...`), or one plain sentence when only
   the comparison fails. `resurrected` is an operator fence that stays until it is cleared, so
@@ -793,11 +794,16 @@ configured environment, bucketed by the New York date of their journal time. Dis
 "clean": {
   "verdict": "not_clean",
   "cause": null,
-  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502], "count": 1}],
+  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502], "count": 1,
+              "symbols": ["KLMN"], "first_at": "2026-11-12T15:42:10.000Z", "last_at": "2026-11-12T15:42:10.000Z",
+              "impact_seconds": null,
+              "occurrences": [{"at": "2026-11-12T15:42:10.000Z", "ended_at": null, "symbol": "KLMN",
+                               "text": "exit stream-lost for trade t7"}]}],
   "reconcile_rows": 82,
   "first_reconcile_at": "2026-11-12T14:20:01.000Z",
   "last_reconcile_at": "2026-11-12T21:05:00.000Z",
-  "day_end_seq": 8890
+  "day_end_seq": 8890,
+  "own_symbols": ["UK"]
 }
 ```
 
@@ -814,8 +820,11 @@ configured environment, bucketed by the New York date of their journal time. Dis
   the rows (`journal.seq`) that prove it:
   - `reconcile_mismatch`: a `reconcile-checked` row with `matches_records` false that date (a
     reconciliation that saw an unknown order outcome counts too: account-v1 calls that a
-    mismatch), or a `fence-set` row that date of `foreign-position`, `foreign-order`,
-    `quantity-mismatch`, `resurrected`, `order-missing` or `over-protected`;
+    mismatch), or a `fence-set` row that date of `quantity-mismatch`, `resurrected`,
+    `order-missing` or `over-protected`. A position or open order the bot did not open
+    (`foreign-position`, `foreign-order`) is a manual trade, the owner's (docs/decisions.md),
+    and never a cause: reconcile-checked rows written before account-v1 left those fences out
+    of `mismatch` read as matching when every part of their `mismatch` names one;
   - `unknown_order_outcome`: an `unknown-order`, `status-unknown`, `cancel-unknown`,
     `replace-unresolved`, `detail-unreadable` or `order-conflict` fence set before the end of
     the date and not cleared by then (also
@@ -826,13 +835,29 @@ configured environment, bucketed by the New York date of their journal time. Dis
   - `safety_exit`: an `exit-requested` row that date with cause `stop-rejected`,
     `unprotected-too-long` or `stream-lost`, or an `emergency` command row (any outcome). A
     session flatten or an operator flatten is not a fault;
-  - `day_end_not_clean`: the date's `day-end` row has `day_clean` false (not flat, records not
-    agreeing, or a trade still open).
+  - `day_end_not_clean`: the date's `day-end` row has `day_clean` false (the bot's own
+    positions or orders left, records not agreeing, or a trade still open; a manual trade left
+    open does not count since that row's `day_clean` leaves it out).
 - `count` (added after version 1 shipped) says how many of what the kind is about: for
   `unknown_order_outcome` the orders still unresolved at the date's end, for
   `day_end_not_clean` the trades the day-end row reports open (`null` when that row does not
-  give a whole number), for every other kind its fault rows (for `reconcile_mismatch`, the
-  mismatching passes and mismatch fences).
+  give a whole number), for every other kind its occurrences.
+- `occurrences` (added after version 1 shipped), oldest first: each time the cause happened,
+  `{at, ended_at, symbol, text}`. The rows of one fence's stretch (its `fence-set` row, the
+  reconcile rows that name it, the `unprotected-position` alerts about it, one per channel) are
+  one occurrence from the fence's set to its clear; a run of reconcile rows that disagree with
+  no fence named is one, from its first row to the next row that does not; every other fault
+  row is one. `ended_at` is null when the end is not in the journal (still set, or the kind has
+  none). `symbol` is the trade's or order's the occurrence is about, null when the journal
+  names neither. `text` is the bot's own words, for reference; the apps describe a cause from
+  its kind and these facts.
+- `symbols` (sorted, once each), `first_at` and `last_at` sum the occurrences up.
+  `impact_seconds`: for `reconcile_mismatch` the seconds of that date the records differed
+  (new entries were held), for `unprotected_position` the seconds a position had no verified
+  stop, overlaps counted once; null for other kinds and when an occurrence has no `ended_at`.
+- `own_symbols` (added after version 1 shipped): the symbols of positions the bot did not open
+  seen that date (`foreign-position` fences, and those named by older reconcile rows), sorted;
+  shown as a plain line, never a cause.
 - Otherwise `unknown` with one `cause`, checked in this order: the date is today or later
   (`the day is not over`, even with faults already recorded), no `reconcile-checked` row that
   date (`not recorded: ...`), no `day-end` row (the bot was not running after the flatten

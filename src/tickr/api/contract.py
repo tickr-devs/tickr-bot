@@ -1054,16 +1054,36 @@ class CleanCauseKind(StrEnum):
 
 
 @dataclass(frozen=True)
+class CleanOccurrence:
+    """One time a clean-day cause happened (docs/api.md, "Clean day")."""
+
+    at: datetime  # when it began
+    ended_at: datetime | None  # when it ended (fence cleared, records agreed); null: not known
+    symbol: str | None  # the symbol it is about; null when the journal names none
+    text: str  # the bot's own words for it
+
+    text_codes: tuple[ReasonV1, ...] = _reasons_of("text")
+
+
+@dataclass(frozen=True)
 class CleanCause:
     kind: CleanCauseKind
     text: str  # plain words, from the rows
     journal_seqs: tuple[int, ...]  # the journal rows (seq) that prove it, oldest first
     # How many of what the kind is about: orders still unresolved (unknown_order_outcome),
     # trades left open at the day-end check (day_end_not_clean; null when its row does not
-    # say), else the faults found (mismatching reconcile passes and fences, and so on).
+    # say), else its occurrences (a fence's stretch once, however many rows show it).
     count: int | None = _added_later(None)
 
     text_codes: tuple[ReasonV1, ...] = _reasons_of("text")
+    symbols: tuple[str, ...] = _added_later(())  # every occurrence's symbol, sorted, once
+    first_at: datetime | None = _added_later(None)  # the first occurrence's start
+    last_at: datetime | None = _added_later(None)  # the last occurrence's start
+    # reconcile_mismatch: seconds of the day the records differed (new entries were held);
+    # unprotected_position: seconds of the day a position had no verified stop. Null for the
+    # other kinds, and when an occurrence has no known end.
+    impact_seconds: int | None = _added_later(None)
+    occurrences: tuple[CleanOccurrence, ...] = _added_later(())  # oldest first
 
 @dataclass(frozen=True)
 class CleanDay:
@@ -1079,6 +1099,9 @@ class CleanDay:
     day_end_seq: int | None  # the date's `day-end` row, if any
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+    # Symbols of positions the bot did not open (manual trades, the owner's) held that date:
+    # never a cause, shown as a plain line.
+    own_symbols: tuple[str, ...] = _added_later(())
 
 class DaySession(StrEnum):
     """What the session calendar says of a New York date (GET /days)."""

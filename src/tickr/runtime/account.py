@@ -170,9 +170,9 @@ class AccountReads:
 
 
 # Fences that say the broker and the bot's records disagree, or that an order's state is not
-# known; any of them means "does not match".
-MISMATCH_FENCES = frozenset({Fence.FOREIGN_POSITION, Fence.FOREIGN_ORDER,
-                             Fence.QUANTITY_MISMATCH, Fence.RESURRECTED, Fence.UNKNOWN_ORDER,
+# known; any of them means "does not match". A foreign position or order is a manual trade,
+# the owner's (docs/decisions.md): its fence guards entries in its symbol but is no mismatch.
+MISMATCH_FENCES = frozenset({Fence.QUANTITY_MISMATCH, Fence.RESURRECTED, Fence.UNKNOWN_ORDER,
                              Fence.ORDER_MISSING, Fence.STATUS_UNKNOWN, Fence.OVER_PROTECTED,
                              Fence.ORDER_CONFLICT})
 # Journal row after a successful reconciliation: `{matches_records, mismatch}` as in account-v1.

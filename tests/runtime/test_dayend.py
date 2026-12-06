@@ -169,13 +169,15 @@ def test_reads_from_before_the_flatten_time_do_not_count(tmp_path):
     assert day.records()[0]["day_clean"] is None
 
 
-def test_foreign_position_is_not_our_alert_but_the_day_is_not_clean(tmp_path):
+def test_a_foreign_position_is_the_owners_so_neither_our_alert_nor_an_unclean_day(tmp_path):
+    """A manual trade is the owner's (docs/decisions.md): the broker is not flat, but the
+    bot's own records agree and the day is clean."""
     day = Day(tmp_path)
     day.broker.add_foreign_position("XYZ", D(5), D(3))
     day.run(GRACE_PASSES)
     (record,) = day.records()
     assert (record["broker_flat"], record["own_positions"], record["agree"],
-            record["day_clean"]) == (False, 0, False, False)
+            record["day_clean"]) == (False, 0, True, True)
     assert day.not_flat_alerts() == []
 
 

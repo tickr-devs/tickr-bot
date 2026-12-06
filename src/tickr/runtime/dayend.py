@@ -46,16 +46,23 @@ def own_left(engine: Engine, view: BrokerView) -> tuple[list[str], list[str]]:
 
 
 def records_agree(engine: Engine, view: BrokerView) -> bool:
-    """The broker's positions equal what our open trades expect, symbol by symbol, and its
-    open orders are exactly our live orders. Also used by the account file (account.py)."""
+    """The broker's positions in our open trades' symbols equal what those trades expect, and
+    its open orders that are ours are exactly our live orders. Manual trades are the owner's
+    and left out (docs/decisions.md): a position in a symbol no open trade holds and an open
+    order not in our records (their own fences, foreign-position and foreign-order, still
+    guard entries). Also used by the account file (account.py)."""
     expected: dict[str, Decimal] = {}
+    symbols: set[str] = set()
     for trade in engine.trades():
+        symbols.add(trade.symbol)
         quantity = engine.expected_quantity(engine.orders(trade.trade_id))
         if quantity != 0:
             expected[trade.symbol] = expected.get(trade.symbol, ZERO) + quantity
-    held = {p.symbol: p.quantity for p in view.positions if p.quantity != 0}
+    held = {p.symbol: p.quantity for p in view.positions if p.quantity != 0 and p.symbol in symbols}
+    ours = engine.orders_by_id(o.client_order_id for o in view.open_orders if o.client_order_id)
+    listed = {o.client_order_id for o in view.open_orders if o.client_order_id in ours}
     live = {o.client_order_id for o in engine.live_orders()}
-    return held == expected and {o.client_order_id for o in view.open_orders} == live
+    return held == expected and listed == live
 
 
 def day_end_record(engine: Engine, view: BrokerView | None, now: datetime) -> dict[str, Any]:
@@ -79,7 +86,7 @@ def day_end_record(engine: Engine, view: BrokerView | None, now: datetime) -> di
     record.update(
         broker_flat=broker_flat,
         own_positions=len(positions), own_open_orders=len(orders),
-        agree=agree, day_clean=broker_flat and agree and open_trades == 0)
+        agree=agree, day_clean=not positions and not orders and agree and open_trades == 0)
     return record
 
 

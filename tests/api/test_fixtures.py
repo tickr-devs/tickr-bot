@@ -41,6 +41,7 @@ from tickr.api.contract import (
     CleanCause,
     CleanCauseKind,
     CleanDay,
+    CleanOccurrence,
     CleanVerdict,
     CommandAcceptedV1,
     CommandKind,
@@ -375,13 +376,24 @@ def documents() -> dict[str, object]:
             DaySummary(DAY - timedelta(days=4), 1, 0, 1, Decimal("-1.60"), True, CleanDay(
                 CleanVerdict.NOT_CLEAN, None, (
                     CleanCause(CleanCauseKind.RECONCILE_MISMATCH,
-                               "foreign-order:manual-1: open order not in our records; "
-                               "reconcile: foreign-order:manual-1: open order not in our records",
-                               (8410, 8411), 2),
+                               "quantity-mismatch:t-0006: broker holds 3, Detail says 2",
+                               (8410, 8411), 1, symbols=("ABCD",),
+                               first_at=T0 - timedelta(days=4, hours=2),
+                               last_at=T0 - timedelta(days=4, hours=2), impact_seconds=240,
+                               occurrences=(CleanOccurrence(
+                                   T0 - timedelta(days=4, hours=2),
+                                   T0 - timedelta(days=4, hours=2) + timedelta(minutes=4),
+                                   "ABCD",
+                                   "quantity-mismatch:t-0006: broker holds 3, Detail says 2"),)),
                     CleanCause(CleanCauseKind.SAFETY_EXIT, "exit stream-lost for trade t-0007",
-                               (8502,), 1)),
+                               (8502,), 1, symbols=("KLMN",),
+                               first_at=T0 - timedelta(days=4, hours=1),
+                               last_at=T0 - timedelta(days=4, hours=1),
+                               occurrences=(CleanOccurrence(
+                                   T0 - timedelta(days=4, hours=1), None, "KLMN",
+                                   "exit stream-lost for trade t-0007"),))),
                 82, T0 - timedelta(days=4, hours=6), T0 - timedelta(days=4) + timedelta(hours=1),
-                8890)),
+                8890, own_symbols=("SOFI", "UK"))),
             DaySummary(DAY - timedelta(days=5), 0, 0, 0, Decimal("0"), True, CleanDay(
                 CleanVerdict.UNKNOWN, "not recorded: no reconcile-checked row that date (the "
                 "bot records them since [orders] reconcile_proof_seconds was added)", (), 0,
