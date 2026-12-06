@@ -2894,9 +2894,21 @@ def _auth_sync(cfg: Config) -> authpoll.SyncSettings | None:
         raise ConfigError("[api] auth_sync_live_max_age_seconds must be positive and at most "
                           "auth_sync_max_age_seconds")
     socket_path = Path(api.auth_sync_socket)
-    if not socket_path.is_absolute() or len(str(socket_path).encode()) > authsocket.SUN_PATH_MAX:
-        raise ConfigError(f"[api] auth_sync_socket must be an absolute path of at most "
-                          f"{authsocket.SUN_PATH_MAX} bytes")
+    enroll_path = Path(api.auth_sync_enroll_socket)
+    for key, path in (("auth_sync_socket", socket_path), ("auth_sync_enroll_socket", enroll_path)):
+        if not path.is_absolute() or len(str(path).encode()) > authsocket.SUN_PATH_MAX:
+            raise ConfigError(f"[api] {key} must be an absolute path of at most "
+                              f"{authsocket.SUN_PATH_MAX} bytes")
+    if enroll_path == socket_path or enroll_path.parent != socket_path.parent:
+        # Only auth_sync_socket's folder is mounted into the API's container.
+        raise ConfigError("[api] auth_sync_enroll_socket must be another socket in the folder "
+                          "of auth_sync_socket")
+    if api.auth_sync_deployment != authsocket.NO_DEPLOYMENT \
+            and not authsync.GENERATION.fullmatch(api.auth_sync_deployment):
+        raise ConfigError(f'[api] auth_sync_deployment must be "{authsocket.NO_DEPLOYMENT}" or '
+                          "32 lowercase hex digits")
+    if api.auth_sync_recipient != authsocket.RECIPIENT:
+        raise ConfigError(f'[api] auth_sync_recipient must be "{authsocket.RECIPIENT}"')
     for key in ("auth_sync_uid", "auth_sync_timeout_seconds", "auth_sync_max_snapshot_bytes",
                 "auth_sync_poll_seconds"):
         if getattr(api, key) <= 0:
@@ -2917,7 +2929,10 @@ def _auth_sync(cfg: Config) -> authpoll.SyncSettings | None:
         authsync.Freshness(api.auth_sync_max_age_seconds, api.auth_sync_live_max_age_seconds),
         authsocket.Source(socket_path, api.auth_sync_uid, api.auth_sync_timeout_seconds,
                           api.auth_sync_max_snapshot_bytes),
-        api.auth_sync_poll_seconds)
+        api.auth_sync_poll_seconds,
+        authsocket.Source(enroll_path, api.auth_sync_uid, api.auth_sync_timeout_seconds,
+                          api.auth_sync_max_snapshot_bytes),
+        api.auth_sync_deployment, api.auth_sync_recipient)
 
 
 def _web(cfg: Config, app: signin.Rules | None) -> websession.WebRules | None:

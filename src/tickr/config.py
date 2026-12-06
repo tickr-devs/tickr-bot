@@ -291,6 +291,9 @@ class ApiConfig:
     auth_sync_timeout_seconds: int
     auth_sync_max_snapshot_bytes: int
     auth_sync_poll_seconds: int
+    auth_sync_enroll_socket: str
+    auth_sync_deployment: str
+    auth_sync_recipient: str
     auth_sync_host_dir: str
     web_session_enabled: bool
     web_origin: str

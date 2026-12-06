@@ -282,9 +282,22 @@ recipient that already has a claim (`already_enrolled`), renders the snapshot an
 claim (table `enrollments`, never changed or removed), and commits before the answer
 `{"format": "tickr-auth-enrollment-v1", "deployment", "recipient", "claim", "snapshot"}` is
 sent; a lost answer leaves the claim, so no second first-use authorization is ever issued.
-`enrollment_enabled = true` is refused at start until the operator record that proves an
-instance was never enrolled (outside both backup sets) exists; until then, and until the API's
-command that calls `install` with the answer, `auth_sync_enabled` stays false.
+On the API's side, `python -m tickr.api auth-sync-enroll` (`authprovision.enroll`) sends that
+request once over `[api] auth_sync_enroll_socket` (the same folder, peer uid and deadline as
+`auth_sync_socket`; `auth_sync_deployment` and `auth_sync_recipient` equal tickr-auth's). It
+asks nothing while sync is off, no deployment id is installed (`no_deployment`) or a file is at
+the checkpoint's path (`checkpoint_exists`), so a claim is never spent for nothing. The answer
+must carry this deployment, recipient and a 32-hex claim, or it is `enrollment_malformed`; a
+refusal of tickr-auth comes back as `issuer_<cause>`; no answer is `enrollment_unanswered`. Its
+snapshot then goes through `install`. Each refusal says what it did to the claim: nothing when
+the socket failed before the request left (`enrollment_not_sent`), a local file was unusable
+before asking (`local_io_failed`) or tickr-auth refused before claiming (`bad_request`,
+`no_deployment`, `wrong_deployment`, `wrong_recipient`), and the command may run again once the
+cause is fixed. Otherwise the claim may be (or, naming it, is) spent, `already_enrolled` meaning
+an earlier request holds it: the command is never run again then, the claim is resolved through
+recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` is refused at start until the operator record
+that proves an instance was never enrolled (outside both backup sets) exists; until then
+`auth_sync_enabled` stays false.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
