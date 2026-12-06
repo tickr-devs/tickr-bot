@@ -151,8 +151,8 @@ def test_the_refusal_sticks_into_the_next_session_until_the_operator_clears_it(t
 
 
 def test_the_refusal_clears_itself_once_the_trade_is_closed_at_the_broker(tmp_path):
-    """The shares held past the cutoff are sold by their stop (or by hand in the Webull app):
-    once Detail and positions show the trade closed, market-closed no longer blocks entries."""
+    """The shares held past the cutoff are sold by the trade's own broker stop: once Detail
+    and positions show the trade closed, market-closed no longer blocks entries."""
     bot, t = late_start(tmp_path, MONDAY, MONDAY_CLOSE + timedelta(minutes=5))
     bot.run(3)
     name = f"{Fence.MARKET_CLOSED}:{t}"

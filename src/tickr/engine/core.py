@@ -130,8 +130,9 @@ class Fence(StrEnum):
     STOP_HELD = "stop-held"  # no stop and no close sent: an untracked SELL may rest at Webull
     EXIT_NOT_FILLED = "exit-not-filled"  # a closing order still not filled after max_exit_seconds
     # A close was due outside the regular session (engine.manual.close_refusal): no MARKET
-    # order was sent, the stop stays; only the operator clears it, so it never sells at the
-    # next open with nobody deciding.
+    # order was sent, the stop stays. While shares are held only the operator clears it, so it
+    # never sells at the next open with nobody deciding; the trade's close (its own stop sold
+    # the shares) clears it too (CLEARED_BY_CLOSE).
     MARKET_CLOSED = "market-closed"
     # An order's Detail read has kept failing for `[orders] detail_unreadable_seconds`: its
     # state is unknown. While set, the order proves nothing: a stop is not verified protection
