@@ -350,15 +350,23 @@ class CheckpointExists(Exception):
     exactly as it was."""
 
 
-NEW_SUFFIX = ".new"  # a not yet published first checkpoint, removed whatever happens
+class NotDurable(OSError):
+    """`create` published the file (a running API may already use it) but syncing its
+    directory failed, so the entry may not survive a power cut."""
+
+
+NEW_SUFFIX = ".new"  # a not yet published first checkpoint; removed by its run or the next one
 NEW_TOKEN_BYTES = 8  # random bytes in that file's name, so two runs never share one
 
 
 def create(path: Path, checkpoint: Checkpoint) -> None:
     """Publish `checkpoint` as the first file at `path`, never replacing one: written in full to
     a private 0600 file beside it, synced, then linked to `path` (which fails when anything is
-    there: CheckpointExists), and the directory synced. Read back before it is published, so a
-    file this writes always parses."""
+    there: CheckpointExists), and the directory synced (NotDurable when that fails after the
+    link). Read back before it is published, so a file this writes always parses. The caller
+    holds the pairing locks (api/authprovision.py), so no other run's file can be live: a
+    `<name>.*.new` left by a run that was killed is removed first. Any other OSError means
+    nothing was published."""
     from tickr.api import contract
     from tickr.api.server import PRIVATE_FILE_MODE
 
@@ -366,6 +374,8 @@ def create(path: Path, checkpoint: Checkpoint) -> None:
     if parse(text) != checkpoint:
         raise SnapshotError("checkpoint does not read back as written")
     path.parent.mkdir(parents=True, exist_ok=True)
+    for leftover in path.parent.glob(f"{path.name}.*{NEW_SUFFIX}"):
+        leftover.unlink(missing_ok=True)
     new = path.with_name(f"{path.name}.{secrets.token_hex(NEW_TOKEN_BYTES)}{NEW_SUFFIX}")
     fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE)
     try:
@@ -380,7 +390,10 @@ def create(path: Path, checkpoint: Checkpoint) -> None:
             raise CheckpointExists(str(path)) from None
     finally:
         new.unlink(missing_ok=True)
-    contract.fsync_dir(path.parent)
+    try:
+        contract.fsync_dir(path.parent)
+    except OSError as exc:
+        raise NotDurable(f"directory not synced ({type(exc).__name__})") from None
 
 
 @dataclass(frozen=True)

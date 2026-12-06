@@ -11,7 +11,7 @@ from dataclasses import replace
 
 import pytest
 
-from tickr.api import authpoll, authprovision, authsocket, authsync, revocation
+from tickr.api import authpoll, authprovision, authsocket, authsync, contract, revocation
 
 from .test_authgate import GEN, snapshot
 from .test_authsync import FRESH
@@ -130,3 +130,67 @@ def test_a_corrupt_file_that_appears_breaks_the_checkpoint_and_is_never_reprovis
         authprovision.install(synced, snapshot(5))
     assert reconciler.snapshot(snapshot(6)) == authsync.UNREADABLE
     assert path.read_text("ascii") == "half a file"
+
+
+def test_a_revoke_event_right_after_provisioning_is_kept(synced):
+    """The first use after provisioning may be a revoke event: it must find the file, not be
+    answered `uninitialized` and lost."""
+    reconciler = authsync.Reconciler(synced.auth_sync.checkpoint, FRESH, MonoClock())
+    authprovision.install(synced, snapshot(5))
+    assert reconciler.event(GEN, ACCOUNT, 2, 7, None) is None
+    assert reconciler.snapshot(snapshot(6)) is None
+    assert reconciler.refused(ACCOUNT) == authsync.PENDING
+    assert authsync.load(synced.auth_sync.checkpoint).accounts[ACCOUNT].version == 2
+
+
+def test_a_revoke_event_finding_a_corrupt_file_is_unreadable(synced):
+    reconciler = authsync.Reconciler(synced.auth_sync.checkpoint, FRESH, MonoClock())
+    path = synced.auth_sync.checkpoint
+    path.parent.mkdir(parents=True)
+    path.write_text("half a file", "ascii")
+    assert reconciler.event(GEN, ACCOUNT, 2, 7, None) == authsync.UNREADABLE
+    assert path.read_text("ascii") == "half a file"
+
+
+def test_a_killed_runs_leftover_is_removed_by_the_next(synced):
+    path = synced.auth_sync.checkpoint
+    path.parent.mkdir(parents=True)
+    leftover = path.with_name(f"{path.name}.{'ab' * 8}{authsync.NEW_SUFFIX}")
+    leftover.write_text("partial", "ascii")
+    authprovision.install(synced, snapshot(5))
+    assert os.listdir(path.parent) == [path.name]
+
+
+def test_an_unwritable_folder_is_a_typed_refusal_with_nothing_published(synced):
+    path = synced.auth_sync.checkpoint
+    path.parent.write_text("a file where the folder should be", "ascii")  # fails even as root
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.install(synced, snapshot(5))
+    assert refused.value.cause == authprovision.UNWRITABLE
+    assert path.parent.read_text("ascii") == "a file where the folder should be"
+
+
+def test_a_failed_folder_sync_after_the_link_says_the_file_is_published(synced, monkeypatch):
+    def fail(_path):
+        raise OSError("sync failed")
+
+    monkeypatch.setattr(contract, "fsync_dir", fail)
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.install(synced, snapshot(5))
+    assert refused.value.cause == authprovision.NOT_DURABLE
+    assert authsync.load(synced.auth_sync.checkpoint).revision == 5  # it is there
+    monkeypatch.undo()
+    with pytest.raises(authprovision.ProvisionRefused) as again:
+        authprovision.install(synced, snapshot(6))
+    assert again.value.cause == authprovision.EXISTS
+
+
+def test_any_other_write_failure_publishes_nothing(synced, monkeypatch):
+    def fail(*_args):
+        raise PermissionError("link refused")
+
+    monkeypatch.setattr(os, "link", fail)
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.install(synced, snapshot(5))
+    assert refused.value.cause == authprovision.UNWRITABLE
+    assert os.listdir(synced.auth_sync.checkpoint.parent) == []

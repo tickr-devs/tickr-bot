@@ -8,10 +8,9 @@ every sign-in, refresh and pairing of the API takes too (server.py `_pairing_loc
 again that no file is at the checkpoint's path, reads the revocation floors as they are now, and
 publishes the first checkpoint with `authsync.create`: never over an existing or corrupt file,
 so of two runs exactly one wins. A snapshot that lists an account below the floor this API
-already enforces is refused (`floor_ahead`): tickr-auth would be behind what this side learned,
-and a checkpoint from it would block that account at the next snapshot anyway; the floor is
-never lowered. A running API picks the file up on its next use and stays stale until it applies
-a complete snapshot itself.
+already enforces is refused (`floor_ahead`): tickr-auth would be behind what this side already
+enforces, so it is no authority to start from. A running API picks the file up on its next
+use and stays stale until it applies a complete snapshot itself.
 
 Where the snapshot comes from, and the evidence that this instance was never enrolled before,
 belong to tickr-auth's explicit enrollment operation; this module only installs.
@@ -30,6 +29,10 @@ SYNC_OFF = "auth_sync_off"  # [api] auth_sync_enabled is false: nothing to provi
 EXISTS = "checkpoint_exists"  # a file is already at the checkpoint's path
 FLOORS_UNREADABLE = "floors_unreadable"  # the revocation floors could not be read
 FLOOR_AHEAD = "floor_ahead"  # an account's floor here is above the snapshot's version
+UNWRITABLE = "checkpoint_unwritable"  # the file could not be written; nothing was published
+# The file is published (a running API may already use it) but its directory was not synced:
+# check the file is there and sync the folder before relying on it after a power cut.
+NOT_DURABLE = "checkpoint_not_durable"
 
 
 class ProvisionRefused(Exception):
@@ -42,7 +45,8 @@ class ProvisionRefused(Exception):
 
 def install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
     """Install the first checkpoint from one complete snapshot body; the checkpoint written,
-    or ProvisionRefused / SnapshotError with nothing written."""
+    or SnapshotError / ProvisionRefused. Every refusal but `checkpoint_not_durable` wrote
+    nothing; that one published the file without proving it survives a power cut."""
     from tickr.api.server import _pairing_lock  # the API's one cross-process lock
 
     sync = settings.auth_sync
@@ -66,4 +70,8 @@ def install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
             authsync.create(path, checkpoint)
         except authsync.CheckpointExists:
             raise ProvisionRefused(EXISTS) from None
+        except authsync.NotDurable:
+            raise ProvisionRefused(NOT_DURABLE) from None
+        except OSError:
+            raise ProvisionRefused(UNWRITABLE) from None
     return checkpoint
