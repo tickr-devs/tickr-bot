@@ -1050,7 +1050,7 @@ class CleanCauseKind(StrEnum):
     UNKNOWN_ORDER_OUTCOME = "unknown_order_outcome"  # still unresolved at the day's end
     UNPROTECTED_POSITION = "unprotected_position"  # stop rejected, or no verified stop too long
     SAFETY_EXIT = "safety_exit"  # an exit forced by a safety fault, or an emergency command
-    DAY_END_NOT_CLEAN = "day_end_not_clean"  # the day-end check: not flat, or not agreeing
+    DAY_END_NOT_CLEAN = "day_end_not_clean"  # day-end check: ours left, disagreeing, or open
 
 
 @dataclass(frozen=True)

@@ -9,10 +9,12 @@ Our records alone never prove a flat day.
   (it has its own fences and alert).
 - `day_end_record` is the once-per-day journal row, written at the first check with known
   reads; only a day that ends (service stop or a new day) without any is recorded unknown.
-  `agree` is true only when the reads are known AND the broker's positions equal what our
-  open trades expect (Detail fills, symbol by symbol) AND the broker's open orders are exactly
-  our live orders; so any foreign position or order, or an order of ours whose state we do
-  not know, means "not agree". `day_clean` is null when the reads are unknown, never a guess.
+  `agree` is true only when the reads are known AND the broker's positions in our open
+  trades' symbols equal what those trades expect (Detail fills, symbol by symbol) AND its open
+  orders that are ours are exactly our live orders; an order of ours whose state we do not
+  know means "not agree". A manual position or order (foreign, the owner's) is left out.
+  `day_clean`: none of ours left, `agree`, and no trade open; `broker_flat` is recorded as a
+  fact only. `day_clean` is null when the reads are unknown, never a guess.
 """
 
 from __future__ import annotations

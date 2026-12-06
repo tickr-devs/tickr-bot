@@ -844,8 +844,11 @@ configured environment, bucketed by the New York date of their journal time. Dis
   give a whole number), for every other kind its occurrences.
 - `occurrences` (added after version 1 shipped), oldest first: each time the cause happened,
   `{at, ended_at, symbol, text}`. The rows of one fence's stretch (its `fence-set` row, the
-  reconcile rows that name it, the `unprotected-position` alerts about it, one per channel) are
-  one occurrence from the fence's set to its clear; a run of reconcile rows that disagree with
+  reconcile rows that name it, the `unprotected-position` alerts about it, one per channel, also
+  one journaled after the clear) are one occurrence from the fence's set (which may be an
+  earlier date) to its clear; an `unprotected_position` occurrence ends at its trade's close
+  when that comes first (an operator fence such as `stop-rejected` stays until it is cleared by
+  hand); a run of reconcile rows that disagree with
   no fence named is one, from its first row to the next row that does not; every other fault
   row is one. `ended_at` is null when the end is not in the journal (still set, or the kind has
   none). `symbol` is the trade's or order's the occurrence is about, null when the journal
@@ -854,10 +857,11 @@ configured environment, bucketed by the New York date of their journal time. Dis
 - `symbols` (sorted, once each), `first_at` and `last_at` sum the occurrences up.
   `impact_seconds`: for `reconcile_mismatch` the seconds of that date the records differed
   (new entries were held), for `unprotected_position` the seconds a position had no verified
-  stop, overlaps counted once; null for other kinds and when an occurrence has no `ended_at`.
+  stop, overlaps counted once and only that date's part; null for other kinds and when an
+  occurrence has no `ended_at`.
 - `own_symbols` (added after version 1 shipped): the symbols of positions the bot did not open
-  seen that date (`foreign-position` fences, and those named by older reconcile rows), sorted;
-  shown as a plain line, never a cause.
+  held that date (a `foreign-position` fence set at any time that date, whenever it was set,
+  and those named by older reconcile rows), sorted; shown as a plain line, never a cause.
 - Otherwise `unknown` with one `cause`, checked in this order: the date is today or later
   (`the day is not over`, even with faults already recorded), no `reconcile-checked` row that
   date (`not recorded: ...`), no `day-end` row (the bot was not running after the flatten

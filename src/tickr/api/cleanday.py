@@ -3,7 +3,8 @@
 A New York date is clean when the journal proves the broker and the bot's records agreed all
 day: reconcile passes were recorded and none mismatched, no unknown order outcome was left
 unresolved at the day's end, no position went unprotected, no exit was forced by a safety fault
-and no emergency command ran, and the day-end check found the broker flat and agreeing.
+and no emergency command ran, and the day-end check found nothing of the bot's left and its
+records agreeing. A manual trade (a foreign position or order, the owner's) is never a fault.
 
 Refuse, never guess: a fault proven by a row makes the date `not_clean` (each cause names its
 rows); otherwise anything the journal does not prove makes it `unknown` with one cause (the day
@@ -301,10 +302,12 @@ class _Occurrence:
 
 
 def _span(spans: Spans, name: str, at: datetime) -> tuple[datetime, datetime | None] | None:
-    """The stretch of fence `name` that was set at `at`, if the journal holds it."""
+    """The latest stretch of fence `name` that began at or before `at`, set or already cleared
+    (an alert's per-channel row is journaled once its send ends, often after the clear); None
+    when the journal holds none."""
     found = None
     for _, since, cleared in spans.get(name, ()):
-        if since <= at and (cleared is None or cleared >= at):
+        if since <= at:
             found = (since, cleared)
     return found
 
@@ -330,7 +333,7 @@ def _mismatches(hits: list[_Hit], checks: list[_Check], spans: Spans) -> list[_O
     runs of reconcile rows that disagree with no fence named, from the first such row to the
     next row that does not."""
     occurrences = _grouped(hits, spans)
-    by_subject = {o.subject: o for o in occurrences}
+    by_stretch = {(o.subject, o.at): o for o in occurrences if o.subject}
     run: _Occurrence | None = None
     for check in checks:
         if check.disagree is not None:
@@ -342,12 +345,12 @@ def _mismatches(hits: list[_Hit], checks: list[_Check], spans: Spans) -> list[_O
         if run is not None:
             run.ended_at, run = check.at, None
         for name, cause in check.fences:
-            if name not in by_subject:
-                span = _span(spans, name, check.at)
-                by_subject[name] = _Occurrence(check.at, None if span is None else span[1],
-                                               name, f"{name}: {cause}", [])
-                occurrences.append(by_subject[name])
-            by_subject[name].seqs.append(check.seq)
+            span = _span(spans, name, check.at)
+            since, ended = span if span is not None else (check.at, None)
+            if (name, since) not in by_stretch:
+                by_stretch[name, since] = _Occurrence(since, ended, name, f"{name}: {cause}", [])
+                occurrences.append(by_stretch[name, since])
+            by_stretch[name, since].seqs.append(check.seq)
     return occurrences
 
 
@@ -387,6 +390,7 @@ def _count(kind: api.CleanCauseKind, occurrences: list[_Occurrence], found: _Day
 
 
 SymbolOf = Callable[[str], str | None]
+ClosedOf = Callable[[str], datetime | None]
 
 
 def _cause(kind: api.CleanCauseKind, occurrences: list[_Occurrence], found: _Day, day: date,
@@ -407,12 +411,26 @@ def _cause(kind: api.CleanCauseKind, occurrences: list[_Occurrence], found: _Day
 
 def _verdict(day: date, today: date, found: _Day, stretches: Spans, spans: Spans,
              calendar: SessionCalendar | None, max_gap: Decimal,
-             symbol_of: SymbolOf) -> api.CleanDay:
+             symbol_of: SymbolOf, closed_of: ClosedOf) -> api.CleanDay:
     end = _end_of(day)
+    start = end - timedelta(days=1)
+    # Every fence's stretches: a reconcile row names unknown-outcome fences too.
+    timed = {**stretches, **spans}
     mismatch = api.CleanCauseKind.RECONCILE_MISMATCH
     faults: dict[api.CleanCauseKind, list[_Occurrence]] = {
-        kind: _occurrences(kind, hits, found, spans)
+        kind: _occurrences(kind, hits, found, timed)
         for kind, hits in {mismatch: [], **found.faults}.items()}
+    for occurrence in faults.get(api.CleanCauseKind.UNPROTECTED_POSITION, ()):
+        # A position has a stop again, or none to protect, once its trade is closed: an
+        # operator fence (stop-rejected, unprotected-timeout) stays until it is cleared by hand.
+        closed = closed_of(occurrence.subject)
+        if closed is not None and (occurrence.ended_at is None or closed < occurrence.ended_at):
+            occurrence.ended_at = max(closed, occurrence.at)
+    # A manual position held that date, whenever its fence was set.
+    own = found.own | {name.partition(":")[2] for name, stretches_of in spans.items()
+                       if name.startswith(f"{Fence.FOREIGN_POSITION}:")
+                       and any(since < end and (cleared is None or cleared >= start)
+                               for _, since, cleared in stretches_of)}
     for key, spans_of in sorted(stretches.items()):
         for seq, since, cleared in spans_of:
             if since < end and (cleared is None or cleared >= end):
@@ -439,7 +457,7 @@ def _verdict(day: date, today: date, found: _Day, stretches: Spans, spans: Spans
                else api.CleanVerdict.NOT_CLEAN if causes else api.CleanVerdict.CLEAN)
     return api.CleanDay(verdict, cause, causes if verdict is api.CleanVerdict.NOT_CLEAN else (),
                         len(times), min(times, default=None), max(times, default=None),
-                        day_end, own_symbols=tuple(sorted(found.own)))
+                        day_end, own_symbols=tuple(sorted(own - {""})))
 
 
 def unknown(day_cause: str) -> api.CleanDay:
@@ -465,8 +483,8 @@ def clean_days(store: Store | None, environment: str, days: Iterable[date], toda
     symbols: dict[str, str | None] = {}
 
     def symbol_of(subject: str) -> str | None:
-        """The symbol an occurrence is about: its trade's, its order's, or a foreign
-        position's own; None when the journal names neither."""
+        """The symbol an occurrence is about: its trade's or its order's; None when the
+        journal names neither."""
         key = subject.partition(":")[2] or subject
         key = key.removesuffix(LISTED_KEY)
         if not key:
@@ -477,6 +495,18 @@ def clean_days(store: Store | None, environment: str, days: Iterable[date], toda
             symbols[key] = row[0]["symbol"] if row else None
         return symbols[key]
 
+    closed: dict[str, datetime | None] = {}
+
+    def closed_of(subject: str) -> datetime | None:
+        """When the trade an occurrence is about was closed; None when it is open or the
+        occurrence names no trade."""
+        key = subject.partition(":")[2] or subject
+        if key not in closed:
+            row = store.query("SELECT closed_at FROM trades WHERE trade_id = ?", (key,))
+            closed[key] = (datetime.fromisoformat(row[0]["closed_at"])
+                           if row and row[0]["closed_at"] else None)
+        return closed[key]
+
     return {d: _verdict(d, today, fold.days.get(d, _Day()).copy(), fold.stretches, fold.spans,
-                        calendar, max_gap, symbol_of)
+                        calendar, max_gap, symbol_of, closed_of)
             for d in wanted}
