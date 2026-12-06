@@ -1,4 +1,5 @@
-"""Run the local API: `python -m tickr.api [--config config/bot.toml] [serve|pair|devices|revoke]`.
+"""Run the local API: `python -m tickr.api [--config config/bot.toml] [serve|pair|devices|revoke|
+auth-sync-enroll]`.
 
 `serve` opens the local port and, when `[api] remote_hosts_file` names a host, the phone-facing
 `[api] remote_port` (a paired device's bearer token always required). `pair --name <device>`
@@ -8,6 +9,11 @@ beside the devices already paired (one of the same name is replaced; `local` and
 are the bot's own names and refused). `devices` lists the paired devices and
 `revoke --name <device>` revokes one and drops its push tokens. Only SHA-256 digests are kept;
 nothing secret is printed.
+
+`auth-sync-enroll` asks tickr-auth, once, for this API's enrollment and installs its snapshot as
+the first authority checkpoint (api/authprovision.py `enroll`). It prints only the outcome and
+tickr-auth's claim id (not secret); a failure after the request names the claim as possibly
+spent: never run it again then, resolve it through recovery (docs/auth.md).
 
 With `[chart] webull_enabled` GET /chart reads its bars through the chart feed process
 (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Webull client: this
@@ -34,7 +40,7 @@ from datetime import date
 from pathlib import Path
 
 from tickr import config as config_module
-from tickr.api import authpoll, contract
+from tickr.api import authpoll, authprovision, contract
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
@@ -167,17 +173,47 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
     return 0
 
 
+AUTH_SYNC_ENROLL = "auth-sync-enroll"
+# Causes refused before anything was sent: the claim is untouched and the command may run again
+# once the cause is fixed.
+BEFORE_ASKING = frozenset({authprovision.SYNC_OFF, authprovision.NO_DEPLOYMENT,
+                           authprovision.EXISTS})
+
+
+def auth_sync_enroll(settings: ApiSettings) -> int:
+    """`auth-sync-enroll`: 0 when installed, 1 when refused (the cause and, once a request was
+    sent, the claim's state)."""
+    try:
+        enrolled = authprovision.enroll(settings)
+    except authprovision.ProvisionRefused as exc:
+        print(f"auth-sync-enroll refused: {exc.cause}", file=sys.stderr)
+        if exc.cause in BEFORE_ASKING:
+            print("Nothing was sent to tickr-auth; fix the cause and run it again.",
+                  file=sys.stderr)
+        elif exc.claim is not None:
+            print(f"tickr-auth spent claim {exc.claim} on this request. Do not run this again: "
+                  "resolve it through recovery (docs/auth.md).", file=sys.stderr)
+        else:
+            print("The request was sent; tickr-auth may have spent this API's claim. Do not "
+                  "run this again: resolve it through recovery (docs/auth.md).", file=sys.stderr)
+        return 1
+    print(f"auth-sync-enroll: installed checkpoint revision {enrolled.checkpoint.revision} "
+          f"(claim {enrolled.claim}); the API applies it on its next use.")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.api")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                         help="path to bot.toml")
     parser.add_argument("command", nargs="?",
                         choices=("serve", "pair", "devices", "revoke", "pair-simulator",
-                                 "unpair-simulator", BUILD_DAY),
+                                 "unpair-simulator", BUILD_DAY, AUTH_SYNC_ENROLL),
                         default="serve",
                         help="serve the API (default), pair a device, list the paired devices, "
                              "revoke one, or give the iOS Simulator on this Mac its own token "
-                             "(unpair-simulator revokes it)")
+                             "(unpair-simulator revokes it), or install the first authority "
+                             "checkpoint from tickr-auth (auth-sync-enroll, once)")
     parser.add_argument("--name", help="the device to pair or revoke (pair, revoke)")
     parser.add_argument("--day", type=date.fromisoformat,
                         help="the past New York date to build (build-day, run by the API)")
@@ -205,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
             unpair_simulator(settings)
         if args.command == BUILD_DAY:
             return build_day(settings, args.day, args.today)
+        if args.command == AUTH_SYNC_ENROLL:
+            return auth_sync_enroll(settings)
     except ReservedName as exc:
         print(f"{exc}.", file=sys.stderr)
         return 2

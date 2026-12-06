@@ -660,6 +660,15 @@ auth_sync_max_snapshot_bytes = 1048576
 # Seconds between two snapshot fetches (api/authpoll.py); plus auth_sync_timeout_seconds it must stay below
 # auth_sync_live_max_age_seconds, so a working poll keeps even Live fresh; read by the api server (auth_sync_enabled).
 auth_sync_poll_seconds = 20
+# Path inside the API's container of tickr-auth's enrollment socket (its [sync] socket_dir/enroll_socket_file), asked
+# only by the explicit `auth-sync-enroll` command, never by the poller; read by that command (auth_sync_enabled).
+auth_sync_enroll_socket = "/run/tickr-auth-sync/enroll.sock"
+# This deployment's id, equal to tickr-auth's [sync] deployment (32 lowercase hex digits); "none" = not installed, so
+# `auth-sync-enroll` refuses before asking; read by that command (auth_sync_enabled).
+auth_sync_deployment = "none"
+# The logical recipient this API enrolls as, equal to tickr-auth's [sync] recipient (Paper and Live share it); read by
+# `auth-sync-enroll` (auth_sync_enabled).
+auth_sync_recipient = "api"
 # Host folder holding tickr-auth's snapshot socket (2750, owner tickr-auth, group = this account's; made by tickr-infra's
 # tickr-auth-setup), mounted read-only into the API's container at the folder of auth_sync_socket; read by
 # render-systemd (limits.env TICKR_AUTH_SYNC_HOST).

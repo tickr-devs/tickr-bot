@@ -31,6 +31,9 @@ TOO_LARGE = "snapshot_too_large"
 TIMEOUT = "snapshot_timeout"
 NOT_TEXT = "snapshot_not_text"
 
+NO_DEPLOYMENT = "none"  # [api] auth_sync_deployment while no deployment id is installed
+RECIPIENT = "api"  # the one logical recipient (tickr-auth's [sync] recipient)
+
 
 @dataclass(frozen=True)
 class Source:
@@ -58,6 +61,13 @@ def peer_uid(conn: socket.socket) -> int:
 
 def fetch(source: Source, clock: Callable[[], float] = time.monotonic) -> str:
     """One snapshot's text from tickr-auth, all of it within `timeout_seconds`."""
+    return exchange(source, None, clock)
+
+
+def exchange(source: Source, request: bytes | None,
+             clock: Callable[[], float] = time.monotonic) -> str:
+    """One answer's text from tickr-auth, all of it within `timeout_seconds`: after the peer
+    check, `request` (if any) is sent and the sending side closed, then the answer is read."""
     path, expected_uid = source.path, source.uid
     timeout_seconds, max_bytes = source.timeout_seconds, source.max_bytes
     deadline = clock() + timeout_seconds
@@ -71,6 +81,14 @@ def fetch(source: Source, clock: Callable[[], float] = time.monotonic) -> str:
             raise FetchError(UNREACHABLE) from None
         if peer_uid(conn) != expected_uid:
             raise FetchError(WRONG_PEER)
+        if request is not None:
+            try:
+                conn.sendall(request)
+                conn.shutdown(socket.SHUT_WR)
+            except TimeoutError:
+                raise FetchError(TIMEOUT) from None
+            except OSError:
+                raise FetchError(UNREACHABLE) from None
         received = bytearray()
         while True:
             left = deadline - clock()
