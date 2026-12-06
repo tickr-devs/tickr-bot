@@ -1,10 +1,13 @@
-"""Fetches tickr-auth's authority snapshot over its Unix socket (tickr/auth/syncsocket.py there):
-the API's half of the transport `authsync.Reconciler.snapshot` is fed from. Its caller is the
-poller (api/authpoll.py), which runs only while `[api] auth_sync_enabled` is true.
+"""Talks to tickr-auth over its Unix sockets (tickr/auth/syncsocket.py there): the API's half of
+the transport `authsync.Reconciler.snapshot` is fed from, and of the one enrollment request.
+`fetch` is called by the poller (api/authpoll.py), which runs only while `[api]
+auth_sync_enabled` is true, on `[api] auth_sync_socket`; `exchange` with a request is called
+only by `authprovision.enroll`, on `[api] auth_sync_enroll_socket`.
 
-The API sends nothing: it connects, checks that the socket's owner is tickr-auth's account
-(`SO_PEERCRED` uid equal to `[api] auth_sync_uid`, read from the kernel, not from anything the
-peer says), then reads one UTF-8 JSON document until the peer closes. A wrong owner, an absent
+It connects, checks that the socket's owner is tickr-auth's account (`SO_PEERCRED` uid equal to
+`[api] auth_sync_uid`, read from the kernel, not from anything the peer says), sends the request
+if there is one (`fetch` sends nothing), then reads one UTF-8 JSON document until the peer
+closes. A wrong owner, an absent
 socket, a slow or oversized answer or bytes that are not UTF-8 are a FetchError with one cause,
 and none of it reaches the checkpoint: only text from the right peer, complete and bounded, is
 returned to be parsed (strictly) by `authsync`.
@@ -37,8 +40,8 @@ RECIPIENT = "api"  # the one logical recipient (tickr-auth's [sync] recipient)
 
 @dataclass(frozen=True)
 class Source:
-    """Where and how to fetch (`[api] auth_sync_socket`, `auth_sync_uid`,
-    `auth_sync_timeout_seconds`, `auth_sync_max_snapshot_bytes`)."""
+    """Where and how to fetch (`[api] auth_sync_socket` or `auth_sync_enroll_socket`,
+    `auth_sync_uid`, `auth_sync_timeout_seconds`, `auth_sync_max_snapshot_bytes`)."""
     path: Path
     uid: int
     timeout_seconds: int
@@ -46,11 +49,13 @@ class Source:
 
 
 class FetchError(Exception):
-    """A snapshot that could not be fetched; `cause` is one of the names above."""
+    """A snapshot that could not be fetched; `cause` is one of the names above. `sent` is true
+    once sending a request began (the peer may have acted on it), false when nothing left."""
 
-    def __init__(self, cause: str) -> None:
+    def __init__(self, cause: str, sent: bool = False) -> None:
         super().__init__(cause)
         self.cause = cause
+        self.sent = sent
 
 
 def peer_uid(conn: socket.socket) -> int:
@@ -86,27 +91,28 @@ def exchange(source: Source, request: bytes | None,
                 conn.sendall(request)
                 conn.shutdown(socket.SHUT_WR)
             except TimeoutError:
-                raise FetchError(TIMEOUT) from None
+                raise FetchError(TIMEOUT, sent=True) from None
             except OSError:
-                raise FetchError(UNREACHABLE) from None
+                raise FetchError(UNREACHABLE, sent=True) from None
+        sent = request is not None
         received = bytearray()
         while True:
             left = deadline - clock()
             if left <= 0:
-                raise FetchError(TIMEOUT)
+                raise FetchError(TIMEOUT, sent)
             conn.settimeout(left)
             try:
                 chunk = conn.recv(max_bytes + 1 - len(received))
             except TimeoutError:
-                raise FetchError(TIMEOUT) from None
+                raise FetchError(TIMEOUT, sent) from None
             except OSError:
-                raise FetchError(UNREACHABLE) from None
+                raise FetchError(UNREACHABLE, sent) from None
             if not chunk:
                 break
             received += chunk
             if len(received) > max_bytes:
-                raise FetchError(TOO_LARGE)
+                raise FetchError(TOO_LARGE, sent)
     try:
         return received.decode("utf-8")
     except UnicodeDecodeError:
-        raise FetchError(NOT_TEXT) from None
+        raise FetchError(NOT_TEXT, sent) from None

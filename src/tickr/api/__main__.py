@@ -174,10 +174,21 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
 
 
 AUTH_SYNC_ENROLL = "auth-sync-enroll"
-# Causes refused before anything was sent: the claim is untouched and the command may run again
-# once the cause is fixed.
-BEFORE_ASKING = frozenset({authprovision.SYNC_OFF, authprovision.NO_DEPLOYMENT,
-                           authprovision.EXISTS})
+def _claim_advice(exc: authprovision.ProvisionRefused) -> str:
+    """What the operator does next, by what the refusal did to tickr-auth's claim."""
+    if exc.cause == authprovision.NOT_DURABLE:
+        return (f"The checkpoint is installed under claim {exc.claim}, but its folder was not "
+                "synced: check the file is there and sync the folder. Do not run this again.")
+    if exc.claim_state == authprovision.UNTOUCHED:
+        return "No claim was spent; fix the cause and run it again."
+    if exc.claim is not None:
+        return (f"tickr-auth spent claim {exc.claim} on this request. Do not run this again: "
+                "resolve it through recovery (docs/auth.md).")
+    if exc.claim_state == authprovision.SPENT:
+        return ("tickr-auth already holds a claim for this API from an earlier request. Do not "
+                "run this again: resolve it through recovery (docs/auth.md).")
+    return ("The request was sent; tickr-auth may have spent this API's claim. Do not run this "
+            "again: resolve it through recovery (docs/auth.md).")
 
 
 def auth_sync_enroll(settings: ApiSettings) -> int:
@@ -187,15 +198,7 @@ def auth_sync_enroll(settings: ApiSettings) -> int:
         enrolled = authprovision.enroll(settings)
     except authprovision.ProvisionRefused as exc:
         print(f"auth-sync-enroll refused: {exc.cause}", file=sys.stderr)
-        if exc.cause in BEFORE_ASKING:
-            print("Nothing was sent to tickr-auth; fix the cause and run it again.",
-                  file=sys.stderr)
-        elif exc.claim is not None:
-            print(f"tickr-auth spent claim {exc.claim} on this request. Do not run this again: "
-                  "resolve it through recovery (docs/auth.md).", file=sys.stderr)
-        else:
-            print("The request was sent; tickr-auth may have spent this API's claim. Do not "
-                  "run this again: resolve it through recovery (docs/auth.md).", file=sys.stderr)
+        print(_claim_advice(exc), file=sys.stderr)
         return 1
     print(f"auth-sync-enroll: installed checkpoint revision {enrolled.checkpoint.revision} "
           f"(claim {enrolled.claim}); the API applies it on its next use.")

@@ -4,6 +4,7 @@ deployment and recipient, and every failure after the request names the claim as
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import socket
@@ -106,19 +107,87 @@ def test_an_answer_out_of_shape_or_bound_elsewhere_installs_nothing(enrolling, t
     assert not enrolling.auth_sync.checkpoint.exists()
 
 
-def test_a_refusal_of_tickr_auth_keeps_its_cause(enrolling):
-    text = json.dumps({"format": authprovision.ENROLLMENT_FORMAT, "refused": "already_enrolled"})
+@pytest.mark.parametrize(("cause", "state"), [
+    ("bad_request", authprovision.UNTOUCHED), ("no_deployment", authprovision.UNTOUCHED),
+    ("wrong_deployment", authprovision.UNTOUCHED), ("wrong_recipient", authprovision.UNTOUCHED),
+    ("already_enrolled", authprovision.SPENT), ("a_newer_cause", authprovision.MAYBE_SPENT)])
+def test_a_refusal_of_tickr_auth_keeps_its_cause_and_says_what_it_spent(enrolling, cause, state):
+    text = json.dumps({"format": authprovision.ENROLLMENT_FORMAT, "refused": cause})
     with pytest.raises(authprovision.ProvisionRefused) as refused:
         authprovision.enroll(enrolling, Issuer(text))
-    assert refused.value.cause == "issuer_already_enrolled" and refused.value.claim is None
+    assert refused.value.cause == "issuer_" + cause and refused.value.claim is None
+    assert refused.value.claim_state == state
 
 
 def test_a_lost_answer_is_unanswered_never_asked_again(enrolling):
-    issuer = Issuer(authsocket.FetchError(authsocket.TIMEOUT))
+    issuer = Issuer(authsocket.FetchError(authsocket.TIMEOUT, sent=True))
     with pytest.raises(authprovision.ProvisionRefused) as refused:
         authprovision.enroll(enrolling, issuer)
     assert refused.value.cause == authprovision.UNANSWERED and len(issuer.requests) == 1
+    assert refused.value.claim_state == authprovision.MAYBE_SPENT
     assert not enrolling.auth_sync.checkpoint.exists()
+
+
+def test_a_socket_that_fails_before_the_request_left_spends_nothing(enrolling):
+    sync = enrolling.auth_sync
+    for configured in (enrolling,  # no socket at the path
+                       replace(enrolling, auth_sync=replace(
+                           sync, enroll=replace(sync.enroll, uid=os.getuid() + 1)))):
+        if configured is not enrolling:
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(sync.enroll.path))
+            listener.listen(1)
+        with pytest.raises(authprovision.ProvisionRefused) as refused:
+            authprovision.enroll(configured)
+        assert refused.value.cause == authprovision.NOT_SENT
+        assert refused.value.claim_state == authprovision.UNTOUCHED
+    listener.close()
+
+
+def test_a_peer_that_closes_after_the_request_may_have_spent_the_claim(enrolling):
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    listener.bind(str(enrolling.auth_sync.enroll.path))
+    listener.listen(1)
+
+    def serve():
+        conn, _ = listener.accept()
+        with conn:
+            conn.settimeout(5)
+            while conn.recv(1024):
+                pass  # reads the request whole, then closes without an answer
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.enroll(enrolling)
+    thread.join(5)
+    listener.close()
+    assert refused.value.claim_state == authprovision.MAYBE_SPENT
+
+
+def test_unusable_local_files_are_typed_and_keep_the_claim(enrolling, monkeypatch):
+    from tickr.api import server
+
+    @contextlib.contextmanager
+    def broken_lock(settings):
+        raise PermissionError("lock")
+        yield
+
+    monkeypatch.setattr(server, "_pairing_lock", broken_lock)
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.enroll(enrolling, Issuer(answer()))
+    assert refused.value.cause == authprovision.LOCAL_IO and refused.value.claim == CLAIM
+    monkeypatch.undo()
+
+    def unreadable(self, *args, **kwargs):
+        raise PermissionError("path")
+
+    monkeypatch.setattr(Path, "exists", unreadable)
+    issuer = Issuer(answer())
+    with pytest.raises(authprovision.ProvisionRefused) as before:
+        authprovision.enroll(enrolling, issuer)
+    assert before.value.cause == authprovision.LOCAL_IO and issuer.requests == []
+    assert before.value.claim_state == authprovision.UNTOUCHED
 
 
 def test_a_refused_install_after_the_claim_names_the_claim(enrolling):
@@ -163,18 +232,28 @@ def test_the_request_travels_over_the_enrollment_socket(enrolling):
 
 
 def test_the_command_says_whether_the_claim_may_be_spent(enrolling, monkeypatch, capsys):
-    outcomes = {
-        authprovision.NO_DEPLOYMENT: (None, "Nothing was sent"),
-        authprovision.UNANSWERED: (None, "may have spent"),
-        authprovision.FLOOR_AHEAD: (CLAIM, f"spent claim {CLAIM}"),
-    }
-    for cause, (claim, said) in outcomes.items():
-        def refuse(settings, cause=cause, claim=claim):
-            raise authprovision.ProvisionRefused(cause, claim)
+    refusals = [
+        (authprovision.ProvisionRefused(authprovision.NO_DEPLOYMENT), "No claim was spent"),
+        (authprovision.ProvisionRefused(authprovision.NOT_SENT), "No claim was spent"),
+        (authprovision.ProvisionRefused("issuer_wrong_deployment"), "No claim was spent"),
+        (authprovision.ProvisionRefused(authprovision.UNANSWERED,
+                                        claim_state=authprovision.MAYBE_SPENT), "may have spent"),
+        (authprovision.ProvisionRefused("issuer_already_enrolled",
+                                        claim_state=authprovision.SPENT), "already holds a claim"),
+        (authprovision.ProvisionRefused(authprovision.FLOOR_AHEAD, CLAIM),
+         f"spent claim {CLAIM}"),
+        (authprovision.ProvisionRefused(authprovision.NOT_DURABLE, CLAIM),
+         "installed under claim " + CLAIM),
+    ]
+    for exc, said in refusals:
+        def refuse(settings, exc=exc):
+            raise exc
         monkeypatch.setattr(authprovision, "enroll", refuse)
         assert cli.auth_sync_enroll(enrolling) == 1
         err = capsys.readouterr().err
-        assert cause in err and said in err
+        assert exc.cause in err and said in err
+        assert ("recovery" in err) == (exc.claim_state != authprovision.UNTOUCHED
+                                       and exc.cause != authprovision.NOT_DURABLE)
     monkeypatch.undo()
     real = authprovision.enroll
     monkeypatch.setattr(authprovision, "enroll", lambda settings: real(settings, Issuer(answer())))

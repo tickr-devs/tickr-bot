@@ -39,12 +39,24 @@ SYNC_OFF = "auth_sync_off"  # [api] auth_sync_enabled is false: nothing to provi
 EXISTS = "checkpoint_exists"  # a file is already at the checkpoint's path
 FLOORS_UNREADABLE = "floors_unreadable"  # the revocation floors could not be read
 NO_DEPLOYMENT = "no_deployment"  # [api] auth_sync_deployment is "none": nothing to ask for
-# The request may have spent tickr-auth's one claim, but no answer came (or none in shape):
-# resolved through recovery, never by asking again.
+# A local file (the pairing lock, or the checkpoint's path) could not be used.
+LOCAL_IO = "local_io_failed"
+# The enrollment socket failed before a byte of the request left (absent, wrong owner, ...).
+NOT_SENT = "enrollment_not_sent"
+# The request was sent but no answer came (or none in shape): the claim may be spent.
 UNANSWERED = "enrollment_unanswered"
 MALFORMED = "enrollment_malformed"
 # tickr-auth refused the request; its cause follows this prefix (already_enrolled, ...).
 ISSUER_REFUSED = "issuer_"
+# tickr-auth's refusals made before it claims anything (auth/syncsocket.py `EnrollServer`).
+ISSUER_SPENDS_NOTHING = frozenset({"bad_request", "no_deployment", "wrong_deployment",
+                                   "wrong_recipient"})
+ISSUER_ALREADY_ENROLLED = "already_enrolled"  # a claim exists from an earlier request
+
+# What a refusal did to tickr-auth's one claim (`ProvisionRefused.claim_state`).
+UNTOUCHED = "untouched"  # nothing spent: fix the cause and run again
+MAYBE_SPENT = "maybe_spent"  # sent, outcome unknown: recovery, never asking again
+SPENT = "spent"  # a claim exists (named in `claim` when this request's answer gave it)
 FLOOR_AHEAD = "floor_ahead"  # an account's floor here is above the snapshot's version
 UNWRITABLE = "checkpoint_unwritable"  # the file could not be written; nothing was published
 # The file is published (a running API may already use it) but its directory was not synced:
@@ -55,18 +67,27 @@ NOT_DURABLE = "checkpoint_not_durable"
 class ProvisionRefused(Exception):
     """`cause` is one of the names above; nothing was written, except with
     `checkpoint_not_durable`, where the file is published. `claim` is tickr-auth's claim id when
-    its answer named one (spent: resolved through recovery)."""
+    its answer named one; `claim_state` says what the refusal did to the claim."""
 
-    def __init__(self, cause: str, claim: str | None = None) -> None:
+    def __init__(self, cause: str, claim: str | None = None,
+                 claim_state: str = UNTOUCHED) -> None:
         super().__init__(cause)
         self.cause = cause
         self.claim = claim
+        self.claim_state = SPENT if claim is not None else claim_state
 
 
 def install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
     """Install the first checkpoint from one complete snapshot body; the checkpoint written,
     or SnapshotError / ProvisionRefused. Every refusal but `checkpoint_not_durable` wrote
     nothing; that one published the file without proving it survives a power cut."""
+    try:
+        return _install(settings, text)
+    except OSError:  # the pairing lock or the checkpoint's path could not be used
+        raise ProvisionRefused(LOCAL_IO) from None
+
+
+def _install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
     from tickr.api.server import _pairing_lock  # the API's one cross-process lock
 
     sync = settings.auth_sync
@@ -113,33 +134,42 @@ def enroll(settings: ApiSettings,
            exchange: Callable[[authsocket.Source, bytes | None], str] = authsocket.exchange,
            ) -> Enrolled:
     """Ask tickr-auth for this API's one enrollment and install its snapshot; Enrolled, or
-    ProvisionRefused (`claim` set when tickr-auth's answer named one) / SnapshotError."""
+    ProvisionRefused (`claim` set when tickr-auth's answer named one)."""
     sync = settings.auth_sync
     if sync is None or sync.enroll is None:
         raise ProvisionRefused(SYNC_OFF)
     if sync.deployment == authsocket.NO_DEPLOYMENT:
         raise ProvisionRefused(NO_DEPLOYMENT)
-    if sync.checkpoint.exists() or sync.checkpoint.is_symlink():
+    try:
+        present = sync.checkpoint.exists() or sync.checkpoint.is_symlink()
+    except OSError:
+        raise ProvisionRefused(LOCAL_IO) from None
+    if present:
         raise ProvisionRefused(EXISTS)  # checked before asking: no claim spent for nothing
     request = json.dumps({"format": ENROLL_REQUEST_FORMAT, "deployment": sync.deployment,
                           "recipient": sync.recipient}, sort_keys=True).encode("ascii")
     try:
         text = exchange(sync.enroll, request)
-    except authsocket.FetchError:
-        raise ProvisionRefused(UNANSWERED) from None
+    except authsocket.FetchError as exc:
+        if not exc.sent:
+            raise ProvisionRefused(NOT_SENT) from None
+        raise ProvisionRefused(UNANSWERED, claim_state=MAYBE_SPENT) from None
     try:
         answer = authsync.loads(text)
     except authsync.SnapshotError:
-        raise ProvisionRefused(MALFORMED) from None
+        raise ProvisionRefused(MALFORMED, claim_state=MAYBE_SPENT) from None
     if isinstance(answer, dict) and set(answer) == {"format", "refused"} \
             and answer["format"] == ENROLLMENT_FORMAT and isinstance(answer["refused"], str) \
             and ISSUER_CAUSE.fullmatch(answer["refused"]):
-        raise ProvisionRefused(ISSUER_REFUSED + answer["refused"])
+        refused = answer["refused"]
+        state = UNTOUCHED if refused in ISSUER_SPENDS_NOTHING \
+            else SPENT if refused == ISSUER_ALREADY_ENROLLED else MAYBE_SPENT
+        raise ProvisionRefused(ISSUER_REFUSED + refused, claim_state=state)
     if not isinstance(answer, dict) or set(answer) != ANSWER_FIELDS \
             or answer["format"] != ENROLLMENT_FORMAT \
             or answer["deployment"] != sync.deployment or answer["recipient"] != sync.recipient \
             or not isinstance(answer["claim"], str) or not CLAIM.fullmatch(answer["claim"]):
-        raise ProvisionRefused(MALFORMED)
+        raise ProvisionRefused(MALFORMED, claim_state=MAYBE_SPENT)
     claim = answer["claim"]
     try:
         checkpoint = install(settings, json.dumps(answer["snapshot"]))

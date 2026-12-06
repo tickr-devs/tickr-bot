@@ -244,8 +244,10 @@ NETWORK_IMPORTERS = {
                        "no proxy, token by variable name only",
     "auth/syncsocket.py": "tickr-auth's snapshot socket: a Unix socket in [sync] socket_dir, "
                           "answered only for the API's uid (SO_PEERCRED); never a network host",
-    "api/authsocket.py": "the API's snapshot fetch: connects only to the Unix socket [api] "
-                         "auth_sync_socket and checks its owner's uid; never a network host",
+    "api/authsocket.py": "the API's snapshot fetch and one enrollment request: connects only "
+                         "to the Unix sockets [api] auth_sync_socket and "
+                         "auth_sync_enroll_socket and checks their owner's uid; never a "
+                         "network host",
     "model/features/pinned/l1labels.py": "byte copy of the training's label builder (md5 "
                                          "0a22137f, never edited): socket only for "
                                          "gethostname() in its build claim files, which the "
