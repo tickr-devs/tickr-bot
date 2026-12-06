@@ -99,6 +99,7 @@
   "cancel_failed",
   "cancel_not_sent",
   "cancel_unknown",
+  "closing",
   "detail_budget",
   "detail_unreadable",
   "disk_low",
@@ -163,6 +164,12 @@
     "quantity",
     "session",
     "symbol"
+   ]
+  ],
+  "close_selling": [
+   [
+    "expected",
+    "selling"
    ]
   ],
   "crashed_during_send": [

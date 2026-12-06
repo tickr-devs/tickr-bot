@@ -198,10 +198,13 @@ def test_a_slow_planned_close_raises_no_unprotected_alert(tmp_path):
             seconds=LIMIT - 2 * POLL):
         rig.run(1)
         assert f"{Fence.UNPROTECTED}:{t}" not in rig.engine.fences()
+        # No new entry while the shares are without a stop: the closing fence blocks.
+        assert f"{Fence.CLOSING}:{t}" in rig.engine.entry_fences("XYZ")
     rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
     rig.run(3)
     assert rig.engine.trade(t).state is TradeState.CLOSED
     assert rig.store.journal(ALERT) == []
+    assert f"{Fence.CLOSING}:{t}" not in rig.engine.fences()
 
 
 def test_a_stuck_close_that_ended_alerts_unprotected_until_its_stop_is_back(tmp_path):

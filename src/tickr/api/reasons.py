@@ -129,6 +129,9 @@ _FENCE = {
     "held-outside-sessions": _shapes(
         ("held_outside_sessions", r"(?P<quantity>" + _NUM + r") (?P<symbol>\S+) held with no "
          r"session open; Webull takes no order now")),
+    "closing": _shapes(
+        ("close_selling", r"a close sells (?P<selling>" + _NUM + r") of (?P<expected>" + _NUM
+         + r"); no stop while it works")),
     "unprotected": _shapes(
         ("stop_covers_part", r"verified stop covers (?P<verified>" + _NUM + r") of (?P<expected>"
          + _NUM + r")")),

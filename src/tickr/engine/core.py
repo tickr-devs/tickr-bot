@@ -169,6 +169,11 @@ class Fence(StrEnum):
     # nothing is sent for it and its exit resumes when a window opens. Clears then, or when
     # the trade is closed.
     HELD_OUTSIDE_SESSIONS = "held-outside-sessions"
+    # A working close of the whole trade sells shares whose stop the teardown cancelled on
+    # purpose just before it: no new entry goes out until it ends (as for unprotected
+    # shares), but it raises no alert; a close not filled in `[orders] max_exit_seconds`
+    # alerts as exit-not-filled. Clears when no close of the trade works, or the trade closes.
+    CLOSING = "closing"
 
 
 # Fences that need the operator to look before entries resume; all others clear themselves
@@ -1944,15 +1949,22 @@ class Engine:
         self._watched_until_protected(
             trade, [o for o in self.orders(trade.trade_id) if o.leg is Leg.STOP], expected)
         trade = self.trade(trade.trade_id)
+        selling = self._close_selling(trade)
         self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits)
-                               - self._close_selling(trade))
+                               - selling)
+        if selling > 0:
+            self._set_fence(Fence.CLOSING, trade.trade_id,
+                            f"a close sells {selling} of {expected}; no stop while it works")
+        else:
+            self._clear_fence(Fence.CLOSING, trade.trade_id)
 
     def _close_selling(self, trade: TradeRow) -> Decimal:
         """Shares a working close of the whole trade still sells: released from their stop on
         purpose (the teardown cancels the stop just before the close), so protection is not
         owed for them, as for a partial sale. A close that does not fill in time is caught by
         `_watch_exit` (exit-not-filled, which alerts) and its shares get a stop again once it
-        ends, so the unprotected fence and its alert stay for shares nothing is selling."""
+        ends, so the unprotected fence and its alert stay for shares nothing is selling.
+        Entries stay blocked while it works (the closing fence)."""
         if trade.reducing:
             return ZERO  # `_reduce_pending` counts the partial sale's shares
         return sum((o.open_quantity for o in self.orders(trade.trade_id)
@@ -2830,7 +2842,7 @@ class Engine:
                           run_id=self.run_id)
         for fence in (Fence.UNPROTECTED, Fence.QUANTITY_MISMATCH, Fence.OVER_PROTECTED,
                       Fence.STOP_HELD, Fence.WATCH_BLIND, Fence.EXTENDED_EXIT_SLOW,
-                      Fence.HELD_OUTSIDE_SESSIONS, *CLEARED_BY_CLOSE):
+                      Fence.HELD_OUTSIDE_SESSIONS, Fence.CLOSING, *CLEARED_BY_CLOSE):
             self._unfence_row(fence, trade.trade_id)
 
     # --- stop replace (probe F5) --------------------------------------------------------------
