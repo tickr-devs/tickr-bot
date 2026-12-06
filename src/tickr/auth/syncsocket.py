@@ -194,6 +194,8 @@ class EnrollServer(SnapshotServer):
 
     def answer(self, conn: socket.socket) -> None:
         cause = self._check(self._request(conn))
+        # The answer gets its own full bound, however late the request completed.
+        conn.settimeout(self.rules.answer_timeout_seconds)
         if cause is None:
             try:
                 document = enroll(self.store, self.rules.deployment, self.rules.recipient,

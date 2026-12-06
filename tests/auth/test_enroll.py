@@ -118,10 +118,11 @@ def test_a_peer_that_never_closes_or_trickles_is_refused_within_the_timeout(serv
         started = time.monotonic()
         worker.start()
         for byte in body if trickle else b"":
-            if not worker.is_alive():
-                break
-            conn.send(bytes([byte]))
-            time.sleep(0.05)  # each byte well inside one recv timeout
+            try:
+                conn.send(bytes([byte]))
+            except (BrokenPipeError, ConnectionResetError):
+                break  # the server gave up on the request: the trickle ends here
+            time.sleep(0.07)  # each byte well inside one recv timeout
         worker.join(5)
         elapsed = time.monotonic() - started
     assert not worker.is_alive() and elapsed < 3
@@ -186,3 +187,26 @@ def test_enrollment_stays_off_and_its_keys_are_checked(cfg):
         bad = {**raw, "sync": {**raw["sync"], key: value}}
         with pytest.raises(config.ConfigError, match=cause):
             config.parse(bad, cfg.root)
+
+
+def test_a_late_request_is_answered_under_the_full_timeout(servers, monkeypatch):
+    """However little of the read deadline is left, the answer is sent with its own bound."""
+    enroll, _, store = servers
+    read = syncsocket.EnrollServer._request
+    sent_with: list[float | None] = []
+
+    def late(self, conn):
+        got = read(self, conn)
+        conn.settimeout(0.001)  # as if the request completed just before the deadline
+        return got
+
+    def send(self, conn, document, what):
+        sent_with.append(conn.gettimeout())
+        syncsocket.SnapshotServer._send(self, conn, document, what)
+
+    monkeypatch.setattr(syncsocket.EnrollServer, "_request", late)
+    monkeypatch.setattr(syncsocket.EnrollServer, "_send", send)
+    answer = ask(enroll, request())
+    assert answer["format"] == sync.ENROLLMENT_FORMAT and "claim" in answer
+    assert sent_with == [enroll.rules.answer_timeout_seconds]
+    assert store.read().enrollment("api") is not None
