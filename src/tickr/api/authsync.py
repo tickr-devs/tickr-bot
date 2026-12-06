@@ -60,6 +60,7 @@ this process applies a complete snapshot of its own.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -362,11 +363,11 @@ NEW_TOKEN_BYTES = 8  # random bytes in that file's name, so two runs never share
 def create(path: Path, checkpoint: Checkpoint) -> None:
     """Publish `checkpoint` as the first file at `path`, never replacing one: written in full to
     a private 0600 file beside it, synced, then linked to `path` (which fails when anything is
-    there: CheckpointExists), and the directory synced (NotDurable when that fails after the
-    link). Read back before it is published, so a file this writes always parses. The caller
-    holds the pairing locks (api/authprovision.py), so no other run's file can be live: a
-    `<name>.*.new` left by a run that was killed is removed first. Any other OSError means
-    nothing was published."""
+    there: CheckpointExists), and the directory synced (NotDurable when removing the temporary
+    name or the sync fails after the link: the file is published). Read back before it is
+    published, so a file this writes always parses. The caller holds the pairing locks
+    (api/authprovision.py), so no other run's file can be live: a `<name>.*.new` left by a run
+    that was killed is removed first. Any other OSError means nothing was published."""
     from tickr.api import contract
     from tickr.api.server import PRIVATE_FILE_MODE
 
@@ -384,16 +385,19 @@ def create(path: Path, checkpoint: Checkpoint) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        try:
-            os.link(new, path)  # atomic and exclusive: never over an existing entry
-        except FileExistsError:
+        os.link(new, path)  # atomic and exclusive: never over an existing entry
+    except BaseException as exc:
+        with contextlib.suppress(OSError):  # nothing published: the cause is the one above
+            new.unlink(missing_ok=True)
+        if isinstance(exc, FileExistsError):
             raise CheckpointExists(str(path)) from None
-    finally:
-        new.unlink(missing_ok=True)
+        raise
+    # Published from here on: a failure now is NotDurable, never "nothing written".
     try:
+        new.unlink()
         contract.fsync_dir(path.parent)
     except OSError as exc:
-        raise NotDurable(f"directory not synced ({type(exc).__name__})") from None
+        raise NotDurable(f"published, not synced ({type(exc).__name__})") from None
 
 
 @dataclass(frozen=True)

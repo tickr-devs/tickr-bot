@@ -194,3 +194,18 @@ def test_any_other_write_failure_publishes_nothing(synced, monkeypatch):
         authprovision.install(synced, snapshot(5))
     assert refused.value.cause == authprovision.UNWRITABLE
     assert os.listdir(synced.auth_sync.checkpoint.parent) == []
+
+
+def test_a_failure_after_the_link_says_the_file_is_published(synced, monkeypatch):
+    real_unlink = type(synced.auth_sync.checkpoint).unlink
+
+    def fail(self, missing_ok=False):
+        if self.name.endswith(authsync.NEW_SUFFIX) and synced.auth_sync.checkpoint.exists():
+            raise OSError("unlink failed")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(type(synced.auth_sync.checkpoint), "unlink", fail)
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.install(synced, snapshot(5))
+    assert refused.value.cause == authprovision.NOT_DURABLE
+    assert authsync.load(synced.auth_sync.checkpoint).revision == 5

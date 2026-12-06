@@ -36,7 +36,8 @@ NOT_DURABLE = "checkpoint_not_durable"
 
 
 class ProvisionRefused(Exception):
-    """Nothing was written; `cause` is one of the names above."""
+    """`cause` is one of the names above; nothing was written, except with
+    `checkpoint_not_durable`, where the file is published."""
 
     def __init__(self, cause: str) -> None:
         super().__init__(cause)
