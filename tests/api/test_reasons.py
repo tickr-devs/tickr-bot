@@ -90,6 +90,8 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "
      "unresolved replace; resolve it in the Webull app", "held_untracked_sell",
      {"orders": "x1, x2", "symbol": "ABCD"}),
+    ("closing:t1", "a close sells 2 of 2; no stop while it works", "close_selling",
+     {"selling": "2", "expected": "2"}),
     ("exit-not-filled:t1", "closing order c9 for 100 ABCD not filled after 120 s (filled 0, "
      "state accepted); nothing more is sent: look in the Webull app (halt? no buyers?)",
      "exit_not_filled", {"order": "c9", "quantity": "100", "symbol": "ABCD", "seconds": "120",

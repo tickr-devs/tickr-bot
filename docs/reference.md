@@ -100,6 +100,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `order-missing` | The broker says an order the bot sent does not exist. | If it never ends, see "An `order-conflict`, `order-missing` or `status-unknown` that never ends" in operations. |
 | `status-unknown` | The broker gave an order status the bot does not know. | Same as above. |
 | `unprotected` | A position has no verified stop yet. | Nothing; the bot places the stop. See the `unprotected-position` alert. |
+| `closing` | A closing order is selling a position whose stop was cancelled for it; no new entry until it ends. | Nothing; if it does not fill in time, see the `exit-not-filled` alert. |
 | `over-protected` | More stops are working than shares held. | Nothing; the bot fixes it. |
 | `unprotected-timeout` | A position stayed without a verified stop too long. | You: look in the Webull app. |
 | `stop-rejected` | The broker refused the stop order. | You: see the `stop-rejected` alert. |
