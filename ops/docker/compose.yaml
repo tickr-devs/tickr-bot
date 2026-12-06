@@ -24,6 +24,16 @@
 #   bot        scheduled by the host, never restarted (crash = alert)   -> `up -d bot`
 #   watchdog   separate from the bot, restarted by Docker; started at boot and by its timer -> `up -d watchdog`
 # The host scheduler (systemd timers, see the doc) starts them at the [runtime] times.
+#
+# Missing host files: every bind of a single file (bot.toml, the env file) sets
+# `create_host_path: false`. Without it compose hands the bind to Docker in the short form, and
+# Docker makes a missing source a root-owned empty FOLDER. At boot Docker restarts the
+# `unless-stopped` services (chart-feed, watchdog) before tickr-secrets.service has written the
+# env file on the tmpfs /run (tickr-infra's docker-tickr.conf orders Docker after
+# tickr-secrets.service; a server without that drop-in, or a failed secrets read, still lets
+# Docker start first): a folder in its place would make tickr-secrets fail and no job could
+# start. With it such an early start is refused, and the units (After= tickr-secrets.service)
+# start those services once the file exists. ops/auth/compose.yaml does the same.
 
 # Project name: the host units (tickr-bot-restart.service passes -p tickr) and a person typing
 # compose commands act on the same containers, whatever folder compose runs from.
@@ -46,6 +56,8 @@ x-tickr: &tickr
       source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
       target: /app/config/bot.toml
       read_only: true
+      bind:
+        create_host_path: false  # see "Missing host files" above
     # The data folder ([run] data_dir): the host folder TICKR_DATA_HOST (the server's data disk,
     # /srv/tickr/data), written by render-systemd into limits.env. A host folder, not a Docker
     # volume, so host units (tickr-bot-restart.path) see the same files as the containers.
@@ -68,10 +80,14 @@ x-with-env: &with-env
       source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
       target: /app/config/bot.toml
       read_only: true
+      bind:
+        create_host_path: false  # see "Missing host files" above
     - type: bind
       source: ${TICKR_ENV_FILE_HOST:?absolute path of the env file}
       target: /run/tickr/env
       read_only: true
+      bind:
+        create_host_path: false  # see "Missing host files" above
     # The data folder ([run] data_dir): the host folder TICKR_DATA_HOST (the server's data disk,
     # /srv/tickr/data), written by render-systemd into limits.env. A host folder, not a Docker
     # volume, so host units (tickr-bot-restart.path) see the same files as the containers.
@@ -100,6 +116,8 @@ services:
         source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
         target: /app/config/bot.toml
         read_only: true
+        bind:
+          create_host_path: false  # see "Missing host files" above
       - type: bind
         source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
         target: /app/data
@@ -146,6 +164,8 @@ services:
         source: ${TICKR_CONFIG_HOST:?absolute path of bot.toml}
         target: /app/config/bot.toml
         read_only: true
+        bind:
+          create_host_path: false  # see "Missing host files" above
       - type: bind
         source: ${TICKR_DATA_HOST:?run render-systemd and load its limits.env}
         target: /app/data
@@ -153,6 +173,8 @@ services:
         source: ${TICKR_ENV_FILE_HOST:?absolute path of the env file}
         target: /run/tickr/env
         read_only: true
+        bind:
+          create_host_path: false  # see "Missing host files" above
 
   preflight:
     <<: [*with-env, *tickr]
