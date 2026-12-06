@@ -263,6 +263,18 @@ snapshot that is not applied keeps Live off, and so does a lost owner role or a 
 the account's, with no event needed. The Live-on route calls it once it exists.
 A paired device (no tickr.bot sign-in) and the local port are not gated.
 
+The first checkpoint is never made because the file is missing: until it exists every account
+is refused (`uninitialized`). `tickr.api.authprovision.install` installs it from one complete
+snapshot, validated before any lock; under the pairing locks it checks again that nothing is at
+the path, refuses a snapshot listing an account below this API's revocation floor
+(`floor_ahead`), and publishes the file with `authsync.create`, which links a fully written,
+synced 0600 file into place and never replaces anything, so of two runs exactly one wins and an
+existing or corrupt file survives. A running API reads the path again on each use while it has
+no checkpoint, so it picks a provisioned file up without a restart, and stays `snapshot_stale`
+until it applies a complete snapshot itself. Where that first snapshot comes from (tickr-auth's
+explicit enrollment operation) and the operator record that proves an instance was never
+enrolled come next; until both exist, `auth_sync_enabled` stays false.
+
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
 writes one like the grant key. New values are sealed with the newest; to rotate, append a
