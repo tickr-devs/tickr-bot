@@ -416,6 +416,7 @@ def test_live_is_checked_on_a_snapshot_fetched_at_confirm_time(tmp_path):
     # A failed pull keeps Live off whatever the last snapshot said.
     assert r.live_refused("1", 1, failing) == s.FETCH_FAILED
     assert r.live_refused("1", 1, lambda: "{not json") == s.MALFORMED
+    assert r.live_refused("1", 1, lambda: "[" * 100_000) == s.MALFORMED  # nested too deep
     assert r.live_refused("1", 1, lambda: body(5, dict([OWNER, ADMIN]))) == s.SNAPSHOT_OLDER
     # The owner role lost since the last poll: refused at once, no event needed.
     demoted = ("1", (1, True, False, 7))
@@ -429,3 +430,11 @@ def test_live_is_checked_on_a_snapshot_fetched_at_confirm_time(tmp_path):
     assert r.refused("1") == s.STALE
     assert r.live_refused("1", 2, lambda: body(11, dict([restored, ADMIN]))) is None
     assert r.refused("1") is None
+
+
+def test_a_checkpoint_file_nested_too_deep_is_unreadable_not_a_crash(tmp_path):
+    path = tmp_path / "auth-sync.json"
+    path.write_text("[" * 100_000, "ascii")
+    with pytest.raises(s.SnapshotError):
+        s.load(path)
+    assert s.Reconciler(path, FRESH, Clock()).refused("1") == s.UNREADABLE

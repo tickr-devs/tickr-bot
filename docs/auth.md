@@ -261,6 +261,7 @@ outside the checkpoint lock), applies it, and then asks with `live` and the sess
 A failed pull (`snapshot_fetch_failed`), a body out of shape (`snapshot_malformed`) or a
 snapshot that is not applied keeps Live off, and so does a lost owner role or a version behind
 the account's, with no event needed. The Live-on route calls it once it exists.
+A paired device (no tickr.bot sign-in) and the local port are not gated.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

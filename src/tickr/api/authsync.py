@@ -249,7 +249,7 @@ def loads(text: str | bytes) -> Any:
                           parse_float=_finite)
     except SnapshotError:
         raise  # its own cause (a key written twice, NaN or Infinity), not renamed
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: nested past the parser's depth
         raise SnapshotError("not one JSON document") from None
 
 
