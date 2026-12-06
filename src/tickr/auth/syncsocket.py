@@ -16,6 +16,14 @@ closed without a byte and logged with its uid. Nothing is ever read from a conne
 accepted peer gets one compact JSON document and the connection ends. Connections are
 answered one at a time, so snapshots never interleave, and each is bounded by `[sync]
 answer_timeout_seconds`.
+
+Enrollment (`EnrollServer`, only while `[sync] enrollment_enabled`) has its own socket,
+`[sync] enroll_socket_file` in the same folder, made and checked the same way, so no snapshot
+read can ever enroll. There the accepted peer sends one request, {"format", "deployment",
+"recipient"}, at most `[sync] max_request_bytes` and closes its side; it must name this
+deployment (`[sync] deployment`, refused while "none") and recipient (`[sync] recipient`). The
+answer is `sync.enroll`'s document, or {"format", "refused": cause}. The claim is committed
+before the answer is sent, so a lost answer never yields a second enrollment.
 """
 
 from __future__ import annotations
@@ -27,18 +35,29 @@ import stat
 import struct
 import sys
 import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tickr.auth.config import NO_DEPLOYMENT as DEPLOYMENT_NONE
 from tickr.auth.config import SyncConfig
 from tickr.auth.store import Store
-from tickr.auth.sync import snapshot
+from tickr.auth.sync import ENROLLMENT_FORMAT, AlreadyEnrolled, enroll, snapshot
 
 # struct ucred as SO_PEERCRED returns it on Linux: pid, uid, gid (protocol constant).
 PEERCRED = struct.Struct("3i")
 UID_FIELD = 1  # index of the uid in struct ucred
 SOCKET_MODE = 0o660  # owner and group may connect; others may not
+ENROLL_REQUEST_FORMAT = "tickr-auth-enroll-request-v1"  # protocol constant of a request
+REQUEST_FIELDS = frozenset({"format", "deployment", "recipient"})
+
+# Causes an enrollment request is refused with (never with request data).
+BAD_REQUEST = "bad_request"  # not one bounded JSON object of the request format
+NO_DEPLOYMENT = "no_deployment"  # [sync] deployment is "none": no deployment id installed
+WRONG_DEPLOYMENT = "wrong_deployment"
+WRONG_RECIPIENT = "wrong_recipient"
+ALREADY_ENROLLED = "already_enrolled"
 
 
 class SyncSocketError(Exception):
@@ -54,6 +73,8 @@ def peer_uid(conn: socket.socket) -> int:
 class SnapshotServer:
     """One thread that answers the API's snapshot requests until stopped."""
 
+    thread_name = "auth-sync"
+
     def __init__(self, rules: SyncConfig, store: Store,
                  log: Callable[[str], None] = sys.stderr.write,
                  now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
@@ -66,7 +87,10 @@ class SnapshotServer:
 
     @property
     def path(self) -> Path:
-        return Path(self.rules.socket_dir) / self.rules.socket_file
+        return Path(self.rules.socket_dir) / self.socket_file()
+
+    def socket_file(self) -> str:
+        return self.rules.socket_file
 
     def bind(self) -> None:
         """Make the socket: the folder must exist and not be a link; a stale socket of ours is
@@ -124,13 +148,19 @@ class SnapshotServer:
                 self._log(f"auth sync: refused a peer with uid {uid}\n")
                 return
             conn.settimeout(self.rules.answer_timeout_seconds)
-            body = json.dumps(snapshot(self.store, self._now()), sort_keys=True,
-                              separators=(",", ":")).encode("utf-8")
-            try:
-                conn.sendall(body)
-                conn.shutdown(socket.SHUT_WR)
-            except OSError as exc:
-                self._log(f"auth sync: snapshot not delivered ({type(exc).__name__})\n")
+            self.answer(conn)
+
+    def answer(self, conn: socket.socket) -> None:
+        """Answer one accepted peer: the snapshot; nothing is read."""
+        self._send(conn, snapshot(self.store, self._now()), "snapshot")
+
+    def _send(self, conn: socket.socket, document: dict[str, object], what: str) -> None:
+        body = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        try:
+            conn.sendall(body)
+            conn.shutdown(socket.SHUT_WR)
+        except OSError as exc:
+            self._log(f"auth sync: {what} not delivered ({type(exc).__name__})\n")
 
     def run(self) -> None:
         try:
@@ -146,9 +176,73 @@ class SnapshotServer:
 
     def start(self) -> threading.Thread:
         self.bind()
-        thread = threading.Thread(target=self.run, name="auth-sync", daemon=True)
+        thread = threading.Thread(target=self.run, name=self.thread_name, daemon=True)
         thread.start()
         return thread
 
     def stop(self) -> None:
         self._stop.set()
+
+
+class EnrollServer(SnapshotServer):
+    """The enrollment socket: one explicit request, one claim (`sync.enroll`)."""
+
+    thread_name = "auth-enroll"
+
+    def socket_file(self) -> str:
+        return self.rules.enroll_socket_file
+
+    def answer(self, conn: socket.socket) -> None:
+        cause = self._check(self._request(conn))
+        # The answer gets its own full bound, however late the request completed.
+        conn.settimeout(self.rules.answer_timeout_seconds)
+        if cause is None:
+            try:
+                document = enroll(self.store, self.rules.deployment, self.rules.recipient,
+                                  self._now())
+            except AlreadyEnrolled:
+                cause = ALREADY_ENROLLED
+            else:
+                self._log(f"auth sync: enrollment of {self.rules.recipient} claimed\n")
+                self._send(conn, document, "enrollment")
+                return
+        self._log(f"auth sync: enrollment refused ({cause})\n")
+        self._send(conn, {"format": ENROLLMENT_FORMAT, "refused": cause}, "refusal")
+
+    def _request(self, conn: socket.socket) -> dict[str, object] | None:
+        """The peer's request, read until it closes its side, all of it within one
+        `answer_timeout_seconds` from now; None when it is not one bounded JSON object in time
+        (a peer that trickles or never closes its side holds the thread no longer)."""
+        limit = self.rules.max_request_bytes
+        deadline = time.monotonic() + self.rules.answer_timeout_seconds
+        received = bytearray()
+        try:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                conn.settimeout(left)
+                chunk = conn.recv(limit + 1 - len(received))
+                if not chunk:
+                    break
+                received += chunk
+                if len(received) > limit:
+                    return None
+            document = json.loads(received.decode("utf-8"))
+        except (OSError, ValueError, RecursionError):  # TimeoutError is an OSError
+            return None
+        return document if isinstance(document, dict) else None
+
+    def _check(self, request: dict[str, object] | None) -> str | None:
+        if request is None or set(request) != REQUEST_FIELDS \
+                or request["format"] != ENROLL_REQUEST_FORMAT \
+                or not isinstance(request["deployment"], str) \
+                or not isinstance(request["recipient"], str):
+            return BAD_REQUEST
+        if self.rules.deployment == DEPLOYMENT_NONE:
+            return NO_DEPLOYMENT
+        if request["deployment"] != self.rules.deployment:
+            return WRONG_DEPLOYMENT
+        if request["recipient"] != self.rules.recipient:
+            return WRONG_RECIPIENT
+        return None

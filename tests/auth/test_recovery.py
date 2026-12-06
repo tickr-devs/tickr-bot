@@ -191,6 +191,7 @@ def test_a_version_6_store_gets_each_accounts_handle(cfg):
         work.db.execute("DROP TABLE recovery_approvals")
         work.db.execute("DROP TABLE recovery_codes")
         work.db.execute("DROP TABLE recovery_requests")
+        work.db.execute("DROP TABLE enrollments")
         work.db.execute("PRAGMA user_version = 6")
     store.open()
     work = store.read()

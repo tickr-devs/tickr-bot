@@ -128,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
             service.revoker.start()
         if cfg.sync.enabled:
             syncsocket.SnapshotServer(cfg.sync, store).start()
+        if cfg.sync.enrollment_enabled:
+            syncsocket.EnrollServer(cfg.sync, store).start()
         server.serve(service)
         return 0
     if args.command == "add-account":

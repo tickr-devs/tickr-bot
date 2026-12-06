@@ -271,9 +271,20 @@ the path, refuses a snapshot listing an account below this API's revocation floo
 synced 0600 file into place and never replaces anything, so of two runs exactly one wins and an
 existing or corrupt file survives. A running API reads the path again on each use while it has
 no checkpoint, so it picks a provisioned file up without a restart, and stays `snapshot_stale`
-until it applies a complete snapshot itself. Where that first snapshot comes from (tickr-auth's
-explicit enrollment operation) and the operator record that proves an instance was never
-enrolled come next; until both exist, `auth_sync_enabled` stays false.
+until it applies a complete snapshot itself. That first snapshot comes from tickr-auth's
+explicit enrollment operation (`tickr.auth.sync.enroll`), never from a snapshot read: it is
+asked for on its own socket, `[sync] enroll_socket_file` beside the snapshot socket (made and
+peer-checked the same way, only while `[sync] enrollment_enabled`). The API's account sends one
+request, `{"format": "tickr-auth-enroll-request-v1", "deployment", "recipient"}`, naming this
+deployment (`[sync] deployment`, 32 hex digits; `"none"` refuses every request) and the logical
+recipient (`[sync] recipient`, `api`: Paper and Live share it). One write transaction refuses a
+recipient that already has a claim (`already_enrolled`), renders the snapshot and records the
+claim (table `enrollments`, never changed or removed), and commits before the answer
+`{"format": "tickr-auth-enrollment-v1", "deployment", "recipient", "claim", "snapshot"}` is
+sent; a lost answer leaves the claim, so no second first-use authorization is ever issued.
+`enrollment_enabled = true` is refused at start until the operator record that proves an
+instance was never enrolled (outside both backup sets) exists; until then, and until the API's
+command that calls `install` with the answer, `auth_sync_enabled` stays false.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
