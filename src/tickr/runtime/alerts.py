@@ -768,8 +768,8 @@ class Channels:
         """Start the background channels, run the others, all but those named in `skip`;
         (name, error or None) of the ones run in this thread. `kind` (an AlertKind value)
         reaches the channels that use it (the app push groups and ranks by it), and so does
-        `origin`, the name of the device the alert is about (the push leaves it out, the feed
-        records it). It is a sign-in (`Session.family`), never a name."""
+        `origin`, the sign-in the alert is about (its `Session.family`): the push leaves out
+        the tokens that sign-in registered, the feed records it."""
         self._threads = [t for t in self._threads if t.is_alive()]
         for name, channel in self._background:
             if name in skip:
