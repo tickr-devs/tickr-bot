@@ -58,6 +58,19 @@ data "aws_iam_policy_document" "reaper" {
     resources = ["${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}"]
   }
   statement {
+    # Without s3:ListBucket, S3 answers a GET of a missing key with 403 AccessDenied instead of
+    # 404 NoSuchKey; the first pass (no heartbeat yet) must see "none yet", not an unreadable one.
+    # Listing is limited to the heartbeat key itself.
+    sid       = "TellAMissingHeartbeat"
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.research.arn]
+    condition {
+      test     = "StringEquals"
+      variable = "s3:prefix"
+      values   = [var.reaper_heartbeat_key]
+    }
+  }
+  statement {
     sid     = "EndRecordsAndHeartbeat"
     actions = ["s3:PutObject"]
     resources = [

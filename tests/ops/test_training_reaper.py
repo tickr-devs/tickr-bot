@@ -297,15 +297,19 @@ def test_the_parsers():
 def test_the_iam_policy_limits_the_reaper():
     tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
     policy = tf.split('data "aws_iam_policy_document" "reaper"', 1)[1].split("\nresource ", 1)[0]
-    assert sorted(set(re.findall(r'"((?:ec2|s3|logs):\w+)"', policy))) == [
+    lists = re.findall(r"actions\s*=\s*\[([^\]]*)\]", policy)
+    assert sorted({a for lst in lists for a in re.findall(r'"([^"]+)"', lst)}) == [
         "ec2:DescribeInstances",
         "ec2:TerminateInstances",
         "logs:CreateLogStream",
         "logs:PutLogEvents",
         "s3:GetObject",
+        "s3:ListBucket",
         "s3:PutObject",
     ]
     term = policy.split('sid       = "EndOnlyThePilotsMachines"', 1)[1].split("statement {", 1)[0]
     assert 'variable = "ec2:ResourceTag/tickr:job"' in term
     assert 'variable = "ec2:ResourceTag/tickr:owner"' in term
     assert "/dispatch/*.end" in policy and "secret" not in tf.lower()
+    lst = policy.split('sid       = "TellAMissingHeartbeat"', 1)[1].split("statement {", 1)[0]
+    assert 'variable = "s3:prefix"' in lst and "values   = [var.reaper_heartbeat_key]" in lst
