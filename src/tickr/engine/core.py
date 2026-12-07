@@ -1608,17 +1608,15 @@ class Engine:
                    or (to_regular and t.trading_window is not WindowKind.REGULAR)}
         now = datetime.fromtimestamp(self.clock(), UTC)
         self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
-        # A regular trade is read too once an extended window is open: this pass hands it over
-        # and checks its watched stop, which needs this pass's book (16:00, REGULAR to POST).
+        # Every open trade's symbol is followed, a regular one too: the pass that hands it to
+        # the post-market at 16:00 checks its watched stop, which needs a book the stream had
+        # before the change (a symbol first subscribed then may see no quote for a while).
         open_now = self._window_open_now()
-        extended_open = open_now in (WindowKind.PRE, WindowKind.POST)
         if open_now is WindowKind.REGULAR:
             mono = self.monotonic()
             self._regular_seen = {t.trade_id: mono for t in trades
                                   if t.trading_window is WindowKind.REGULAR}
-        self.watch_refresh([t.symbol for t in trades
-                            if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watched_until_stop or extended_open],
+        self.watch_refresh([t.symbol for t in trades],
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
                             if t.trade_id in handing})
         self._note_market_feed()

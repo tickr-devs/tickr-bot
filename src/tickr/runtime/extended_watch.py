@@ -1,8 +1,9 @@
 """What a bot-watched stop is checked against, all from Massive (`runtime.massive_feed`; design
 v2.1 sections 3 and 4).
 
-Each loop pass the engine names the symbols it watches: its extended-hours trades, and the
-trades handed to the regular session whose broker stop is not verified yet. Their trades and
+Each loop pass the engine names the symbols of every open trade (a regular one too, so its book
+is already on the stream when 16:00 hands it to the post-market), and among them the trades
+handed to the regular session whose broker stop is not verified yet. Their trades and
 quotes are subscribed on the Massive stream (once each for the run). For each one the watch
 gets the latest NBBO while the symbol's subscription is live, and the trades that arrived since
 the last pass that may set a price in the trade's session: a trade whose SIP time falls in the

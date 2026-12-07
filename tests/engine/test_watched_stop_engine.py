@@ -697,12 +697,12 @@ def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
     assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
 
 
-def test_in_the_regular_session_a_regular_trade_is_not_read(rig: Rig) -> None:
+def test_in_the_regular_session_a_regular_trade_is_followed_ahead_of_1600(rig: Rig) -> None:
     open_regular(rig)
     asked = refreshed_only(rig)
     guard(rig, WindowKind.REGULAR)
     rig.run()
-    assert asked[-1] == []
+    assert asked[-1] == ["ABC"]
 
 
 def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
