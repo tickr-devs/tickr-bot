@@ -188,6 +188,7 @@ class OrdersConfig:
     trade_event_wakes: bool
     event_wake_connect_seconds: Decimal
     event_wake_reconnect_seconds: Decimal
+    event_wake_head_start_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1122,6 +1123,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[orders] stop_held_proof_seconds must be above 0")
     if built["orders"].balance_read_seconds <= 0:
         raise ConfigError("[orders] balance_read_seconds must be above 0")
+    for key in ("event_wake_connect_seconds", "event_wake_reconnect_seconds",
+                "event_wake_head_start_seconds"):
+        if getattr(built["orders"], key) <= 0:
+            raise ConfigError(f"[orders] {key} must be above 0")
     if built["orders"].fees_unknown_alert_seconds <= built["orders"].balance_read_seconds:
         raise ConfigError("[orders] fees_unknown_alert_seconds must be above "
                           "balance_read_seconds")

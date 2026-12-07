@@ -1675,9 +1675,9 @@ class Engine:
             self._advance(trade, None)
 
     def wake_detail(self, client_order_id: str) -> None:
-        """A broker trade event named this order: its Detail read goes ahead of its poll
-        interval on the next step (`_observe`), within `[orders] detail_reads_per_step` and
-        behind the reads `_read_first` puts first. Nothing is sent and nothing is recorded from
+        """A broker trade event named this order: its Detail read gets a head start of
+        `[orders] event_wake_head_start_seconds` within its `_read_first` rank (`_observe`),
+        within `[orders] detail_reads_per_step`. Nothing is sent and nothing is recorded from
         the event: the Detail read stays the truth. Safe to call from any thread; an id that
         is not a live order of ours is dropped on the next step."""
         with self._woken_lock:
@@ -1725,11 +1725,14 @@ class Engine:
         moved = self._read_history(due, held)
         due = [self.order(row.client_order_id) if row.client_order_id in moved else row
                for row in due]
-        # A woken order (`wake_detail`) goes first within its `_read_first` rank.
+        # A woken order (`wake_detail`) gets a bounded head start within its `_read_first`
+        # rank: it counts as read `[orders] event_wake_head_start_seconds` earlier, so an order
+        # named before every pass can delay the others by at most that, never starve them.
         woken = self._woken_now()
+        head_start = float(self.config.orders.event_wake_head_start_seconds)
         due.sort(key=lambda row: (self._read_first(row, cancelling),
-                                  row.client_order_id not in woken,
-                                  _detail_priority(row, poll)))
+                                  _detail_priority(row, poll)
+                                  - (head_start if row.client_order_id in woken else 0.0)))
         for row in due[:self.config.orders.detail_reads_per_step]:
             try:
                 if row.send_state is SendState.ABSENT:

@@ -382,12 +382,16 @@ fees_unknown_alert_seconds = 180
 # event naming one of its orders move that order's Detail read ahead of its turn on the next pass. A hint only: nothing
 # is sent on an event and Detail stays the truth; false = polling alone. Read by runtime.trade_events and the CLI.
 trade_event_wakes = true
-# Seconds one trade-events subscription is held before it is ended and opened again (its gRPC deadline); read by
-# runtime.trade_events.
+# Seconds one trade-events subscription is held before it is ended and opened again (its gRPC deadline); above 0;
+# read by runtime.trade_events.
 event_wake_connect_seconds = 3600
-# Seconds after a trade-events subscription ended (any cause) before the next one is opened; read by
-# runtime.trade_events.
+# Seconds after a trade-events subscription ended (any cause) before the next one is opened; above 0, so a
+# subscription refused at once is never reopened in a tight loop; read by runtime.trade_events.
 event_wake_reconnect_seconds = 5
+# Head start in seconds a woken order's Detail read gets within its rank: it is ordered as if last read this much
+# earlier, so it goes ahead of orders read more recently than that, and an order named before every pass delays the
+# others' reads by at most this (never starves them). Above 0; read by the engine.
+event_wake_head_start_seconds = 30
 
 [probe]
 # Shares per probe order; read by the probe command.

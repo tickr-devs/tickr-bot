@@ -103,3 +103,17 @@ def test_an_id_that_is_not_a_live_order_of_ours_is_dropped(store):
     assert "not-ours-1" not in reads
     assert engine._woken == {}  # noqa: SLF001 - the hint is forgotten, not kept forever
     assert store.journal(DETAIL_WOKEN) == []
+
+
+def test_an_order_named_before_every_pass_never_starves_the_others(store):
+    _broker, engine, stops, reads = three_stops(store)
+    named = stops[0].client_order_id
+    passes = 40
+    for _ in range(passes):
+        engine.wake_detail(named)
+        run(engine)
+    counts = {s.client_order_id: reads.count(s.client_order_id) for s in stops}
+    # The head start delays the others by at most event_wake_head_start_seconds per turn.
+    turn = len(stops) * POLL + float(CFG.orders.event_wake_head_start_seconds)
+    least = int(passes * POLL // turn) - 1
+    assert all(counts[s.client_order_id] >= least > 0 for s in stops[1:]), counts

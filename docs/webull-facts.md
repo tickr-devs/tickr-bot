@@ -411,7 +411,9 @@ subscription held for 35 min without ending; 104 Ping, 1 SubscribeSuccess and 7 
 - **How Tickr uses it:** with `[orders] trade_event_wakes` on, `runtime.trade_events` holds one
   subscription (`[orders] event_wake_connect_seconds`, reopened `event_wake_reconnect_seconds`
   after any end) and passes each `client_order_id` an event names to `Engine.wake_detail`: that
-  order's Detail read goes first within its rank on the next pass (`detail-woken` journal row).
+  order's Detail read gets a head start of `event_wake_head_start_seconds` within its rank, so
+  it is read next unless another order has waited longer than that (an order named before every
+  pass never starves the others; `detail-woken` journal row).
   The loop's spacing and `detail_reads_per_step` are unchanged, so the request budget is too.
   Nothing is sent and nothing is recorded from an event; Detail stays the truth.
 
