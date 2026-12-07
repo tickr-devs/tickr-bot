@@ -2,8 +2,8 @@
 
 Every active stocks ticker of Massive's `/v3/reference/tickers` is downloaded once per New York
 day and kept as one JSON file under `<data_dir>/<[massive] profile_cache_dir>/YYYY-MM-DD.json`;
-the file of an earlier day is deleted when today's is written. A profile read never sends a
-request after that: it answers from the day's table.
+the file of an earlier day is deleted when today's is written. A profile read answers from the
+day's table.
 
 A profile's `instrument_id` and `symbol` are both the Massive ticker (Massive names an instrument
 by its ticker within a day). Its `security_type` is the Massive type mapped through `[massive]
@@ -12,11 +12,16 @@ carried as Massive names it, so the filter refuses it. A row without a type has 
 (None), which the filter refuses as well. `fields` holds the complete Massive row as strings,
 `primary_exchange` (the listing exchange's MIC) among them.
 
+A symbol absent from the table makes the read download the table again, at most once per
+`[massive] profile_unknown_refresh_seconds` (a ticker listed after the morning's download, on
+its first trading day, is found that way).
+
 Refusals, each typed with one cause:
-- a symbol absent from the day's table: `UnknownSymbols` (a `SymbolsRefused`, so
-  `read_without_refused` isolates it without losing the others' rows);
-- a download that fails or answers a malformed list: `ProfilesUnavailable`, and nothing is
-  cached, so the next read tries again.
+- a symbol still absent: `UnknownSymbols` (a `SymbolsRefused`, so `read_without_refused`
+  isolates it without losing the others' rows);
+- a download that fails, answers an empty or malformed list, or cannot be cached:
+  `ProfilesUnavailable`, and the table is not kept, so the next read tries again. A cache file
+  that cannot be read whole is downloaded again, never trusted in part.
 
 The Massive key is read by its variable NAME at the moment of a request and sent only in the
 request header (`tickr.model.massive.Reference`), never printed, logged or stored.
@@ -26,8 +31,10 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -82,7 +89,8 @@ class MassiveProfiles:
     """`profiles()` of the `MarketData` protocol, answered from Massive's day ticker table."""
 
     def __init__(self, cfg: Config, reference: Reference | None = None,
-                 now: Callable[[], datetime.datetime] | None = None) -> None:
+                 now: Callable[[], datetime.datetime] | None = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         m = cfg.massive
         rel = Path(m.profile_cache_dir)
         if not rel.parts or rel.is_absolute() or ".." in rel.parts:
@@ -93,6 +101,9 @@ class MassiveProfiles:
         self.types = dict(m.profile_security_types)
         self.reference = reference or Reference(cfg)
         self.now = now or (lambda: datetime.datetime.now(datetime.UTC))
+        self.clock = clock
+        self.unknown_refresh = float(m.profile_unknown_refresh_seconds)
+        self._downloaded = -math.inf  # monotonic time of the last download
         self._lock = threading.Lock()
         self._day: str | None = None
         self._table: dict[str, InstrumentProfile] = {}
@@ -104,43 +115,57 @@ class MassiveProfiles:
     def profiles(self, symbols: Sequence[str], *,
                  budget_reserve: int = 0) -> list[InstrumentProfile]:
         """One profile per symbol of `symbols`, in their order. `budget_reserve` is accepted
-        for the protocol and unused: a read sends no request after the day's download."""
+        for the protocol and unused: a read sends no request beyond the table's downloads."""
         del budget_reserve
-        table = self._today()
-        unknown = [s for s in symbols if s not in table]
-        if unknown:
-            raise UnknownSymbols(unknown)
-        return [table[s] for s in dict.fromkeys(symbols)]
-
-    def _today(self) -> dict[str, InstrumentProfile]:
         day = self.now().astimezone(NEW_YORK).date().isoformat()
         with self._lock:
             if self._day != day:
                 self._table = self._load(day)
                 self._day = day
-            return self._table
+            unknown = [s for s in symbols if s not in self._table]
+            if unknown and self.clock() - self._downloaded >= self.unknown_refresh:
+                # a ticker listed after the download (a first trading day) is found here
+                self._table = self._download(day)
+                unknown = [s for s in symbols if s not in self._table]
+            table = self._table
+        if unknown:
+            raise UnknownSymbols(unknown)
+        return [table[s] for s in dict.fromkeys(symbols)]
 
     def _load(self, day: str) -> dict[str, InstrumentProfile]:
-        path = self.folder / f"{day}{CACHE_SUFFIX}"
-        if path.is_file():
-            try:
-                rows = json.loads(path.read_bytes())
-            except (OSError, json.JSONDecodeError):
-                rows = None  # a damaged cache is downloaded again
-            if isinstance(rows, list):
-                return self._table_of(rows, str(path))
+        """The day's table from its cache file, or downloaded when there is none or it cannot
+        be read whole (a damaged file is replaced, never trusted in part)."""
+        try:
+            rows = json.loads(self._path(day).read_bytes())
+            if isinstance(rows, list) and rows:
+                return self._table_of(rows, str(self._path(day)))
+        except (OSError, ValueError, ProfilesUnavailable):
+            pass
+        return self._download(day)
+
+    def _path(self, day: str) -> Path:
+        return self.folder / f"{day}{CACHE_SUFFIX}"
+
+    def _download(self, day: str) -> dict[str, InstrumentProfile]:
         try:
             rows = self.reference.listing(TICKERS_PATH, TICKERS_QUERY)
         except ModelRefused as exc:
             raise ProfilesUnavailable(exc.cause, TICKERS_PATH) from exc
+        if not rows:
+            raise ProfilesUnavailable("reference_empty", TICKERS_PATH)
         table = self._table_of(rows, TICKERS_PATH)  # refuses before anything is kept
-        self.folder.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(".part")
-        part.write_text(json.dumps(rows, sort_keys=True))
-        os.replace(part, path)
-        for old in self.folder.glob(f"*{CACHE_SUFFIX}"):
-            if old != path:
-                old.unlink(missing_ok=True)
+        path = self._path(day)
+        try:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            part = path.with_suffix(".part")
+            part.write_text(json.dumps(rows, sort_keys=True))
+            os.replace(part, path)
+            for old in self.folder.glob(f"*{CACHE_SUFFIX}"):
+                if old != path:
+                    old.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ProfilesUnavailable("cache_not_written", type(exc).__name__) from None
+        self._downloaded = self.clock()
         return table
 
     def _table_of(self, rows: list[Any], where: str) -> dict[str, InstrumentProfile]:

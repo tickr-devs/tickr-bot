@@ -556,6 +556,7 @@ class MassiveConfig:
     revision_report_quantiles: tuple[Decimal, ...]
     profile_cache_dir: str
     profile_security_types: dict[str, str]
+    profile_unknown_refresh_seconds: Decimal
 
 
 @dataclass(frozen=True)

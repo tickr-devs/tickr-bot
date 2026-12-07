@@ -126,15 +126,56 @@ def test_a_failed_download_refuses_and_caches_nothing(tmp_path):
         assert not folder(cfg).exists()
 
 
-def test_a_damaged_cache_file_is_downloaded_again(tmp_path):
+@pytest.mark.parametrize("damaged", ["{not json", "[]", '[{"ticker": "AAPL"}, {"type": "CS"}]',
+                                     '{"ticker": "AAPL"}'])
+def test_a_cache_file_not_readable_whole_is_downloaded_again(tmp_path, damaged):
     cfg = cfg_at(tmp_path)
     folder(cfg).mkdir(parents=True)
-    (folder(cfg) / "2026-12-07.json").write_text("{not json")
+    (folder(cfg) / "2026-12-07.json").write_text(damaged)
     ref = FakeReference()
     got = MassiveProfiles(cfg, ref, Clock(EVENING)).profiles(["AAPL"])
     assert got[0].security_type == "COMMON_STOCK"
     assert len(ref.calls) == 1
     assert json.loads((folder(cfg) / "2026-12-07.json").read_text())[0]["ticker"] == "AAPL"
+
+
+def test_an_empty_listing_is_refused_and_not_cached(tmp_path):
+    cfg = cfg_at(tmp_path)
+    source = MassiveProfiles(cfg, FakeReference([]), Clock(EVENING))
+    with pytest.raises(ProfilesUnavailable) as exc:
+        source.profiles(["AAPL"])
+    assert exc.value.cause == "reference_empty"
+    assert not folder(cfg).exists()
+    source.reference = FakeReference()
+    assert source.profiles(["AAPL"])[0].symbol == "AAPL"  # the next read tries again
+
+
+def test_an_unknown_symbol_downloads_the_table_again_at_most_once_per_interval(tmp_path):
+    cfg = cfg_at(tmp_path)
+    ref = FakeReference()
+    ticks = [100.0]
+    source = MassiveProfiles(cfg, ref, Clock(EVENING), clock=lambda: ticks[0])
+    source.profiles(["AAPL"])
+    ref.rows = [*ROWS, {"ticker": "NEWCO", "type": "CS"}]  # listed after the download
+    with pytest.raises(UnknownSymbols):
+        source.profiles(["NEWCO"])
+    assert len(ref.calls) == 1
+    ticks[0] += float(cfg.massive.profile_unknown_refresh_seconds)
+    assert source.profiles(["NEWCO"])[0].security_type == "COMMON_STOCK"
+    assert len(ref.calls) == 2
+    assert "NEWCO" in (folder(cfg) / "2026-12-07.json").read_text()
+    with pytest.raises(UnknownSymbols):
+        source.profiles(["ZZZZ"])
+    assert len(ref.calls) == 2
+
+
+def test_a_cache_that_cannot_be_written_is_a_typed_refusal(tmp_path):
+    cfg = cfg_at(tmp_path)
+    folder(cfg).parent.mkdir(parents=True)
+    folder(cfg).write_text("a file where the folder should be")
+    with pytest.raises(ProfilesUnavailable) as exc:
+        MassiveProfiles(cfg, FakeReference(), Clock(EVENING)).profiles(["AAPL"])
+    assert exc.value.cause == "cache_not_written"
 
 
 def test_the_cache_folder_must_stay_under_the_data_dir(tmp_path):

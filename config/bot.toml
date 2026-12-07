@@ -1357,6 +1357,11 @@ profile_cache_dir = "massive/tickers"
 # training's types file holds both); a type not listed is carried as Massive names it (ETF, WARRANT ...), so the
 # universe filter refuses it; read by tickr.data.massive_profiles.
 profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
+# Seconds between two downloads of the ticker table caused by a symbol the table does not hold (a ticker listed after
+# the day's download, often on its first day among the top gainers); within it such a symbol is refused as unknown
+# without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
+# tickr.data.massive_profiles.
+profile_unknown_refresh_seconds = 300
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
