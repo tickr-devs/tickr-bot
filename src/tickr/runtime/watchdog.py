@@ -767,12 +767,16 @@ class Watchdog:
                        + self._stop_note(now))
 
     def _stop_note(self, now: datetime) -> str:
-        """What broker stop a position has at `now`: a DAY stop until the regular close; none
-        after it (Webull takes no stop in the post-market), until the day's last close."""
+        """What broker stop a position has at `now`: none before the regular open (Webull takes
+        no stop in the pre-market; the bot's own watch protects it), a DAY stop until the regular
+        close, none after it until the day's last close."""
+        last_close = _ny(self.windows[-1].closes)
+        if now < self.day.regular_open:
+            return (f"Webull holds no stop before {_ny(self.day.regular_open)}; sell before "
+                    f"{last_close}")
         if now < self.day.regular_close:
             return f"the stop is DAY and expires at {_ny(self.day.regular_close)}"
-        return (f"Webull holds no stop after {_ny(self.day.regular_close)}; sell before "
-                f"{_ny(self.windows[-1].closes)}")
+        return f"Webull holds no stop after {_ny(self.day.regular_close)}; sell before {last_close}"
 
     def not_running(self, now: datetime) -> str | None:
         """Why the bot does not count as running, or None when it does."""
@@ -895,7 +899,7 @@ class Watchdog:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT: the bot is not running ({why}) with {count} open trade(s) and "
                        f"the watchdog could not start it: {failure}. Open the Webull app now: "
-                       f"close the position by hand before {_ny(self.day.regular_close)}")
+                       f"close the position by hand: {self._stop_note(now)}")
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "

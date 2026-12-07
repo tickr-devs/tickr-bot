@@ -145,10 +145,9 @@ def check_timings(config: Config) -> None:
     in time, with a poll to spare: (working + 1 + stop_listing_polls) x detail_poll_seconds
     <= [orders] max_unprotected_seconds - detail_poll_seconds, where working is the lesser of
     [risk] max_working_entries and max_open_positions (a working entry takes a slot).
-    Where this names flatten_minutes_before_close and last_entry_minutes_before_close, the
-    flatten and cutoff bounds use every window that flattens its own trades
-    (`flattening_windows`), and the watchdog bounds use the day's last one (the post-market's
-    keys when it is on)."""
+    The flatten and cutoff bounds hold for the regular flatten (the operator's resume flattens
+    there) and for every window that flattens its own trades (`flattening_windows`); the
+    watchdog bounds use the day's last one (the post-market's keys when it is on)."""
     schedule(config.runtime)
     drain = config.orders.shutdown_deadline_seconds
     alert_after = config.runtime.stop_alert_after_seconds
@@ -187,10 +186,14 @@ def check_timings(config: Config) -> None:
             f"({before}) must be below the {last_name} flatten-to-close time ({last_window} s), "
             "both positive")
     cutoff = config.session.close_order_cutoff_seconds
-    window = min(minutes for _, _, minutes in flattening) * SECONDS_PER_MINUTE
+    # The regular flatten bounds always hold: `tickr resume` flattens at the regular session's
+    # flatten (engine.manual.operator_flatten_deadline) even when its trades carry on.
+    window = min([config.session.flatten_minutes_before_close,
+                  *(minutes for _, _, minutes in flattening)]) * SECONDS_PER_MINUTE
     if not 0 <= cutoff < window:
         raise ConfigError(f"[session] close_order_cutoff_seconds ({cutoff}) must be from 0 to "
-                          f"below every flattening window's flatten-to-close time ({window} s)")
+                          f"below the shortest flatten-to-close time ({window} s): the regular "
+                          "session's and every flattening window's")
     # The session flatten cancels one stop at a time across every trade: the cancel goes out,
     # the next poll's read confirms it and the shares' close goes out at once (at most two
     # polls per stop): every slot's stops must be closed before the cutoff. It counts no entry
@@ -205,7 +208,7 @@ def check_timings(config: Config) -> None:
     if flatten > window - cutoff:
         raise ConfigError(
             f"[risk] max_open_positions x [orders] max_stops_per_trade x 2 x detail_poll_seconds "
-            f"({flatten} s) must fit between every flattening window's flatten and [session] "
+            f"({flatten} s) must fit between the shortest flatten and [session] "
             f"close_order_cutoff_seconds ({window - cutoff} s)")
     # The day-end check reads the broker `grace` after the flatten time: every slot's flatten
     # and one reconcile pass after it must be done by then, or a sound flatten alerts.

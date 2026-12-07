@@ -1173,3 +1173,6 @@ def test_the_alerts_name_the_stop_a_position_has_at_that_time(cfg, tmp_path):
     evening = MONDAY_OPEN + timedelta(hours=8)  # 17:30 ET
     assert guard._stop_note(evening) == ("Webull holds no stop after 16:00:00 ET; sell before "
                                          "20:00:00 ET")
+    early = MONDAY_OPEN - timedelta(hours=3)  # 06:30 ET
+    assert guard._stop_note(early) == ("Webull holds no stop before 09:30:00 ET; sell before "
+                                       "20:00:00 ET")

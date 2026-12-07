@@ -201,3 +201,15 @@ def test_the_watchdog_bounds_follow_the_days_last_window(config_path):
     check_timings(late)
     with pytest.raises(config_module.ConfigError, match="regular last-entry-to-flatten"):
         check_timings(replace(late, session=regular))
+
+
+def test_the_regular_flatten_bounds_hold_while_its_trades_carry_on(config_path):
+    from dataclasses import replace
+
+    base = config_module.load(config_path)
+    carried = replace(base.session, premarket_enabled=True, postmarket_enabled=True,
+                      carry_across_sessions=True)
+    cutoff_minutes = base.session.close_order_cutoff_seconds // 60
+    short = replace(carried, flatten_minutes_before_close=cutoff_minutes)
+    with pytest.raises(config_module.ConfigError, match="close_order_cutoff_seconds"):
+        jobtimes.check_timings(replace(base, session=short))
