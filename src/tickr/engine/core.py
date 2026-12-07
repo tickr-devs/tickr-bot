@@ -2306,7 +2306,11 @@ class Engine:
         (`_settle_trail`). An answer proving the order unchanged ends it; any other answer
         waits for Detail: past `regular_trail_confirm_seconds` a Detail read showing the old
         price ends it as not taken, and past `regular_trail_escalate_seconds` with neither price
-        shown it goes to the operator."""
+        shown it goes to the operator. A request after one not taken is a new decision after a
+        broker read, not a resend (hard rule 3). The allowance holds for this in-place price
+        edit only: every target is above the old stop and below the bid of its time, stays known
+        to the conflict check, and a stop that ends unfilled is fenced at once. It never applies
+        to a place or a cancel-then-place."""
         session = self.config.session
         self._escalate_trails()
         if (not session.regular_stop_trails or trade.trading_window is not WindowKind.REGULAR
