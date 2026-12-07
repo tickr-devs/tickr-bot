@@ -136,7 +136,7 @@ def test_another_symbol_has_no_bars(cfg):
 
 
 def test_refused_in_session_unless_switched_off(cfg):
-    with pytest.raises(TradeWhatIfRefused, match="trading day"):
+    with pytest.raises(TradeWhatIfRefused, match="regular session"):
         what_if(_settings(cfg), "scripted-v1", "ABCD", PAST, T0, CapturedBarsDays())
     anytime = replace(cfg, api=replace(cfg.api, trade_whatif_outside_session_only=False))
     found = what_if(_settings(anytime), "scripted-v1", "ABCD", PAST, T0, CapturedBarsDays())
@@ -164,9 +164,9 @@ def test_route_queries_and_refusal(cfg):
         assert request(server, "POST", path.split("?")[0], {})[0].status == 405
         clock.now = T0
         resp, payload = request(server, "GET", path)
-        assert resp.status == 409 and "trading day" in doc(payload)["cause"]
+        assert resp.status == 409 and "regular session" in doc(payload)["cause"]
         assert doc(payload)["cause_codes"] == [
-            {"code": "outside_session_only", "params": {"until": "20:00"}}]
+            {"code": "outside_session_only", "params": {"until": "16:00"}}]
     finally:
         server.shutdown()
         server.server_close()

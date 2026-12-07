@@ -626,10 +626,15 @@ def test_a_day_shows_its_pre_market_and_post_market_bars_with_the_regular_ones(p
     starts = [b.start for b in history.bars("ABCD", DAY, DAY).bars]
     assert starts == [OPEN - timedelta(minutes=330), OPEN, OPEN + timedelta(minutes=1)]
     assert history.day(DAY, DAY).bar_symbols == ("ABCD", "POST")
-    # A record naming another session, or none, is refused like any malformed line.
-    extended.write_text(json.dumps({**pre, "session": "RTH"}) + "\n", "utf-8")
-    with pytest.raises(HistoryUnavailable, match="capture file unreadable"):
-        History(paths).bars("ABCD", DAY, LATER)
+    # An extended record naming another session, or none, and a regular record naming one, are
+    # refused like any malformed line.
+    for bad, regular in (({**pre, "session": "RTH"}, None), (pre, None),
+                         ({}, {**json.loads(_bar("ABCD", 0)), "session": "PRE"})):
+        extended.write_text(json.dumps(bad) + "\n" if bad else "", "utf-8")
+        if regular is not None:
+            _bars_file(paths, DAY, [json.dumps(regular) + "\n"])
+        with pytest.raises(HistoryUnavailable, match="capture file unreadable"):
+            History(paths).bars("ABCD", DAY, LATER)
 
 
 def test_a_day_with_only_pre_market_bars_still_has_bars(paths):

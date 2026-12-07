@@ -449,7 +449,7 @@ _PROSE = _shapes(
     ("no_wins", r"no winning trades in the range"),
     ("no_losses", r"no losing trades in the range"),
     # the Lab's replay and another version on one trade (api/lab_replay.py, api/trade_whatif.py)
-    ("outside_session_only", r"refused during the bot's trading day until (?P<until>" + _WIRE
+    ("outside_session_only", r"refused during the regular session until (?P<until>" + _WIRE
      + r") \(\[api\] (?:lab_replay|trade_whatif)_outside_session_only\)"),
     ("replay_running", r"a replay is already running"),
     ("api_without_config", r"the API was started without its config file path"),

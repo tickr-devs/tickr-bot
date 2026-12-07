@@ -783,10 +783,12 @@ fill-weighted averages, `stop_price` is the first protective stop sent (null if 
 1 R = `planned_loss_usd`. Each trade, each `/days` entry and `/days/<date>` carry `result_net_usd`, the
 result after the broker's fees exactly as status counts it (see `trades_today` above); null for a
 trade whose fees are not recorded (every trade before 2026-11-16) and for a day with such a trade.
-Apps show the net result where present, else the gross. Bars come from the capture files
-(`<capture_dir>/<environment>/<date>/bars.jsonl`): one bar per start time, the last version
-received when the provider revised one. On today's file a last line still being written is not
-read yet. Only M1 is served; clients aggregate M5/M15 and compute indicators themselves.
+Apps show the net result where present, else the gross. Bars come from the capture files of the
+whole trading day: `<capture_dir>/<environment>/<date>/bars.jsonl` (the regular session) and
+`bars-extended.jsonl` beside it (the pre-market's and post-market's, each record naming its
+`session`); a start in both keeps the regular file's bar, and `has_bars` is true with either
+file. One bar per start time, the last version received when the provider revised one. On
+today's files a last line still being written is not read yet. Only M1 is served; clients aggregate M5/M15 and compute indicators themselves.
 Query strings take exactly the documented parameters, each once; anything else is `bad_request`.
 
 #### Clean day
@@ -943,7 +945,9 @@ Computed by the reader from what the bot already records; `null` means unknown, 
 #### Prices after, overshoot and what if
 
 Display only (`day-v1` trades and `skipped-v1` rows): computed by the API from the captured M1
-bars (`bars.jsonl` or its `.gz`) and the session calendar; never read by the bot, the risk
+bars of the whole trading day (`bars.jsonl` and `bars-extended.jsonl`, or their `.gz`; the
+what-if replays `bars.jsonl` only, the regular session the replay engine runs) and the session
+calendar; never read by the bot, the risk
 checks or the daily-loss path (`closed_trades` fills them with `prices_after: []` and the
 cause `not read on this path`). `null` means unknown, never zero; every `null` has a cause.
 Code: `src/tickr/api/after.py`.
@@ -956,8 +960,10 @@ Code: `src/tickr/api/after.py`.
   and `exit_price`; for a skipped signal, its decision bar start `at` and that bar's close, so
   a point is the bar ending `minutes` after the decision bar ends (the price research
   `outcomes` measures), read from the whole trading day's captured bars (pre-market, regular
-  session and post-market). A point is `null` with `cause`: `the session ended at <close>` (`at`
-  at or after the day's extended close), `no bar recorded for
+  session and post-market). The day ends at the extended close when the symbol has a bar at or
+  after the regular close that day, else at the regular close (a symbol not read in the
+  post-market keeps its points up to 16:00). A point is `null` with `cause`: `the session ended
+  at <close>` (`at` at or after that end), `no bar recorded for
   <symbol> that day`, `the bars end at <last bar start>` (also today, until the bars arrive),
   `no bar recorded for the minute <minute>` (a minute without a bar is never filled from
   another minute), `session calendar unreadable: ...`, `calendar refuses <date>: ...`. A
@@ -969,7 +975,7 @@ Code: `src/tickr/api/after.py`.
   the exit in the trade's favour (long only): the highest high of the captured bars that start
   after the minute of `closed_at` (that minute's bar is left out: it may hold prices from before
   the exit) up to the bar covering `closed_at` + the longest `price_after_minutes`, or the last
-  bar before the extended close if that is sooner, minus `exit_price`, in USD per share. Signed:
+  bar before that end if that is sooner, minus `exit_price`, in USD per share. Signed:
   below 0 the price never came back to the exit. `overshoot_r` = `overshoot_usd x quantity /
   planned_loss_usd`, rounded half-even to `[api] after_r_decimal_places`. `null` with the
   cause when the symbol has no bar that day, the bars end before the window does, no bar was
@@ -1612,9 +1618,9 @@ session only). It starts `python -m tickr.backtest run --last-sessions N` (`--la
 writing into `[api] lab_replay_results_dir`; a comparison starts the second child when the first
 ends, never both at once. The bot reads nothing of it. One run at a time, shared by both
 listeners; each start deletes the previous run. It is refused (`409 conflict`, one cause) while a
-run is going, during the bot's trading day (pre-market open to extended close) when
-`[api] lab_replay_outside_session_only = true` (the cause names the extended close it waits for:
-"refused during the bot's trading day until <time> (...)"), without fetched data (`pool.csv`), for a day that
+run is going, during the regular session of a trading day when
+`[api] lab_replay_outside_session_only = true` (the cause names the regular close it waits for:
+"refused during the regular session until <time> (...)"), without fetched data (`pool.csv`), for a day that
 is not in it, for a folder that is missing, unreadable or has no module, when `compare` names the
 first version again, or when the API was started without its config file path (the demo). Any
 other key or a non-string value is `400 bad_request`.
@@ -1622,7 +1628,7 @@ other key or a non-string value is `400 bad_request`.
 - `state`: `idle` (no run yet), `running`, `done` (with `summary`) or `failed` (with `cause`:
   the backtest's own refusal line, `backtest refused: ...`, paths relative to the repo).
 - `available_at`: while `[api] lab_replay_outside_session_only` refuses a start because the
-  bot's trading day is on, the extended close (when a start is allowed again); null when the
+  regular session is open, the regular close (when a start is allowed again); null when the
   session rule allows a start now or the calendar cannot say (a start then refuses with the
   calendar's cause). The apps rest the start button with this time instead of finding out by a
   refused POST. Added after version 1 shipped: a reader takes a document without it as null.
@@ -1659,8 +1665,8 @@ Code: `src/tickr/api/trade_whatif.py`.
 
 - All three query parameters are required; `symbol` is a ticker without `/`, `version` a single
   folder name. Anything else is `400 bad_request`.
-- Refused (`409 conflict`) during the bot's trading day (pre-market open to extended close)
-  when `[api] trade_whatif_outside_session_only = true`.
+- Refused (`409 conflict`) during the regular session of a trading day when
+  `[api] trade_whatif_outside_session_only = true`.
 - `signals`: what the simulation did with each ENTER of that day (`filled`, `missed`,
   `rejected`, `ignored`). `trades`: each simulated trade of that day (`signal_at`, `opened_at`,
   `entry_price`, `stop`, `closed_at`, `exit_price`, `exit_reason`, `result_r` per share, and the

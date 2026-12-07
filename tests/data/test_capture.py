@@ -369,3 +369,6 @@ def test_whole_day_merges_the_extended_bars_and_keeps_the_regular_bar_of_a_share
     assert [b.start for b in found["AAA"]] == sorted(b.start for b in (*early, *regular))
     assert found["AAA"][2] == regular[0]  # the regular file's bar of a start in both
     assert reader.whole_day(tmp_path / "2000-01-01", open_tail=False) is None
+    # Unchanged files: the same merged bars, not merged again.
+    again = reader.whole_day(tmp_path / DAY, open_tail=False)
+    assert again is not None and again["AAA"] is found["AAA"]

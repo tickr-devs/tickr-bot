@@ -560,7 +560,7 @@ class History:
         trade = replace(trade, entry=entry, entry_cause=cause, strategy=strategy)
         bars = self._bars_of(trade.symbol, day, today)
         if self.after is not None and self.closes is not None:
-            trade = trade_after(trade, bars, self.closes.close(day), self.after)
+            trade = trade_after(trade, bars, self.closes.close(day, bars), self.after)
         try:
             return trade_metrics(store, trade, bars)
         except MalformedJournal:

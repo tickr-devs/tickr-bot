@@ -8,11 +8,13 @@ feeds them.
   start) is the close of the captured M1 bar covering `anchor + minutes`: the bar whose start
   is that moment floored to the minute. For a signal that is the bar ending `minutes` after
   the decision bar ends, the price research `outcomes` measures. Read from the whole trading
-  day's bars (pre-market, regular session and post-market). Null with a cause when the
-  moment is at or after the day's extended close, the symbol has no bar that day, the bars end
+  day's bars (pre-market, regular session and post-market). The session ends at the extended
+  close when the symbol has a bar at or after the regular close that day, else at the regular
+  close (`Closes`). Null with a cause when the
+  moment is at or after that end, the symbol has no bar that day, the bars end
   before it, or no bar was recorded for that minute (never the price of another minute).
 - Overshoot (a long exit): the highest high of the bars after the exit minute, up to the bar
-  covering `closed_at + longest offset` (or the last bar before the extended close, if
+  covering `closed_at + longest offset` (or the last bar before that end, if
   sooner), minus the exit price. The exit minute's bar is left out (it may hold prices from
   before the exit). Signed: below zero, the price never came back to the exit.
 - What-if: the signal replayed alone by `research.whatif.simulate_one` (the replay's
@@ -24,7 +26,7 @@ feeds them.
 from __future__ import annotations
 
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -54,7 +56,7 @@ from tickr.research.whatif import simulate_one
 from tickr.types import Bar
 
 M1 = timedelta(minutes=1)
-Close = datetime | str  # the day's extended close (20:00 ET), or why it is unknown
+Close = datetime | str  # the end of the session a symbol's bars cover, or why it is unknown
 
 
 class _Priced(Protocol):
@@ -82,8 +84,11 @@ def _quantize(value: Decimal, places: int) -> Decimal:
 
 
 class Closes:
-    """The end of each New York date's trading (its extended close, after the post-market)
-    from the session calendar, reloaded once its files change. Thread safe."""
+    """Where each New York date's captured bars of a symbol end, from the session calendar
+    (reloaded once its files change): the extended close (after the post-market) when the
+    symbol has a bar at or after the regular close that day, else the regular close, so a symbol
+    not read in the post-market (every day before it, or a day the bot ran the regular session
+    only) keeps its points and overshoot up to 16:00. Thread safe."""
 
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -91,7 +96,8 @@ class Closes:
         self._key: object = None
         self._calendar: SessionCalendar | None = None
 
-    def close(self, day: date) -> Close:
+    def close(self, day: date, bars: Sequence[_Priced]) -> Close:
+        """The end for `bars`, one symbol's bars of `day` (see the class)."""
         key = folder_stamp(self.folder)
         with self._lock:
             calendar = self._calendar if key is not None and key == self._key else None
@@ -103,9 +109,11 @@ class Closes:
             with self._lock:
                 self._key, self._calendar = key, calendar
         try:
-            return calendar.day(day).extended_close
+            market = calendar.day(day)
         except CalendarRefused as exc:
             return f"calendar refuses {day.isoformat()}: {safe_cause(exc)}"
+        after_close = bool(bars) and bars[-1].start >= market.regular_close
+        return market.extended_close if after_close else market.regular_close
 
 
 def prices_after(symbol: str, bars: Sequence[_Priced], anchor: datetime,
@@ -192,13 +200,14 @@ def what_if(record: DecisionRecord, bars: Sequence[Bar], settings: ReplaySetting
 
 
 def _signal_after(signal: api.SkippedSignalV1, record: DecisionRecord,
-                  bars: Mapping[str, tuple[Bar, ...]] | str, close: Close,
+                  bars: Mapping[str, tuple[Bar, ...]] | str,
+                  close: Callable[[Sequence[_Priced]], Close],
                   replay: tuple[ReplaySettings, ClockFor] | str,
                   minutes: Sequence[int],
                   day: Mapping[str, tuple[Bar, ...]] | str) -> api.SkippedSignalV1:
-    """`signal` with its prices after (from `day`, the whole trading day's bars) and what-if
-    (from `bars`, the regular session's); each is a cause when it could not be read. Display
-    only, as `trade_after`."""
+    """`signal` with its prices after (from `day`, the whole trading day's bars, up to `close`
+    of the symbol's series) and what-if (from `bars`, the regular session's); each is a cause
+    when it could not be read. Display only, as `trade_after`."""
     try:
         if isinstance(day, str):
             points, points_cause = (), day
@@ -209,7 +218,7 @@ def _signal_after(signal: api.SkippedSignalV1, record: DecisionRecord,
                 record.symbol, series, record.bar_start,
                 None if decision is None else decision.close,
                 "the decision bar was not captured: no reference price" if decision is None
-                else None, minutes, close), None
+                else None, minutes, close(series)), None
         if isinstance(replay, str) or isinstance(bars, str):
             result = api.WhatIfV1(None, None, None, replay if isinstance(replay, str) else bars)
         else:
@@ -252,7 +261,7 @@ class SkippedAfter:
         bars: Mapping[str, tuple[Bar, ...]] | str = {}
         whole: Mapping[str, tuple[Bar, ...]] | str = {}
         replay: tuple[ReplaySettings, ClockFor] | str = ""
-        close: Close = ""
+        close: Close = ""  # the calendar's answer for the day: a cause when it is unreadable
         if base.signals:
             try:
                 bars = day_bars(self.captured_bars, self.paths, day, today)
@@ -266,10 +275,11 @@ class SkippedAfter:
                 replay = replay_inputs(self.paths)
             except NoInputs as exc:
                 replay, transient = safe_cause(exc), transient or exc.transient
-            close = self.closes.close(day)
+            close = self.closes.close(day, ())
             transient = transient or isinstance(close, str)
         value = replace(base, signals=tuple(
-            _signal_after(s, r, bars, close, replay, self.minutes, whole)
+            _signal_after(s, r, bars, lambda series: self.closes.close(day, series), replay,
+                          self.minutes, whole)
             for s, r in zip(base.signals, api.skipped_records(records), strict=True)))
         if not transient:
             with self._lock:

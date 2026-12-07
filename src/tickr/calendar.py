@@ -100,12 +100,6 @@ class MarketDay:
         _require_aware(instant)
         return self.regular_open <= instant < self.regular_close
 
-    def in_trading_day(self, instant: datetime) -> bool:
-        """True when `instant` is in [premarket_open, extended_close): the hours the bot runs
-        and may trade, pre-market to post-market."""
-        _require_aware(instant)
-        return self.premarket_open <= instant < self.extended_close
-
     def before_close(self, minutes: int) -> datetime:
         """Regular close minus `minutes`; refused unless strictly after the regular open."""
         if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:

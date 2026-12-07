@@ -193,15 +193,6 @@ def test_in_regular_session_bounds(cal):
     assert not day.in_regular_session(ny(2026, 7, 15, 16, 0))
 
 
-def test_in_trading_day_bounds(cal):
-    day = cal.day(date(2026, 7, 15))
-    assert not day.in_trading_day(ny(2026, 7, 15, 3, 59))
-    assert day.in_trading_day(ny(2026, 7, 15, 4, 0))
-    assert day.in_trading_day(ny(2026, 7, 15, 16, 30))
-    assert day.in_trading_day(ny(2026, 7, 15, 19, 59))
-    assert not day.in_trading_day(ny(2026, 7, 15, 20, 0))
-
-
 # ----------------------------------------------------------------- refusals
 
 
