@@ -21,6 +21,8 @@ KEYS = frozenset({
     "max_pool_per_day",
     "minute_max_pages_per_run",
     "symbols_per_wave",
+    "read_failures_in_a_row",
+    "read_failure_wait_seconds",
     "workers",
     "bootstrap_samples",
     "bootstrap_seed",
@@ -45,6 +47,8 @@ class BacktestSettings:
     max_pool_per_day: int
     minute_max_pages_per_run: int
     symbols_per_wave: int
+    read_failures_in_a_row: int
+    read_failure_wait_seconds: int
     workers: int
     bootstrap_samples: int
     bootstrap_seed: int
@@ -93,6 +97,10 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
         minute_max_pages_per_run=_count(
             "minute_max_pages_per_run", table["minute_max_pages_per_run"], 1),
         symbols_per_wave=_count("symbols_per_wave", table["symbols_per_wave"], 1),
+        read_failures_in_a_row=_count(
+            "read_failures_in_a_row", table["read_failures_in_a_row"], 1),
+        read_failure_wait_seconds=_count(
+            "read_failure_wait_seconds", table["read_failure_wait_seconds"], 1),
         workers=_count("workers", table["workers"], 1),
         bootstrap_samples=_count("bootstrap_samples", table["bootstrap_samples"], 1),
         bootstrap_seed=_count("bootstrap_seed", table["bootstrap_seed"], 0),

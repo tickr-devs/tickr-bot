@@ -22,7 +22,7 @@ from tickr.backtest.universe import (
 )
 from tickr.broker.base import RateLimited
 from tickr.broker.budget import BudgetExhausted, RequestBudget, RouteLimit
-from tickr.broker.webull import InstrumentPage
+from tickr.broker.webull import BrokerReadFailed, InstrumentPage
 from tickr.strategy.price_action_v1 import dollar_volume_check
 
 from .helpers import ROOT, UTC, FakeHistory, calendar, cfg, daily_bar, flat_bars, row
@@ -99,6 +99,66 @@ def test_universe_refuses_a_list_that_brings_nothing_new(tmp_path):
     with pytest.raises(BacktestError, match="not advancing"):
         fetch.fetch_universe(FakeHistory(empty, {}, {}), cfg(), SETTINGS, tmp_path,
                              no_sleep, quiet)
+
+
+class _Failing(FakeHistory):
+    """Minute reads that fail with the given errors first, then answer."""
+
+    def __init__(self, failures):
+        super().__init__({}, {}, {})
+        self.failures = list(failures)
+
+    def minute_bars(self, symbols, end, count):
+        if self.failures:
+            failure = self.failures.pop(0)
+            if not isinstance(failure, BudgetExhausted):
+                self.requests += 1  # a budget refusal sends nothing
+            raise failure
+        self.requests += 1
+        return []
+
+
+END = datetime(2026, 11, 13, 21, 0, tzinfo=UTC)
+
+
+def test_steady_reads_again_after_no_answer_or_a_server_error():
+    source = _Failing([BrokerReadFailed("BARS", None, "SDK.HttpError"),
+                       BrokerReadFailed("BARS", 503, None)])
+    waits: list[float] = []
+    assert fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1) == []
+    assert source.requests == 3
+    assert waits == [SETTINGS.read_failure_wait_seconds] * 2
+
+
+def test_steady_refuses_after_failures_in_a_row():
+    limit = SETTINGS.read_failures_in_a_row
+    source = _Failing([BrokerReadFailed("BARS", None, "SDK.HttpError")] * limit)
+    waits: list[float] = []
+    with pytest.raises(BrokerReadFailed):
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+    assert source.requests == limit
+    assert len(waits) == limit - 1
+
+
+def test_steady_keeps_the_count_across_a_budget_wait():
+    limit = SETTINGS.read_failures_in_a_row
+    no_answer = BrokerReadFailed("BARS", None, "SDK.HttpError")
+    source = _Failing([no_answer, BudgetExhausted("/bars", "window full", 7.0),
+                       RateLimited("HTTP 429"), *[no_answer] * limit])
+    waits: list[float] = []
+    with pytest.raises(BrokerReadFailed):
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+    assert source.requests == limit + 1  # the reads that failed, plus the one answered by 429
+    assert waits.count(7.0) == 1
+    assert waits.count(SETTINGS.read_failure_wait_seconds) == limit - 1
+
+
+def test_steady_passes_a_request_error_through_at_once():
+    source = _Failing([BrokerReadFailed("BARS", 400, "BAD_REQUEST")])
+    waits: list[float] = []
+    with pytest.raises(BrokerReadFailed):
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+    assert source.requests == 1 and waits == []
 
 
 def test_patiently_waits_for_the_budget():
