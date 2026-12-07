@@ -27,11 +27,14 @@ src/tickr/auth/*
 config/auth.toml
 config/signin/*
 # How the bot and the sign-in service start, restart and receive their secrets on the server.
+Dockerfile
 ops/docker/*
 ops/systemd/*
 ops/auth/*
-# The invariants of the code above.
+# The invariants of the code above, and the tests of the Production barrier, the config refusals
+# and the command line.
 tests/test_invariants.py
+tests/test_config.py
 # The tests and recorded broker responses of the code above: weakening them weakens its protection.
 tests/broker/*
 tests/engine/*
