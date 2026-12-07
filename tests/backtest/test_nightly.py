@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 import pytest
@@ -14,6 +14,7 @@ from tickr.backtest import fetch, nightly
 from tickr.backtest.errors import BacktestError
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import PoolEntry, read_caps, read_pool, write_caps, write_pool
+from tickr.broker.webull import BrokerReadFailed
 
 from .helpers import NY, ROOT, FakeHistory, calendar, cfg, daily_bar, flat_bars
 
@@ -154,3 +155,56 @@ def test_a_session_without_candidates_is_fetched_once_and_has_one_row(tmp_path):
     assert night(tmp_path, again, at(NEW_DAY, 23)).new_sessions == 0 and again.requests == 0
     caps = read_caps(current / "pool_cap.csv")
     assert [c.session_date for c in caps] == [NEW_DAY] and caps[0].candidates == 0
+
+
+class _FlakyDaily(FakeHistory):
+    """Daily reads that get no answer the first `failures` times."""
+
+    def __init__(self, base: FakeHistory, failures: int) -> None:
+        super().__init__(base.pages, base.daily, base.minutes)
+        self.failures = failures
+
+    def daily_bars(self, symbols, end, count):
+        if self.failures:
+            self.failures -= 1
+            self.requests += 1
+            raise BrokerReadFailed("BARS", None, "SDK.HttpError")
+        return super().daily_bars(symbols, end, count)
+
+
+def _clocked_night(tmp_path, history, now, settings, seed_folder):
+    """A night whose clock moves on by each wait."""
+    clock = [now]
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        clock[0] += timedelta(seconds=seconds)
+
+    return waits, lambda: nightly.run_nightly(
+        history, calendar(), cfg(), settings, HISTORY, tmp_path / "nightly", seed_folder,
+        lambda: clock[0], sleep, lambda _t: None)
+
+
+def test_a_read_with_no_answer_is_read_again_and_the_night_completes(tmp_path):
+    folder = seed(tmp_path)
+    history = _FlakyDaily(source(), 1)
+    waits, run = _clocked_night(tmp_path, history, at(NEW_DAY, 20), SETTINGS, folder)
+    assert run().new_sessions == 1
+    assert waits == [SETTINGS.read_failure_wait_seconds]
+
+
+def test_the_deadline_stops_the_wait_after_a_failed_read(tmp_path):
+    folder = seed(tmp_path)
+    before = (folder / "pool.csv").read_text()
+    long_wait = replace(SETTINGS, read_failure_wait_seconds=int(timedelta(hours=14)
+                                                                .total_seconds()))
+    history = _FlakyDaily(source(), 1)
+    waits, run = _clocked_night(tmp_path, history, at(NEW_DAY, 20), long_wait, folder)
+    with pytest.raises(BacktestError, match="before the next session"):
+        run()
+    assert history.requests == 1 and len(waits) == 1
+    outcome = json.loads((tmp_path / "nightly" / "nightly.json").read_text())
+    assert "before the next session" in outcome["cause"]
+    assert not (tmp_path / "nightly" / nightly.CURRENT).exists()  # nothing swapped in
+    assert (folder / "pool.csv").read_text() == before

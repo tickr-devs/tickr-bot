@@ -153,7 +153,7 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
         margin = timedelta(minutes=settings.nightly_stop_minutes_before_open)
         deadline = Deadline(next_open(calendar, start, lookback) - margin, now, sleep)
         deadline.check()
-        guarded = _Guarded(source, deadline)
+        guarded = fetch.Steady(_Guarded(source, deadline), settings, deadline.sleep, log)
         root.mkdir(parents=True, exist_ok=True)
         free_mb = shutil.disk_usage(root).free // BYTES_PER_MB
         if free_mb < settings.nightly_min_free_disk_mb:

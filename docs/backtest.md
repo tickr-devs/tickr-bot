@@ -19,7 +19,9 @@ python -m tickr.backtest run --out data/backtest --results out/backtest \
 `fetch-all` = `fetch-universe`, `fetch-daily`, `select`, `fetch-minutes` (each also runs alone).
 Every fetch step is resumable: finished files are skipped, so rerun the same command after an
 interruption. Requests take the bot's request budget; when it refuses, the step waits the time it
-names. The first response of each kind and every failed one are kept in `<out>/raw/`.
+names. A read that gets no answer or an HTTP 5xx is sent again after `read_failure_wait_seconds`,
+up to `read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
+a rerun resumes. The first response of each kind and every failed one are kept in `<out>/raw/`.
 
 1. **Universe** (`universe.jsonl`): the full instrument list (`/trading/instruments/stocks/
    profiles/list` without symbols, paged by `pagination_key`) for bot.toml

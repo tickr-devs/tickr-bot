@@ -26,6 +26,7 @@ from tickr.backtest.sessions import ONE_DAY, sessions_before, sessions_between
 from tickr.backtest.settings import BacktestSettings
 from tickr.broker.base import RateLimited
 from tickr.broker.budget import BudgetExhausted
+from tickr.broker.webull import BrokerReadFailed
 from tickr.calendar import NEW_YORK, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import SymbolsRefused
@@ -94,6 +95,60 @@ def patiently[T](call: Callable[[], T], sleep: Sleep, log: Log) -> T:
             sleep(refused.retry_after_seconds)
         except RateLimited as limited:
             log(f"provider rate limit: {limited}; waiting for the budget pause")
+
+
+HTTP_SERVER_ERROR_MIN = 500  # protocol constant: 5xx is the server's failure, not the request's
+
+
+def _transient(failure: BrokerReadFailed) -> bool:
+    """No answer at all (transport failure) or a server error: the same read may succeed."""
+    return failure.http_status is None or failure.http_status >= HTTP_SERVER_ERROR_MIN
+
+
+class Steady:
+    """A HistorySource whose reads survive a short outage: a read that got no answer or a
+    server error is read again after `[backtest] read_failure_wait_seconds`, up to
+    `read_failures_in_a_row` failures of the same read; then the last failure is raised.
+    Reads only (market data), so a repeat changes nothing at the broker. It also waits out the
+    request budget and a 429 itself (as `patiently` does), so the count of one read survives
+    those waits: a budget refusal sent nothing and neither resets nor adds to it. Any other
+    refusal (unknown symbol, 4xx) passes through at once."""
+
+    def __init__(self, source: HistorySource, settings: BacktestSettings,
+                 sleep: Sleep = time.sleep, log: Log = print) -> None:
+        self._source, self._settings, self._sleep, self._log = source, settings, sleep, log
+
+    @property
+    def requests(self) -> int:
+        return self._source.requests
+
+    def instruments(self, sub_category: str, pagination_key: str | None) -> PageLike:
+        return self._steady(lambda: self._source.instruments(sub_category, pagination_key))
+
+    def daily_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[Any]:
+        return self._steady(lambda: self._source.daily_bars(symbols, end, count))
+
+    def minute_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
+        return self._steady(lambda: self._source.minute_bars(symbols, end, count))
+
+    def _steady[T](self, read: Callable[[], T]) -> T:
+        failures = 0
+        while True:
+            try:
+                return read()
+            except BudgetExhausted as refused:
+                self._sleep(refused.retry_after_seconds)
+            except RateLimited as limited:
+                self._log(f"provider rate limit: {limited}; waiting for the budget pause")
+            except BrokerReadFailed as failure:
+                if not _transient(failure):
+                    raise
+                failures += 1
+                if failures >= self._settings.read_failures_in_a_row:
+                    raise
+                self._log(f"read failed ({failure}), {failures} in a row; reading again in "
+                          f"{self._settings.read_failure_wait_seconds} s")
+                self._sleep(self._settings.read_failure_wait_seconds)
 
 
 def _write_lines(path: Path, records: Iterable[dict[str, Any]]) -> None:

@@ -180,7 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                                   lambda: datetime.now(UTC))
             print(f"nightly: done, data ends {outcome.last_day}, {outcome.requests} requests")
             return 0
-        source = _history(cfg, out)
+        source = fetch.Steady(_history(cfg, out), settings)
         if args.step in ("fetch-universe", "fetch-all"):
             symbols = fetch.fetch_universe(source, cfg, settings, out)
         if args.step in ("fetch-daily", "fetch-all"):
