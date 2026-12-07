@@ -230,6 +230,21 @@ def replay_inputs(paths: SimulationPaths) -> tuple[ReplaySettings, ClockFor]:
     return settings, calendar_clock(load_calendar(paths), paths.session)
 
 
+def whole_day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
+                   today: date) -> dict[str, tuple[Bar, ...]]:
+    """The whole trading day's captured bars (`CapturedBarsDays.whole_day`), for what is shown
+    as it happened; the simulations replay the regular session's (`day_bars`)."""
+    try:
+        found = bars.whole_day(paths.capture / day.isoformat(), open_tail=day == today)
+    except CaptureError as exc:
+        raise NoInputs(f"capture file refused: {safe_cause(exc)}") from exc
+    except OSError as exc:
+        raise NoInputs(f"capture file refused: {type(exc).__name__}", transient=True) from exc
+    if found is None:
+        raise NoInputs(f"no captured bars for {day.isoformat()}")
+    return found
+
+
 def day_bars(bars: CapturedBarsDays, paths: SimulationPaths, day: date,
              today: date) -> dict[str, tuple[Bar, ...]]:
     path = existing(bars_file(paths, day))  # plain or archived (.gz)

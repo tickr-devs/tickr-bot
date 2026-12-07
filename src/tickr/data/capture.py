@@ -59,7 +59,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import IO, Any
 
-from tickr.archive import GZ_SUFFIX, complete_lines, open_text
+from tickr.archive import GZ_SUFFIX, complete_lines, existing, open_text
 from tickr.calendar import ny_date_of
 from tickr.config import Config
 from tickr.data.base import (
@@ -93,6 +93,9 @@ BOT_STOP = "bot-stop"
 NOTICE_STATUS_TYPE = "1001"
 STREAM_SOURCE = "stream"
 CAPTURE_KEYS = frozenset({"provider", "receipt_time"})
+# A record of bars-extended.jsonl also names its session: PRE or POST.
+SESSION_KEY = "session"
+EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 NEWLINE = b"\n"
 
 
@@ -427,13 +430,26 @@ def _captured_bar(captured: Path, number: int, text: str) -> Bar:
         record = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CaptureError(f"{captured.name}:{number}: invalid JSON: {exc.msg}") from exc
-    if not isinstance(record, dict) or set(record) != BAR_KEYS | CAPTURE_KEYS:
+    # bars-extended.jsonl names each bar's session; bars.jsonl never does.
+    extended = captured.name.removesuffix(GZ_SUFFIX) == BARS_EXTENDED_FILE
+    keys = BAR_KEYS | CAPTURE_KEYS | ({SESSION_KEY} if extended else set())
+    if not isinstance(record, dict) or set(record) != keys:
         raise CaptureError(f"{captured.name}:{number}: not a captured bar record")
+    if extended and record[SESSION_KEY] not in EXTENDED_SESSIONS:
+        raise CaptureError(f"{captured.name}:{number}: a bar names an unknown session")
     bar_only = {k: record[k] for k in BAR_KEYS}
     try:
         return bar_from_record(captured.name, number, bar_only)
     except BarFileError as exc:
         raise CaptureError(f"{captured.name}:{number}: {type(exc).__name__}") from exc
+
+
+# One symbol's whole_day merge: (its regular part, its extended part, the two merged).
+_Merged = tuple[tuple[Bar, ...], tuple[Bar, ...], tuple[Bar, ...]]
+
+
+def _bar_start(bar: Bar) -> datetime:
+    return bar.start
 
 
 class _BarsTail:
@@ -539,10 +555,19 @@ class CapturedBarsDays:
     held twice: after New York midnight the first read of yesterday's file as a past day takes it
     over from today's slot, which held it until then, instead of parsing a second copy."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, extended: bool = True) -> None:
         self._locks = {"_open": threading.Lock(), "_closed": threading.Lock()}
         self._open: _BarsTail | None = None  # today's file, still being appended to
         self._closed: _BarsTail | None = None  # the last other day's file read
+        # bars-extended.jsonl files (whole_day), in a reader of their own made here, never
+        # later by two threads at once; that reader holds no third.
+        self._extended = CapturedBarsDays(extended=False) if extended else None
+        # whole_day's merged answer per symbol, kept while neither of its two parts changed,
+        # one day folder per slot as the files are (today's, and the last other one):
+        # open_tail -> (folder, {symbol: (regular part, extended part, merged)}), the parts
+        # compared by identity.
+        self._merged: dict[bool, tuple[Path, dict[str, _Merged]]] = {}
+        self._merged_lock = threading.Lock()
 
     def by_symbol(self, captured: Path, *, open_tail: bool) -> dict[str, tuple[Bar, ...]]:
         """Each symbol's bars of `captured` (plain or archived), oldest first, one per start:
@@ -567,6 +592,44 @@ class CapturedBarsDays:
         past day's answers and bars index are on disk, so the API does not keep its parse."""
         with self._locks["_closed"]:
             self._closed = None
+        if self._extended is not None:
+            self._extended.release_past()
+        with self._merged_lock:
+            self._merged.pop(False, None)
+
+    def whole_day(self, folder: Path, *, open_tail: bool) -> dict[str, tuple[Bar, ...]] | None:
+        """Each symbol's bars of the day folder `folder` across its whole trading day: the
+        regular session's bars.jsonl and the pre-market's and post-market's
+        bars-extended.jsonl (plain or archived), oldest first, one per start (a start in both
+        keeps the regular file's bar). None when the folder has neither file. Each file is read
+        on as `by_symbol` reads it, and a symbol is merged again only when a new line touched
+        one of its two parts. Raises CaptureError or OSError like `by_symbol`."""
+        regular = existing(folder / BARS_FILE)
+        extended = existing(folder / BARS_EXTENDED_FILE)
+        if regular is None and extended is None:
+            return None
+        main = {} if regular is None else self.by_symbol(regular, open_tail=open_tail)
+        if extended is None or self._extended is None:
+            return main
+        outside = self._extended.by_symbol(extended, open_tail=open_tail)
+        merged = dict(main)
+        with self._merged_lock:
+            slot = self._merged.get(open_tail)
+            previous = slot[1] if slot is not None and slot[0] == folder else {}
+            kept: dict[str, _Merged] = {}
+            for symbol, extra in outside.items():
+                own = main.get(symbol, ())
+                last = previous.get(symbol)
+                if last is not None and last[0] is own and last[1] is extra:
+                    both = last[2]
+                else:
+                    have = {b.start for b in own}
+                    both = tuple(sorted((*own, *(b for b in extra if b.start not in have)),
+                                        key=_bar_start))
+                kept[symbol] = (own, extra, both)
+                merged[symbol] = both
+            self._merged[open_tail] = (folder, kept)
+        return merged
 
     def _taken_over(self, captured: Path) -> _BarsTail | None:
         """Today's tail of `captured`, removed from its slot, when that slot holds it; it then

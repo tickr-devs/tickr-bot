@@ -18,7 +18,7 @@ from tickr.api.observer_results import SimulationPaths
 from tickr.api.server import settings_from_config
 from tickr.calendar import SessionCalendar
 from tickr.config import ConfigError
-from tickr.data.capture import read_captured_bars
+from tickr.data.capture import BARS_EXTENDED_FILE, read_captured_bars
 from tickr.observers.log import DecisionLog
 from tickr.replay.clock import calendar_clock
 from tickr.replay.settings import load_settings
@@ -27,12 +27,13 @@ from tickr.research.whatif import simulate_one
 from tickr.strategy.base import Role
 
 from .schema_check import errors
-from .test_decisions import ACTIVE, ROOT, _write
+from .test_decisions import ACTIVE, BAR, ROOT, _write
 from .test_history import DAY, LATER, OPEN, _bars_file, _run, _store, _trade
 from .test_skipped import M1, _capture, _enter, cfg  # noqa: F401 - pytest fixture
 
 CALENDAR = ROOT / "config" / "calendar"
 CLOSE = datetime(2026, 11, 16, 21, 0, tzinfo=UTC)  # 16:00 New York
+EXTENDED_CLOSE = datetime(2026, 11, 17, 1, 0, tzinfo=UTC)  # 20:00 New York
 AFTER = AfterSettings((1, 5, 15, 60), 4, CALENDAR)
 
 
@@ -55,6 +56,20 @@ def test_the_close_of_the_bar_covering_the_moment():
     assert (one.minutes, one.at, one.price, one.change_usd, one.cause) == (
         1, anchor + M1, Decimal("12.01"), Decimal("0.01"), None)
     assert (five.price, five.change_usd) == (Decimal("12.05"), Decimal("0.05"))
+
+
+def test_a_point_in_the_post_market_reads_its_bar_until_the_extended_close():
+    """The day's end is the extended close: a point after 16:00 is the post-market bar's close,
+    and only a point at or after 20:00 ends with the session."""
+    first = int((CLOSE - OPEN) / M1)  # the 16:00 minute, counted from the open
+    bars = [_bar(m, "12.10", "12.30") for m in range(first, first + 7)]
+    anchor = CLOSE + timedelta(seconds=20)
+    one, five = _points(bars, anchor, close=EXTENDED_CLOSE)
+    assert (one.price, five.price, one.cause, five.cause) == (
+        Decimal("12.30"), Decimal("12.30"), None, None)
+    (late,) = _points(bars, EXTENDED_CLOSE - timedelta(seconds=30), close=EXTENDED_CLOSE,
+                      minutes=(1,))
+    assert late.cause == "the session ended at 2026-11-17T01:00:00.000Z"
 
 
 @pytest.mark.parametrize("bars, close, cause", [
@@ -116,16 +131,33 @@ def test_overshoot_without_bars_is_null_with_the_cause(bars, close, cause):
     assert overshoot(_closed(OPEN), bars, 5, close, 4) == (None, None, cause)
 
 
-def test_the_overshoot_window_stops_at_the_regular_close():
+def test_the_overshoot_window_stops_at_the_given_session_end():
     bars = [_bar(0, "12", "12"), _bar(1, "12.30", "12"), _bar(2, "15.00", "12")]
     assert overshoot(_closed(OPEN), bars, 60, OPEN + 2 * M1, 4)[0] == Decimal("0.30")
 
 
 def test_closes_come_from_the_calendar_and_name_a_refused_day():
     closes = Closes(CALENDAR)
-    assert closes.close(DAY) == CLOSE
-    assert closes.close(DAY - timedelta(days=1)).startswith("calendar refuses 2026-11-15")
-    assert Closes(CALENDAR / "missing").close(DAY).startswith("session calendar unreadable")
+    regular = [_bar(0, "12", "12"), _bar(359, "12", "12")]  # OPEN is 10:00: up to 15:59
+    assert closes.close(DAY, ()) == CLOSE
+    assert closes.close(DAY, regular) == CLOSE
+    # A bar at or after 16:00 (the symbol was read in the post-market): the day runs to 20:00.
+    assert closes.close(DAY, [*regular, _bar(360, "12", "12")]) == EXTENDED_CLOSE
+    assert closes.close(DAY - timedelta(days=1), ()).startswith("calendar refuses 2026-11-15")
+    assert Closes(CALENDAR / "missing").close(DAY, ()).startswith("session calendar unreadable")
+
+
+def test_a_last_hour_exit_keeps_its_overshoot_without_post_market_bars():
+    """A trade closed at 15:30 whose symbol has bars up to 15:59 only: the window ends at the
+    regular close, so the overshoot is a value; with post-market bars it runs on past 16:00."""
+    closes = Closes(CALENDAR)
+    regular = [_bar(m, "12.10", "12") for m in range(330, 360)]  # 15:30 to 15:59
+    exit_at = OPEN + 330 * M1 + timedelta(seconds=10)
+    usd, _, cause = overshoot(_closed(exit_at), regular, 60, closes.close(DAY, regular), 4)
+    assert (usd, cause) == (Decimal("0.10"), None)
+    post = [*regular, *(_bar(m, "12.50", "12") for m in range(360, 391))]  # to 16:30
+    usd, _, cause = overshoot(_closed(exit_at), post, 60, closes.close(DAY, post), 4)
+    assert (usd, cause) == (Decimal("0.50"), None)
 
 
 # ---------------------------------------------------------------- day-v1
@@ -162,6 +194,24 @@ def test_day_trades_carry_prices_after_and_overshoot(paths):
         Decimal("0.30"), Decimal("0.0600"), None)
     body = contract.to_jsonable(document)
     assert errors(contract.json_schema(contract.DayV1), body) == []
+
+
+def test_a_trade_closed_in_the_post_market_reads_its_post_market_bars(paths):
+    store = _store(paths)
+    exit_at = OPEN + 390 * M1  # 16:30 New York
+    _trade(store, _run(store), "t1", exit_at)  # exit 12.75, 10 shares, 1 R = 50
+    store.close()
+    _bars_file(paths, DAY, [_line(m, "12.95", "12.50") for m in range(300, 360)])  # to 15:59
+    post = [json.loads(_line(m, "13.05" if m == 400 else "12.95",
+                             "12.91" if m == 391 else "12.90"))
+            for m in range(390, 451)]  # 16:30 to 17:30
+    (paths.capture / DAY.isoformat() / BARS_EXTENDED_FILE).write_text(
+        "".join(json.dumps({**r, "session": "POST"}) + "\n" for r in post), "utf-8")
+    (trade,) = History(paths, AFTER).day(DAY, LATER).trades
+    assert [(p.minutes, p.price, p.cause) for p in trade.prices_after] == [
+        (1, Decimal("12.91"), None), (5, Decimal("12.90"), None),
+        (15, Decimal("12.90"), None), (60, Decimal("12.90"), None)]
+    assert (trade.overshoot_usd, trade.overshoot_cause) == (Decimal("0.30"), None)
 
 
 def test_the_daily_loss_path_never_computes_them(paths):
@@ -205,6 +255,49 @@ def test_skipped_rows_carry_prices_after_and_the_whatif_simulation(cfg):  # noqa
     assert errors(contract.json_schema(contract.SkippedV1), body) == []
     # Same files: the memo answers without simulating again.
     assert skipped.document(DAY, DAY + timedelta(days=1), records, log.path(DAY))[0] is document
+
+
+def _extended_bars(cfg, start, closes) -> Path:  # noqa: F811 - the config, not the fixture
+    """bars-extended.jsonl of DAY: one PRE bar of ABCD per close, a minute apart from `start`."""
+    path = (cfg.root / cfg.run.data_dir / cfg.market_data.capture_dir / cfg.environment_name
+            / DAY.isoformat() / BARS_EXTENDED_FILE)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [json.dumps({"symbol": "ABCD", "start": (start + n * M1).isoformat(), "open": c,
+                         "high": c, "low": c, "close": c, "volume": "1000", "provider": "test",
+                         "receipt_time": (start + (n + 1) * M1).isoformat(), "session": "PRE"})
+             + "\n" for n, c in enumerate(closes)]
+    path.write_text("".join(lines), "utf-8")
+    return path
+
+
+def test_a_pre_market_signal_takes_its_prices_after_from_the_extended_bars(cfg):  # noqa: F811
+    log = DecisionLog.from_config(cfg)
+    _write(log, _enter(ACTIVE, Role.ACTIVE, minute=-120, admission=Admission.REFUSED,
+                       cause="POSITION_LIMIT_REACHED: x"))  # decision bar 08:00 New York
+    skipped = SkippedAfter(SimulationPaths.from_config(cfg), (1, 5), 4)
+    records = log.records(DAY, role=Role.ACTIVE)
+    later = DAY + timedelta(days=1)
+    # Only the pre-market's file: the points come from it; the what-if, which replays the
+    # regular session's bars, has none.
+    extended = _extended_bars(cfg, BAR - 120 * M1, ["12.00", "12.10", "12.10", "12.10",
+                                                    "12.10", "12.10", "12.20"])
+    first, kept = skipped.document(DAY, later, records, log.path(DAY))
+    (signal,) = first.signals
+    assert kept and [(p.minutes, p.price, p.change_usd) for p in signal.prices_after] == [
+        (1, Decimal("12.10"), Decimal("0.10")), (5, Decimal("12.10"), Decimal("0.10"))]
+    assert signal.what_if.cause == f"no captured bars for {DAY.isoformat()}"
+    # The regular session's file arrives: the what-if replays it, the points stay the
+    # pre-market's; a grown extended file alone also builds the answer again.
+    _capture(cfg)
+    second = skipped.document(DAY, later, records, log.path(DAY))[0]
+    assert second is not first and second.signals[0].what_if.cause != signal.what_if.cause
+    assert second.signals[0].prices_after == signal.prices_after
+    with open(extended, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"symbol": "ABCD", "start": (BAR - 113 * M1).isoformat(),
+                                 "open": "12.40", "high": "12.40", "low": "12.40",
+                                 "close": "12.40", "volume": "1", "provider": "test",
+                                 "receipt_time": BAR.isoformat(), "session": "PRE"}) + "\n")
+    assert skipped.document(DAY, later, records, log.path(DAY))[0] is not second
 
 
 def test_a_signal_that_cannot_be_simulated_says_why(cfg):  # noqa: F811

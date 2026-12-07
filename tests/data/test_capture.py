@@ -349,3 +349,64 @@ def test_discovery_lists_go_to_the_flow_file_and_recorder_lists_to_their_own(tmp
     assert [(r["symbol"], r.get("session")) for r in passes] == [("AAA", None), ("BBB", "PRE")]
     recorded = lines(tmp_path / DAY / "screener-recorded.jsonl")
     assert [(r["symbol"], r["session"]) for r in recorded] == [("CCC", "POST")]
+
+
+def test_whole_day_merges_the_extended_bars_and_keeps_the_regular_bar_of_a_shared_start(tmp_path):
+    from tickr.data.base import ScreenerSession
+    from tickr.data.capture import CapturedBarsDays
+
+    w = CaptureWriter(tmp_path, "fake")
+    regular = bars("AAA", 2)
+    w.bars(regular, "fake", NOW)
+    early = [Bar("AAA", b.start - timedelta(hours=5), b.open, b.high, b.low, b.close, b.volume)
+             for b in regular]
+    same = Bar("AAA", regular[0].start, D("1"), D("1"), D("1"), D("1"), D("1"))
+    w.bars([*early, same], "fake", NOW, session=ScreenerSession.PRE)
+    w.close()
+    reader = CapturedBarsDays()
+    found = reader.whole_day(tmp_path / DAY, open_tail=False)
+    assert found is not None
+    assert [b.start for b in found["AAA"]] == sorted(b.start for b in (*early, *regular))
+    assert found["AAA"][2] == regular[0]  # the regular file's bar of a start in both
+    assert reader.whole_day(tmp_path / "2000-01-01", open_tail=False) is None
+    # Unchanged files: the same merged bars, not merged again.
+    again = reader.whole_day(tmp_path / DAY, open_tail=False)
+    assert again is not None and again["AAA"] is found["AAA"]
+
+
+def test_whole_day_merges_again_when_a_part_of_a_symbol_grows(tmp_path):
+    from tickr.data.base import ScreenerSession
+    from tickr.data.capture import CapturedBarsDays
+
+    def write(found: list[Bar], session: ScreenerSession | None = None) -> None:
+        w = CaptureWriter(tmp_path, "fake")
+        w.bars(found, "fake", NOW, session=session)
+        w.close()
+
+    regular = bars("AAA", 2)
+    early = bars("AAA", 2, start=OPEN - timedelta(hours=5))
+    write([*regular, *bars("BBB", 1)])
+    write([*early, *bars("BBB", 1, start=OPEN - timedelta(hours=5))], ScreenerSession.PRE)
+    reader = CapturedBarsDays()
+    first = reader.whole_day(tmp_path / DAY, open_tail=True)
+    assert first is not None
+
+    # The extended part grows: the new pre-market bar sits in start order.
+    later_early = bars("AAA", 1, close="11", start=OPEN - timedelta(hours=4))
+    write(later_early, ScreenerSession.PRE)
+    grown = reader.whole_day(tmp_path / DAY, open_tail=True)
+    assert grown is not None
+    assert [b.start for b in grown["AAA"]] == sorted(
+        b.start for b in (*early, *later_early, *regular))
+    assert grown["BBB"] is first["BBB"]  # unchanged parts: the kept merge
+
+    # The regular part grows, with one bar at a start the extended file also holds.
+    shared = Bar("AAA", later_early[0].start, D("12"), D("12"), D("12"), D("12"), D("1"))
+    after = bars("AAA", 1, close="13", start=OPEN + timedelta(minutes=2))
+    write([shared, *after])
+    again = reader.whole_day(tmp_path / DAY, open_tail=True)
+    assert again is not None
+    assert [b.start for b in again["AAA"]] == sorted(
+        b.start for b in (*early, *later_early, *regular, *after))
+    assert shared in again["AAA"] and later_early[0] not in again["AAA"]
+    assert again["BBB"] is first["BBB"]

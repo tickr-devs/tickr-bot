@@ -34,7 +34,7 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.capture import BARS_FILE, CapturedBarsDays, CaptureError
+from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
 from tickr.engine.core import (
     ORDER_HELD,
     ORDER_OBSERVED,
@@ -560,7 +560,7 @@ class History:
         trade = replace(trade, entry=entry, entry_cause=cause, strategy=strategy)
         bars = self._bars_of(trade.symbol, day, today)
         if self.after is not None and self.closes is not None:
-            trade = trade_after(trade, bars, self.closes.close(day), self.after)
+            trade = trade_after(trade, bars, self.closes.close(day, bars), self.after)
         try:
             return trade_metrics(store, trade, bars)
         except MalformedJournal:
@@ -572,16 +572,19 @@ class History:
         return {date.fromisoformat(p.name) for p in self.paths.capture.iterdir()
                 if p.is_dir() and _DAY_DIR.match(p.name)}
 
-    def _bars_file(self, day: date) -> Path:
-        return self.paths.capture / day.isoformat() / BARS_FILE
+    def _bars_file(self, day: date) -> Path | None:
+        """The day's captured bars file that keys its index: the regular session's, else the
+        pre-market's and post-market's (plain or archived); None when there is neither."""
+        folder = self.paths.capture / day.isoformat()
+        return existing(folder / BARS_FILE) or existing(folder / BARS_EXTENDED_FILE)
 
     def _bars_by_symbol(self, day: date, today: date) -> dict[str, tuple[Bar, ...]]:
-        path = existing(self._bars_file(day))  # plain or archived (.gz)
-        if path is None:
-            return {}
+        """The whole trading day's captured bars (04:00 to 20:00 when the bot ran then)."""
         try:
-            # Today's file may be half way through a line the bot is writing.
-            return self.captured_bars.by_symbol(path, open_tail=day == today)
+            # Today's files may be half way through a line the bot is writing.
+            found = self.captured_bars.whole_day(self.paths.capture / day.isoformat(),
+                                                 open_tail=day == today)
+            return {} if found is None else found
         except (CaptureError, OSError) as exc:
             raise HistoryUnavailable(f"capture file unreadable ({type(exc).__name__})") from exc
 
@@ -619,7 +622,7 @@ class History:
         today (still written), without an index, or without a bars file."""
         if self.bars_index is None or day >= today:
             return None
-        return existing(self._bars_file(day))
+        return self._bars_file(day)
 
     def _symbols_on(self, day: date, today: date) -> tuple[str, ...]:
         """The symbols with captured bars that start on `day`, sorted."""
@@ -693,7 +696,7 @@ class History:
                 losses=sum(1 for t in of_day if t.result_gross_usd < 0),
                 result_gross_usd=sum((t.result_gross_usd for t in of_day), ZERO),
                 result_net_usd=total_net(of_day),
-                has_bars=existing(self._bars_file(day)) is not None, clean=clean[day],
+                has_bars=self._bars_file(day) is not None, clean=clean[day],
                 session=day_session(calendar, day)))
         return api.DaysV1(environment=self.paths.environment, days=tuple(summaries))
 
