@@ -12,11 +12,14 @@ import pytest
 
 from tickr.engine.core import Fence
 from tickr.risk.timers import WindowKind
+from tickr.runtime.extended_watch import ExtendedWatchFeed
+from tickr.runtime.massive_feed import IdleFeed
 
 from .test_watched_stop_engine import CFG, POLL, Rig, guard, open_regular, stops
 
 INTERVAL = float(CFG.session.regular_trail_min_interval_seconds)
 CONFIRM = float(CFG.session.regular_trail_confirm_seconds)
+NS = 10**9
 
 
 @pytest.fixture
@@ -177,3 +180,27 @@ def test_a_book_too_wide_raises_nothing(rig: Rig) -> None:
     rig.bid, rig.ask_gap = D("10.50"), D("0.50")
     rig.run(3)
     assert rig.broker.replaced == []
+
+
+class Stream(IdleFeed):
+    """The Massive feed with its connection up: books arrive as the test adds them."""
+
+    def up(self) -> bool:
+        return True
+
+
+def test_the_trail_runs_on_the_book_the_real_massive_watch_serves(rig: Rig) -> None:
+    feed = ExtendedWatchFeed(rig.engine.config, Stream(), rig.store, "watch001", rig.now,
+                             lambda at: WindowKind.REGULAR)
+    rig.engine.watch_quote = feed.quote
+    rig.engine.watch_refresh = feed.refresh
+    t = regular(rig)
+    [stop] = stops(rig, t)
+    feed.feed.ticks.subscribe(["ABC"], int(rig.now().timestamp() * NS))
+    at = int(rig.now().timestamp() * NS)
+    feed.feed.ticks.add("quotes", [{"ticker": "ABC", "bid_price": 10.5, "ask_price": 10.51,
+                                    "bid_size": 100, "ask_size": 100, "sip_timestamp": at}],
+                        at, "test")
+    rig.run(2)  # one pass takes the book (the symbol is followed for its book only), the next
+    assert feed.feed.followed == {"ABC"}  # trails from it
+    assert rig.broker.replaced == [(stop.client_order_id, D(2), D("10.30"))]
