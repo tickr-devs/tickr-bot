@@ -512,6 +512,10 @@ class Engine:
         # Extended trades open when this process started (`recover`): their first watch check
         # counts the time nobody watched (risk.watched_stop.WatchState.after_outage).
         self._open_at_start: set[str] = set()
+        # Per regular trade: when this run last passed it with the regular session open
+        # (monotonic). A hand-over to an extended window within the watch's max gap of it, with
+        # a protecting stop, is no outage (`_hand_over`).
+        self._regular_seen: dict[str, float] = {}
         # Per extended trade: the last usable bid seen and its provider time (exit pricing).
         self._last_usable: dict[str, tuple[Decimal, datetime]] = {}
         # Per extended exit order: when it was sent, or first seen after a start (monotonic).
@@ -1604,9 +1608,17 @@ class Engine:
                    or (to_regular and t.trading_window is not WindowKind.REGULAR)}
         now = datetime.fromtimestamp(self.clock(), UTC)
         self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
+        # A regular trade is read too once an extended window is open: this pass hands it over
+        # and checks its watched stop, which needs this pass's book (16:00, REGULAR to POST).
+        open_now = self._window_open_now()
+        extended_open = open_now in (WindowKind.PRE, WindowKind.POST)
+        if open_now is WindowKind.REGULAR:
+            mono = self.monotonic()
+            self._regular_seen = {t.trade_id: mono for t in trades
+                                  if t.trading_window is WindowKind.REGULAR}
         self.watch_refresh([t.symbol for t in trades
                             if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watched_until_stop],
+                            or t.trade_id in self._watched_until_stop or extended_open],
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
                             if t.trade_id in handing})
         self._note_market_feed()
@@ -2050,18 +2062,26 @@ class Engine:
         outside the regular session) are cancelled first, once each; only when Detail shows
         them ended does the trade change window, in one transaction with its journal row.
         Nothing else is sent meanwhile. Its stop is watched from the change on, not from the
-        transaction: into an extended window with that window's limits (the first check then
-        needs a usable book above the stop, as after an outage), into the regular session
+        transaction: into an extended window with that window's limits, into the regular session
         with the limits of the window it leaves until a broker stop is verified
         (`_watched_until_protected`). A new window's exit is never priced from the bids seen
-        before the change (`_exit_base`)."""
+        before the change (`_exit_base`). The first check needs a usable book above the stop, as
+        after an outage, unless this run passed the trade in the open regular session within
+        the watch's max gap and a stop of it protects now: then the broker stop protected it
+        until this change and its blind clock starts here."""
         tid = trade.trade_id
         watch_window = (target if target is not WindowKind.REGULAR
                         else trade.trading_window if trade.trading_window is not WindowKind.REGULAR
                         else None)
         if watch_window is not None and trade.state is not TradeState.EXITING:
             if tid not in self._watches and target is not WindowKind.REGULAR:
-                self._open_at_start.add(tid)  # first check: a usable book above the stop
+                seen = self._regular_seen.get(tid)
+                gap = watched_stop.watch_limits(target, self.config).max_gap_seconds
+                protected = (trade.trading_window is WindowKind.REGULAR and seen is not None
+                             and Decimal(str(self.monotonic() - seen)) <= gap
+                             and any(self.protects(s) for s in stops))
+                if not protected:
+                    self._open_at_start.add(tid)  # first check: a usable book above the stop
             self._watch_stop(trade, expected, window=watch_window)
             trade = self.trade(tid)
         live = [o for o in (entry, *stops, *exits) if o.live]
@@ -3024,6 +3044,7 @@ class Engine:
         """Call once at startup before anything else. Fences entries until reconciled."""
         self._open_at_start = {t.trade_id for t in self.trades()
                                if t.trading_window is not WindowKind.REGULAR}
+        self._regular_seen = {}  # a start saw nothing in the regular session yet
         for t in self.trades():
             handed = self.store.journal(WINDOW_HANDED_OVER, t.trade_id)
             ended = self.store.journal(HANDED_WATCH_ENDED, t.trade_id)
