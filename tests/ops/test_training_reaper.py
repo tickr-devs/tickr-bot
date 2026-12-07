@@ -415,7 +415,7 @@ def test_an_overlapping_pass_writes_no_heartbeat_and_drops_no_pending_id(env):
 def test_a_non_integer_acknowledgement_is_no_evidence(env):
     ec2, s3 = FakeEC2([]), FakeS3()
     p = {"run": RUN, "token": "xs1-e1-a1-fleet-r5", "why": "x", "since": NOW, "ack": True}
-    s3.objects[HB] = json.dumps({"pending": {"i-e": p}}).encode()
+    s3.objects[HB] = json.dumps({"pending": {"i-e": p}, "time": NOW}).encode()
     hb = run(ec2, s3, NOW + 10**6)
     assert list(hb["pending"]) == ["i-e"] and hb["confirmed"] == []
 
@@ -791,3 +791,69 @@ def test_a_never_seen_machine_without_the_owner_tag_stays_foreign(env):
     ec2, s3 = FakeEC2([inst("i-q", "running", owner=None, kill_at="1")]), FakeS3()
     hb = run(ec2, s3)
     assert hb["foreign"] == ["i-q"] and ec2.terminated == [] and obligations(s3) == []
+
+
+class GapFailS3(DownS3):
+    """A store whose write of a gap object fails with a given code."""
+
+    failgap = None
+
+    def put_object(self, **k):
+        if self.failgap and "gap-" in k["Key"]:
+            raise ClientError(self.failgap)
+        return super().put_object(**k)
+
+
+@pytest.mark.parametrize("code", ["InternalError", "ConditionalRequestConflict", "SlowDown"])
+def test_a_gap_whose_object_fails_once_is_kept_and_stored_by_the_next_pass(env, code):
+    ec2, s3 = FakeEC2([]), GapFailS3()
+    run(ec2, s3)
+    ec2.instances = [inst("i-p", "running", run=RUN, token="tok", kill_at="1")]
+    s3.down = True
+    with pytest.raises(RuntimeError):
+        run(ec2, s3, NOW + 60)
+    s3.down = False
+    ec2.hidden.add("i-p")
+    s3.failgap = code
+    with pytest.raises(RuntimeError):  # the gap is due and not durable: no heartbeat
+        run(ec2, s3, NOW + 7200)
+    assert json.loads(s3.objects[HB])["time"] == NOW  # the stale heartbeat keeps the gap's start
+    s3.failgap = None
+    hb = run(ec2, s3, NOW + 7260)
+    assert hb["gaps"] == [[NOW, NOW + 7260]] and not clean(hb)
+    assert run(ec2, s3, NOW + 7320)["gaps"] == [[NOW, NOW + 7260]]
+
+
+def test_a_heartbeat_without_an_integer_time_is_unreadable(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    d = json.loads(s3.objects[HB])
+    d["time"] = str(d["time"])
+    s3.objects[HB] = json.dumps(d).encode()
+    with pytest.raises(RuntimeError):
+        run(ec2, s3, NOW + 7200)
+    assert json.loads(s3.objects[HB])["time"] == str(NOW)
+
+
+def test_a_missing_heartbeat_with_stored_obligations_is_a_gap_from_an_unknown_start(env):
+    ec2, s3 = (
+        FakeEC2([inst("i-p", "running", run=RUN, token="tok", kill_at=str(NOW + 9999))]),
+        FakeS3(),
+    )
+    run(ec2, s3)
+    del s3.objects[HB]
+    s3.etags.pop(HB, None)
+    hb = run(ec2, s3, NOW + 7200)
+    assert hb["gaps"] == [[0, NOW + 7200]] and not clean(hb)
+
+
+def test_a_missing_heartbeat_with_no_history_starts_clean(env):
+    hb = run(FakeEC2([]), FakeS3())
+    assert hb["gaps"] == [] and clean(hb)
+
+
+def test_a_malformed_gap_key_makes_the_pass_incomplete(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    s3.objects[OB + "gap-1-2-3.json"] = b"{}"
+    assert run(ec2, s3, NOW + 60)["complete"] is False

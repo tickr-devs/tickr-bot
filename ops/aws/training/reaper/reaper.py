@@ -47,7 +47,10 @@ Ownership comes from a stored obligation first: a machine once seen as the pilot
 pilot's whatever its tags say later; only a machine never seen is judged by its owner tag. A pass
 that finds the previous heartbeat older than REAPER_GAP_SECONDS stores that gap as its own object;
 every later heartbeat lists every stored gap ("gaps"), so a launcher treats a dispatch alive
-during a gap as unresolved until an exact-id read settles it.
+during a gap as unresolved until an exact-id read settles it. A gap that is due and not durable
+holds the heartbeat (none is written, so the stale one keeps the gap's start for the next pass);
+a heartbeat without an integer time counts as unreadable; a missing heartbeat while obligations
+or gaps are stored is a gap from 0 (unknown start), never a clean restart.
 
 Configuration comes from eight named environment variables set by reaper.tf: REAPER_BUCKET,
 REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS, REAPER_OBLIGATION_PREFIX,
@@ -238,8 +241,11 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     except Exception as e:
         ob_ok = False
         hb["errors"].append(f"obligations: {code_of(e)}")
-    for iid, p in prev_pending.items():  # a tracked id whose identity object was never stored
-        if iid not in idents and iid not in done and isinstance(p, dict):
+    unstored: set = set()  # identities known only from the last heartbeat: stored again when seen
+    for iid, p in prev_pending.items():  # the heartbeat's copy of what is not yet durable
+        if iid in done or not isinstance(p, dict):
+            continue
+        if iid not in idents:
             idents[iid] = {
                 "instance": iid,
                 "run": p.get("run", ""),
@@ -249,8 +255,9 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
                 "first_seen": p.get("since", now),
                 "first_state": "tracked",
             }
-            if type(p.get("terminated_at")) is int:
-                terms.setdefault(iid, p["terminated_at"])
+            unstored.add(iid)
+        if type(p.get("terminated_at")) is int:
+            terms.setdefault(iid, p["terminated_at"])
     for iid in done:
         pending.pop(iid, None)
 
@@ -259,17 +266,29 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     # it with nothing made durable. The gap is stored as its own create-only object and listed in
     # every later heartbeat, so a launcher treats a dispatch alive during it as unresolved until
     # an exact-id read of its machine settles it.
+    # A missing heartbeat while obligations or gaps are stored is a gap of unknown start (0): the
+    # history is never restarted clean. A gap that is due and not durable holds the heartbeat
+    # (none is written: the old one, the only memory of the gap, stays and the next pass retries).
+    if prev_time is None and cfg.get("prev_missing") and (idents or done or gaps):
+        prev_time = 0
     if prev_time is not None and now - prev_time > gap:
         if create(f"{ob}gap-{prev_time}-{now}.json", doc({"from": prev_time, "to": now}), "gap"):
             gaps.append([prev_time, now])
+        else:
+            hb["hold"] = True
         hb["errors"].append(f"gap: no heartbeat from {prev_time} to {now}")
 
     def remember(iid, tags, state, lt) -> dict:
         """The identity of a pilot machine: the stored one, else stored now (create-only)."""
-        if iid not in idents:
-            mine = identity(iid, tags, state, now, lt)
+        if iid not in idents or iid in unstored:
+            mine = idents.get(iid) or identity(iid, tags, state, now, lt)
             have = create(f"{ob}{iid}.json", doc(mine), "obligation")
             idents[iid] = json.loads(have) if have is not None else mine
+            if have is None:
+                # not durable: the heartbeat carries it (pending) until a pass stores it
+                track(iid, mine, pending.get(iid, {}).get("why", "identity not stored"))
+            else:
+                unstored.discard(iid)
         ident = idents[iid]
         for k, tag in (("run", "tickr:run"), ("token", "tickr:dispatch")):
             if tags and tags.get(tag, "") != ident.get(k, ""):
@@ -290,7 +309,9 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             pending.pop(iid, None)
             hb["confirmed"].append(iid)
             return True
-        track(iid, idents[iid], "settle record not stored")
+        p = track(iid, idents[iid], "settle record not stored")
+        if iid in terms:
+            p["terminated_at"] = terms[iid]  # the heartbeat keeps the evidence until it is settled
         return False
 
     def ended(iid, t=None, unseen=False):
@@ -458,6 +479,10 @@ def handler(event, context, ec2=None, s3=None, now=None):
                 prev_pending, prev_ok = {}, False
             if type(prev.get("time")) is int:
                 cfg["prev_time"] = prev["time"]
+            else:  # without its time the gap since it cannot be told: unreadable
+                prev_ok = False
+        else:
+            cfg["prev_missing"] = True
     except Exception:
         prev_ok = False
     t = int(now if now is not None else time.time())
@@ -465,6 +490,10 @@ def handler(event, context, ec2=None, s3=None, now=None):
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")
     keys += ("unbounded", "vanished", "held", "gaps", "errors")
     print(json.dumps({k: hb[k] for k in keys}, sort_keys=True))
+    if hb.get("hold"):
+        raise RuntimeError(
+            "a gap could not be stored; no heartbeat written (the next pass retries)"
+        )
     if not prev_ok:
         # The heartbeat cannot be replaced conditionally on a version this pass did not read.
         # The old one stays and grows stale, so the launcher refuses; every obligation this pass
