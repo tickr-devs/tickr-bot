@@ -7,8 +7,9 @@ Massive stream's `websockets` lived in the model extra and stopped the bot at it
 from __future__ import annotations
 
 import ast
-import importlib
+import json
 import re
+import subprocess
 import sys
 from importlib import metadata
 from pathlib import Path
@@ -77,16 +78,28 @@ def _imports(path: Path) -> set[str]:
     return names
 
 
+# Lists the files of the tickr modules that importing the entry point loads. It runs in a fresh
+# interpreter: this test process has already imported whatever the other tests imported.
+LOADED = (
+    "import json, sys, tickr.cli; "
+    "print(json.dumps(sorted(m.__file__ for n, m in list(sys.modules.items()) "
+    "if n.split('.')[0] == 'tickr' and getattr(m, '__file__', None))))"
+)
+
+
+def _loaded_by_entry_point() -> list[str]:
+    """Files of the tickr modules `import tickr.cli` (the bot's `tickr run`) loads."""
+    done = subprocess.run([sys.executable, "-c", LOADED], capture_output=True, text=True,
+                          check=True, cwd=ROOT)
+    return json.loads(done.stdout)
+
+
 def test_every_module_the_bot_imports_is_installed_in_the_server_image():
-    importlib.import_module("tickr.cli")  # the bot's entry point: `tickr run`
     image = _image_distributions()
     owners = metadata.packages_distributions()
     src = ROOT / "src" / "tickr"
     missing = []
-    for name, module in sorted(sys.modules.items()):
-        path = getattr(module, "__file__", None)
-        if not name.startswith("tickr") or path is None:
-            continue
+    for path in _loaded_by_entry_point():
         relative = Path(path).resolve().relative_to(src.resolve()).as_posix()
         for top in sorted(_imports(Path(path))):
             if top == "tickr" or top in sys.stdlib_module_names or (relative, top) in ALLOWED:
