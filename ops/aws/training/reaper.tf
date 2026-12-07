@@ -8,10 +8,14 @@
 # ended machine of a dispatch as <run>/dispatch/<token>.end (create-only, an existing one read
 # back) and writes a heartbeat conditionally on the version it read. Train machines without the
 # owner tag are listed and left alone; IAM lets it terminate only machines with both tags.
+# Every pilot machine it sees gets durable obligation objects (reaper_obligation_prefix): the
+# identity first seen, the termination time EC2 showed, and a settle record once the end receipt
+# is durable. They are written once and read at every pass, so the duty to end a machine and
+# record its end survives a failed heartbeat read or write and a tag that later changes or fades.
 # Monthly cost at the defaults: about 43,800 invocations of 128 MB for under a second each, inside
-# the Lambda free tier and otherwise about $0.10, plus the heartbeat: one S3 LIST and one PUT a
-# minute (about $0.22 each) and one GET a minute (about $0.02); logs kept reaper_log_days. About
-# $0.55 a month in all. Nothing else is billed.
+# the Lambda free tier and otherwise about $0.10, plus two S3 LISTs (heartbeat, obligations) and
+# one PUT a minute (about $0.22 each) and one GET a minute (about $0.02), plus a few objects per
+# machine; logs kept reaper_log_days. About $0.77 a month in all. Nothing else is billed.
 
 data "archive_file" "reaper" {
   type        = "zip"
@@ -63,19 +67,20 @@ data "aws_iam_policy_document" "reaper" {
     resources = [
       "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
       "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
+      "${aws_s3_bucket.research.arn}/${var.reaper_obligation_prefix}*",
     ]
   }
   statement {
     # Without s3:ListBucket, S3 answers a GET of a missing key with 403 AccessDenied instead of
     # 404 NoSuchKey; the first pass (no heartbeat yet) must see "none yet", not an unreadable one.
-    # Listing is limited to the heartbeat key itself.
+    # Listing is limited to the heartbeat key itself and to its own obligations.
     sid       = "TellAMissingHeartbeat"
     actions   = ["s3:ListBucket"]
     resources = [aws_s3_bucket.research.arn]
     condition {
       test     = "StringEquals"
       variable = "s3:prefix"
-      values   = [var.reaper_heartbeat_key]
+      values   = [var.reaper_heartbeat_key, var.reaper_obligation_prefix]
     }
   }
   statement {
@@ -84,6 +89,7 @@ data "aws_iam_policy_document" "reaper" {
     resources = [
       "${aws_s3_bucket.research.arn}/l1/search/*/run/*/dispatch/*.end",
       "${aws_s3_bucket.research.arn}/${var.reaper_heartbeat_key}",
+      "${aws_s3_bucket.research.arn}/${var.reaper_obligation_prefix}*",
     ]
   }
   statement {
@@ -116,11 +122,13 @@ resource "aws_lambda_function" "reaper" {
   reserved_concurrent_executions = var.reaper_reserved_concurrency
   environment {
     variables = {
-      REAPER_BUCKET           = aws_s3_bucket.research.id
-      REAPER_JOB              = var.reaper_job
-      REAPER_HEARTBEAT_KEY    = var.reaper_heartbeat_key
-      REAPER_OWNER            = var.reaper_owner
-      REAPER_FALLBACK_SECONDS = tostring(var.reaper_fallback_seconds)
+      REAPER_BUCKET            = aws_s3_bucket.research.id
+      REAPER_JOB               = var.reaper_job
+      REAPER_HEARTBEAT_KEY     = var.reaper_heartbeat_key
+      REAPER_OWNER             = var.reaper_owner
+      REAPER_FALLBACK_SECONDS  = tostring(var.reaper_fallback_seconds)
+      REAPER_OBLIGATION_PREFIX = var.reaper_obligation_prefix
+      REAPER_MAX_LIFE_SECONDS  = tostring(var.reaper_max_life_seconds)
     }
   }
   depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]

@@ -22,7 +22,9 @@ spec.loader.exec_module(reaper)
 NOW = 1_800_000_000
 RUN = "l1/search/45dc0627/run/search-plan-xs1-p1"
 HB = "jobs/train/reaper-heartbeat"
+OB = "jobs/train/reaper-obligations/"
 FALLBACK = 3600
+MAX_LIFE = 86400
 
 
 class ClientError(Exception):
@@ -86,7 +88,7 @@ class FakeS3:
             set(fail_put),
             set(conflict_put),
         )
-        self.etags, self.n = {}, 0
+        self.etags, self.n, self.page = {}, 0, 2  # two keys a listing page
 
     def put_object(self, Bucket, Key, Body, IfNoneMatch=None, IfMatch=None):
         assert Bucket == "b"
@@ -103,12 +105,17 @@ class FakeS3:
         self.n += 1
         self.objects[Key], self.etags[Key] = Body, f'"v{self.n}"'
 
-    def list_objects_v2(self, Bucket, Prefix, MaxKeys):
+    def list_objects_v2(self, Bucket, Prefix, MaxKeys, ContinuationToken=None):
         assert Bucket == "b"
-        if self.fail_list:
+        if self.fail_list is True or (self.fail_list and Prefix.startswith(self.fail_list)):
             raise ClientError("AccessDenied")
-        ks = sorted(k for k in self.objects if k.startswith(Prefix))[:MaxKeys]
-        return {"Contents": [{"Key": k} for k in ks]} if ks else {"KeyCount": 0}
+        allk = sorted(k for k in self.objects if k.startswith(Prefix))
+        start = int(ContinuationToken or 0)
+        ks = allk[start : start + min(MaxKeys, self.page)]
+        r = {"Contents": [{"Key": k} for k in ks]} if ks else {"KeyCount": 0}
+        if start + len(ks) < len(allk):
+            r.update(IsTruncated=True, NextContinuationToken=str(start + len(ks)))
+        return r
 
     def get_object(self, Bucket, Key):
         assert Bucket == "b"
@@ -151,6 +158,8 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_OWNER", "pilot")
     monkeypatch.setenv("REAPER_HEARTBEAT_KEY", HB)
     monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
+    monkeypatch.setenv("REAPER_OBLIGATION_PREFIX", OB)
+    monkeypatch.setenv("REAPER_MAX_LIFE_SECONDS", str(MAX_LIFE))
 
 
 def run(ec2, s3, now=NOW):
@@ -421,8 +430,9 @@ def test_an_end_receipt_is_written_once(env):
     key = RUN + "/dispatch/xs1-e1-a1-fleet-r1.end"
     assert hb["ends_written"] == [key]
     assert s3.objects[key] == reaper.end_receipt("i-a", RUN, "xs1-e1-a1-fleet-r1", NOW)
-    hb2 = run(ec2, s3)
-    assert hb2["ends_written"] == [] and hb2["errors"] == [] and s3.puts.count(key) == 2
+    hb2 = run(ec2, s3)  # settled: a later pass that still lists it writes nothing for it
+    assert hb2["ends_written"] == [] and hb2["errors"] == [] and s3.puts.count(key) == 1
+    assert hb2["confirmed"] == [] and hb2["pending"] == {}
 
 
 def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
@@ -438,9 +448,10 @@ def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
     )
     s3 = FakeS3()
     hb = run(ec2, s3)
-    assert hb["ends_written"] == [] and list(s3.objects) == [HB]
+    assert hb["ends_written"] == [] and not [k for k in s3.objects if k.endswith(".end")]
     # a dispatch machine EC2 shows terminated without a time keeps its receipt obligation
     assert list(hb["pending"]) == ["i-notime"] and "names no termination time" in hb["errors"][0]
+    assert hb["held"] == ["i-notime"]  # a distinct hold, never a guessed time
 
 
 def test_the_parsers():
@@ -471,7 +482,10 @@ def test_the_iam_policy_limits_the_reaper():
     assert 'variable = "ec2:ResourceTag/tickr:owner"' in term
     assert "/dispatch/*.end" in policy and "secret" not in tf.lower()
     lst = policy.split('sid       = "TellAMissingHeartbeat"', 1)[1].split("statement {", 1)[0]
-    assert 'variable = "s3:prefix"' in lst and "values   = [var.reaper_heartbeat_key]" in lst
+    assert 'variable = "s3:prefix"' in lst
+    assert "values   = [var.reaper_heartbeat_key, var.reaper_obligation_prefix]" in lst
+    put = policy.split('sid     = "EndRecordsAndHeartbeat"', 1)[1].split("statement {", 1)[0]
+    assert "${var.reaper_obligation_prefix}*" in put and "s3:DeleteObject" not in policy
 
 
 def test_no_lifecycle_resource_touches_the_bucket():
@@ -537,3 +551,146 @@ def test_the_lifecycle_printer_only_reads(tmp_path):
         "sts get-caller-identity",
         "s3api get-bucket-lifecycle-configuration",
     }
+
+
+def obligations(s3):
+    return sorted(k[len(OB) :] for k in s3.objects if k.startswith(OB))
+
+
+@pytest.mark.parametrize("fault", ["heartbeat-read", "heartbeat-write"])
+def test_a_termination_during_a_heartbeat_fault_keeps_its_obligation(env, fault):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    ec2.instances = [inst("i-p", "running", run=RUN, token="tok", kill_at=str(NOW))]
+    if fault == "heartbeat-read":
+        s3.fail_get = True
+    else:
+        s3.fail_put.add(HB)
+    with pytest.raises((ClientError, RuntimeError)):
+        run(ec2, s3, NOW + 60)
+    assert ec2.terminated == ["i-p"] and json.loads(s3.objects[HB])["pending"] == {}
+    s3.fail_get, s3.fail_put = False, set()
+    # the identity was stored in its own object although the heartbeat was not
+    assert "i-p.json" in obligations(s3)
+    ec2.hidden.add("i-p")  # a long gap: EC2 no longer lists it, no termination time was seen
+    hb = run(ec2, s3, NOW + 7200)
+    assert hb["vanished"] == ["i-p"] and list(hb["pending"]) == ["i-p"] and hb["confirmed"] == []
+    assert RUN + "/dispatch/tok.end" not in s3.objects
+
+
+def test_a_machine_first_seen_shutting_down_is_tracked_until_its_end(env):
+    m = inst("i-s", "shutting-down", run=RUN, token="tok", kill_at=str(NOW + 999))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    hb = run(ec2, s3)  # a Spot or guest shutdown the reaper did not ask for
+    assert list(hb["pending"]) == ["i-s"] and hb["pending"]["i-s"]["ack"] == NOW
+    ec2.hidden.add("i-s")
+    hb = run(ec2, s3, NOW + 7200)
+    assert hb["vanished"] == ["i-s"] and list(hb["pending"]) == ["i-s"]
+    ec2.hidden = set()
+    m["State"]["Name"], m["StateTransitionReason"] = (
+        "terminated",
+        "Service (2027-01-15 08:00:40 GMT)",
+    )
+    hb = run(ec2, s3, NOW + 7260)
+    assert hb["pending"] == {} and s3.objects[RUN + "/dispatch/tok.end"] == reaper.end_receipt(
+        "i-s", RUN, "tok", NOW + 40
+    )
+
+
+@pytest.mark.parametrize("change", ["removed", "different"])
+def test_the_receipt_is_bound_to_the_first_seen_dispatch(env, change):
+    key = RUN + "/dispatch/tok.end"
+    m = inst("i-t", "terminated", run=RUN, token="tok", reason="User (2027-01-15 08:00:00 GMT)")
+    ec2, s3 = FakeEC2([m]), FakeS3(conflict_put={key})
+    hb = run(ec2, s3)
+    assert hb["pending"]["i-t"]["terminated_at"] == NOW and "i-t.term" in obligations(s3)
+    if change == "removed":
+        m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:dispatch"]
+    else:
+        for t in m["Tags"]:
+            if t["Key"] == "tickr:dispatch":
+                t["Value"] = "different"
+    s3.conflict_put = set()
+    hb = run(ec2, s3, NOW + 60)
+    assert s3.objects[key] == reaper.end_receipt("i-t", RUN, "tok", NOW)
+    assert not [k for k in s3.objects if k.endswith(".end") and k != key]
+    assert hb["pending"] == {} and any("first seen 'tok'" in e for e in hb["errors"])
+
+
+def test_a_receipt_is_rebuilt_from_stored_evidence_after_ec2_forgets_the_machine(env):
+    key = RUN + "/dispatch/tok.end"
+    m = inst("i-u", "terminated", run=RUN, token="tok", reason="User (2027-01-15 08:00:05 GMT)")
+    ec2, s3 = FakeEC2([m]), FakeS3(fail_put={key})
+    run(ec2, s3)
+    ec2.hidden.add("i-u")
+    s3.objects.pop(HB)  # even the heartbeat with its pending copy is gone
+    s3.fail_put = set()
+    hb = run(ec2, s3, NOW + 7200)
+    assert hb["ended_unseen"] == ["i-u"] and s3.objects[key] == reaper.end_receipt(
+        "i-u", RUN, "tok", NOW + 5
+    )
+
+
+@pytest.mark.parametrize("ka", [str(NOW * 1000), str(NOW + MAX_LIFE)])
+def test_a_kill_at_beyond_launch_plus_max_life_is_no_bound(env, ka):
+    ec2, s3 = FakeEC2([inst("i-v", "running", run=RUN, token="tok", kill_at=ka)]), FakeS3()
+    hb = run(ec2, s3, NOW)  # launch + FALLBACK
+    assert hb["unbounded"] == ["i-v"] and ec2.terminated == ["i-v"]
+
+
+def test_a_kill_at_within_max_life_is_watched_until_it_passes(env):
+    ka = str(NOW - 3600 + MAX_LIFE)  # launch + max_life exactly
+    ec2, s3 = FakeEC2([inst("i-w", "running", run=RUN, token="tok", kill_at=ka)]), FakeS3()
+    hb = run(ec2, s3, NOW)
+    assert hb["watched"] == ["i-w"] and hb["unbounded"] == [] and hb["pending"] == {}
+    hb = run(ec2, s3, int(ka))
+    assert ec2.terminated == ["i-w"]
+
+
+def test_a_later_kill_at_tag_never_extends_the_first_seen_bound(env):
+    m = inst("i-x2", "running", run=RUN, token="tok", kill_at=str(NOW + 100))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    for t in m["Tags"]:
+        if t["Key"] == "tickr:kill-at":
+            t["Value"] = str(NOW + 5000)
+    run(ec2, s3, NOW + 100)
+    assert ec2.terminated == ["i-x2"]
+
+
+def test_a_machine_whose_job_tag_faded_is_still_ended_by_its_first_seen_bound(env):
+    m = inst("i-y", "running", run=RUN, token="tok", kill_at=str(NOW + 100))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] not in ("tickr:job", "tickr:kill-at")]
+    hb = run(ec2, s3, NOW + 100)  # read by its id only
+    assert ec2.terminated == ["i-y"] and list(hb["pending"]) == ["i-y"]
+
+
+def test_an_unreadable_obligation_listing_makes_the_pass_incomplete(env):
+    ec2, s3 = FakeEC2([]), FakeS3(fail_list=OB)
+    hb = run(ec2, s3)
+    assert hb["complete"] is False and hb["errors"] == ["obligations: AccessDenied"]
+
+
+def test_obligations_are_read_across_listing_pages(env):
+    ms = [
+        inst(f"i-{n}", "running", run=RUN, token=f"t{n}", kill_at=str(NOW + 50)) for n in range(5)
+    ]
+    ec2, s3 = FakeEC2(ms), FakeS3()
+    run(ec2, s3)
+    assert len(obligations(s3)) == 5
+    ec2.hidden = {m["InstanceId"] for m in ms}
+    hb = run(ec2, s3, NOW + 60)
+    assert sorted(hb["vanished"]) == [f"i-{n}" for n in range(5)]
+
+
+def test_the_heartbeat_names_its_contract_job_and_owner(env):
+    hb = run(FakeEC2([]), FakeS3())
+    assert (hb["contract"], hb["job"], hb["owner"], hb["max_life"]) == (
+        3,
+        "train",
+        "pilot",
+        MAX_LIFE,
+    )
+    assert isinstance(hb["vanished"], list) and isinstance(hb["held"], list)

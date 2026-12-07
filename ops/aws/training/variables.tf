@@ -164,6 +164,26 @@ variable "reaper_heartbeat_key" {
   default     = "jobs/train/reaper-heartbeat"
 }
 
+variable "reaper_obligation_prefix" {
+  description = "Bucket key prefix (ending in /) of the reaper's durable obligations: for every pilot machine it sees, <id>.json holds the identity first seen (run, dispatch token, kill-at, launch time), <id>.term the termination time EC2 showed, <id>.done that its end receipt is durable. Each object is written once, create-only; nothing is deleted. Read and written by the reaper function and its IAM policy."
+  type        = string
+  default     = "jobs/train/reaper-obligations/"
+  validation {
+    condition     = can(regex("^[a-z0-9/_-]+/$", var.reaper_obligation_prefix))
+    error_message = "reaper_obligation_prefix: lowercase key characters ending in /."
+  }
+}
+
+variable "reaper_max_life_seconds" {
+  description = "Seconds after its EC2 launch time beyond which a pilot machine's tickr:kill-at is not a plausible deadline (a value in milliseconds, or any far-future number); such a kill-at counts as missing and the fallback applies. At least the launcher's longest dispatch window (20 h) plus clock reserve. Read by the reaper function, and reported in its heartbeat for the launcher to compare."
+  type        = number
+  default     = 86400
+  validation {
+    condition     = var.reaper_max_life_seconds >= 72000 && var.reaper_max_life_seconds <= 172800
+    error_message = "reaper_max_life_seconds: between 72000 (20 h) and 172800 (48 h)."
+  }
+}
+
 variable "reaper_timeout_seconds" {
   description = "Seconds one reaper run may take before Lambda stops it (it runs every minute, so under 60). Read by the reaper function."
   type        = number

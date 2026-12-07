@@ -7,17 +7,26 @@ sets both on the instance in the fleet request; the IAM policy allows terminatio
 - a live one whose tickr:kill-at (epoch seconds, ASCII digits) has passed is terminated;
 - a live one with a missing or invalid tickr:kill-at is a fault: it is reported as unbounded and
   terminated at its EC2 launch time + FALLBACK seconds (a defined short bound, never "never");
-- a termination that was requested or failed is tracked by its exact id, pass after pass, until EC2
-  shows that instance terminated (the ids live in the heartbeat, which the next pass reads first).
-  Only EC2 showing that exact id terminated, with its termination time, ends it. An id that was
-  acknowledged as shutting-down and is then no longer listed is NOT ended: it is reported as
-  vanished and stays pending (its dispatch keeps its full reservation) until a person finds
-  positive evidence of its end. Elapsed time plus absence is never evidence;
-- for every terminated one that carries tickr:run and tickr:dispatch, an end receipt is stored as
-  <run>/dispatch/<dispatch>.end, written only when absent. The machine stays pending, with the
-  termination time EC2 showed, until that receipt is durable: a 409 (a conflicting concurrent
-  write) is retried at the next pass; a 412 (an object exists) counts only when the stored bytes
-  are exactly the intended receipt, and other bytes stay an error for a person. Its bytes are
+- every pilot machine it sees gets a durable obligation under REAPER_OBLIGATION_PREFIX, written
+  once and create-only: <id>.json is the identity FIRST seen (run, dispatch token, kill-at,
+  launch time), <id>.term the termination time EC2 showed, <id>.done that the obligation is
+  settled. Every pass lists them first, so the duty to end a machine and to record its end
+  survives a heartbeat that could not be read or written, a machine first seen already shutting
+  down (Spot, the guest), and a tag that later fades or changes: the end receipt is always
+  written from the first-seen run and token, and a changed tag is reported as an error;
+- a kill-at counts only when it is ASCII digits no later than the launch time + MAX_LIFE (a value
+  in milliseconds is no bound); the earlier of the first-seen and the current one applies;
+- a tracked id is followed by its exact id, pass after pass, until EC2 shows it terminated. Only
+  EC2 showing that exact id terminated, with its termination time, ends it. An id no longer
+  listed without a stored termination time is NOT ended: it is reported as vanished and stays
+  pending (its dispatch keeps its full reservation) until a person finds positive evidence of
+  its end. A terminated machine for which EC2 names no time is a distinct hold ("held"). Elapsed
+  time plus absence is never evidence;
+- for every terminated one whose first-seen identity names a run and a dispatch, an end receipt
+  is stored as <run>/dispatch/<dispatch>.end, written only when absent. The machine stays pending
+  until that receipt and its settle record are durable: a 409 (a conflicting concurrent write) is
+  retried at the next pass; a 412 (an object exists) counts only when the stored bytes are
+  exactly the intended receipt, and other bytes stay an error for a person. Its bytes are
   {"instance", "run", "terminated_at", "token"} as sorted JSON and a newline: the run, token and
   instance it binds and EC2's termination time from StateTransitionReason, with no slack added.
   The launcher writes the same bytes from the same fields, so two writers can only write equal
@@ -28,14 +37,15 @@ Every run ends with the heartbeat object, written conditionally on the version t
 (If-Match its ETag, or If-None-Match when there was none), so an overlapping pass can never drop
 the pending ids another pass wrote: the later writer fails and writes nothing. The function runs
 with a reserved concurrency of 1 (reaper.tf); the apply stops when the account cannot reserve it.
-Its "complete" is true only when the listing of every page succeeded; a launcher must not rely
-on an incomplete pass. When the previous heartbeat (which holds the tracked ids) cannot be read,
-the pass still terminates what is due but writes no heartbeat, so the old one, with its tracked
-ids, stays and grows stale.
+Its "complete" is true only when the listing of every page and of every obligation succeeded; a
+launcher must not rely on an incomplete pass. The heartbeat names its CONTRACT (layout version),
+job, owner and max_life, which the launcher compares with its own before it trusts it. When the
+previous heartbeat cannot be read, the pass still terminates what is due and stores the
+obligations it finds, but writes no heartbeat, so the old one stays and grows stale.
 
-Configuration comes from five named environment variables set by reaper.tf: REAPER_BUCKET,
-REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY and REAPER_FALLBACK_SECONDS. Nothing else of the
-environment is read.
+Configuration comes from seven named environment variables set by reaper.tf: REAPER_BUCKET,
+REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS, REAPER_OBLIGATION_PREFIX
+and REAPER_MAX_LIFE_SECONDS. Nothing else of the environment is read.
 """
 
 from __future__ import annotations
@@ -48,6 +58,7 @@ import time
 
 LIVE = ("pending", "running", "stopping", "stopped")
 GONE = ("shutting-down", "terminated")  # states an instance never leaves except to terminated
+CONTRACT = 3  # heartbeat layout; a launcher refuses any other value
 RUN_RE = re.compile(r"l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 WHEN_RE = re.compile(r"\((\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) GMT\)")
@@ -105,9 +116,43 @@ def by_id(ec2, iid: str) -> dict | None:
     return r[0]["Instances"][0] if r and r[0]["Instances"] else None
 
 
-def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> dict:
+def kill_bound(ka: str, lt: int | None, max_life: int) -> int | None:
+    """A tickr:kill-at that is a plausible deadline for this machine, or None (invalid). Valid
+    only as ASCII digits naming a time no later than the machine's EC2 launch time + max_life:
+    a value in milliseconds, or any other far-future number, is no bound at all."""
+    if not (ka.isascii() and ka.isdigit()) or lt is None:
+        return None
+    k = int(ka)
+    return k if k <= lt + max_life else None
+
+
+def identity(iid: str, tags: dict, state: str, now: int, lt: int | None) -> dict:
+    """What a pass first saw of a pilot machine: the duty to end it and to record its end is
+    bound to these fields, never to the tags a later pass happens to see."""
+    return {
+        "instance": iid,
+        "run": tags.get("tickr:run", ""),
+        "token": tags.get("tickr:dispatch", ""),
+        "kill_at": tags.get("tickr:kill-at", ""),
+        "launch": lt,
+        "first_seen": now,
+        "first_state": state,
+    }
+
+
+def doc(d: dict) -> bytes:
+    return (json.dumps(d, sort_keys=True) + "\n").encode()
+
+
+def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     """One pass. -> the heartbeat."""
+    bucket, job, owner, fallback = cfg["bucket"], cfg["job"], cfg["owner"], cfg["fallback"]
+    max_life, ob = cfg["max_life"], cfg["obligations"]
     hb: dict = {
+        "contract": CONTRACT,
+        "job": job,
+        "owner": owner,
+        "max_life": max_life,
         "time": now,
         "complete": False,
         "pages": 0,
@@ -116,76 +161,184 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
         "confirmed": [],
         "failed": [],
         "pending": {},
+        "watched": [],
         "unbounded": [],
         "foreign": [],
         "ends_written": [],
         "ended_unseen": [],
         "vanished": [],
+        "held": [],
         "errors": [] if prev_ok else ["the previous heartbeat could not be read"],
     }
     pending = dict(prev_pending)
+    idents: dict = {}  # iid -> identity first seen (durable object, or this pass's fallback)
+    terms: dict = {}  # iid -> termination time EC2 showed at some pass (durable object)
+    done: set = set()  # ids whose obligation is settled (durable .done object)
+    ob_ok = True
 
-    def receipt(key, body) -> bool:
-        """Store one end receipt create-only. -> True only when exactly these bytes are durable."""
+    def get(key) -> bytes:
+        return s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+
+    def create(key, body, what) -> bytes | None:
+        """Store `body` at `key` create-only. -> the durable bytes (ours, or the ones already
+        there), or None when nothing could be confirmed (409 and every other error: retried)."""
         try:
             s3.put_object(Bucket=bucket, Key=key, Body=body, IfNoneMatch="*")
-            hb["ends_written"].append(key)
-            return True
+            return body
         except Exception as e:
             c = code_of(e)
-            if c not in ("PreconditionFailed", "412"):  # 409 and every other error: retried
-                hb["errors"].append(f"end {key}: {c}")
-                return False
-        try:  # 412: an object exists; it counts only when it is these exact bytes
-            have = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
+            if c not in ("PreconditionFailed", "412"):
+                hb["errors"].append(f"{what} {key}: {c}")
+                return None
+        try:
+            return get(key)
         except Exception as e:
-            hb["errors"].append(f"end {key}: exists, unreadable: {code_of(e)}")
-            return False
-        if have != body:
-            hb["errors"].append(f"end {key}: exists with other bytes")
-            return False
-        return True
+            hb["errors"].append(f"{what} {key}: exists, unreadable: {code_of(e)}")
+            return None
 
-    def ended(iid, tags, inst, t=None, unseen=False):
-        """An instance EC2 showed terminated (now, or at an earlier pass that recorded its time):
-        store its end receipt when it names a dispatch, then confirm it. Until the receipt is
-        durable the id stays pending with that time, so the next pass writes it again."""
-        run, tok = tags.get("tickr:run", ""), tags.get("tickr:dispatch", "")
+    # The durable obligations: every pilot machine any pass has seen and not yet settled.
+    try:
+        keys, tok = [], None
+        while True:
+            kw = {"Bucket": bucket, "Prefix": ob, "MaxKeys": 1000}
+            if tok:
+                kw["ContinuationToken"] = tok
+            r = s3.list_objects_v2(**kw)
+            keys += [o["Key"] for o in r.get("Contents") or []]
+            if not r.get("IsTruncated"):
+                break
+            tok = r.get("NextContinuationToken")
+            if not tok:
+                raise RuntimeError("truncated listing without a continuation token")
+        for k in keys:
+            name = k[len(ob) :]
+            iid, _, ext = name.rpartition(".")
+            if ext == "done":
+                done.add(iid)
+        for k in keys:
+            iid, _, ext = k[len(ob) :].rpartition(".")
+            if iid in done or ext not in ("json", "term"):
+                continue
+            d = json.loads(get(k))
+            if ext == "json":
+                idents[iid] = d
+            elif type(d.get("terminated_at")) is int:
+                terms[iid] = d["terminated_at"]
+    except Exception as e:
+        ob_ok = False
+        hb["errors"].append(f"obligations: {code_of(e)}")
+    for iid, p in prev_pending.items():  # a tracked id whose identity object was never stored
+        if iid not in idents and iid not in done and isinstance(p, dict):
+            idents[iid] = {
+                "instance": iid,
+                "run": p.get("run", ""),
+                "token": p.get("token", ""),
+                "kill_at": p.get("kill_at", ""),
+                "launch": p.get("launch"),
+                "first_seen": p.get("since", now),
+                "first_state": "tracked",
+            }
+            if type(p.get("terminated_at")) is int:
+                terms.setdefault(iid, p["terminated_at"])
+    for iid in done:
+        pending.pop(iid, None)
+
+    def remember(iid, tags, state, lt) -> dict:
+        """The identity of a pilot machine: the stored one, else stored now (create-only)."""
+        if iid not in idents:
+            mine = identity(iid, tags, state, now, lt)
+            have = create(f"{ob}{iid}.json", doc(mine), "obligation")
+            idents[iid] = json.loads(have) if have is not None else mine
+        ident = idents[iid]
+        for k, tag in (("run", "tickr:run"), ("token", "tickr:dispatch")):
+            if tags and tags.get(tag, "") != ident.get(k, ""):
+                hb["errors"].append(
+                    f"{iid}: {tag} is {tags.get(tag, '')!r}, first seen {ident.get(k, '')!r};"
+                    " the first-seen value binds its end receipt"
+                )
+        return ident
+
+    def track(iid, ident, why):
+        p = pending.setdefault(iid, {"why": why, "since": now})
+        p.update({k: ident.get(k) for k in ("run", "token", "kill_at", "launch")})
+        return p
+
+    def settle(iid):
+        if create(f"{ob}{iid}.done", doc({"instance": iid, "settled_at": now}), "settle"):
+            done.add(iid)
+            pending.pop(iid, None)
+            hb["confirmed"].append(iid)
+            return True
+        track(iid, idents[iid], "settle record not stored")
+        return False
+
+    def ended(iid, t=None, unseen=False):
+        """EC2 showed this exact id terminated (now, or at an earlier pass that stored its time):
+        store its end receipt from the FIRST-SEEN identity when that names a dispatch, then
+        settle it. Until both are durable the id stays pending."""
+        ident = idents[iid]
+        run, tok = ident.get("run", ""), ident.get("token", "")
         if t is None:
-            t = termination_time(inst.get("StateTransitionReason", ""))
+            t = terms.get(iid)
+        elif iid not in terms:
+            if create(f"{ob}{iid}.term", doc({"terminated_at": t}), "term") is not None:
+                terms[iid] = t
         if RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok):
             if t is None:
+                # a distinct hold: terminated, but EC2 names no time; never backdated or guessed
+                hb["held"].append(iid)
                 hb["errors"].append(f"end {iid}: terminated, but EC2 names no termination time")
-                stored = False
-            else:
-                stored = receipt(f"{run}/dispatch/{tok}.end", end_receipt(iid, run, tok, t))
-            if not stored:  # the receipt obligation stays with the id
-                p = pending.setdefault(iid, {"why": "end receipt not stored", "since": now})
-                p.update({"run": run, "token": tok})
-                if t is not None:
-                    p["terminated_at"] = t
+                track(iid, ident, "terminated without a termination time")
                 return
-        hb["confirmed"].append(iid)
-        pending.pop(iid, None)
-        if unseen:
+            key = f"{run}/dispatch/{tok}.end"
+            body = end_receipt(iid, run, tok, t)
+            have = create(key, body, "end")
+            if have != body:
+                if have is not None:
+                    hb["errors"].append(f"end {key}: exists with other bytes")
+                p = track(iid, ident, "end receipt not stored")
+                p["terminated_at"] = t
+                return
+            hb["ends_written"].append(key)
+        if settle(iid) and unseen:
             hb["ended_unseen"].append(iid)
 
-    def terminate(iid, tags, why):
-        pending[iid] = {
-            "run": tags.get("tickr:run", ""),
-            "token": tags.get("tickr:dispatch", ""),
-            "why": pending.get(iid, {}).get("why", why),
-            "since": pending.get(iid, {}).get("since", now),
-        }
+    def terminate(iid, ident, why):
+        p = track(iid, ident, why)
         try:
             r = ec2.terminate_instances(InstanceIds=[iid]) or {}
             hb["requested"].append(iid)
             for x in r.get("TerminatingInstances") or []:
                 if x.get("InstanceId") == iid and x.get("CurrentState", {}).get("Name") in GONE:
-                    pending[iid].setdefault("ack", now)  # EC2 put it in shutting-down: one-way
+                    p.setdefault("ack", now)  # EC2 put it in shutting-down: one-way
         except Exception as e:  # the id stays pending: the next pass tries again
             hb["failed"].append(iid)
             hb["errors"].append(f"terminate {iid}: {code_of(e)}")
+
+    def live(iid, tags, ident, lt):
+        """A live pilot machine: terminated when tracked, past its bound, or unbounded past the
+        fallback. The bound is the earlier of the first-seen and the current kill-at; a kill-at
+        that is not a plausible deadline for this machine counts as missing."""
+        if iid in pending:  # requested earlier and still live: sent again
+            terminate(iid, ident, pending[iid].get("why", "tracked"))
+            return
+        lt = lt if lt is not None else ident.get("launch")
+        ks = [
+            kill_bound(v, lt, max_life)
+            for v in (tags.get("tickr:kill-at", ""), ident.get("kill_at", ""))
+        ]
+        ks = [k for k in ks if k is not None]
+        if ks:
+            if now >= min(ks):
+                terminate(iid, ident, f"kill-at {min(ks)} passed")
+            else:
+                hb["watched"].append(iid)
+            return
+        hb["unbounded"].append(iid)
+        if lt is None:
+            hb["errors"].append(f"unbounded {iid}: no launch time")
+        elif now >= lt + fallback:
+            terminate(iid, ident, f"no valid kill-at; launch + {fallback} s passed")
 
     try:
         insts, hb["pages"] = listed(ec2, job)
@@ -201,62 +354,63 @@ def sweep(ec2, s3, bucket, job, owner, fallback, now, prev_pending, prev_ok) -> 
         if tags.get("tickr:owner") != owner:
             hb["foreign"].append(iid)
             continue
+        if iid in done:
+            continue
+        lt = epoch(inst.get("LaunchTime"))
+        ident = remember(iid, tags, state, lt)
         if state == "terminated":
-            ended(iid, tags, inst)
-        elif state == "shutting-down" and iid in pending:
+            ended(iid, termination_time(inst.get("StateTransitionReason", "")))
+        elif state == "shutting-down":
+            # one-way to terminated: tracked by id from now on, whoever ended it
+            p = track(iid, ident, pending.get(iid, {}).get("why", "seen shutting down"))
             t = termination_time(inst.get("StateTransitionReason", ""))
-            pending[iid].setdefault("ack", t if t is not None else now)
+            p.setdefault("ack", t if t is not None else now)
         elif state in LIVE:
-            ka = tags.get("tickr:kill-at", "")
-            if iid in pending:  # requested earlier and still live: sent again
-                terminate(iid, tags, pending[iid].get("why", "tracked"))
-            elif ka.isascii() and ka.isdigit():  # ASCII digits only
-                if now >= int(ka):
-                    terminate(iid, tags, f"kill-at {ka} passed")
-            else:
-                hb["unbounded"].append(iid)
-                lt = epoch(inst.get("LaunchTime"))
-                if lt is None:
-                    hb["errors"].append(f"unbounded {iid}: no launch time")
-                elif now >= lt + fallback:
-                    terminate(iid, tags, f"no valid kill-at; launch + {fallback} s passed")
-    for iid in sorted(set(pending) - seen_ids):  # tracked ids the listing did not show
+            live(iid, tags, ident, lt)
+    for iid in sorted(set(idents) - seen_ids - done):  # obligations the listing did not show
         try:
             inst = by_id(ec2, iid)
         except Exception as e:
             hb["errors"].append(f"tracked {iid}: {code_of(e)}")
+            track(iid, idents[iid], "unread")
             continue
         if inst is None:
-            p = pending[iid]
-            ta = p.get("terminated_at")
-            if type(ta) is int:
-                # EC2 showed this exact id terminated at ta at an earlier pass; only its receipt
-                # was not durable then: written again from that evidence
-                tg = {"tickr:run": p.get("run", ""), "tickr:dispatch": p.get("token", "")}
-                ended(iid, tg, {}, ta, unseen=True)
+            if iid in terms:
+                # EC2 showed this exact id terminated at an earlier pass (stored); only its
+                # receipt or settle record was not durable then: written from that evidence
+                ended(iid, unseen=True)
             else:
                 # not listed is no evidence, even after an acknowledged shutdown: it stays
                 # pending (the dispatch keeps its reservation) and is reported for a person
+                track(iid, idents[iid], "not listed, no termination seen")
                 hb["vanished"].append(iid)
             continue
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
-        if inst["State"]["Name"] == "terminated":
-            ended(iid, tags, inst)
-        elif inst["State"]["Name"] in LIVE:
-            terminate(iid, tags, pending[iid].get("why", "tracked"))
+        state = inst["State"]["Name"]
+        if state == "terminated":
+            ended(iid, termination_time(inst.get("StateTransitionReason", "")))
+        elif state == "shutting-down":
+            p = track(iid, idents[iid], pending.get(iid, {}).get("why", "seen shutting down"))
+            p.setdefault("ack", now)
+        elif state in LIVE:
+            # listed no more under the job tag but alive: its first-seen bound still applies
+            live(iid, {}, idents[iid], epoch(inst.get("LaunchTime")))
     hb["pending"] = pending
-    hb["complete"] = insts is not None and prev_ok
+    hb["complete"] = insts is not None and prev_ok and ob_ok
     return hb
 
 
 def handler(event, context, ec2=None, s3=None, now=None):
-    bucket, job, owner, hb_key, fb = (
-        os.environ["REAPER_BUCKET"],
-        os.environ["REAPER_JOB"],
-        os.environ["REAPER_OWNER"],
-        os.environ["REAPER_HEARTBEAT_KEY"],
-        int(os.environ["REAPER_FALLBACK_SECONDS"]),
-    )
+    cfg = {
+        "bucket": os.environ["REAPER_BUCKET"],
+        "job": os.environ["REAPER_JOB"],
+        "owner": os.environ["REAPER_OWNER"],
+        "obligations": os.environ["REAPER_OBLIGATION_PREFIX"],
+        "fallback": int(os.environ["REAPER_FALLBACK_SECONDS"]),
+        "max_life": int(os.environ["REAPER_MAX_LIFE_SECONDS"]),
+    }
+    hb_key = os.environ["REAPER_HEARTBEAT_KEY"]
+    bucket = cfg["bucket"]
     if ec2 is None or s3 is None:
         import boto3
 
@@ -277,13 +431,14 @@ def handler(event, context, ec2=None, s3=None, now=None):
     except Exception:
         prev_ok = False
     t = int(now if now is not None else time.time())
-    hb = sweep(ec2, s3, bucket, job, owner, fb, t, prev_pending, prev_ok)
+    hb = sweep(ec2, s3, cfg, t, prev_pending, prev_ok)
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")
-    keys += ("unbounded", "vanished", "errors")
+    keys += ("unbounded", "vanished", "held", "errors")
     print(json.dumps({k: hb[k] for k in keys}, sort_keys=True))
     if not prev_ok:
-        # The tracked ids of the last heartbeat are unknown: writing a new one would drop them.
-        # The old heartbeat stays, grows stale, and the launcher refuses until a pass reads it.
+        # The heartbeat cannot be replaced conditionally on a version this pass did not read.
+        # The old one stays and grows stale, so the launcher refuses; every obligation this pass
+        # found or created is in its own object and is read again by the next pass.
         raise RuntimeError("the previous heartbeat could not be read; no heartbeat written")
     # Conditional on the version this pass read: a pass that overlapped another one and lost
     # writes nothing (it raises), so no pending id written by the other pass is dropped.
