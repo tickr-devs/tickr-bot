@@ -2198,7 +2198,8 @@ Each row:
   decision always replaces a pass's `waiting`.
 - `cause`: the discovery refusal code (`SECURITY_TYPE_NOT_ALLOWED`, `QUOTE_STALE`,
   `STRATEGY_LIQUIDITY`, ...), `IGNORE`, the admission (`refused`, `not_evaluated`), the stop
-  state (`never_verified`, `refused`, `unknown`), or the stopped pass's `<stage> <cause>`; `null` otherwise.
+  state (`never_verified`, `stop_refused`, `unknown`; `stop_refused` is `waiting` while the
+  trade is open and `dropped` once it is closed), or the stopped pass's `<stage> <cause>`; `null` otherwise.
 - `check`: the failed strategy check (rounded like `/watching`) when a rule dropped it;
   `detail` otherwise: `measured (needs threshold)` of a platform refusal, the admission's cause
   or the stopped pass's detail.

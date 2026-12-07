@@ -43,6 +43,9 @@ SIGNALS = ("volume_ratio", "move_atr", "dollar_volume_ratio")
 # Where a refusal of each discovery stage leaves the symbol (data.discovery.Stage values).
 _DROPPED_AT = {"screener": S.UNIVERSE, "snapshot": S.QUOTE, "bars": S.BARS}
 NEVER_VERIFIED = "never_verified"
+# The cause a refused stop carries (FlowStopState.REFUSED), distinct from the admission's
+# `refused` in the same field.
+STOP_REFUSED = "stop_refused"
 
 
 def discovery_path(capture: Path, day: date) -> Path | None:
@@ -345,6 +348,11 @@ def symbols_document(day: date, folded: DiscoveryFolded, chips: Sequence[api.Flo
                 now = _Outcome(S.STOP, api.SymbolState.PASSED, stop.filled_at)
             elif stop.state is api.FlowStopState.PENDING:
                 now = _Outcome(S.STOP, api.SymbolState.WAITING, stop.filled_at)
+            elif stop.state is api.FlowStopState.REFUSED:
+                # Still open, the trade waits for a stop (the engine retries or exits); closed,
+                # it never had one.
+                now = _Outcome(S.STOP, api.SymbolState.WAITING if stop.closed_at is None
+                               else api.SymbolState.DROPPED, stop.filled_at, STOP_REFUSED)
             else:
                 now = _Outcome(S.STOP, api.SymbolState.DROPPED, stop.filled_at,
                                stop.state.value)
