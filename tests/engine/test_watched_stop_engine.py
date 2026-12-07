@@ -636,10 +636,21 @@ def refreshed_only(rig: Rig) -> list[list[str]]:
     return asked
 
 
+def regular_until_1600(rig: Rig) -> str:
+    """A regular trade this run passes in the open regular session, then 16:00."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    return t
+
+
 def test_at_1600_the_handing_pass_reads_the_regular_trades_book_and_holds(rig: Rig) -> None:
     t = open_regular(rig)
     asked = refreshed_only(rig)
-    guard(rig, WindowKind.POST)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
     rig.run()
     assert "ABC" in asked[-1]
     assert rig.verdicts(t) == []  # held: only an exit verdict is journaled
@@ -651,14 +662,33 @@ def test_at_1600_the_handing_pass_reads_the_regular_trades_book_and_holds(rig: R
 def test_at_1600_no_book_is_blind_only_after_the_blind_time(rig: Rig) -> None:
     """The broker stop protected the trade until the change: no outage, the blind clock
     starts at the change."""
-    t = open_regular(rig)
-    guard(rig, WindowKind.POST)
+    t = regular_until_1600(rig)
     rig.bid = None
     rig.run()
     assert rig.verdicts(t) == []
     assert rig.engine.trade(t).exit_requested is None
     rig.run(int(BLIND / POLL) + 2)
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+
+
+def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(
+        rig: Rig) -> None:
+    """Nothing watched the trade while the process was down across 16:00: an outage."""
+    t = regular_until_1600(rig)
+    rig.bid = None
+    rig.engine.recover()
+    rig.run()
+    assert rig.verdicts(t)[0]["verdict"] == "blind"
+    assert "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
+def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = regular_until_1600(rig)
+    monkeypatch.setattr(rig.engine, "protects", lambda row: False)  # no stop verified
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
 
 
 def test_in_the_regular_session_a_regular_trade_is_not_read(rig: Rig) -> None:
