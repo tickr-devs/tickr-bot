@@ -116,7 +116,9 @@ The boot wrapper (`user-data.sh`) runs the job script and:
   paid run;
 - before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
   <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
-  job-finished, failure-limit);
+  job-finished, failure-limit, boot-mismatch);
+- checks `until` and `done` again right after the job script is fetched, so a deadline that
+  passed or a done marker set during the download stops the machine before the job starts;
 - on exit 0 writes `jobs/<job>/done` and sets the group to 0, so a finished job never restarts
   (with several machines, exit 0 must mean the whole job is done, not only this machine's share:
   setting 0 stops every machine of the group);
@@ -257,7 +259,25 @@ wrapper and no job script:
   the account cannot reserve it, the apply stops;
 - `tickr-train-pilot` is the train template whose wrapper powers the machine off
   `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
-  shutdown with the launch's cutoff.
+  shutdown with the launch's cutoff. Its wrapper (`dispatch_boot = "required"`) never runs the
+  shared job script: it reads its own `tickr:dispatch` and `tickr:boot-md5` tags from the metadata
+  service, fetches `<job script without .sh>-<dispatch>.sh` (written create-only by the launcher
+  for that dispatch) and runs it only when its MD5 equals the tag. Missing or unreadable tags, a
+  malformed token or digest, or a different MD5 stop the machine with `boot-mismatch`, so a script
+  another start wrote meanwhile never runs under this dispatch.
+
+**Held machines.** The reaper never guesses an end. It puts a machine under `held` (in the
+heartbeat, with an entry in `errors`) and leaves it to a person, or to the machine's own shutdown
+timer and the launcher's kill-at bound, when:
+- its termination is refused by the role's ownership condition (`UnauthorizedOperation` or
+  `AccessDenied`: its tags were removed or changed after it was first seen); the machine still
+  ends by its own shutdown, and the first-seen identity in `<obligations>/<id>.json` keeps the
+  obligation, so the end receipt is written once EC2 shows it terminated;
+- its first stored identity named no dispatch while a later pass saw run and dispatch tags (kept
+  in `<id>.later`), so the end belongs to a dispatch that the identity does not prove;
+- EC2 shows it terminated with no time.
+A pass with no readable heartbeat whose obligation listing also fails writes no heartbeat at all:
+it holds every id rather than dropping one, and the stale heartbeat makes the launcher refuse.
 
 **No lifecycle resource.** S3 keeps one lifecycle configuration per bucket and a Terraform
 lifecycle resource replaces it whole. The research bucket already has a rule made outside

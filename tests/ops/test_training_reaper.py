@@ -10,6 +10,7 @@ failed says so; a pass that cannot read the last heartbeat writes none.
 import importlib.util
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -130,7 +131,10 @@ class FakeS3:
             def read(self):
                 return body
 
-        return {"Body": B(), "ETag": self.etags.get(Key, '"seeded"')}
+        o = {"Body": B(), "ETag": self.etags.get(Key, '"seeded"')}
+        if Key in getattr(self, "lastmod", {}):  # the store's own write time, when a test sets it
+            o["LastModified"] = datetime.fromtimestamp(self.lastmod[Key], UTC)
+        return o
 
 
 def inst(iid, state, job="train", owner="pilot", kill_at=None, run=None, token=None, reason=""):
@@ -207,7 +211,8 @@ def test_a_failed_termination_keeps_the_liability_open_and_is_sent_again(env):
     ec2, s3 = FakeEC2([inst("i-x", "running", kill_at="1")], fail_terminate=2), FakeS3()
     hb = run(ec2, s3)
     assert hb["failed"] == ["i-x"] and "i-x" in hb["pending"] and ec2.terminated == []
-    assert hb["errors"] == ["terminate i-x: UnauthorizedOperation"] and HB in s3.objects
+    assert hb["errors"][0] == "terminate i-x: UnauthorizedOperation" and HB in s3.objects
+    assert hb["held"] == ["i-x"] and "denied by the ownership condition" in hb["errors"][1]
     hb = run(ec2, s3, NOW + 60)
     assert hb["failed"] == ["i-x"] and hb["pending"]["i-x"]["since"] == NOW
     hb = run(ec2, s3, NOW + 120)
@@ -670,9 +675,19 @@ def test_a_machine_whose_job_tag_faded_is_still_ended_by_its_first_seen_bound(en
 
 
 def test_an_unreadable_obligation_listing_makes_the_pass_incomplete(env):
-    ec2, s3 = FakeEC2([]), FakeS3(fail_list=OB)
-    hb = run(ec2, s3)
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    s3.fail_list = OB
+    hb = run(ec2, s3, NOW + 60)
     assert hb["complete"] is False and hb["errors"] == ["obligations: AccessDenied"]
+
+
+def test_no_heartbeat_and_an_unreadable_obligation_listing_writes_nothing(env):
+    # whether history exists cannot be told: no heartbeat is written
+    ec2, s3 = FakeEC2([]), FakeS3(fail_list=OB)
+    with pytest.raises(RuntimeError):
+        run(ec2, s3)
+    assert HB not in s3.objects
 
 
 def test_obligations_are_read_across_listing_pages(env):
@@ -835,6 +850,27 @@ def test_a_heartbeat_without_an_integer_time_is_unreadable(env):
     assert json.loads(s3.objects[HB])["time"] == str(NOW)
 
 
+def test_a_heartbeat_time_ahead_of_the_clock_cannot_hide_a_gap(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    d = json.loads(s3.objects[HB])
+    d["time"] = NOW + 100000  # written at NOW with a body time far ahead
+    s3.objects[HB], s3.lastmod = json.dumps(d).encode(), {HB: NOW}
+    hb = run(ec2, s3, NOW + 7200)
+    assert hb["gaps"] == [[NOW, NOW + 7200]] and not clean(hb)
+
+
+def test_a_heartbeat_from_the_future_without_a_store_time_is_unreadable(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    d = json.loads(s3.objects[HB])
+    d["time"] = NOW + 100000
+    s3.objects[HB] = json.dumps(d).encode()
+    with pytest.raises(RuntimeError):
+        run(ec2, s3, NOW + 7200)
+    assert json.loads(s3.objects[HB])["time"] == NOW + 100000
+
+
 def test_a_missing_heartbeat_with_stored_obligations_is_a_gap_from_an_unknown_start(env):
     ec2, s3 = (
         FakeEC2([inst("i-p", "running", run=RUN, token="tok", kill_at=str(NOW + 9999))]),
@@ -870,3 +906,132 @@ def test_the_pilot_template_exposes_its_instance_tags_to_the_boot_script():
     keys = [k for b in tags for k in re.findall(r'^\s*"?([^"=\n]+?)"?\s*=', b, re.M)]
     assert {"tickr:role", "tickr:job", "tickr:owner", "Name"} <= set(keys), keys
     assert keys and all(" " not in k and "/" not in k for k in keys), keys
+
+
+# a pending observation or a failed write is no decision that the end is due
+def test_a_failed_first_identity_write_does_not_end_a_machine_before_its_deadline(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 5000))
+    ec2, s3 = FakeEC2([m]), FakeS3(fail_put={OB + "i-demo.json"})
+    hb = run(ec2, s3)
+    assert "i-demo" in hb["pending"] and ec2.terminated == [] and hb["watched"] == ["i-demo"]
+    s3.fail_put = set()
+    hb = run(ec2, s3, NOW + 600)
+    assert ec2.terminated == [] and hb["watched"] == ["i-demo"] and "i-demo" not in hb["pending"]
+    hb = run(ec2, s3, NOW + 5000)  # its deadline: ended at once
+    assert ec2.terminated == ["i-demo"] and hb["requested"] == ["i-demo"]
+
+
+def test_a_machine_missing_from_one_exact_read_is_not_ended_before_its_deadline(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 5000))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    ec2.hidden = {"i-demo"}
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["vanished"] == ["i-demo"] and ec2.terminated == []
+    ec2.hidden = set()
+    hb = run(ec2, s3, NOW + 120)
+    assert ec2.terminated == [] and hb["watched"] == ["i-demo"]
+
+
+def test_a_requested_termination_is_sent_again_while_the_machine_lives(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW))
+    ec2, s3 = FakeEC2([m], fail_terminate=1), FakeS3()
+    run(ec2, s3)
+    assert ec2.terminated == []
+    run(ec2, s3, NOW + 60)
+    assert ec2.terminated == ["i-demo"]
+
+
+# a gap never disappears behind a failed obligation listing
+def test_a_deleted_heartbeat_with_settled_history_and_a_failed_listing_keeps_the_gap(env):
+    m = inst("i-demo", "terminated", run=RUN, token="tok", reason="User (2027-01-15 08:00:30 GMT)")
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    hb = run(ec2, s3)
+    assert hb["confirmed"] == ["i-demo"]
+    ec2.instances = []
+    del s3.objects[HB]
+    s3.fail_list = OB
+    with pytest.raises(RuntimeError):
+        run(ec2, s3, NOW + 700)
+    assert HB not in s3.objects
+    s3.fail_list = False
+    hb = run(ec2, s3, NOW + 760)
+    assert hb["gaps"] == [[0, NOW + 760]] and hb["complete"] is True
+
+
+# an incomplete first identity is never settled as a non-dispatch machine
+def test_a_first_identity_without_its_dispatch_is_held_when_a_dispatch_appears_later(env):
+    m = inst("i-demo", "running", kill_at=str(NOW + 5000))  # owner and job, no run or token yet
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] += [{"Key": "tickr:run", "Value": RUN}, {"Key": "tickr:dispatch", "Value": "tok"}]
+    run(ec2, s3, NOW + 60)
+    assert "i-demo.later" in obligations(s3)
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "User (2027-01-15 08:00:30 GMT)"
+    hb = run(ec2, s3, NOW + 120)
+    assert hb["held"] == ["i-demo"] and "i-demo" in hb["pending"]
+    assert "i-demo.done" not in obligations(s3)
+    hb = run(ec2, s3, NOW + 180)  # every later pass still holds it
+    assert hb["held"] == ["i-demo"] and "i-demo.done" not in obligations(s3)
+
+
+def test_a_machine_that_never_names_a_dispatch_is_still_settled(env):
+    m = inst("i-demo", "running", kill_at=str(NOW + 5000))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "User (2027-01-15 08:00:30 GMT)"
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["confirmed"] == ["i-demo"] and "i-demo.done" in obligations(s3)
+
+
+# the role may end only machines whose CURRENT tags carry job and owner
+PILOT_PROFILE = "arn:aws:iam::0:instance-profile/tickr-training-pilot"
+
+
+class PolicyEC2(FakeEC2):
+    """Terminate allowed only as the deployed policy (reaper.tf) allows it: the machine's current
+    tickr:job and tickr:owner tags, or the pilot template's own instance profile."""
+
+    def terminate_instances(self, InstanceIds):
+        for i in self.instances:
+            if i["InstanceId"] in InstanceIds:
+                t = {x["Key"]: x["Value"] for x in i["Tags"]}
+                by_tags = t.get("tickr:job") == "train" and t.get("tickr:owner") == "pilot"
+                by_profile = i.get("IamInstanceProfile", {}).get("Arn") == PILOT_PROFILE
+                if not (by_tags or by_profile):
+                    raise ClientError("UnauthorizedOperation")
+        return super().terminate_instances(InstanceIds)
+
+
+@pytest.mark.parametrize("tag", ["tickr:owner", "tickr:job"])
+def test_a_pilot_machine_whose_ownership_tag_is_removed_still_ends_at_its_kill_at(env, tag):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 60))
+    m["IamInstanceProfile"] = {"Arn": PILOT_PROFILE}
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != tag]  # really removed
+    hb = run(ec2, s3, NOW + 120)
+    assert ec2.terminated == ["i-demo"] and hb["held"] == []
+
+
+def test_a_removed_owner_tag_without_the_pilot_profile_is_held_and_its_own_shutdown_settles_it(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 60))
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:owner"]  # really removed
+    hb = run(ec2, s3, NOW + 120)
+    assert ec2.terminated == [] and hb["held"] == ["i-demo"] and "i-demo" in hb["pending"]
+    assert any("denied by the ownership condition" in e for e in hb["errors"])
+    # the machine's own shutdown (template first line / wrapper deadline) ends it
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "User (2027-01-15 08:05:00 GMT)"
+    hb = run(ec2, s3, NOW + 600)
+    assert hb["confirmed"] == ["i-demo"] and f"{RUN}/dispatch/tok.end" in s3.objects
+
+
+def test_a_removed_kill_at_tag_still_ends_the_machine_by_its_first_seen_bound(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 60))
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:kill-at"]
+    run(ec2, s3, NOW + 120)
+    assert ec2.terminated == ["i-demo"]

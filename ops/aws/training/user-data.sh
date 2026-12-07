@@ -41,7 +41,8 @@ echo "bucket=${bucket}" > /work/README
 # Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt, written
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
-# job-stopped (the job wrote /work/STOP itself), failure-limit.
+# job-stopped (the job wrote /work/STOP itself), failure-limit, boot-mismatch (a dispatch's own
+# script is missing its digest tag or differs from it).
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
@@ -160,7 +161,47 @@ fail_run() {
   fi
   sleep 60; shutdown -h now
 }
-timeout 120 aws s3 cp "s3://${bucket}/${job_script}" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
+# The script this machine runs. A pilot machine (dispatch_boot "required", set only by the pilot
+# launch template, whose instance tags are readable from the metadata service) fetches its
+# dispatch's own copy: the job script's name with -<tickr:dispatch> before .sh, written create-only
+# by the launcher, and runs it only when its MD5 is the tickr:boot-md5 the dispatch named, so a
+# script another start wrote meanwhile is never run. A tag that cannot be read is retried, then the
+# machine stops: it never falls back to the shared script. Other machines run the shared job script.
+src="${job_script}"
+if [ "${dispatch_boot}" = required ]; then
+  tok=""; want=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    tok=$(imds tags/instance/tickr:dispatch) && want=$(imds tags/instance/tickr:boot-md5) && break
+    tok=""; want=""
+    sleep 3
+  done
+  [ -n "$tok" ] || { record_stop boot-mismatch "no tickr:dispatch and tickr:boot-md5 tags from the metadata service"; stop_group; exit 0; }
+  case "$tok" in
+    -* | *[!A-Za-z0-9-]*) record_stop boot-mismatch "the dispatch tag is not a token"; stop_group; exit 0 ;;
+  esac
+  case "$want" in
+    *[!0-9a-f]*) record_stop boot-mismatch "dispatch $tok: boot digest not lowercase hex"; stop_group; exit 0 ;;
+    ????????????????????????????????) ;;
+    *) record_stop boot-mismatch "dispatch $tok: boot digest is not 32 characters"; stop_group; exit 0 ;;
+  esac
+  src=$(printf '%s' "${job_script}" | sed "s/[.]sh$/-$tok.sh/")
+fi
+timeout 120 aws s3 cp "s3://${bucket}/$src" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
+if [ "${dispatch_boot}" = required ]; then
+  got=$(md5sum /work/job.sh | cut -c1-32)
+  [ "$got" = "$want" ] || { record_stop boot-mismatch "dispatch $tok: $src has md5 $got, the dispatch named $want"; stop_group; exit 0; }
+fi
+# Admission again right before the job starts: the deadline may have passed, the done marker
+# appeared or a Spot notice arrived while the script was fetched. The Spot notice is read last,
+# right before the job's first line.
+while :; do
+  if must_stop; then record_stop "$reason" "$detail (before the job started)"; stop_group; exit 0; fi
+  [ "$unreadable" -eq 0 ] && break
+  sleep 60
+done
+if spot_notice; then
+  record_stop spot-notice "$notice (before the job started)"; shutdown -h now; exit 0
+fi
 cd /work
 rm -f /work/STOP /work/SPOT
 setsid bash /work/job.sh &

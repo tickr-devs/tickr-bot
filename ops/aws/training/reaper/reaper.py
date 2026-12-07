@@ -135,6 +135,26 @@ def kill_bound(ka: str, lt: int | None, max_life: int) -> int | None:
     return k if k <= lt + max_life else None
 
 
+DENIED = ("UnauthorizedOperation", "AccessDenied", "AccessDeniedException")
+
+
+def due_again(p) -> bool:
+    """A pending entry whose termination was decided (requested, or seen ending). An entry kept
+    only because a write or a read failed (an identity not yet durable, an id one exact read did
+    not show) is no decision: the machine's bound is judged again."""
+    if not isinstance(p, dict):
+        return False
+    if "kill" in p:
+        return bool(p["kill"])
+    w = str(p.get("why", ""))  # a heartbeat of the earlier contract: its termination reasons
+    return w.startswith(("kill-at ", "no valid kill-at")) or "ack" in p
+
+
+def dispatch_of(d: dict) -> bool:
+    """Whether a stored identity (or a set of tags read as one) names a dispatch of a run."""
+    return bool(RUN_RE.fullmatch(d.get("run", "")) and TOKEN_RE.fullmatch(d.get("token", "")))
+
+
 def identity(iid: str, tags: dict, state: str, now: int, lt: int | None) -> dict:
     """What a pass first saw of a pilot machine: the duty to end it and to record its end is
     bound to these fields, never to the tags a later pass happens to see."""
@@ -183,6 +203,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     idents: dict = {}  # iid -> identity first seen (durable object, or this pass's fallback)
     terms: dict = {}  # iid -> termination time EC2 showed at some pass (durable object)
     done: set = set()  # ids whose obligation is settled (durable .done object)
+    later: dict = {}  # iid -> run and token tags seen after a first identity that named no dispatch
     gaps: list = []  # [from, to] of every stored gap
     gap, prev_time = cfg["gap"], cfg.get("prev_time")
     ob_ok = True
@@ -226,6 +247,8 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             iid, _, ext = name.rpartition(".")
             if ext == "done":
                 done.add(iid)
+            elif ext == "later":
+                later[iid] = json.loads(get(k))
             elif name.startswith("gap-") and ext == "json":
                 a_, b_ = name[len("gap-") : -len(".json")].split("-")
                 gaps.append([int(a_), int(b_)])
@@ -271,6 +294,11 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     # (none is written: the old one, the only memory of the gap, stays and the next pass retries).
     if prev_time is None and cfg.get("prev_missing") and (idents or done or gaps):
         prev_time = 0
+    if prev_time is None and cfg.get("prev_missing") and not ob_ok:
+        # no heartbeat and the obligations unlisted: whether history exists cannot be told, so
+        # nothing is written; a pass that lists them stores the gap from 0, or starts clean
+        hb["hold"] = True
+        hb["errors"].append("no heartbeat and the obligations could not be listed: history unknown")
     if prev_time is not None and now - prev_time > gap:
         if create(f"{ob}gap-{prev_time}-{now}.json", doc({"from": prev_time, "to": now}), "gap"):
             gaps.append([prev_time, now])
@@ -289,7 +317,17 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
                 track(iid, mine, pending.get(iid, {}).get("why", "identity not stored"))
             else:
                 unstored.discard(iid)
+                p0 = pending.get(iid, {})
+                if p0.get("why") == "identity not stored" and not due_again(p0):
+                    pending.pop(iid)  # durable now: the obligation object carries it
         ident = idents[iid]
+        tagged = {"run": tags.get("tickr:run", ""), "token": tags.get("tickr:dispatch", "")}
+        if not dispatch_of(ident) and dispatch_of(tagged) and iid not in later:
+            # first seen without a dispatch, tagged with one now: never settled from either
+            # alone; kept durable so every later pass and the end path see it
+            seen = {"instance": iid, **tagged, "seen": now}
+            have = create(f"{ob}{iid}.later", doc(seen), "later")
+            later[iid] = json.loads(have) if have is not None else seen
         for k, tag in (("run", "tickr:run"), ("token", "tickr:dispatch")):
             if tags and tags.get(tag, "") != ident.get(k, ""):
                 hb["errors"].append(
@@ -320,6 +358,22 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         settle it. Until both are durable the id stays pending."""
         ident = idents[iid]
         run, tok = ident.get("run", ""), ident.get("token", "")
+        if not dispatch_of(ident) and iid in later:
+            # an incomplete first identity with a dispatch seen later: its end belongs to that
+            # dispatch only if a person says so; an explicit unresolved state, never settled
+            hb["held"].append(iid)
+            hb["errors"].append(
+                f"end {iid}: first seen without a dispatch,"
+                f" later tagged {later[iid].get('token', '')!r}:"
+                " unresolved until a person binds it"
+            )
+            p = track(iid, ident, "incomplete first identity")
+            if t is not None:
+                p["terminated_at"] = t
+            if iid not in terms and t is not None \
+                    and create(f"{ob}{iid}.term", doc({"terminated_at": t}), "term") is not None:
+                terms[iid] = t
+            return
         if t is None:
             t = terms.get(iid)
         elif iid not in terms:
@@ -347,6 +401,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
 
     def terminate(iid, ident, why):
         p = track(iid, ident, why)
+        p["kill"] = True  # its end is due; only this makes a later pass end it again
         try:
             r = ec2.terminate_instances(InstanceIds=[iid]) or {}
             hb["requested"].append(iid)
@@ -356,14 +411,25 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         except Exception as e:  # the id stays pending: the next pass tries again
             hb["failed"].append(iid)
             hb["errors"].append(f"terminate {iid}: {code_of(e)}")
+            if code_of(e) in DENIED:
+                # the role may end only machines whose CURRENT tags carry the job and the owner:
+                # a machine whose tags really changed is held for a person; its own shutdown
+                # (the template's first line and the wrapper's deadline) still bounds it
+                hb["held"].append(iid)
+                hb["errors"].append(
+                    f"terminate {iid}: denied by the ownership condition of the role: held;"
+                    " its own shutdown bounds it"
+                )
 
     def live(iid, tags, ident, lt):
         """A live pilot machine: terminated when tracked, past its bound, or unbounded past the
         fallback. The bound is the earlier of the first-seen and the current kill-at; a kill-at
         that is not a plausible deadline for this machine counts as missing."""
-        if iid in pending:  # requested earlier and still live: sent again
+        if due_again(pending.get(iid)):  # its termination was requested earlier and it still lives
             terminate(iid, ident, pending[iid].get("why", "tracked"))
             return
+        if pending.get(iid, {}).get("why") in ("unread", "not listed, no termination seen"):
+            pending.pop(iid)  # seen alive again: a missed read decided nothing; its bound is judged
         lt = lt if lt is not None else ident.get("launch")
         ks = [
             kill_bound(v, lt, max_life)
@@ -478,7 +544,13 @@ def handler(event, context, ec2=None, s3=None, now=None):
             if not isinstance(prev_pending, dict):
                 prev_pending, prev_ok = {}, False
             if type(prev.get("time")) is int:
-                cfg["prev_time"] = prev["time"]
+                # The gap is measured from the earlier of the body's time and the store's own
+                # write time, so a body time ahead of the clock cannot hide a gap.
+                lm = o.get("LastModified")
+                written = int(lm.timestamp()) if hasattr(lm, "timestamp") else prev["time"]
+                cfg["prev_time"] = min(prev["time"], written)
+                if cfg["prev_time"] > int(now if now is not None else time.time()):
+                    prev_ok = False  # a heartbeat from the future: no gap can be told from it
             else:  # without its time the gap since it cannot be told: unreadable
                 prev_ok = False
         else:

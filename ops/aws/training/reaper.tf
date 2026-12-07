@@ -60,6 +60,20 @@ data "aws_iam_policy_document" "reaper" {
     }
   }
   statement {
+    # A pilot machine whose tags were removed or changed after the reaper first saw it is still
+    # the pilot's: it runs under the pilot's own instance profile, which tags cannot change. The
+    # reaper ends it by the identity it stored at first sight, so this grant does not depend on
+    # the machine's current tags.
+    sid       = "EndMachinesOfThePilotProfile"
+    actions   = ["ec2:TerminateInstances"]
+    resources = ["arn:${local.partition}:ec2:${var.region}:${local.account}:instance/*"]
+    condition {
+      test     = "ArnEquals"
+      variable = "ec2:InstanceProfile"
+      values   = [aws_iam_instance_profile.pilot.arn]
+    }
+  }
+  statement {
     # The heartbeat it reads first, and an end receipt that already exists (a 412 counts only
     # when the stored bytes are exactly the receipt it meant to write).
     sid     = "ReadItsLastHeartbeatAndExistingEndRecords"
@@ -164,6 +178,14 @@ resource "aws_lambda_permission" "reaper" {
 # wrapper's first line is `shutdown -h +<pilot_boot_minutes>`, before any install; the job's boot
 # script replaces it with the launch's exact cutoff once it runs. So a machine whose guest never
 # gets that far powers off by itself even if the reaper is broken.
+# The pilot template's own instance profile: the same machine role as every training machine, under
+# a name only pilot machines carry. The reaper's second termination grant is bound to it, so a pilot
+# machine stays terminable when its tags are removed or changed after launch.
+resource "aws_iam_instance_profile" "pilot" {
+  name = "tickr-training-pilot"
+  role = aws_iam_role.machine.name
+}
+
 resource "aws_launch_template" "pilot" {
   name                                 = "tickr-train-pilot"
   image_id                             = data.aws_ssm_parameter.ubuntu.value
@@ -172,7 +194,7 @@ resource "aws_launch_template" "pilot" {
   update_default_version               = true
 
   iam_instance_profile {
-    arn = aws_iam_instance_profile.machine.arn
+    arn = aws_iam_instance_profile.pilot.arn
   }
 
   network_interfaces {
@@ -202,6 +224,7 @@ resource "aws_launch_template" "pilot" {
   }
 
   user_data = base64encode(templatefile("${path.module}/user-data.sh", {
+    dispatch_boot       = "required"
     max_runtime_minutes = var.pilot_boot_minutes
     bucket              = aws_s3_bucket.research.id
     region              = var.region

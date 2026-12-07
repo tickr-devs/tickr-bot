@@ -5,6 +5,7 @@ The job wrapper is cut out of the template, its Terraform values filled in, and 
 loop guard is checked without AWS. The installer lines are checked as text.
 """
 
+import hashlib
 import os
 import re
 import subprocess
@@ -32,6 +33,7 @@ case "$*" in
       [ "$left" = always ] && exit 1
       if [ "$left" -gt 0 ]; then echo $((left - 1)) > $S/unreadable; exit 1; fi
     fi
+    [ -e $S/until-now ] && {{ cat $S/until-now; exit 0; }}
     echo {until} ;;
   "s3 cp - s3://b/jobs/j/stop-"*) cat > $S/cause ;;
   *"--key jobs/j/until")
@@ -39,7 +41,13 @@ case "$*" in
     echo "connection reset"; exit 255 ;;
   *"--key jobs/j/done") [ -e $S/done-set ] && exit 0; echo "Not Found"; exit 254 ;;
   "s3api head-object"*) echo "Not Found"; exit 254 ;;
-  "s3 cp s3://b/scripts/job.sh "*) [ -e $S/job.sh ] && cp $S/job.sh "$4" || exit 1 ;;
+  "s3 cp s3://b/scripts/job"*.sh" "*)
+    k=${{3#s3://b/scripts/}}; [ -e "$S/$k" ] && cp "$S/$k" "$4" || exit 1
+    touch $S/fetched
+    # what changes in the store while the script downloads
+    [ -e $S/until-at-fetch ] && cp $S/until-at-fetch $S/until-now
+    [ -e $S/done-at-fetch ] && touch $S/done-set
+    true ;;
   "s3 cp s3://b/jobs/j/failures -") [ -e $S/failures ] && cat $S/failures || exit 1 ;;
   "s3 cp - s3://b/jobs/j/failures") cat > $S/failures ;;
   "s3 cp - s3://b/jobs/j/done") [ -e $S/done-fails ] && exit 1; cat > $S/done; touch $S/done-set ;;
@@ -49,7 +57,7 @@ esac
 """
 
 
-def _wrapper(work):
+def _wrapper(work, dispatch_boot=""):
     text = USER_DATA.read_text()
     body = text.split("<<'WRAP'\n", 1)[1].split("\nWRAP\n", 1)[0]
     values = {
@@ -58,6 +66,7 @@ def _wrapper(work):
         "job": "j",
         "group": "tickr-j",
         "job_script": "scripts/job.sh",
+        "dispatch_boot": dispatch_boot,
         "max_failures": str(MAX_FAILURES),
         "max_unreadable": str(MAX_UNREADABLE),
     }
@@ -86,8 +95,20 @@ esac
 """
 
 
+def _imds_tags(dispatch, md5):
+    """The metadata service of a pilot machine whose instance tags name its dispatch and boot MD5
+    (None: that tag cannot be read)."""
+    lines = ["  *instance-id*) echo i-0abc ;;", "  *api/token*) echo token ;;"]
+    if dispatch is not None:
+        lines.append(f"  *tags/instance/tickr:dispatch) echo '{dispatch}' ;;")
+    if md5 is not None:
+        lines.append(f"  *tags/instance/tickr:boot-md5) echo '{md5}' ;;")
+    return "#!/bin/sh\ncase \"$*\" in\n" + "\n".join(lines) + "\n  *) exit 1 ;;\nesac\n"
+
+
 def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
-         gone=False, until=None, done=False, partial=False, done_fails=False):
+         gone=False, until=None, done=False, partial=False, done_fails=False,
+         scripts=None, dispatch_boot="", until_at_fetch=None, done_at_fetch=False):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -95,6 +116,12 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
         (state / "failures").write_text(f"{failures}\n")
     if job is not None:
         (state / "job.sh").write_text(job)
+    for name, text in (scripts or {}).items():  # other objects under scripts/ (per-dispatch copies)
+        (state / name).write_text(text)
+    if until_at_fetch is not None:  # the deadline the store holds once the job script is fetched
+        (state / "until-at-fetch").write_text(f"{until_at_fetch}\n")
+    if done_at_fetch:  # jobs/j/done appears while the job script is fetched
+        (state / "done-at-fetch").write_text("")
     if partial:  # the first deadline read prints a partial "9" and fails
         (state / "partial").write_text("")
     if done_fails:  # every write of jobs/j/done fails
@@ -116,7 +143,7 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
         (bin_ / name).write_text(code)
         (bin_ / name).chmod(0o755)
     script = tmp_path / "tickr-job"
-    script.write_text(_wrapper(work))
+    script.write_text(_wrapper(work, dispatch_boot))
     env = {"PATH": f"{bin_}:{os.environ['PATH']}"}  # named variables only (rule 10)
     r = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True, timeout=30)
 
@@ -225,9 +252,18 @@ def test_every_boot_script_render_gets_the_pinned_installers():
     assert renders == 3
 
 
+def _spot_while_running(tmp_path, job):
+    """A job that marks its start, and a metadata service whose Spot notice appears only then."""
+    mark = tmp_path / "state" / "started"
+    curl = IMDS_SPOT.replace(
+        "*spot/instance-action*) echo", f"*spot/instance-action*) [ -e {mark} ] || exit 22; echo")
+    return f"touch {mark}\n" + job, curl
+
+
 def test_a_spot_notice_is_recorded_under_the_machine_before_the_job_stops(tmp_path):
     job = UNTIL_STOPPED.replace("/work", str(tmp_path / "work"))
-    r, read = _run(tmp_path, job=job, curl=IMDS_SPOT)
+    job, curl = _spot_while_running(tmp_path, job)
+    r, read = _run(tmp_path, job=job, curl=curl)
     assert read("stopped") is None  # the group replaces the machine and the job resumes
     assert read("cause").split(" ", 1)[1] == 'spot-notice {"action": "terminate"}'
     assert "s3 cp - s3://b/jobs/j/stop-i-0abc.txt" in read("calls")
@@ -300,7 +336,8 @@ def test_the_spot_watch_does_not_wait_for_a_stalled_deadline_read(tmp_path):
     state = tmp_path / "state"
     job = UNTIL_STOPPED.replace("/work", str(tmp_path / "work")).replace(
         "while", f"echo always > {state}/unreadable\nwhile", 1)
-    r, read = _run(tmp_path, job=job, curl=IMDS_SPOT)
+    job, curl = _spot_while_running(tmp_path, job)
+    r, read = _run(tmp_path, job=job, curl=curl)
     assert read("cause").split(" ", 1)[1] == 'spot-notice {"action": "terminate"}'
     assert read("stopped") is None
 
@@ -340,3 +377,91 @@ def test_a_deadline_that_passes_while_the_job_runs_stops_it(tmp_path):
 def test_odd_deadlines_stop_before_the_job(tmp_path, raw):
     r, read = _run(tmp_path, job="exit 0\n", until=raw)
     assert "s3 cp s3://b/scripts/job.sh" not in read("calls")
+
+
+# The job leaves this mark when it runs at all.
+RAN = "touch ran\nexit 0\n"
+
+
+def test_a_deadline_that_passes_while_the_script_downloads_stops_before_the_job(tmp_path):
+    past = int(time.time()) - 5
+    r, read = _run(tmp_path, job=RAN, until_at_fetch=past)
+    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == (
+        f"until-passed deadline {past} (before the job started)")
+
+
+def test_a_done_marker_set_while_the_script_downloads_stops_before_the_job(tmp_path):
+    r, read = _run(tmp_path, job=RAN, done_at_fetch=True)
+    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == (
+        "done-marker jobs/j/done is set (before the job started)")
+
+
+TOKEN = "xs1-66abbd33-p1-e1-a1-fleet-r1"
+
+
+def _pilot(tmp_path, own, dispatch=TOKEN, md5=None, shared="touch shared\nexit 0\n"):
+    named = hashlib.md5(own.encode()).hexdigest() if md5 is None else md5
+    return _run(tmp_path, job=shared, scripts={f"job-{TOKEN}.sh": own}, dispatch_boot="required",
+                curl=_imds_tags(dispatch, named))
+
+
+def test_a_pilot_machine_runs_the_exact_script_of_its_dispatch(tmp_path):
+    r, read = _pilot(tmp_path, RAN)
+    assert (tmp_path / "work/ran").exists() and not (tmp_path / "work/shared").exists()
+    assert f"s3 cp s3://b/scripts/job-{TOKEN}.sh" in read("calls")
+    assert "s3://b/scripts/job.sh" not in read("calls")
+
+
+def test_a_dispatch_script_whose_md5_differs_from_its_tag_never_runs(tmp_path):
+    r, read = _pilot(tmp_path, RAN, md5="0" * 32)
+    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    cause = read("cause").split(" ", 1)[1]
+    assert cause.startswith(f"boot-mismatch dispatch {TOKEN}: scripts/job-{TOKEN}.sh has md5 ")
+    assert cause.endswith("the dispatch named " + "0" * 32)
+
+
+@pytest.mark.parametrize("dispatch, md5", [(None, "a" * 32), (TOKEN, None)])
+def test_unreadable_dispatch_tags_stop_and_never_fall_back_to_the_shared_script(
+        tmp_path, dispatch, md5):
+    r, read = _run(tmp_path, job="touch shared\nexit 0\n", dispatch_boot="required",
+                   curl=_imds_tags(dispatch, md5))
+    assert not (tmp_path / "work/shared").exists() and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == (
+        "boot-mismatch no tickr:dispatch and tickr:boot-md5 tags from the metadata service")
+    assert "s3 cp s3://b/scripts/" not in read("calls")
+
+
+@pytest.mark.parametrize("dispatch, md5, why", [
+    ("../job", "a" * 32, "the dispatch tag is not a token"),
+    ("-x", "a" * 32, "the dispatch tag is not a token"),
+    (TOKEN, "A" * 32, f"dispatch {TOKEN}: boot digest not lowercase hex"),
+    (TOKEN, "a" * 31, f"dispatch {TOKEN}: boot digest is not 32 characters"),
+])
+def test_malformed_dispatch_tags_stop_before_any_fetch(tmp_path, dispatch, md5, why):
+    r, read = _run(tmp_path, job=RAN, dispatch_boot="required", curl=_imds_tags(dispatch, md5))
+    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert read("cause").split(" ", 1)[1] == "boot-mismatch " + why
+    assert "s3 cp s3://b/scripts/" not in read("calls")
+
+
+def test_a_pilot_dispatch_whose_deadline_passes_during_its_download_does_not_run(tmp_path):
+    past = int(time.time()) - 5
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest()),
+                   until_at_fetch=past)
+    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert "until-passed" in read("cause")
+
+
+def test_a_spot_notice_that_arrives_while_the_script_downloads_stops_before_the_job(tmp_path):
+    # the notice is absent at the first metadata reads and present once the script is fetched
+    curl = IMDS_SPOT.replace(
+        '*spot/instance-action*) echo',
+        f'*spot/instance-action*) [ -e {tmp_path}/state/fetched ] || exit 22; echo')
+    r, read = _run(tmp_path, job=RAN, curl=curl)
+    assert not (tmp_path / "work/ran").exists() and read("stopped") is None
+    assert read("cause").split(" ", 1)[1] == (
+        'spot-notice {"action": "terminate"} (before the job started)')
+    assert read("shutdown") == "-h now"
