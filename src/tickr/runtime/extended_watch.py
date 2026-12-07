@@ -1,321 +1,173 @@
-"""The books a bot-watched stop is checked against (design v2.1 sections 3 and 4).
+"""What a bot-watched stop is checked against, all from Massive (`runtime.massive_feed`; design
+v2.1 sections 3 and 4).
 
-Once per loop pass, while an extended-hours trade holds shares, one extended snapshot read
-(Webull snapshot with `extend_hour_required`, probe Q1) for those symbols gives each one's book
-and newest extended-session trade. The engine's `watch_quote` reads the result.
+Each loop pass the engine names the symbols it watches: its extended-hours trades, the trades
+handed to the regular session whose broker stop is not verified yet, and every regular trade
+once an extended window is open (the pass that hands it over). The other regular trades are
+named for their book only: followed, so the book is already on the stream at 16:00, while
+their prints are not kept. Their trades and
+quotes are subscribed on the Massive stream (once each for the run). For each one the watch
+gets the latest NBBO while the symbol's subscription is live, and the trades that arrived since
+the last pass that may set a price in the trade's session: a trade whose SIP time falls in the
+pre-market or the post-market for an extended trade, in the regular session for a handed-over
+one (a late regular print reported after 16:00, or a print the calendar cannot place, is not
+this trade's market and is left out). One ahead of our clock by more than `[risk]
+max_clock_skew_seconds` is left out too (journaled once per streak). There is no other source:
+with the stream down a symbol has no book, the watch says so (`stream_down`, a longer blind
+limit for one reconnect) and goes blind in its time rather than act on a guess. The longer limit
+holds for a symbol until its first book after the reconnect: Massive sends a quote only when the
+NBBO changes, so a quiet symbol has no book for a while after every re-subscription (the blind
+clock still runs from the last usable book above the stop, so the total never passes the
+limit).
 
-Liveness is decided per symbol, never for the whole feed: a symbol whose own newest trade is at
-most `[session] extended_liveness_seconds` old is proven live, so its unchanged book is a thin
-book and not a dead one. Without that proof the book must be fresh by its own provider time
-(risk.watched_stop.book_refusal). A read that fails, or an answer that cannot be trusted whole
-(a symbol twice or not asked for, a non-positive trade price, a trade time ahead of our clock),
-gives no book at all: the watch goes blind in its time rather than act on a guess. A result
-older than `[session] extended_watch_max_gap_seconds` is not given out either.
-
-A trade handed to the regular session keeps this watch until its broker stop is verified. After
-09:30 the snapshot's extended trade stops at the last pre-market print and its `price` is the
-book, not a trade (probe Q1, the open), so for those symbols the trade comes from the ticks read
-instead, regular session only. The ticks route takes one symbol per request: each pass reads the
-symbols in the order of their last sent read, answered or failed (never tried first, then the
-one tried longest ago), as many as that route's budget sends now (never waiting). A read covers
-the time since the previous answered one; the first covers from the regular session's open,
-inclusive, so the opening cross is seen. The watch is given every print of that span (each
-distinct time at or under the stop counts once), so a print under the stop followed by higher
-ones is still seen. The ticks add to the book rule and never weaken it: the book is checked on
-every pass whatever the ticks read did. A full page that does not reach back that far is a
-coverage gap: its prints are still given and the gap is journaled for the measure (a busy
-symbol's tape cannot be covered: there the book is the proof). A sent read that failed, or an
-answer with a print ahead of our clock by more than `[risk] max_clock_skew_seconds`, gives no
-prints that pass; it is journaled once per streak, as is a read the budget did not send. A
-coverage gap is not counted as an answered read. Either way the last prints' times age out of
-liveness.
+Liveness is decided per symbol: a symbol whose own newest such print is at most `[session]
+extended_liveness_seconds` old is proven live, so its unchanged book is a thin book and not a
+dead one. A print that did not arrive is never evidence of anything (a drop, or more than
+`[session] watch_prints_max` trades between two passes, journaled each time).
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
-from tickr.broker.budget import BudgetExhausted
-from tickr.calendar import CalendarRefused, SessionCalendar
+from tickr.calendar import CalendarRefused
 from tickr.config import Config
-from tickr.data.base import ExtendedQuotes, RegularTrades
+from tickr.risk.timers import WindowKind
 from tickr.risk.watched_stop import WatchQuote
+from tickr.runtime.massive_feed import MassiveFeed, Print, price_setting
 from tickr.store import Store
-from tickr.types import ExtendedQuote, TradePrint
 
-# Journal rows: a read that failed or was refused (the cause), once per streak, and the first
-# answered read after one.
-WATCH_READ_FAILED = "extended-watch-read-failed"
-WATCH_READ_ANSWERED = "extended-watch-read-answered"
-# Ticks reads of handed-over symbols: a sent read that failed or was refused (a print ahead of
-# our clock; once per streak per symbol), a page that does not reach back to the previous read
-# (each occurrence), a pass whose budget sent none or not all (once per streak), and per symbol
-# when it leaves the handed-over watch, its counts (answered = reads that covered their span)
-# and the longest time between two such reads (the measure).
-TICKS_READ_FAILED = "handed-watch-ticks-failed"
-TICKS_COVERAGE_GAP = "handed-watch-ticks-gap"
-TICKS_NOT_SENT = "handed-watch-ticks-not-sent"
-TICKS_SUMMARY = "handed-watch-ticks-summary"
+EXTENDED = frozenset({WindowKind.PRE, WindowKind.POST})
+REGULAR = frozenset({WindowKind.REGULAR})
+
+# Journal rows: the Massive stream went down while symbols are watched, and came back (once per
+# streak); trades of a watched symbol lost to the bound between two passes (each time); prints
+# ahead of our clock left out (once per streak per symbol).
+WATCH_STREAM_DOWN = "watch-stream-down"
+WATCH_STREAM_UP = "watch-stream-up"
+WATCH_PRINTS_LOST = "watch-prints-lost"
+WATCH_PRINTS_AHEAD = "watch-prints-ahead"
+
+WindowOf = Callable[[datetime], WindowKind | None]
 
 
-@dataclass(frozen=True)
-class _Seen:
-    quote: WatchQuote
-    read_at: float  # monotonic seconds of the read
+def session_prints(trades: Sequence[Print], windows: frozenset[WindowKind],
+                   window_of: WindowOf, now: datetime,
+                   max_skew: Decimal) -> tuple[list[tuple[Decimal, datetime]], int]:
+    """The (price, time) of the price-setting trades whose time falls in one of `windows`, in
+    arrival order, and how many of those were left out for a time ahead of `now` by more than
+    `max_skew` seconds."""
+    given: list[tuple[Decimal, datetime]] = []
+    ahead = 0
+    for trade in trades:
+        try:
+            window = window_of(trade.time)
+        except CalendarRefused:
+            continue  # a print the calendar cannot place is no session's print
+        if window not in windows or not price_setting(trade, window is WindowKind.REGULAR):
+            continue
+        if Decimal(str((trade.time - now).total_seconds())) > max_skew:
+            ahead += 1
+            continue
+        given.append((trade.price, trade.time))
+    return given, ahead
 
 
-def answer_refusal(asked: Sequence[str], found: Sequence[ExtendedQuote], now: datetime,
-                   max_skew: Decimal) -> str | None:
-    """Why a whole answer cannot be trusted, or None."""
-    symbols = [e.quote.symbol for e in found]
-    twice = sorted({s for s in symbols if symbols.count(s) > 1})
-    if twice:
-        return f"symbol answered twice: {', '.join(twice)}"
-    stray = sorted(set(symbols) - set(asked))
-    if stray:
-        return f"symbols not asked for: {', '.join(stray)}"
-    for e in found:
-        if e.last_price is not None and e.last_price <= 0:
-            return f"{e.quote.symbol}: extended trade price {e.last_price} not above 0"
-        if e.last_trade_time is not None:
-            ahead = Decimal(str((e.last_trade_time - now).total_seconds()))
-            if ahead > max_skew:
-                return (f"{e.quote.symbol}: extended trade time {ahead} s ahead of our clock "
-                        f"> {max_skew} s")
-    return None
-
-
-def symbol_alive(found: ExtendedQuote, now: datetime, liveness: Decimal) -> bool:
-    """Whether this symbol's own newest extended trade proves the feed live for it. Its price
-    is not used: it may be old (judged only by its time)."""
-    if found.last_trade_time is None:
-        return False
-    age = Decimal(str((now - found.last_trade_time).total_seconds()))
-    return age <= liveness
-
-
-@dataclass
-class _Ticks:
-    """One handed-over symbol's ticks reads: what the last answer covered and gave."""
-
-    covered_to: datetime  # prints up to this time were given to the watch
-    inclusive: bool = True  # no read answered yet: a print AT covered_to (the open) is new
-    at_edge: int = 0  # prints seen with time == covered_to (one millisecond holds several)
-    attempted_at: float | None = None  # monotonic seconds of the last sent read, any outcome
-    answered_at: float | None = None  # monotonic seconds of the last read that covered its span
-    given: tuple[TradePrint, ...] = ()  # the prints of the last answered read not given before
-    newest: TradePrint | None = None  # the newest print seen (liveness, and recovery)
-    answered: int = 0
-    failed: int = 0
-    gaps: int = 0
-    longest_between: float = 0.0  # seconds between two answered reads, the longest
-    failing: bool = field(default=False)  # the last sent read failed (journaled once)
-
-
-def new_prints(prints: Sequence[TradePrint], after: datetime, inclusive: bool,
-               at_edge: int) -> tuple[TradePrint, ...]:
-    """The prints after `after`, oldest first. At `after` itself: all of them when `inclusive`
-    (the first read, from the open), or when the answer holds more of them than the `at_edge`
-    already seen (a millisecond holds several prints; which ones are new cannot be told, so all
-    are given; the watch counts each time once)."""
-    edge = [p for p in prints if p.time == after]
-    take_edge = inclusive or len(edge) > at_edge
-    return tuple(sorted((p for p in prints if p.time > after or (take_edge and p.time == after)),
-                        key=lambda p: p.time))
-
-
-def covers(prints: Sequence[TradePrint], count: int, since: datetime) -> bool:
-    """Whether an answer reaches back past `since`: a page shorter than asked is taken to hold
-    every print there is (UNPROVEN, docs/webull-facts.md Q1); a full one must hold a print
-    strictly before `since` (more prints of `since`'s millisecond may lie beyond the page)."""
-    return len(prints) < count or min(p.time for p in prints) < since
-
-
-def regular_open(calendar: SessionCalendar | None, at: datetime) -> datetime | None:
-    """The regular session's open on the New York date of `at`, None when not known (no
-    calendar, or a day it refuses): the first ticks read then covers from the hand-over."""
-    if calendar is None:
+def newest(current: tuple[Decimal, datetime] | None,
+           given: Sequence[tuple[Decimal, datetime]]) -> tuple[Decimal, datetime] | None:
+    """The newest print of `current` and `given`; of several at one time, the lowest
+    (conservative)."""
+    candidates = list(given) if current is None else [current, *given]
+    if not candidates:
         return None
-    try:
-        return calendar.day_at(at).regular_open
-    except CalendarRefused:
-        return None
+    return max(candidates, key=lambda p: (p[1], -p[0]))
 
 
 class ExtendedWatchFeed:
-    """Reads the extended snapshot for the symbols the engine watches; serves `quote`."""
+    """Serves the engine's watch from the Massive feed: `refresh` once per pass, then `quote`."""
 
-    def __init__(self, config: Config, market: ExtendedQuotes, store: Store, run_id: str,
-                 now: Callable[[], datetime], monotonic: Callable[[], float],
-                 regular_open: Callable[[datetime], datetime | None] = lambda _at: None,
-                 ) -> None:
+    def __init__(self, config: Config, feed: MassiveFeed, store: Store, run_id: str,
+                 now: Callable[[], datetime], window_of: WindowOf) -> None:
         self.config = config
-        self.market = market
+        self.feed = feed
         self.store = store
         self.run_id = run_id
         self.now = now
-        self.monotonic = monotonic
-        # The regular session's open on the day of an instant (None: not known); a handed-over
-        # symbol's first ticks read covers from there.
-        self.regular_open = regular_open
-        self._seen: dict[str, _Seen] = {}
-        self._failing = False
-        self._ticks: dict[str, _Ticks] = {}
-        self._not_sent = False
+        self.window_of = window_of
+        self._seen: dict[str, WatchQuote] = {}
+        self._newest: dict[str, tuple[Decimal, datetime]] = {}
+        self._ahead: set[str] = set()  # symbols whose last pass left a print out (journaled)
+        self._down = False
+        self._awaiting: set[str] = set()  # watched through a drop, no book since
 
     def refresh(self, symbols: Sequence[str],
-                handed: Mapping[str, datetime] | None = None) -> None:
-        """One read for `symbols` (none: nothing is read and nothing is kept). `handed`: the
-        symbols of trades handed to the regular session and still watched, each with its
-        hand-over time; their trades come from the ticks read."""
+                handed: Mapping[str, datetime] | None = None,
+                books: Sequence[str] = ()) -> None:
+        """Take the stream's book and new prints for `symbols`. `handed`: the symbols of trades
+        handed to the regular session and still watched (their prints are the regular
+        session's), each with its hand-over time. `books`: symbols only followed, so their book
+        is on the stream when they are watched later; their prints are not kept."""
         handed = dict(handed or {})
-        self._end_ticks(set(handed))
-        wanted = sorted(set(symbols) | set(handed))
-        if not wanted:
-            self._seen.clear()
-            return
-        mono = self.monotonic()
-        try:
-            found = self.market.extended_snapshot(wanted)
-        except Exception as exc:  # noqa: BLE001 - any failure of this read is "no book"
-            # Whatever the adapter raised, the watch must still run (it goes blind in its time)
-            # and the engine step after it must not be skipped.
-            self._failed(wanted, f"read failed: {type(exc).__name__}")
-            return
+        wanted = frozenset(symbols) | frozenset(handed)
+        session = self.config.session
+        self.feed.follow(wanted | frozenset(books))
+        self.feed.ticks.watch(wanted, session.watch_prints_max)
+        for gone in set(self._newest) - wanted:
+            del self._newest[gone]
+        self._ahead &= wanted
+        up = self.feed.up()
+        self._transport(up, wanted)
+        self._awaiting &= wanted
+        if not up:
+            self._awaiting |= wanted
         now = self.now()
-        refusal = answer_refusal(wanted, found, now, self.config.risk.max_clock_skew_seconds)
-        if refusal is not None:
-            self._failed(wanted, refusal)
+        seen: dict[str, WatchQuote] = {}
+        for symbol in sorted(wanted):
+            trades, lost = self.feed.ticks.take(symbol)
+            if lost:
+                self._journal(WATCH_PRINTS_LOST, {"symbol": symbol,
+                                                  "max": session.watch_prints_max})
+            windows = REGULAR if symbol in handed else EXTENDED
+            given, ahead = session_prints(trades, windows, self.window_of, now,
+                                          self.config.risk.max_clock_skew_seconds)
+            self._note_ahead(symbol, ahead)
+            top = newest(self._newest.get(symbol), given)
+            if top is not None:
+                self._newest[symbol] = top
+            alive = top is not None and Decimal(
+                str((now - top[1]).total_seconds())) <= session.extended_liveness_seconds
+            book = self.feed.ticks.book(symbol) if up else None
+            if book is not None:
+                self._awaiting.discard(symbol)
+            seen[symbol] = WatchQuote(book, alive, prints=tuple(given), newest_print=top,
+                                      stream_down=symbol in self._awaiting)
+        self._seen = seen
+
+    def _transport(self, up: bool, wanted: frozenset[str]) -> None:
+        if not wanted:
             return
-        liveness = self.config.session.extended_liveness_seconds
-        if handed:
-            self._read_ticks(handed, mono)
-        self._seen = {e.quote.symbol: _Seen(self._watch_quote(e, now, liveness), mono)
-                      for e in found}
-        if self._failing:
-            self._failing = False
-            with self.store.transaction():
-                self.store.append(WATCH_READ_ANSWERED, {"symbols": wanted}, run_id=self.run_id)
+        if not up and not self._down:
+            self._down = True
+            self._journal(WATCH_STREAM_DOWN, {"symbols": sorted(wanted)})
+        elif up and self._down:
+            self._down = False
+            self._journal(WATCH_STREAM_UP, {"symbols": sorted(wanted)})
 
-    def _watch_quote(self, found: ExtendedQuote, now: datetime,
-                     liveness: Decimal) -> WatchQuote:
-        """The book with its trade: a handed-over symbol's prints from its ticks reads (liveness
-        by the newest), never the snapshot's extended trade."""
-        ticks = self._ticks.get(found.quote.symbol)
-        if ticks is None:
-            return WatchQuote(found.quote, symbol_alive(found, now, liveness), found.last_price,
-                              found.last_trade_time)
-        newest = ticks.newest
-        alive = symbol_alive(ExtendedQuote(found.quote, None,
-                                           None if newest is None else newest.time),
-                             now, liveness)
-        return WatchQuote(found.quote, alive,
-                          prints=tuple((p.price, p.time) for p in ticks.given),
-                          newest_print=None if newest is None else (newest.price, newest.time))
-
-    def _read_ticks(self, handed: Mapping[str, datetime], mono: float) -> None:
-        for symbol, at in handed.items():
-            if symbol not in self._ticks:
-                opened = self.regular_open(at)
-                self._ticks[symbol] = _Ticks(
-                    covered_to=opened if opened is not None and opened <= at else at)
-        # Never tried first, then the longest since the last attempt (answered or failed), so
-        # a symbol whose reads fail goes to the back and cannot take the whole budget.
-        order = sorted(handed, key=lambda s: (self._ticks[s].attempted_at is not None,
-                                              self._ticks[s].attempted_at or 0.0, s))
-        count = self.config.session.handed_watch_ticks_count
-        skew = self.config.risk.max_clock_skew_seconds
-        reader = self.market if isinstance(self.market, RegularTrades) else None
-        for index, symbol in enumerate(order):
-            ticks = self._ticks[symbol]
-            try:
-                if reader is None:
-                    raise TypeError("this market data has no ticks read")
-                prints = reader.regular_trades(symbol, count)
-            except BudgetExhausted as exc:
-                self._ticks_not_sent(order[index:], exc)
-                return
-            except Exception as exc:  # noqa: BLE001 - a sent read that failed: no prints
-                self._ticks_failed(ticks, symbol, type(exc).__name__, mono)
-                continue
-            now = self.now()
-            ahead = max((Decimal(str((p.time - now).total_seconds())) for p in prints),
-                        default=Decimal(0))
-            if ahead > skew:
-                self._ticks_failed(ticks, symbol,
-                                   f"print {ahead} s ahead of our clock > {skew} s", mono)
-                continue
-            ticks.failing = False
-            ticks.attempted_at = mono
-            reached_back_to = ticks.covered_to  # the gap row's edge, before it advances
-            covered = covers(prints, count, ticks.covered_to)
-            ticks.given = new_prints(prints, ticks.covered_to, ticks.inclusive, ticks.at_edge)
-            if prints:
-                ticks.inclusive = False  # an empty first read keeps the open inclusive
-                # the newest print; of several in its millisecond, the lowest (conservative)
-                top = max(prints, key=lambda p: (p.time, -p.price))
-                if ticks.newest is None or top.time >= ticks.newest.time:
-                    ticks.newest = top
-                newest = top.time
-                if newest > ticks.covered_to:
-                    ticks.covered_to, ticks.at_edge = newest, 0
-                ticks.at_edge = max(ticks.at_edge,
-                                    sum(1 for p in prints if p.time == ticks.covered_to))
-            if not covered:
-                ticks.gaps += 1
-                self._journal(TICKS_COVERAGE_GAP, {
-                    "symbol": symbol, "covered_to": reached_back_to.isoformat(),
-                    "oldest": min(p.time for p in prints).isoformat(), "prints": len(prints)})
-                continue
-            if ticks.answered_at is not None:
-                ticks.longest_between = max(ticks.longest_between, mono - ticks.answered_at)
-            ticks.answered_at = mono
-            ticks.answered += 1
-        if self._not_sent:
-            self._not_sent = False
-
-    def _ticks_failed(self, ticks: _Ticks, symbol: str, cause: str, mono: float) -> None:
-        ticks.failed += 1
-        ticks.attempted_at = mono
-        ticks.given = ()
-        if not ticks.failing:
-            ticks.failing = True
-            self._journal(TICKS_READ_FAILED, {"symbol": symbol, "cause": cause})
-
-    def _ticks_not_sent(self, symbols: Sequence[str], exc: BudgetExhausted) -> None:
-        if not self._not_sent:
-            self._not_sent = True
-            self._journal(TICKS_NOT_SENT, {"symbols": list(symbols), "cause": exc.cause})
-
-    def _end_ticks(self, handed: set[str]) -> None:
-        """Symbols that left the handed-over watch: journal their measure and forget them."""
-        for symbol in sorted(set(self._ticks) - handed):
-            t = self._ticks.pop(symbol)
-            self._journal(TICKS_SUMMARY, {
-                "symbol": symbol, "answered": t.answered, "failed": t.failed, "gaps": t.gaps,
-                "longest_between_seconds": round(t.longest_between, 3)})
+    def _note_ahead(self, symbol: str, ahead: int) -> None:
+        if ahead and symbol not in self._ahead:
+            self._ahead.add(symbol)
+            self._journal(WATCH_PRINTS_AHEAD, {
+                "symbol": symbol, "prints": ahead,
+                "max_skew_seconds": self.config.risk.max_clock_skew_seconds})
+        elif not ahead:
+            self._ahead.discard(symbol)
 
     def _journal(self, kind: str, body: dict[str, object]) -> None:
         with self.store.transaction():
             self.store.append(kind, body, run_id=self.run_id)
 
-    def _failed(self, symbols: list[str], cause: str) -> None:
-        self._seen.clear()
-        if not self._failing:
-            self._failing = True
-            with self.store.transaction():
-                self.store.append(WATCH_READ_FAILED, {"symbols": symbols, "cause": cause},
-                                  run_id=self.run_id)
-
     def quote(self, symbol: str) -> WatchQuote | None:
-        """The symbol's latest book, or None when the latest read gave none or is too old."""
-        seen = self._seen.get(symbol)
-        if seen is None:
-            return None
-        if self.monotonic() - seen.read_at > float(
-                self.config.session.extended_watch_max_gap_seconds):
-            return None
-        return seen.quote
+        """What the latest pass took for `symbol`, None when it was not watched then."""
+        return self._seen.get(symbol)

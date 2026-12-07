@@ -123,6 +123,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
 | `order-conflict` | A broker row disagrees with the order as the bot sent it. | If it never ends, see operations (same section as `order-missing`). |
 | `watch-blind` | Outside the regular session the bot could not see a usable price above a position's stop, so it is selling that position (Webull holds no stop then). | Nothing; it clears when the position is closed. Look in the Webull app if it lasts. |
+| `market-feed-down` | The Massive market stream (book and trades for the bot-watched stop) is not connected; no new entry until it is back. | Nothing if short; outside the regular session a position whose book does not return in time is sold (see `watch-blind`). The `market-feed-down` alert follows if it lasts. |
 | `held-outside-sessions` | A position bought outside the regular session is still held while no trading session is open, so Webull takes no order and nothing protects it. | Look in the Webull app; the bot sells it when the next session opens. |
 | `extended-exit-slow` | Outside the regular session a sale is still not filled after several tries, or Webull refused or ended one; the bot keeps offering it lower until flat. | Look in the Webull app (halt? no buyers?); sell by hand if you want it gone now. |
 
@@ -274,6 +275,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `watchdog-restart-refused` | Today | The watchdog wanted to restart the bot but may not (stop marker, unreadable record, unknown day). Start it by hand if you want it to flatten. See [Watchdog](operations.md#watchdog). |
 | `watchdog-restart-failed` | Now | The restart failed or the account is still not flat. The loudest alert: act by hand now in the Webull app. See [Watchdog](operations.md#watchdog). |
 | `exit-not-filled` | Now | A closing order is still not filled after the allowed time. See [operations.md](operations.md#exit-not-filled). |
+| `market-feed-down` | Now | The Massive market stream has not been connected for a while, so entries are blocked and the bot-watched stops are blind. Check that `MASSIVE_API_KEY` is set on the server and that no other Massive stocks connection (a Mac script) took the account's one connection. See [operations.md](operations.md#market-feed-down). |
 | `flatten-after-close` | Now | A close was due while the market was shut; no order was sent. See [operations.md](operations.md#flatten-after-close). |
 | `fees-unknown` | Today | An order's broker fees are not known, so today's money is unknown and entries are refused. Wait for the fees to appear; if they do not, report it. |
 | `fees-corrected` | Info | The account's cash activity showed the recorded fees were wrong, and they were replaced. |

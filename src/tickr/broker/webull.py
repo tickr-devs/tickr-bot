@@ -79,7 +79,6 @@ from tickr.data.base import (
 from tickr.types import (
     Bar,
     ComboRole,
-    ExtendedQuote,
     OrderDetail,
     OrderRequest,
     OrderType,
@@ -87,7 +86,6 @@ from tickr.types import (
     Quote,
     Side,
     Tradability,
-    TradePrint,
 )
 
 log = logging.getLogger(__name__)
@@ -1390,58 +1388,6 @@ def read_snapshot(body: Any, receipt_time: datetime) -> list[Quote]:
     return quotes
 
 
-def read_extended_snapshot(body: Any, receipt_time: datetime) -> list[ExtendedQuote]:
-    """Snapshot body read with `extend_hour_required` -> each row's book (as `read_snapshot`)
-    and its newest extended-session trade (`extend_hour_last_price` at
-    `extend_hour_last_trade_time`, probe Q1). A row with only one of the two, or a malformed
-    value, raises MalformedResponse; a row with neither had no extended trade yet."""
-    books = {q.symbol: q for q in read_snapshot(body, receipt_time)}
-    found: list[ExtendedQuote] = []
-    for index, item in enumerate(_unwrap_list(body, "snapshot")):
-        where = f"snapshot[{index}]"
-        quote = books.get(str(item["symbol"]))
-        if quote is None:
-            continue
-        price = _optional(item, "extend_hour_last_price")
-        at = _optional(item, "extend_hour_last_trade_time")
-        if (price is None) != (at is None):
-            raise MalformedResponse(f"{where}: extend_hour_last_price and "
-                                    f"extend_hour_last_trade_time come together")
-        if price is None:
-            found.append(ExtendedQuote(quote, None, None))
-            continue
-        found.append(ExtendedQuote(
-            quote, _decimal_field(item, "extend_hour_last_price", where),
-            epoch_ms_to_utc(at, f"{where}.extend_hour_last_trade_time")))
-    return found
-
-
-def read_regular_ticks(body: Any, symbol: str) -> list[TradePrint]:
-    """Ticks body read with `trading_sessions` RTH, `{symbol, instrument_id, result: [{time,
-    price, trading_session, side, volume}]}` (probe Q1: `time` an epoch-ms string, newest
-    first) -> the prints, as received. An answer for another symbol, a
-    print of any other session, a missing field or a malformed value refuses the whole answer:
-    a watch never decides on part of it."""
-    if not isinstance(body, Mapping) or not isinstance(body.get("result"), list):
-        raise MalformedResponse("ticks: expected an object with list 'result'")
-    if body.get("symbol") != symbol:
-        raise MalformedResponse(f"ticks: answered for {body.get('symbol')!r}, asked {symbol}")
-    prints: list[TradePrint] = []
-    for index, item in enumerate(body["result"]):
-        where = f"ticks.result[{index}]"
-        if not isinstance(item, Mapping):
-            raise MalformedResponse(f"{where}: expected an object")
-        session = _require(item, "trading_session", where)
-        if session != TICKS_REGULAR:
-            raise MalformedResponse(f"{where}: trading_session {session!r}, asked {TICKS_REGULAR}")
-        price = _decimal_field(item, "price", where)
-        if price <= 0:
-            raise MalformedResponse(f"{where}: price {price} not above 0")
-        prints.append(TradePrint(price, epoch_ms_to_utc(_require(item, "time", where),
-                                                        f"{where}.time")))
-    return prints
-
-
 def read_bars(body: Any, session: str = BAR_SESSION_REGULAR,
               asked: tuple[str, ...] = (BAR_SESSION_REGULAR,)) -> list[Bar]:
     """Bars body `{result: [{delay_minutes, instrument_id, symbol, result: [bar...]}]}` -> the
@@ -1539,7 +1485,6 @@ SNAPSHOT_EXTENDED_VALUE = "true"
 DEPTH_TOP_LEVEL = "1"  # SDK get_quotes: level 1 = the best bid and ask only
 TICKS_COUNT = "5"  # the newest trades
 TICKS_SESSIONS = "PRE,RTH,ATH"  # the bars' trading_session labels (probe M4)
-TICKS_REGULAR = "RTH"  # the regular session's trading_session label (probe Q1, the 09:30 open)
 
 
 class WebullMarketData:
@@ -1659,26 +1604,6 @@ class WebullMarketData:
         if stray:
             raise MalformedResponse(f"snapshot: symbols not requested: {', '.join(stray)}")
         return quotes
-
-    def extended_snapshot(self, symbols: Sequence[str]) -> list[ExtendedQuote]:
-        """The snapshot with `extend_hour_required` (probe Q1, docs/webull-facts.md): the same
-        book as `snapshot` plus each symbol's newest pre-market or post-market trade."""
-        body = self._read(Route.SNAPSHOT, {
-            "symbols": ",".join(symbols), "category": self._category,
-            SNAPSHOT_EXTENDED_PARAM: SNAPSHOT_EXTENDED_VALUE})
-        found = read_extended_snapshot(body, self._utc_now())
-        stray = sorted({e.quote.symbol for e in found} - set(symbols))
-        if stray:
-            raise MalformedResponse(f"snapshot: symbols not requested: {', '.join(stray)}")
-        return found
-
-    def regular_trades(self, symbol: str, count: int) -> list[TradePrint]:
-        """The ticks read (probe Q1) for one symbol, regular session only: its newest `count`
-        trades. Used by the watch of a trade handed to the regular session until its broker stop
-        is verified: after 09:30 the snapshot's `price` is the book, not a trade."""
-        return read_regular_ticks(self._read(Route.TICKS, {
-            "symbol": symbol, "category": self._category, "count": str(count),
-            "trading_sessions": TICKS_REGULAR}), symbol)
 
     def quote_sources(self, symbol: str) -> list[SourceRead]:
         """Probe Q1, read only: the four reads that could price an order outside the regular

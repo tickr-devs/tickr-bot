@@ -59,6 +59,7 @@ FENCE_ALERTS: dict[str, AlertKind] = {
     Fence.EXTENDED_EXIT_SLOW: AlertKind.EXIT_NOT_FILLED,
     Fence.HELD_OUTSIDE_SESSIONS: AlertKind.UNPROTECTED_POSITION,
     Fence.DISK_LOW: AlertKind.DISK_LOW,
+    Fence.MARKET_FEED_DOWN: AlertKind.MARKET_FEED_DOWN,
 }
 # Fences that alert at once although they clear themselves: the engine sets them only after
 # their own wait (`[orders] detail_unreadable_seconds`), and a stop may be gone meanwhile.

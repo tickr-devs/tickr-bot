@@ -67,7 +67,7 @@ def test_kinds_cover_spec_section_11():
         "bot-crashed", "bot-did-not-start", "bot-did-not-stop", "preflight-failed",
         "token-needs-confirmation", "exit-refused", "observers-stopped",
         "not-flat-after-flatten", "watchdog-not-flat", "watchdog-cannot-check",
-        "bot-down-with-open-trade", "exit-not-filled", "flatten-after-close",
+        "bot-down-with-open-trade", "exit-not-filled", "flatten-after-close", "market-feed-down",
         "fees-unknown", "fees-corrected", "api-credentials-unexpected",
         "protection-change-ignored",
         "watchdog-restarted-bot", "watchdog-restart-refused", "watchdog-restart-failed",

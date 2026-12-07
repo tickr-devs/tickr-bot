@@ -113,6 +113,7 @@
   "foreign_position",
   "held_outside_sessions",
   "market_closed",
+  "market_feed_down",
   "order_conflict",
   "order_missing",
   "over_protected",
@@ -257,6 +258,9 @@
     "sent",
     "sent_price"
    ]
+  ],
+  "market_feed_down": [
+   []
   ],
   "open_orders_read_failed": [
    [

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from tickr import config as config_module
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
-from tickr.data.base import ExtendedQuotes, MarketData
+from tickr.data.base import MarketData
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -39,7 +39,8 @@ from tickr.lock import (
 )
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
-from tickr.runtime.extended_watch import ExtendedWatchFeed, regular_open
+from tickr.runtime.extended_watch import ExtendedWatchFeed
+from tickr.runtime.massive_feed import MassiveFeed
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
@@ -185,6 +186,8 @@ PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, MarketData]] = \
 # Replaced in tests with fakes. Arguments: config, stream error sink, token-pending hook.
 RUN_ADAPTERS: Callable[[config_module.Config, Callable[[str, Exception], None],
                         Callable[[], None]], RunAdapters] = _webull_run_adapters
+# The Massive market stream of a run (runtime.massive_feed); replaced in tests with fakes.
+MARKET_FEED: Callable[[config_module.Config], MassiveFeed] = MassiveFeed
 
 
 def _default_notifier(cfg: config_module.Config) -> Any:
@@ -984,6 +987,7 @@ def _run(path: Path) -> int:
         account_reads: AccountReads | None = None
         market: MarketRuntime | None = None
         quote_file: QuoteFile | None = None
+        feed: MassiveFeed | None = None
         try:
             alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
@@ -997,18 +1001,18 @@ def _run(path: Path) -> int:
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
-            watch_feed = (ExtendedWatchFeed(cfg, adapters.market, store, run_id, NOW, MONOTONIC,
-                                            regular_open=lambda at: regular_open(calendar, at))
-                          if isinstance(adapters.market, ExtendedQuotes) else None)
+            feed = MARKET_FEED(cfg)
+            watch_feed = ExtendedWatchFeed(
+                cfg, feed, store, run_id, NOW,
+                window_of=lambda at: current_window(calendar, cfg.session, at))
             engine = Engine(store, adapters.broker, cfg, run_id,
                             lambda: config_module.trading_gate(cfg),
                             clock=lambda: NOW().timestamp(),
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()),
-                            watch_quote=(lambda _s: None) if watch_feed is None
-                            else watch_feed.quote,
-                            watch_refresh=(lambda _s, _h: None) if watch_feed is None
-                            else watch_feed.refresh, monotonic=MONOTONIC,
-                            window_now=lambda: current_window(calendar, cfg.session, NOW()))
+                            watch_quote=watch_feed.quote, watch_refresh=watch_feed.refresh,
+                            monotonic=MONOTONIC,
+                            window_now=lambda: current_window(calendar, cfg.session, NOW()),
+                            market_live=feed.up)
             capture = CaptureWriter.from_config(cfg, adapters.market.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
@@ -1064,6 +1068,7 @@ def _run(path: Path) -> int:
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)))
             market.bind()
+            feed.start()
             adapters.start_stream()
             quote_file.start()
             if account_reads is not None:
@@ -1078,6 +1083,7 @@ def _run(path: Path) -> int:
             # The discovery pass in flight ends before the capture files close.
             discovery_stop = float(cfg.runtime.discovery_stop_seconds)
             for step in ((adapters.stop_stream if adapters is not None else None),
+                         ((lambda: feed.stop(0)) if feed is not None else None),
                          ((lambda: account_reads.stop(0)) if account_reads is not None
                           else None),
                          ((lambda: quote_file.stop(0)) if quote_file is not None else None),

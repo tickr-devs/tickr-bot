@@ -4,9 +4,9 @@ post-market (F7), so the bot checks each extended trade's stop price itself on e
 
 `watch` is one check of one trade: pure, no I/O. It answers HOLD (nothing to do), BREACH
 (request the exit) or BLIND (fence entries, alert, exit from the last usable bid). The caller
-owns the state between checks and supplies `feed_alive`: whether the market data feed itself is
-proven alive (the liveness signal probe Q1 picks), so a thin book that has not changed is not
-mistaken for a dead feed.
+owns the state between checks and supplies `feed_alive`: whether the symbol is proven alive on
+the stream (its newest print is recent), so a thin book that has not changed is not mistaken for
+a dead feed.
 """
 
 from __future__ import annotations
@@ -31,18 +31,17 @@ class Watch(StrEnum):
 
 @dataclass(frozen=True)
 class WatchQuote:
-    """What the engine watches one symbol with: its latest book, whether the feed that
-    delivered it is proven alive for this symbol (the caller's liveness rule, probe Q1), and
-    its newest extended-session trade (an exit's price when the book is not usable)."""
+    """What the engine watches one symbol with, all from the L1 stream: its latest book,
+    whether the symbol is proven alive (its newest print is recent, so an unchanged book is a
+    thin one, not a dead one), the prints of the trade's session that arrived since the last
+    pass, each (price, time), and its newest such print (an exit's price when the book is not
+    usable). A print that did not arrive is never evidence of anything."""
 
-    quote: Quote
+    quote: Quote | None
     feed_alive: bool
-    last_price: Decimal | None = None  # the symbol's newest extended-session trade, if any
-    last_trade_time: datetime | None = None
-    # A trade handed to the regular session: the regular prints of its latest ticks read that
-    # were not given before, each (price, time); each distinct time at or under the stop counts.
     prints: tuple[tuple[Decimal, datetime], ...] = ()
-    newest_print: tuple[Decimal, datetime] | None = None  # that symbol's newest regular print
+    newest_print: tuple[Decimal, datetime] | None = None
+    stream_down: bool = False  # the stream itself is down: no book can arrive until it is back
 
 
 @dataclass(frozen=True)
@@ -53,6 +52,7 @@ class WatchLimits:
     confirm_checks: int
     max_gap_seconds: Decimal
     blind_seconds: Decimal
+    stream_down_blind_seconds: Decimal
     alive_book_max_age_seconds: Decimal
 
 
@@ -69,6 +69,7 @@ def watch_limits(kind: WindowKind, config: Config) -> WatchLimits:
     return WatchLimits(age, config.risk.max_clock_skew_seconds, spread,
                        session.extended_stop_confirm_checks,
                        session.extended_watch_max_gap_seconds, session.extended_blind_seconds,
+                       session.extended_stream_down_blind_seconds,
                        session.extended_alive_book_max_age_seconds)
 
 
@@ -78,10 +79,10 @@ class WatchState:
     `last_usable_time`, the provider time of the last usable book. `last_safe` is the last
     check that saw a usable book with the bid above the stop (None: none yet, count from
     `started`); `breach_checks` counts usable books at or under the stop since then (a broken
-    book in between neither counts nor clears them), and newest trades at or under the stop,
-    each counted once by its trade time (`last_counted_trade`). `after_outage`: the first check
-    after the process started with this trade open; nothing was watched meanwhile, so that
-    check holds only on a usable book above the stop and is BLIND otherwise."""
+    book in between neither counts nor clears them), and prints at or under the stop, each
+    distinct print time once (`last_counted_trade`, the newest counted). `after_outage`: the
+    first check after the process started with this trade open; nothing was watched meanwhile,
+    so that check holds only on a usable book above the stop and is BLIND otherwise."""
 
     started: float
     last_check: float | None = None
@@ -128,27 +129,24 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
 
 def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
           state: WatchState, lim: WatchLimits, *, feed_alive: bool,
-          last_trade: Decimal | None = None,
-          last_trade_time: datetime | None = None,
           prints: Sequence[tuple[Decimal, datetime]] = (),
-          newest_print: tuple[Decimal, datetime] | None = None) -> WatchResult:
-    """One check of one extended trade's stop at monotonic time `mono` (wall time `now`).
+          newest_print: tuple[Decimal, datetime] | None = None,
+          stream_down: bool = False) -> WatchResult:
+    """One check of one watched trade's stop at monotonic time `mono` (wall time `now`).
 
-    BREACH: `confirm_checks` usable books with the bid at or under the stop since the last
-    usable book above it. BLIND: a watch gap, or no usable book above the stop for
-    `blind_seconds` without a confirmed breach (a book that flaps between broken and under the
-    stop ends here), or the first check after a start without a usable book above the stop.
-    Otherwise HOLD. `last_trade` (at `last_trade_time`): the symbol's newest trade when it is
-    what proves the feed alive. At or under the stop it counts toward the breach whatever the
-    book (above the stop, or not usable: a book that stopped moving while the symbol trades
-    lower), but once per trade time: one print seen on several checks is one count, so a
-    single odd print cannot confirm a breach alone. A usable book at or under the stop counts
-    on every check, as before. `prints` (a trade handed to the regular session, the ticks
-    read): every print at or under the stop with a time not counted yet counts once, so prints
-    at two different times under the stop are two counts even when one read brings both.
-    `newest_print`: that symbol's newest known regular print; while it is at or under the stop
-    the count is kept (only a newer print above the stop, with a usable book above it, resets
-    it)."""
+    BREACH: `confirm_checks` counts since the last usable book above the stop. A usable book
+    with the bid at or under the stop counts once per check; `prints` (those that arrived since
+    the last check) count once per distinct time at or under the stop not counted yet, whatever
+    the book (above the stop, or not usable: a book that stopped moving while the symbol trades
+    lower), so prints at two different times under the stop are two counts even when one pass
+    brings both, and one print is never counted twice. BLIND: a watch gap, or no usable book
+    above the stop for `blind_seconds` without a confirmed breach (a book that flaps between
+    broken and under the stop ends here), or the first check after a start without a usable
+    book above the stop. Otherwise HOLD. `newest_print`: the symbol's newest known print; while
+    it is at or under the stop the count is kept (only a newer print above the stop, with a
+    usable book above it, resets it): a pass with nothing new is no evidence of recovery.
+    `stream_down`: the stream itself is down, so the blind limit is `stream_down_blind_seconds`
+    (time for one reconnect) instead of `blind_seconds`."""
     gap = None if state.last_check is None else mono - state.last_check
     outage = state.after_outage
     state = replace(state, last_check=mono, after_outage=False)
@@ -163,21 +161,13 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     if gap is not None and gap > lim.max_gap_seconds:
         return WatchResult(Watch.BLIND, f"watch gap {gap:.1f} s > {lim.max_gap_seconds} s",
                            state)
-    handed = bool(prints) or newest_print is not None
     under_times = sorted({at for price, at in prints if price <= stop_price
                           and (state.last_counted_trade is None
                                or at > state.last_counted_trade)})
-    trade_word = "newest trade"
-    if handed:
-        # The ticks path: the lowest new print counts, and the symbol is under the stop until
-        # its newest known print is above it again (a read with nothing new, or a failed one,
-        # is no evidence that it recovered and keeps the count).
-        lowest = min(prints, key=lambda p: p[0]) if prints else newest_print
-        assert lowest is not None
-        last_trade, last_trade_time = lowest[0], (under_times[-1] if under_times else None)
-        trade_word = (f"lowest of {len(prints)} new prints" if prints
-                      else "newest print, nothing new since")
-    trade_under = (last_trade is not None and last_trade <= stop_price) or (
+    lowest = min(prints, key=lambda p: p[0]) if prints else newest_print
+    trade_word = (f"lowest of {len(prints)} new prints" if prints
+                  else "newest print, nothing new since")
+    trade_under = (lowest is not None and lowest[0] <= stop_price) or (
         newest_print is not None and newest_print[0] <= stop_price)
     book_under = refusal is None and quote is not None and quote.bid <= stop_price
     if refusal is None and not book_under and not trade_under:
@@ -185,14 +175,12 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
         return WatchResult(Watch.HOLD, f"bid {quote.bid} > stop {stop_price}",
                            replace(state, last_safe=mono, breach_checks=0,
                                    last_counted_trade=None))
-    new_trade = (trade_under and last_trade_time is not None
-                 and last_trade_time != state.last_counted_trade)
-    if book_under or new_trade:
-        count = state.breach_checks + max(len(under_times) if prints else 1,
-                                          1 if book_under else 0)
+    last_trade = None if lowest is None else lowest[0]
+    if book_under or under_times:
+        count = state.breach_checks + max(len(under_times), 1 if book_under else 0)
         state = replace(state, breach_checks=count)
-        if new_trade:
-            state = replace(state, last_counted_trade=last_trade_time)
+        if under_times:
+            state = replace(state, last_counted_trade=under_times[-1])
         if book_under:
             assert quote is not None
             under = f"bid {quote.bid}"
@@ -216,7 +204,7 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     else:
         cause = str(refusal)
     since = mono - (state.started if state.last_safe is None else state.last_safe)
-    if since > lim.blind_seconds:
+    if since > (lim.stream_down_blind_seconds if stream_down else lim.blind_seconds):
         return WatchResult(Watch.BLIND, f"no usable book above the stop for {since:.1f} s: "
                            f"{cause}", state)
     return WatchResult(Watch.HOLD, cause, state)

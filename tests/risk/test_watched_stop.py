@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from baseline import load_baseline
@@ -106,6 +107,21 @@ def test_blind_after_no_usable_book_for_the_blind_time() -> None:
     assert verdicts[-1] is Watch.BLIND and state.last_usable_bid is None
 
 
+def test_with_the_stream_down_blind_waits_for_one_reconnect() -> None:
+    assert LIM.stream_down_blind_seconds >= LIM.blind_seconds
+    step = float(LIM.max_gap_seconds) / 2
+    state = watch(STOP, q("9.90", "9.92"), NOW, 0.0, WatchState(started=0.0), LIM,
+                  feed_alive=True).state
+    verdicts, mono = [], 0.0
+    while mono <= float(LIM.stream_down_blind_seconds) + step:
+        mono += step
+        result = watch(STOP, None, NOW, mono, state, LIM, feed_alive=False, stream_down=True)
+        state = result.state
+        verdicts.append((mono, result.verdict))
+    blind = [m for m, v in verdicts if v is Watch.BLIND]
+    assert blind and blind[0] > float(LIM.stream_down_blind_seconds)
+
+
 def test_a_watch_gap_is_blind() -> None:
     state = WatchState(started=0.0, last_check=0.0, breach_checks=1)
     gap = float(LIM.max_gap_seconds) + 1
@@ -133,21 +149,26 @@ def test_after_an_outage_a_usable_book_above_the_stop_holds() -> None:
     assert result.state.last_safe == 0.0
 
 
+def printed(price: str, seconds_ago: float) -> dict[str, Any]:
+    """One print at `price`, `seconds_ago` old, arrived since the last check (and the newest)."""
+    one = (D(price), NOW - timedelta(seconds=seconds_ago))
+    return {"prints": [one], "newest_print": one}
+
+
 def test_a_frozen_book_above_the_stop_breaches_on_a_live_trade_under_it() -> None:
     state, verdicts = WatchState(started=0.0), []
     for i in range(LIM.confirm_checks):
         result = watch(STOP, q("9.90", "9.91", age=60), NOW, i + 1.0, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=LIM.confirm_checks - i))
+                       feed_alive=True, **printed("9.70", LIM.confirm_checks - i))
         state = result.state
         verdicts.append(result.verdict)
     assert verdicts[-1] is Watch.BREACH
-    assert "newest trade 9.70" in result.cause
+    assert "lowest of 1 new prints 9.70" in result.cause
 
 
 def test_a_live_trade_above_the_stop_holds() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
-                   feed_alive=True, last_trade=D("9.85"))
+                   feed_alive=True, newest_print=(D("9.85"), NOW))
     assert result.verdict is Watch.HOLD
 
 
@@ -160,7 +181,7 @@ def test_a_book_too_old_for_its_live_trades_is_blind_in_its_time() -> None:
     state, verdicts = WatchState(started=0.0), []
     for i in range(checks):
         result = watch(STOP, q("9.90", "9.91", age=old + i * step), NOW, (i + 1) * step, state,
-                       LIM, feed_alive=True, last_trade=D("9.85"))
+                       LIM, feed_alive=True, newest_print=(D("9.85"), NOW))
         state = result.state
         verdicts.append(result.verdict)
     assert verdicts[-1] is Watch.BLIND and Watch.BREACH not in verdicts
@@ -171,8 +192,7 @@ def checks_with_trade(book_age: float, times: list[float]) -> list[Watch]:
     state, verdicts = WatchState(started=0.0), []
     for i, age in enumerate(times):
         result = watch(STOP, q("9.90", "9.91", age=book_age), NOW, i + 1.0, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=age))
+                       feed_alive=True, **printed("9.70", age))
         state = result.state
         verdicts.append(result.verdict)
     return verdicts
@@ -194,8 +214,7 @@ def test_one_print_under_a_usable_book_above_the_stop_holds_past_the_blind_time(
     state, verdicts = WatchState(started=0.0), []
     for i in range(checks):
         result = watch(STOP, q("9.90", "9.91"), NOW, (i + 1) * step, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=1))
+                       feed_alive=True, **printed("9.70", 1))
         state = result.state
         verdicts.append(result.verdict)
     assert set(verdicts) == {Watch.HOLD}

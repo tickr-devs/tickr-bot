@@ -57,16 +57,21 @@ class Rig:
         self.alive = True
         self.ask_gap = D("0.01")
         self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
+        self.stream_up = True  # the Massive market stream's connection
+        self.no_book_yet = False  # reconnected, the symbol's first quote not in yet
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
                                 now=self.now)
         self.engine = Engine(self.store, self.broker, replace(CFG, root=tmp_path), "watch001",
                              lambda: GateResult(True, "t"), clock=lambda: self.epoch,
-                             watch_quote=self.quote, monotonic=lambda: self.mono)
+                             watch_quote=self.quote, monotonic=lambda: self.mono,
+                             market_live=lambda: self.stream_up)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self.epoch, UTC)
 
     def quote(self, symbol: str) -> WatchQuote | None:
+        if not self.stream_up or self.no_book_yet:  # as the Massive watch serves a drop: no
+            return WatchQuote(None, False, stream_down=True)  # book, the stream named
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
@@ -74,7 +79,8 @@ class Rig:
         if self.last is None:
             return WatchQuote(book, self.alive)
         price, age = self.last
-        return WatchQuote(book, self.alive, price, self.now() - timedelta(seconds=age))
+        print_ = (price, self.now() - timedelta(seconds=age))
+        return WatchQuote(book, self.alive, prints=(print_,), newest_print=print_)
 
     def run(self, steps: int = 1, every: float = POLL) -> None:
         for _ in range(steps):
@@ -442,7 +448,7 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
 def test_every_step_refreshes_the_watched_books_the_drain_too(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
-    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(symbols)
+    rig.engine.watch_refresh = lambda symbols, _handed, _books: asked.append(symbols)
     t = rig.open(monkeypatch)
     asked.clear()
     rig.engine.shutdown_pending()
@@ -630,7 +636,8 @@ def refreshed_only(rig: Rig) -> list[list[str]]:
     """As the real feed: a symbol has a quote only when the pass's refresh named it."""
     asked: list[list[str]] = []
     serve = rig.quote
-    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(list(symbols))
+    rig.engine.watch_refresh = lambda symbols, _handed, books: asked.append(
+        [*symbols, *(f"book:{b}" for b in books)])
     rig.engine.watch_quote = lambda symbol: (
         serve(symbol) if asked and symbol in asked[-1] else None)
     return asked
@@ -691,12 +698,13 @@ def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
     assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
 
 
-def test_in_the_regular_session_a_regular_trade_is_not_read(rig: Rig) -> None:
+def test_in_the_regular_session_a_regular_trade_is_followed_for_its_book_only(
+        rig: Rig) -> None:
     open_regular(rig)
     asked = refreshed_only(rig)
     guard(rig, WindowKind.REGULAR)
     rig.run()
-    assert asked[-1] == []
+    assert asked[-1] == ["book:ABC"]
 
 
 def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
@@ -790,7 +798,7 @@ def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_
     snapshot has none), from the time the hand-over began until the broker stop is verified."""
     asked: list[dict] = []
     t = rig.open(monkeypatch, WindowKind.PRE)
-    rig.engine.watch_refresh = lambda _symbols, handed: asked.append(dict(handed))
+    rig.engine.watch_refresh = lambda _symbols, handed, _books: asked.append(dict(handed))
     rig.run()
     assert asked[-1] == {}  # still the pre-market
     guard(rig, WindowKind.REGULAR)
@@ -1000,3 +1008,38 @@ def test_the_bot_does_not_claim_a_watch_it_cannot_act_on(
     rig.run()
     assert rig.engine.trade(t).state is TradeState.EXITING
     assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_market_stream_down_fences_entries_and_waits_one_reconnect(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN in rig.engine.fences()
+    down_blind = float(CFG.session.extended_stream_down_blind_seconds)
+    rig.run(int(BLIND / POLL) + 1)
+    assert rig.engine.trade(t).state is TradeState.OPEN  # past the 30 s limit, still waiting
+    rig.stream_up = True
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    rig.stream_up = False
+    rig.run(int(down_blind / POLL) + 2)
+    verdicts = [v["verdict"] for v in rig.verdicts(t)]
+    assert "blind" in verdicts
+
+
+def test_a_reconnect_after_the_release_pause_with_a_late_first_quote_holds(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream drops, logs in again after the 30 s release pause and the symbol's first
+    quote comes a few seconds later: one reconnect, no exit."""
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run(int(31 / POLL) + 1)
+    rig.stream_up, rig.no_book_yet = True, True
+    rig.run(int(4 / POLL) + 1)
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    rig.no_book_yet = False
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    assert "blind" not in [v["verdict"] for v in rig.verdicts(t)]
