@@ -841,11 +841,11 @@ lab_replay_data_dir = "nightly/current"
 lab_replay_results_dir = "lab-replay"
 # `nice` increment of the Lab replay process (0-19, higher = lower CPU priority), so it never starves the bot; read by the api server.
 lab_replay_niceness = 19
-# true = the Lab replay is refused during the regular session of a trading day (calendar), to keep the CPU for the bot;
-# read by the api server.
+# true = the Lab replay is refused during the bot's trading day (calendar: pre-market open to extended close), to keep
+# the CPU for the bot; read by the api server.
 lab_replay_outside_session_only = true
-# true = GET /trades/whatif (another strategy version replayed on one trade's day) is refused during the regular
-# session of a trading day (calendar), to keep the CPU for the bot; read by the api server.
+# true = GET /trades/whatif (another strategy version replayed on one trade's day) is refused during the bot's trading
+# day (calendar: pre-market open to extended close), to keep the CPU for the bot; read by the api server.
 trade_whatif_outside_session_only = true
 # Days ahead of today (New York) GET /jobs looks in the session calendar for the next regular session, the apps'
 # "Opens in" overnight and over weekends and holidays; none within them = null with a cause (the longest US closure
@@ -1387,12 +1387,10 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
-# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: after the
-# close. Until 20:00 ET it overlaps the bot's post-market screener recording: the screener routes are the bot's alone, but
-# both use the instrument-profile route (the bot only for instruments new that day; a read refused there is a
-# screener-skipped event, never a resend); it stops itself before the next open
-# (config/backtest.toml); read by runtime.jobtimes.
-nightly_fetch_start_local = "19:00"
+# Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
+# the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
+# next pre-market open (config/backtest.toml); read by runtime.jobtimes.
+nightly_fetch_start_local = "20:00"
 # Rolling folder the nightly job keeps (current/ is what the Lab replays: [api] lab_replay_data_dir must point at it),
 # relative to the repo root (/app in the image); read by runtime.systemd (compose values) and runtime.jobtimes.
 nightly_fetch_out = "data/nightly"

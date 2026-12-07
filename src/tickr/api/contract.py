@@ -2429,8 +2429,8 @@ class LabReplayV1:
     of its days (it never fetches), optionally compared with a second version. One run at a
     time; only the latest is kept. `summary` when `state` is done; `cause` when failed.
     `versions` and `days` are what a run may ask for; `available_at`: while
-    `[api] lab_replay_outside_session_only` refuses a start in the regular session, its regular
-    close (when a start is allowed again), null when the session rule allows one now."""
+    `[api] lab_replay_outside_session_only` refuses a start in the bot's trading day, its
+    extended close (when a start is allowed again), null when the session rule allows one now."""
 
     state: LabReplayState
     run_id: str | None

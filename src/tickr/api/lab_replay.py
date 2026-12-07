@@ -177,16 +177,17 @@ class LabReplay:
         return replace(self._read(), available_at=self.available_at(self.clock()))
 
     def available_at(self, now: datetime) -> datetime | None:
-        """The regular close a start waits for while `[api] lab_replay_outside_session_only`
-        refuses it in the regular session; None when the session rule allows a start now (or
-        the calendar cannot say: a start then refuses with the calendar's own cause)."""
+        """The extended close a start waits for while `[api] lab_replay_outside_session_only`
+        refuses it in the bot's trading day (pre-market open to extended close); None when the
+        session rule allows a start now (or the calendar cannot say: a start then refuses with
+        the calendar's own cause)."""
         if not self.settings.outside_session_only:
             return None
         try:
             day = SessionCalendar.load(self.settings.calendar).day_at(now)
         except (CalendarRefused, OSError):
             return None
-        return day.regular_close if day.in_regular_session(now) else None
+        return day.extended_close if day.in_trading_day(now) else None
 
     def _read(self) -> api.LabReplayV1:
         versions, days = self.versions(), self.pool_days()[:self.settings.sessions]
@@ -417,9 +418,9 @@ class LabReplay:
             if exc.cause in NO_SESSION:
                 return
             raise LabReplayRefused(f"calendar: {safe_cause(exc)}") from exc
-        if day.in_regular_session(now):
-            raise LabReplayRefused(f"refused during the regular session until "
-                                   f"{api.format_time(day.regular_close)} "
+        if day.in_trading_day(now):
+            raise LabReplayRefused(f"refused during the bot's trading day until "
+                                   f"{api.format_time(day.extended_close)} "
                                    f"([api] lab_replay_outside_session_only)")
 
     def _wait(self, run: Path, current: dict[str, Any], child: Any,

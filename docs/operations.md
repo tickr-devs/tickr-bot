@@ -12,7 +12,7 @@ trades and the Sandbox probe day are in docs/manual-trade.md.
 | preflight | `tickr-preflight.timer` | `[runtime] preflight_start_local` on `launch_weekdays` | never |
 | bot | `tickr-bot.timer` | `[runtime] bot_start_local` on `launch_weekdays` | never (a crash raises an alert) |
 | watchdog | `tickr-watchdog.timer` | `[runtime] watchdog_start_local` on `launch_weekdays`; then runs at every hour, nights and weekends too | |
-| nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (after the close); stops itself before the next open | never |
+| nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (the extended close); refuses inside the bot's trading day and stops itself before the next pre-market open | never |
 | api | `tickr-api.service` | always on, loopback only; holds no credential | Docker keeps it alive |
 | chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Webull | Docker keeps it alive |
 

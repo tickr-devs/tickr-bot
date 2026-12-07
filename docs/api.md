@@ -351,7 +351,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/advisor/decision` | Body `{"run": "<run id>", "verdict": "accepted"\|"rejected"}`. Records the owner's review of a proposal or idea (a note, nothing is deployed): `200` `advisor-runs-v1`; `404 not_found` without that run; `409 conflict` for a refused, no-change or unreadable run. Not a bot command. |
 | GET | `/lab/replay` | `200` `lab-replay-v1`: the Lab's latest SIMULATED replay of a strategy version (and the one compared with it) over the last sessions of fetched data or one day, plus the versions and days a run may ask for (see Lab replay below). |
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
-| GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the regular session. |
+| GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the bot's trading day (pre-market open to extended close). |
 | GET | `/explain?symbol=<ticker>` | `200` `explain-v1`: the latest decision of the active strategy recorded today for one symbol, with every check. `404 not_found` when none is recorded today. |
 | GET | `/observers?date=<YYYY-MM-DD>` | `200` `observers-v1`: every configured observer with its recorded decisions of that date (default today), oldest first, its simulated day result and simulated trades. |
 | GET | `/decisions?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `decisions-v1`: every decision recorded for one symbol on one date (active strategy and observers, marked), oldest first, with checks. |
@@ -1618,9 +1618,9 @@ session only). It starts `python -m tickr.backtest run --last-sessions N` (`--la
 writing into `[api] lab_replay_results_dir`; a comparison starts the second child when the first
 ends, never both at once. The bot reads nothing of it. One run at a time, shared by both
 listeners; each start deletes the previous run. It is refused (`409 conflict`, one cause) while a
-run is going, during the regular session of a trading day when
-`[api] lab_replay_outside_session_only = true` (the cause names the regular close it waits for:
-"refused during the regular session until <time> (...)"), without fetched data (`pool.csv`), for a day that
+run is going, during the bot's trading day (pre-market open to extended close) when
+`[api] lab_replay_outside_session_only = true` (the cause names the extended close it waits for:
+"refused during the bot's trading day until <time> (...)"), without fetched data (`pool.csv`), for a day that
 is not in it, for a folder that is missing, unreadable or has no module, when `compare` names the
 first version again, or when the API was started without its config file path (the demo). Any
 other key or a non-string value is `400 bad_request`.
@@ -1628,7 +1628,7 @@ other key or a non-string value is `400 bad_request`.
 - `state`: `idle` (no run yet), `running`, `done` (with `summary`) or `failed` (with `cause`:
   the backtest's own refusal line, `backtest refused: ...`, paths relative to the repo).
 - `available_at`: while `[api] lab_replay_outside_session_only` refuses a start because the
-  regular session is open, the regular close (when a start is allowed again); null when the
+  bot's trading day is on, the extended close (when a start is allowed again); null when the
   session rule allows a start now or the calendar cannot say (a start then refuses with the
   calendar's cause). The apps rest the start button with this time instead of finding out by a
   refused POST. Added after version 1 shipped: a reader takes a document without it as null.
@@ -1665,8 +1665,8 @@ Code: `src/tickr/api/trade_whatif.py`.
 
 - All three query parameters are required; `symbol` is a ticker without `/`, `version` a single
   folder name. Anything else is `400 bad_request`.
-- Refused (`409 conflict`) during the regular session of a trading day when
-  `[api] trade_whatif_outside_session_only = true`.
+- Refused (`409 conflict`) during the bot's trading day (pre-market open to extended close)
+  when `[api] trade_whatif_outside_session_only = true`.
 - `signals`: what the simulation did with each ENTER of that day (`filled`, `missed`,
   `rejected`, `ignored`). `trades`: each simulated trade of that day (`signal_at`, `opened_at`,
   `entry_price`, `stop`, `closed_at`, `exit_price`, `exit_reason`, `result_r` per share, and the

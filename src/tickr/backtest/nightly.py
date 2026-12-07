@@ -16,9 +16,10 @@ need that the folder does not hold yet. Layout under `--out`:
   requests, or cause).
 
 Only when everything is fetched is `staging` swapped in as `current`; a refused or interrupted
-night leaves `current` as it was. Refused during the regular session, below the free disk
-floor, with more missing sessions than `[backtest] nightly_max_new_sessions`, and once the
-next session's open minus `[backtest] nightly_stop_minutes_before_open` is reached.
+night leaves `current` as it was. Refused during the bot's trading day (pre-market open to
+extended close), below the free disk floor, with more missing sessions than
+`[backtest] nightly_max_new_sessions`, and once the next session's pre-market open minus
+`[backtest] nightly_stop_minutes_before_open` is reached.
 """
 
 from __future__ import annotations
@@ -126,12 +127,13 @@ def last_completed(calendar: SessionCalendar, now: datetime, lookback: int) -> M
 
 
 def next_open(calendar: SessionCalendar, now: datetime, lookback: int) -> datetime:
-    """The regular open of the first session that has not closed at `now`."""
+    """The pre-market open (the bot's start) of the first session whose trading day has not
+    ended at `now`."""
     day = now.astimezone(NEW_YORK).date()
     for ahead in range(lookback + 1):
         found = session_or_none(calendar, day + timedelta(days=ahead))
-        if found is not None and now < found.regular_close:
-            return found.regular_open
+        if found is not None and now < found.extended_close:
+            return found.premarket_open
     raise BacktestError(f"no session within {lookback} days after {day.isoformat()}")
 
 
@@ -148,8 +150,8 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
         lookback = cfg.market_data.history_max_lookback_days
         start = now()
         today = session_or_none(calendar, start.astimezone(NEW_YORK).date())
-        if today is not None and today.in_regular_session(start):
-            raise BacktestError("refused during the regular session")
+        if today is not None and today.in_trading_day(start):
+            raise BacktestError("refused during the bot's trading day")
         margin = timedelta(minutes=settings.nightly_stop_minutes_before_open)
         deadline = Deadline(next_open(calendar, start, lookback) - margin, now, sleep)
         deadline.check()

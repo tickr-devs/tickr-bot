@@ -63,6 +63,6 @@ nightly_window_sessions = 60
 nightly_max_new_sessions = 3
 # Free disk space the data volume must have before a night starts, megabytes; read by backtest/nightly.py.
 nightly_min_free_disk_mb = 5000
-# A night stops (and keeps the old data) this many minutes before the next session's regular open, so it never
-# shares the market-data budget with the bot's pre-market start; minutes; read by backtest/nightly.py.
+# A night stops (and keeps the old data) this many minutes before the next session's pre-market open (the bot's
+# start), so it never shares the market-data budget or the CPU with the bot; minutes; read by backtest/nightly.py.
 nightly_stop_minutes_before_open = 120
