@@ -920,12 +920,15 @@ def test_at_0930_the_broker_stop_is_the_trailed_one(
     rig.bid = D("10.50")
     rig.run()
     guard(rig, WindowKind.REGULAR)
-    rig.run()
-    rig.bid = D("11.00")  # a regular trade's stop is the broker's: not trailed here
     rig.run(3)
     [stop] = stops(rig, t)
     assert stop.stop_price == D("10.30")
     assert rig.engine.trade(t).stop_price == D("10.30")
+    rig.bid = D("11.00")  # from now the broker stop trails, by the same risk distance (0.20)
+    rig.run(6)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.80")
+    assert rig.engine.trade(t).stop_price == D("10.80")
 
 
 def test_a_stop_derived_from_the_fill_never_undoes_a_trailed_stop(
