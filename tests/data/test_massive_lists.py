@@ -1,5 +1,5 @@
-"""The screener lists from Massive bars: the model's list rules, the universe, the previous closes
-and the refusals; no network (a listing stand-in)."""
+"""The screener lists from Massive bars: the model's list rules, the universe, the model's previous
+closes and the refusals; no network (a listing stand-in)."""
 
 from __future__ import annotations
 
@@ -10,10 +10,8 @@ from pathlib import Path
 import pytest
 
 from tickr import config
-from tickr.calendar import SessionCalendar
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerSession
 from tickr.data.massive_lists import (
-    GROUPED_QUERY,
     TICKERS_PATH,
     ListsRefused,
     MassiveScreeners,
@@ -24,37 +22,30 @@ from tickr.model.errors import ModelRefused
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
-CALENDAR = SessionCalendar.load(ROOT / "config" / "calendar")
-TODAY = datetime.date(2026, 12, 7)  # a Monday: the previous session is Friday
-PREVIOUS = "2026-12-04"
-GROUPED = f"{CFG.massive.grouped_daily_path}/{PREVIOUS}"
+TODAY = datetime.date(2026, 12, 7)
 
 
 class Listing:
     """Massive's REST listings by path; `refuse` names a path that refuses."""
 
-    def __init__(self, tickers: dict[str, list[str]], closes: dict[str, float],
-                 refuse: str | None = None) -> None:
-        self.tickers, self.closes, self.refuse = tickers, closes, refuse
+    def __init__(self, tickers: dict[str, list[str]], refuse: bool = False) -> None:
+        self.tickers, self.refuse = tickers, refuse
         self.calls: list[tuple[str, dict[str, str]]] = []
 
     def listing(self, path, query):
         self.calls.append((path, dict(query)))
-        if path == self.refuse:
+        assert path == TICKERS_PATH
+        if self.refuse:
             raise ModelRefused("reference_unreadable", path)
-        if path == TICKERS_PATH:
-            return [{"ticker": t, "type": query["type"], "primary_exchange": "XNAS",
-                     "currency_name": "usd"} for t in self.tickers.get(query["type"], [])]
-        if path == GROUPED:
-            assert query == GROUPED_QUERY
-            return [{"T": t, "c": c} for t, c in self.closes.items()]
-        return []
+        return [{"ticker": t, "type": query["type"], "primary_exchange": "XNAS",
+                 "currency_name": "usd"} for t in self.tickers.get(query["type"], [])]
 
 
 class Totals:
     def __init__(self, days: dict[str, SymbolDay]) -> None:
         self.days = days
         self.gap = False
+        self.day = TODAY
 
     def totals(self):
         if self.gap:
@@ -62,12 +53,12 @@ class Totals:
         return self.days
 
 
-def screeners(days, tickers, closes, size=None, refuse=None):
+def screeners(days, tickers, closes, size=None, refuse=False):
     cfg = CFG
     if size is not None:
         cfg = replace(CFG, massive=replace(CFG.massive, lists_size=size))
-    lists = MassiveScreeners(cfg, Totals(days), CALENDAR, Listing(tickers, closes, refuse))
-    lists.load(TODAY)
+    lists = MassiveScreeners(cfg, Totals(days), Listing(tickers, refuse))
+    lists.load(TODAY, closes)
     return lists
 
 
@@ -128,22 +119,20 @@ def test_adrs_are_in_the_universe_and_zero_volume_is_not_active():
     assert symbols(lists.screener(ScreenerKind.TOP_ACTIVES)) == ["CS"]
 
 
-def test_universe_and_previous_closes_are_read_once_at_load():
+def test_the_universe_is_read_once_at_load():
     days = {"AAA": day(11.0, 1)}
     lists = screeners(days, {"CS": ["AAA"]}, {"AAA": 10.0})
     calls = len(lists.reference.calls)
     for kind in ScreenerKind:
         lists.screener(kind)
     assert len(lists.reference.calls) == calls
-    assert [path for path, _q in lists.reference.calls] == [TICKERS_PATH, TICKERS_PATH, GROUPED]
+    assert [q["type"] for _p, q in lists.reference.calls] == ["CS", "ADRC"]
 
 
-@pytest.mark.parametrize("refuse", [TICKERS_PATH, GROUPED])
-def test_a_failed_load_refuses_every_list(refuse):
-    lists = MassiveScreeners(CFG, Totals({}), CALENDAR,
-                             Listing({"CS": ["AAA"]}, {"AAA": 1.0}, refuse))
+def test_a_failed_load_refuses_every_list():
+    lists = MassiveScreeners(CFG, Totals({}), Listing({"CS": ["AAA"]}, refuse=True))
     with pytest.raises(ListsRefused) as caught:
-        lists.load(TODAY)
+        lists.load(TODAY, {"AAA": 1.0})
     assert caught.value.cause == "reference_unreadable"
     with pytest.raises(ListsRefused, match="lists_not_loaded"):
         lists.screener(ScreenerKind.GAINERS)
@@ -156,9 +145,13 @@ def test_empty_previous_closes_or_universe_refuse():
         screeners({}, {}, {"AAA": 1.0})
 
 
-def test_an_unreadable_close_refuses():
-    with pytest.raises(ListsRefused, match="previous_closes_unreadable"):
-        screeners({}, {"CS": ["AAA"]}, {"AAA": "1.0"})
+def test_totals_of_another_day_than_the_loaded_one_refuse():
+    lists = screeners({"AAA": day(11.0, 1)}, {"CS": ["AAA"]}, {"AAA": 10.0})
+    lists.totals.day = TODAY + datetime.timedelta(days=1)
+    with pytest.raises(ListsRefused, match="lists_day_mismatch"):
+        lists.screener(ScreenerKind.GAINERS)
+    lists.load(lists.totals.day, {"AAA": 11.0})
+    assert lists.screener(ScreenerKind.GAINERS)[0].fields["base_close"] == repr(11.0)
 
 
 def test_incomplete_bars_refuse_the_list():
