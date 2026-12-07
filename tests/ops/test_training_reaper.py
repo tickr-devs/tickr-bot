@@ -474,16 +474,10 @@ def test_the_iam_policy_limits_the_reaper():
     assert 'variable = "s3:prefix"' in lst and "values   = [var.reaper_heartbeat_key]" in lst
 
 
-def test_the_lifecycle_rules_are_off_by_default_and_scoped_to_the_pilots_prefixes():
-    tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
-    variables = (ROOT / "ops/aws/training/variables.tf").read_text()
-    res = tf.split('resource "aws_s3_bucket_lifecycle_configuration" "research" {', 1)[1]
-    res = res.split("\n}\n", 1)[0]
-    assert "count  = var.pilot_lifecycle_rules_checked ? 1 : 0" in res
-    assert "filter {}" not in res and "prefix = rule.value" in res
-    checked = variables.split('variable "pilot_lifecycle_rules_checked" {', 1)[1].split("}", 1)[0]
-    assert "default     = false" in checked
-    assert '["l1/search/", "scripts/l1/", "jobs/train/"]' in variables
+def test_no_lifecycle_resource_touches_the_bucket():
+    tf = "".join(f.read_text() for f in (ROOT / "ops/aws/training").glob("*.tf"))
+    assert "aws_s3_bucket_lifecycle_configuration" not in tf
+    assert "pilot_lifecycle_rules_checked" not in tf
 
 
 def test_the_lifecycle_printer_only_reads(tmp_path):
@@ -498,10 +492,25 @@ def test_the_lifecycle_printer_only_reads(tmp_path):
     stub = bin_ / "aws"
     nolc = "echo 'An error occurred (NoSuchLifecycleConfiguration)' >&2; exit 254"
     rules = 'echo \'{"Rules": [{"ID": "keep"}, {"ID": "x"}]}\''
+    whole = (
+        'echo \'{"Rules": [{"ID": "a", "Filter": {"Prefix": ""}, "Status": "Enabled", '
+        '"AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 7}}]}\''
+    )
+    other = (
+        'echo \'{"Rules": [{"ID": "a", "Filter": {"Prefix": "l1/"}, "Status": "Enabled", '
+        '"AbortIncompleteMultipartUpload": {"DaysAfterInitiation": 1}}]}\''
+    )
     denied = "echo 'An error occurred (AccessDenied) arn 123456789012' >&2; exit 254"
     cases = {
         "none": (nolc, 0, "NO LIFECYCLE CONFIGURATION"),
         "rules": (rules, 0, "HAS A LIFECYCLE CONFIGURATION (2 rule(s))"),
+        "uncovered": (rules, 0, "NO ABORT RULE FOR SOME PILOT PREFIX"),
+        "whole": (
+            whole,
+            0,
+            "ABORT RULE COVERS EVERY PILOT PREFIX: l1/search/ aborted after 7 day(s)",
+        ),
+        "partial": (other, 0, "jobs/train/ NOT COVERED"),
         "denied": (denied, 2, "NOT READ"),
     }
     for name, (lc, rc, want) in cases.items():

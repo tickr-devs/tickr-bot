@@ -198,24 +198,6 @@ variable "reaper_reserved_concurrency" {
   }
 }
 
-variable "incomplete_upload_days" {
-  description = "Days after which the bucket aborts a multipart upload that never completed under one of pilot_upload_prefixes (its parts are billed until then). Read by the bucket's lifecycle rules, which exist only when pilot_lifecycle_rules_checked is true."
-  type        = number
-  default     = 1
-}
-
-variable "pilot_upload_prefixes" {
-  description = "Key prefixes the pilot writes (runs and checkpoints, its scripts, the control objects and boot logs): the only prefixes whose unfinished multipart uploads the lifecycle rules abort. Read by the bucket's lifecycle rules."
-  type        = list(string)
-  default     = ["l1/search/", "scripts/l1/", "jobs/train/"]
-}
-
-variable "pilot_lifecycle_rules_checked" {
-  description = "True only after ops/aws/training/s3-lifecycle-read.sh showed that the research bucket has NO lifecycle configuration: the lifecycle resource replaces the bucket's whole configuration, so it is created only then. False (default): no lifecycle resource, nothing of the bucket's lifecycle is touched. Read by the lifecycle resource's count."
-  type        = bool
-  default     = false
-}
-
 variable "pilot_boot_minutes" {
   description = "Minutes after boot at which a machine of the pilot template (tickr-train-pilot) powers itself off unless its boot script has replaced that shutdown with the launch's exact cutoff: the guest-side bound that needs neither the reaper nor the boot script. Covers the wrapper's installs and the boot script's first lines (normally a few minutes). Read by the boot wrapper (its first line) through the pilot template."
   type        = number

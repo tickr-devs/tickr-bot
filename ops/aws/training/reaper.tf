@@ -145,30 +145,11 @@ resource "aws_lambda_permission" "reaper" {
   source_arn    = aws_cloudwatch_event_rule.reaper.arn
 }
 
-# Parts of a multipart upload that never completed (a machine lost mid-upload) are billed until
-# aborted. One rule per prefix the pilot writes aborts them after incomplete_upload_days. S3 keeps
-# ONE lifecycle configuration per bucket and this resource REPLACES it whole, so it is created only
-# when pilot_lifecycle_rules_checked is true: set that only after s3-lifecycle-read.sh (this folder) printed
-# that the bucket has no lifecycle configuration. If it printed rules, they must first be added to
-# this resource (a separate change), or they would be deleted. With the default (false) this
-# resource does not exist and no lifecycle rule of the bucket is touched.
-resource "aws_s3_bucket_lifecycle_configuration" "research" {
-  count  = var.pilot_lifecycle_rules_checked ? 1 : 0
-  bucket = aws_s3_bucket.research.id
-  dynamic "rule" {
-    for_each = var.pilot_upload_prefixes
-    content {
-      id     = "abort-incomplete-uploads-${replace(trimsuffix(rule.value, "/"), "/", "-")}"
-      status = "Enabled"
-      filter {
-        prefix = rule.value
-      }
-      abort_incomplete_multipart_upload {
-        days_after_initiation = var.incomplete_upload_days
-      }
-    }
-  }
-}
+# No lifecycle resource here. S3 keeps ONE lifecycle configuration per bucket and a Terraform
+# lifecycle resource replaces it whole. The research bucket already carries a rule made outside
+# Terraform (abort unfinished multipart uploads after 7 days, whole bucket), which bounds the parts
+# of an upload a lost machine leaves. s3-lifecycle-read.sh (this folder) prints the configuration
+# read-only; the launcher checks that such a rule covers its prefixes at every paste.
 
 # The pilot's launch template: the train job's template with a short first shutdown. The boot
 # wrapper's first line is `shutdown -h +<pilot_boot_minutes>`, before any install; the job's boot

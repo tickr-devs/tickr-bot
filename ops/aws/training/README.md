@@ -259,21 +259,17 @@ wrapper and no job script:
   `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
   shutdown with the launch's cutoff.
 
-**Lifecycle rules: off by default.** S3 keeps one lifecycle configuration per bucket and the
-Terraform resource replaces it whole, so it is created only when `pilot_lifecycle_rules_checked`
-is true. First run the read-only `s3-lifecycle-read.sh` (this folder), which prints the
-research bucket's current lifecycle configuration and changes nothing. If it prints "no lifecycle
-configuration", set `pilot_lifecycle_rules_checked = true`: one rule per `pilot_upload_prefixes`
-(`l1/search/`, `scripts/l1/`, `jobs/train/`) aborts unfinished multipart uploads there after
-`incomplete_upload_days`, and nothing else. If it prints rules, those rules must first be added
-to this resource in a separate change; until then the variable stays false and the launcher counts
-unfinished uploads under its prefixes at every paste instead.
+**No lifecycle resource.** S3 keeps one lifecycle configuration per bucket and a Terraform
+lifecycle resource replaces it whole. The research bucket already has a rule made outside
+Terraform that aborts unfinished multipart uploads after 7 days across the whole bucket, so this
+stack creates none and never touches the bucket's lifecycle. The read-only `s3-lifecycle-read.sh`
+(this folder) prints the configuration and says whether an enabled abort rule covers the pilot's
+prefixes (`l1/search/`, `scripts/l1/`, `jobs/train/`); the launcher checks the same at every paste.
 Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
 otherwise about $0.10 a month; each pass lists the heartbeat key and writes the heartbeat, one S3
 LIST and one PUT a minute, each 43,800 x $0.005 per 1000 = about $0.22 a month, plus one GET a
 minute (about $0.02); plus a few MB of logs kept `reaper_log_days`. About $0.55 a month in all. The
-template and the lifecycle rule cost nothing. With `pilot_lifecycle_rules_checked` false, the
-apply creates no lifecycle resource.
+template costs nothing.
 
 After apply, as the owner:
 
