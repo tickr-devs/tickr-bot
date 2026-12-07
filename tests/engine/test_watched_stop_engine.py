@@ -917,3 +917,22 @@ def test_once_its_broker_stop_is_verified_the_bot_no_longer_watches_it(
     rig.run(4)
     assert any(rig.engine.protects(s) for s in stops(rig, t))
     assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_bot_does_not_claim_a_watch_it_cannot_act_on(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    box = guard(rig, WindowKind.PRE)
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = None  # no window open at all: nothing can be sent for it
+    rig.run()
+    assert any(n.startswith(Fence.HELD_OUTSIDE_SESSIONS) for n in rig.engine.fences())
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = WindowKind.PRE
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    rig.engine.request_exit(t, "test")  # exiting: the watch is dropped, only the close works
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.EXITING
+    assert not rig.engine.watches_stop(rig.engine.trade(t))

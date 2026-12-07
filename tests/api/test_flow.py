@@ -628,6 +628,36 @@ def test_a_trade_held_outside_the_regular_session_had_the_stop_the_bot_watched(t
         ("closed", "watched"), ("open", "watched"), ("seen", "verified")]
 
 
+def test_a_regular_trade_handed_to_the_post_market_keeps_its_unverified_broker_stop(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        # `open` began in the regular session, its broker stop never seen working, and was
+        # handed to the post-market at 16:00: it had a broker stop to verify.
+        store.execute("UPDATE trades SET trading_window = 'post-market' WHERE trade_id = ?",
+                      ("open",))
+        store.append(WINDOW_HANDED_OVER, {"from": "regular", "to": "post-market"}, key="open",
+                     run_id="r1")
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "never_verified"), ("open", "pending"), ("seen", "verified")]
+    assert _states(history, HDAY, HDAY + timedelta(days=1)) == [
+        ("closed", "never_verified"), ("open", "never_verified"), ("seen", "verified")]
+
+
+def test_a_hand_over_row_without_its_window_is_an_unknown_stop(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        store.append(WINDOW_HANDED_OVER, {"to": "regular"}, key="open", run_id="r1")
+    store.close()
+    assert dict(_states(history, HDAY, HDAY))["open"] == "unknown"
+
+
 def _capture_lines(tmp_path) -> str:
     """Six passes over a rotating set of symbols, as the bot captures them."""
     writer = CaptureWriter(tmp_path / "w", "webull")

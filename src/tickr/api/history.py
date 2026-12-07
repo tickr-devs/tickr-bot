@@ -160,13 +160,20 @@ def _observed(row: Any, body: dict[str, Any]) -> tuple[Decimal, str]:
 
 
 def _watched(store: Store, trade: Any) -> bool:
-    """A trade the bot protected with its own watched stop: one of an extended window now, or
-    one handed over between windows (a `window-handed-over` journal row), such as a pre-market
-    trade handed to the regular session before its broker stop was seen."""
-    if trade["trading_window"] != WindowKind.REGULAR:
-        return True
-    return bool(store.query("SELECT 1 FROM journal WHERE kind = ? AND key = ? LIMIT 1",
-                            (WINDOW_HANDED_OVER, trade["trade_id"])))
+    """A trade the bot protected with its own watched stop: one that began in an extended
+    window, the `from` of its first `window-handed-over` row, else its window now (a
+    pre-market trade handed to the regular session before its broker stop was seen included).
+    A trade that began in the regular session had a broker stop to verify, so a hand-over to
+    the post-market never turns its missing broker stop into a watched one."""
+    rows = store.query("SELECT seq, at_utc, kind, key, body FROM journal WHERE kind = ? AND "
+                       "key = ? ORDER BY seq LIMIT 1", (WINDOW_HANDED_OVER, trade["trade_id"]))
+    if not rows:
+        return trade["trading_window"] != WindowKind.REGULAR
+    first = _parsed(rows[0])[1].get("from")
+    if not isinstance(first, str):
+        raise MalformedJournal(f"journal row {rows[0]['seq']} ({WINDOW_HANDED_OVER} "
+                               f"{trade['trade_id']}): no window it was handed from")
+    return first != WindowKind.REGULAR
 
 
 def fill_times(store: Store, orders: list[OrderRow]) -> FillTimes:
@@ -522,13 +529,14 @@ class History:
                           else datetime.fromisoformat(row["closed_at"]))
                 try:
                     times = fill_times(store, orders)
+                    watched = times.stop_confirmed is None and _watched(store, row)
                 except MalformedJournal:
                     found.append(api.FlowStopV1(row["trade_id"], row["symbol"],
                                                 api.FlowStopState.UNKNOWN, closed_at=closed))
                     continue
                 open_today = day == today and row["closed_at"] is None
                 state = (api.FlowStopState.VERIFIED if times.stop_confirmed is not None
-                         else api.FlowStopState.WATCHED if _watched(store, row)
+                         else api.FlowStopState.WATCHED if watched
                          else api.FlowStopState.PENDING if open_today
                          else api.FlowStopState.NEVER_VERIFIED)
                 found.append(api.FlowStopV1(row["trade_id"], row["symbol"], state,
