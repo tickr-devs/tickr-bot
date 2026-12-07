@@ -109,8 +109,10 @@ class Steady:
     """A HistorySource whose reads survive a short outage: a read that got no answer or a
     server error is read again after `[backtest] read_failure_wait_seconds`, up to
     `read_failures_in_a_row` failures of the same read; then the last failure is raised.
-    Reads only (market data), so a repeat changes nothing at the broker. Any other refusal
-    (budget, 429, unknown symbol, 4xx) passes through at once."""
+    Reads only (market data), so a repeat changes nothing at the broker. It also waits out the
+    request budget and a 429 itself (as `patiently` does), so the count of one read survives
+    those waits: a budget refusal sent nothing and neither resets nor adds to it. Any other
+    refusal (unknown symbol, 4xx) passes through at once."""
 
     def __init__(self, source: HistorySource, settings: BacktestSettings,
                  sleep: Sleep = time.sleep, log: Log = print) -> None:
@@ -134,6 +136,10 @@ class Steady:
         while True:
             try:
                 return read()
+            except BudgetExhausted as refused:
+                self._sleep(refused.retry_after_seconds)
+            except RateLimited as limited:
+                self._log(f"provider rate limit: {limited}; waiting for the budget pause")
             except BrokerReadFailed as failure:
                 if not _transient(failure):
                     raise

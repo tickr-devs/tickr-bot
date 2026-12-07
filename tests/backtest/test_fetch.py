@@ -109,9 +109,12 @@ class _Failing(FakeHistory):
         self.failures = list(failures)
 
     def minute_bars(self, symbols, end, count):
-        self.requests += 1
         if self.failures:
-            raise self.failures.pop(0)
+            failure = self.failures.pop(0)
+            if not isinstance(failure, BudgetExhausted):
+                self.requests += 1  # a budget refusal sends nothing
+            raise failure
+        self.requests += 1
         return []
 
 
@@ -135,6 +138,19 @@ def test_steady_refuses_after_failures_in_a_row():
         fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
     assert source.requests == limit
     assert len(waits) == limit - 1
+
+
+def test_steady_keeps_the_count_across_a_budget_wait():
+    limit = SETTINGS.read_failures_in_a_row
+    no_answer = BrokerReadFailed("BARS", None, "SDK.HttpError")
+    source = _Failing([no_answer, BudgetExhausted("/bars", "window full", 7.0),
+                       RateLimited("HTTP 429"), *[no_answer] * limit])
+    waits: list[float] = []
+    with pytest.raises(BrokerReadFailed):
+        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
+    assert source.requests == limit + 1  # the reads that failed, plus the one answered by 429
+    assert waits.count(7.0) == 1
+    assert waits.count(SETTINGS.read_failure_wait_seconds) == limit - 1
 
 
 def test_steady_passes_a_request_error_through_at_once():
