@@ -42,10 +42,10 @@ from tickr.types import (
 )
 
 ZERO = Decimal(0)
-# Trading windows the engine can protect a trade in: only the regular session has a broker
-# stop (F7). The pre-market and post-market join when the bot-watched stop and the LIMIT exits
-# exist (design v2.1, PRs 3 and 4).
-PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
+# Trading windows the engine can protect a trade in: the regular session by a broker stop, the
+# pre-market and post-market by the bot-watched stop and LIMIT exits (Webull takes no stop
+# there, F7; docs/decisions.md, hard rule 2 outside the regular session).
+PROTECTED_WINDOWS = frozenset(WindowKind)
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
@@ -858,9 +858,11 @@ class Engine:
         that is not its planned loss. `settings_version`: the settings version the entry was
         decided under (backlog S3, tickr.settings_version), stored on the trade and journaled."""
         if window not in PROTECTED_WINDOWS:
-            # Second barrier behind config.load (review of #574): admission may admit an
-            # extended entry, but nothing here protects one yet (no broker stop exists there).
-            raise EntryRefused(f"no protection path for a {window} trade yet")
+            raise EntryRefused(f"no protection path for a {window} trade")
+        if window is not WindowKind.REGULAR and reserved_usd is None:
+            # An extended trade has no broker stop while the bot is down: the whole position
+            # is reserved against the daily ceiling, never only its planned loss.
+            raise EntryRefused(f"a {window} trade needs its reservation")
         gate = self.gate()
         if not gate.open:
             raise EntryRefused(f"trading gate closed: {gate.cause}")
@@ -1980,8 +1982,7 @@ class Engine:
         """An extended-hours trade: Webull takes no stop there (F7), so no broker stop is ever
         placed for it and the unprotected clock does not apply; the bot checks its stop price
         itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
-        market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
-        (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
+        market (`_watched_exit`), never a MARKET order."""
         if self._outside_window(trade, expected):
             if trade.state is not TradeState.EXITING:
                 self._watch_stop(trade, expected)  # a breach is still seen and requested

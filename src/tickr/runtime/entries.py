@@ -49,6 +49,7 @@ from tickr.risk.admission import (
 )
 from tickr.risk.causes import ENGINE_REFUSED
 from tickr.risk.ticks import round_to_tick
+from tickr.risk.timers import trading_windows, window_at
 from tickr.settings_version import SettingsVersion
 from tickr.strategy.base import Decision, Role, Verdict
 from tickr.types import Bar, Quote, Tradability
@@ -226,14 +227,14 @@ def guard_entries(engine: Engine, config: Config, calendar: SessionCalendar | No
                   latest: Callable[[str], Quote | None], now: datetime) -> None:
     """Once per loop pass: cancel every working entry whose quote left the price window or
     went stale, all of them at the last-entry time, and all of them while a new entry would
-    be refused for a platform reason (`entry_block_cause`). Never re-priced (spec 9)."""
+    be refused for a platform reason (`entry_block_cause`). Never re-priced (spec 9). The
+    last-entry time is that of the enabled window open now; outside every window (or when the
+    calendar cannot say) it is unknown and every working entry is cancelled."""
     last_entry: datetime | None = None
     if calendar is not None:
         try:
-            times = calendar.day_at(now).session_times(
-                config.session.last_entry_minutes_before_close,
-                config.session.flatten_minutes_before_close)
-            last_entry = times.last_entry
+            window = window_at(trading_windows(calendar.day_at(now), config.session), now)
+            last_entry = None if window is None else window.last_entry
         except CalendarRefused:
             last_entry = None
     for trade in engine.trades():

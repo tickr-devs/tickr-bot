@@ -900,17 +900,15 @@ def test_a_sell_given_up_on_is_asked_about_again_when_the_shares_go(store):
     assert working_stops(b) == D(0)  # the stop for shares no longer held is cancelled
 
 
-def test_no_trade_is_opened_in_a_window_it_cannot_protect(store):
-    # Second barrier behind config.load (review of #574): no broker stop exists outside RTH and
-    # the bot-watched path is not built yet, so nothing is recorded or sent.
+def test_an_extended_trade_is_opened_only_with_its_reservation(store):
+    # No broker stop exists outside RTH: the whole position is reserved, never the planned loss.
     from tickr.risk.timers import WindowKind
 
     b = FakeBroker()
     e = make(store, b)
     for window in (WindowKind.PRE, WindowKind.POST):
-        with pytest.raises(EntryRefused, match=f"no protection path for a {window} trade"):
-            e.open_trade("ABC", D(1), D("10.00"), D("9.80"), D("0.2"), window=window,
-                         reserved_usd=D(10))
+        with pytest.raises(EntryRefused, match=f"a {window} trade needs its reservation"):
+            e.open_trade("ABC", D(1), D("10.00"), D("9.80"), D("0.2"), window=window)
     assert e.trades() == [] and b.open_orders() == []
 
 

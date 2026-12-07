@@ -184,7 +184,7 @@ half_days_enabled = false
 # itself; read by risk.timers.
 carry_across_sessions = true
 # Trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
-premarket_enabled = false
+premarket_enabled = true
 # Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET: entries from the
 # market's open); read by risk.timers.
 premarket_first_entry_minutes_after_open = 0
@@ -194,23 +194,23 @@ premarket_last_entry_minutes_before_close = 15
 # auction; used only when the pre-market is the day's last enabled window or carry_across_sessions = false; read by
 # risk.timers.
 premarket_flatten_minutes_before_close = 5
-# Pre-market: share of the planned loss per trade and of the notional cap an entry may use (0.5 = half size); read by
-# risk.timers.
-premarket_size_fraction = 0.5
+# Pre-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
+# the regular session); read by risk.timers.
+premarket_size_fraction = 1.0
 # Trade in the post-market (calendar regular_close to extended_close, 16:00-20:00 ET, 13:00-17:00 on half days); read
 # by risk.timers.
-postmarket_enabled = false
-# Post-market: first entry this many minutes after the regular close (16:05 ET: after the closing prints); read by
-# risk.timers.
-postmarket_first_entry_minutes_after_open = 5
+postmarket_enabled = true
+# Post-market: first entry this many minutes after the regular close (0 = 16:00 ET: entries from the post-market's
+# open); read by risk.timers.
+postmarket_first_entry_minutes_after_open = 0
 # Post-market: last entry this many minutes before the post-market closes (19:00 ET); read by risk.timers.
 postmarket_last_entry_minutes_before_close = 60
 # Post-market: everything closed this many minutes before the post-market closes (19:30 ET; assumed, not probed (F10
 # in docs/webull-facts.md): DAY orders with session ALL expire at 20:00 ET); read by risk.timers.
 postmarket_flatten_minutes_before_close = 30
-# Post-market: share of the planned loss per trade and of the notional cap an entry may use (0.5 = half size); read by
-# risk.timers.
-postmarket_size_fraction = 0.5
+# Post-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
+# the regular session); read by risk.timers.
+postmarket_size_fraction = 1.0
 # Pre-market: maximum quote age for an entry, seconds, from provider time; the regular session uses [risk]
 # max_quote_age_seconds. Placeholder equal to it until probe Q1 (docs/webull-facts.md) shows which read is fresh there;
 # read by safety.

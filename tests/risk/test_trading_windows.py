@@ -26,7 +26,15 @@ def ny(day: date, hh: int, mm: int) -> datetime:
     return datetime(day.year, day.month, day.day, hh, mm, tzinfo=NEW_YORK)
 
 
-def test_shipped_config_trades_the_regular_session_only() -> None:
+def test_shipped_config_trades_both_extended_sessions() -> None:
+    from tickr import config
+
+    shipped = config.load(ROOT / "config" / "bot.toml").session
+    kinds = [w.kind for w in trading_windows(MONDAY, shipped)]
+    assert kinds == [WindowKind.PRE, WindowKind.REGULAR, WindowKind.POST]
+
+
+def test_with_both_off_only_the_regular_session_is_traded() -> None:
     (regular,) = trading_windows(MONDAY, CFG.session)
     assert regular.kind is WindowKind.REGULAR
     assert regular.order_session is TradingSession.CORE
@@ -45,9 +53,9 @@ def test_extended_windows_follow_the_shipped_offsets() -> None:
         ny(d, 4, 0), ny(d, 4, 0), ny(d, 9, 15), None, ny(d, 9, 30))
     assert regular.flatten is None
     assert (post.opens, post.first_entry, post.last_entry, post.flatten, post.closes) == (
-        ny(d, 16, 0), ny(d, 16, 5), ny(d, 19, 0), ny(d, 19, 30), ny(d, 20, 0))
+        ny(d, 16, 0), ny(d, 16, 0), ny(d, 19, 0), ny(d, 19, 30), ny(d, 20, 0))
     assert pre.order_session is post.order_session is TradingSession.ALL
-    assert pre.size_fraction == post.size_fraction == Decimal("0.5")
+    assert pre.size_fraction == post.size_fraction == Decimal(1)
     windows = (pre, regular, post)
     assert window_at(windows, ny(d, 3, 59)) is None
     assert window_at(windows, ny(d, 9, 29)) is pre

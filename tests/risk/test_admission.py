@@ -390,7 +390,7 @@ def test_extended_window_times(lim):
     on = _extended(lim, "price-action-v3")
     assert admit(_moved(_at(4, 0), decision=HALF), on).ok  # first entry 04:00
     assert admit(_moved(_at(9, 15)), on).cause is C.AFTER_LAST_ENTRY
-    assert admit(_moved(_at(16, 4)), on).cause is C.BEFORE_FIRST_ENTRY  # first entry 16:05
+    assert admit(_moved(_at(16, 0), decision=HALF), on).ok  # first entry 16:00
     assert admit(_moved(_at(18, 59), decision=HALF), on).ok
     assert admit(_moved(_at(19, 0)), on).cause is C.AFTER_LAST_ENTRY
     outside = admit(_moved(_at(3, 59)), on)
@@ -415,6 +415,7 @@ def test_extended_window_quote_age_and_spread(lim):
 
 def test_extended_window_sizes_down(lim):
     on = _extended(lim, "price-action-v3")
+    on = replace(on, session=replace(on.session, postmarket_size_fraction=D("0.5")))
     # 100 x 0.40 = 40 USD planned loss: under 50, over 50 x 0.5 = 25 in the post-market.
     assert admit(_moved(_at(10, 0)), on).ok
     assert admit(_moved(_at(17, 0)), on).cause is C.PLANNED_LOSS_OVER_LIMIT

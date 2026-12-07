@@ -1,8 +1,7 @@
 """The bot-watched stop in the engine (design v2.1 sections 3 and 5): an extended-hours trade
 gets no broker stop, is checked against the book on every pass, a BREACH or BLIND verdict asks
 for its exit once, journaled with the cause, and the exit is SELL LIMIT orders priced from the
-market, re-priced until flat. `open_trade` still refuses extended windows
-(`PROTECTED_WINDOWS`), so these tests open one through that barrier on purpose."""
+market, re-priced until flat."""
 
 from __future__ import annotations
 
@@ -106,11 +105,13 @@ def rig(tmp_path: Path):
     r.store.close()
 
 
-def test_open_trade_still_refuses_an_extended_window(rig: Rig) -> None:
+def test_open_trade_refuses_an_extended_trade_without_its_reservation(rig: Rig) -> None:
     rig.engine.recover()
-    with pytest.raises(EntryRefused, match="no protection path"):
-        rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
+    with pytest.raises(EntryRefused, match="needs its reservation"):
+        rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST)
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                               reserved_usd=D(20))
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
 
 
 @pytest.mark.parametrize("window", [WindowKind.PRE, WindowKind.POST])

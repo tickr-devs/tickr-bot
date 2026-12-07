@@ -31,6 +31,11 @@ PINNED: dict[tuple[str, str], str] = {
     # The rehearsals and the demo script one trade at a time; several slots have their own
     # tests (tests/runtime/test_several_positions.py).
     ("risk", "max_open_positions"): "1",
+    # The platform tests script the regular session; the extended windows have their own
+    # tests (tests/risk/test_trading_windows.py, tests/engine/test_watched_stop_engine.py), and
+    # tests of the shipped config read config/bot.toml directly.
+    ("session", "premarket_enabled"): "false",
+    ("session", "postmarket_enabled"): "false",
 }
 
 # (section, key) -> TOML value of the Mac host, the launchd jobs' machine before the server
