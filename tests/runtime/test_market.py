@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
 from baseline import load_baseline
 
 from tickr.api import contract as api
@@ -58,22 +59,22 @@ def in_place(run):
 class Rig:
     def __init__(self, tmp_path: Path, now: datetime = MONDAY_11,
                  source: FakeMarketData | None = None, spawn=in_place,
-                 capture=None, ignition=None) -> None:
+                 capture=None, ignition=None, cfg=CFG) -> None:
         self.broker = FakeBroker()
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0)
-        self.engine = Engine(self.store, self.broker, CFG, "mkt00001",
+        self.engine = Engine(self.store, self.broker, cfg, "mkt00001",
                              lambda: GateResult(True, "t"))
         self.source = source or FakeMarketData()
         self.now = now
         self.clock = 0.0
         self.inbox = StreamInbox()
-        self.market = MarketRuntime(self.engine, CFG, self.source,
-                                    health=StreamHealth.from_config(CFG), inbox=self.inbox,
+        self.market = MarketRuntime(self.engine, cfg, self.source,
+                                    health=StreamHealth.from_config(cfg), inbox=self.inbox,
                                     capture=capture, calendar=CALENDAR,
                                     today_bars=TodayBars(), now=lambda: self.now,
                                     monotonic=lambda: self.clock, spawn=spawn,
                                     ignition=ignition)
-        self.market.screen = load_active(CFG).strategy  # set by the caller once loaded
+        self.market.screen = load_active(cfg).strategy  # set by the caller once loaded
 
     def advance(self, seconds: float) -> None:
         self.clock += seconds
@@ -259,6 +260,32 @@ def test_without_a_strategy_discovery_captures_but_keeps_no_candidate(tmp_path):
 
 def test_discovery_never_runs_outside_the_session(tmp_path):
     rig = Rig(tmp_path, now=SATURDAY)
+    rig.market.tick()
+    assert rig.source.calls == [] and rig.market.discovery is None
+
+
+def _extended(listed: bool):
+    session = replace(CFG.session, premarket_enabled=True, postmarket_enabled=True)
+    strategy = replace(CFG.strategy, extended_hours_strategies=(
+        (CFG.strategy.active,) if listed else ()))
+    return replace(CFG, session=session, strategy=strategy)
+
+
+@pytest.mark.parametrize(("at", "label"), [
+    (datetime(2026, 11, 16, 6, 0, tzinfo=NEW_YORK), "PRE"),
+    (datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), "POST")])
+def test_discovery_runs_in_an_extended_window_the_strategy_decides_in(tmp_path, at, label):
+    rig = Rig(tmp_path, now=at, cfg=_extended(listed=True))
+    rig.market.tick()
+    asked = [args for name, args in rig.source.calls if name == "screener"]
+    assert asked and {a[1] for a in asked if a[0] != ScreenerKind.TOP_ACTIVES.value} == {label}
+    (passed,) = rig.store.journal(DISCOVERY)
+    assert passed is not None
+
+
+def test_discovery_waits_in_an_extended_window_the_strategy_is_not_listed_for(tmp_path):
+    rig = Rig(tmp_path, now=datetime(2026, 11, 16, 6, 0, tzinfo=NEW_YORK),
+              cfg=_extended(listed=False))
     rig.market.tick()
     assert rig.source.calls == [] and rig.market.discovery is None
 

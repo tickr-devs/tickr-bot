@@ -238,14 +238,18 @@ class DiscoverySettings:
 
 
 class CaptureSink(Protocol):
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime) -> None:
+    """Where a pass's reads go. `session` is None in the regular session, else PRE or POST."""
+
+    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
+                 *, session: ScreenerSession | None = None) -> None:
         ...
 
     def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
                          receipt_time: datetime) -> None:
         ...
 
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime) -> None: ...
+    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
+             *, session: ScreenerSession | None = None) -> None: ...
 
     def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None: ...
 
@@ -482,7 +486,8 @@ def quote_check(instrument: Instrument, quote: Quote | None, now: datetime,
 
 def completed_session_bars(bars: Sequence[Bar], session_open: datetime,
                            now: datetime) -> tuple[Bar, ...]:
-    """Bars of the current regular session whose minute has ended by `now`, oldest first."""
+    """Bars of the session that opened at `session_open` (the regular one or an extended
+    window) whose minute has ended by `now`, oldest first."""
     kept = (b for b in bars if b.start >= session_open and b.start + BAR_LENGTH <= now)
     return tuple(sorted(kept, key=lambda b: b.start))
 
@@ -535,6 +540,8 @@ def discover(
     stopped: Stopped | None = None
 
     kinds = list(ScreenerKind)
+    # Captures name an extended session; regular-session reads keep their files and shape.
+    extended = None if trading_session is ScreenerSession.REGULAR else trading_session
     for number, kind in enumerate(kinds):
         try:
             got = source.screener(kind, trading_session)
@@ -550,7 +557,7 @@ def discover(
                                          DISCOVERY_SOURCE, clock())
             raise
         if capture is not None:
-            capture.screener(got, provider, clock())
+            capture.screener(got, provider, clock(), session=extended)
         rows.extend(got)
         read.append(kind)
 
@@ -653,7 +660,7 @@ def discover(
         completed = [b for b in bars if b.symbol in entries and b.symbol in sent_at
                      and b.start + BAR_LENGTH <= sent_at[b.symbol]]
         if capture is not None:
-            capture.bars(completed, provider, clock())
+            capture.bars(completed, provider, clock(), session=extended)
         for symbol in chunk:
             instrument, quote = entries[symbol]
             own = [b for b in completed if b.symbol == symbol]

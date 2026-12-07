@@ -1250,8 +1250,10 @@ MILLISECONDS_PER_SECOND = 1000
 SECURITY_TYPE_KEY = "sub_category"
 # Bar `time` wire format (probe M2): "2026-11-13T20:59:00.000+0000", UTC, the bar's START.
 BAR_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%f%z"
-# Bars are requested for one session at a time (the regular one by default, probe M4); a bar of
-# any other session is refused.
+# Bars of the regular session are requested with `trading_sessions` omitted (RTH only, probe M4).
+# A pre-market or post-market read asks for every session (`PRE,RTH,ATH`, the other form M4
+# proved; a single extended label alone is not probed) and keeps only the bars labelled with
+# the session asked for.
 BAR_SESSION_REGULAR = "RTH"
 BAR_SESSION_LABELS = {ScreenerSession.REGULAR: BAR_SESSION_REGULAR, ScreenerSession.PRE: "PRE",
                       ScreenerSession.POST: "ATH"}
@@ -1440,12 +1442,14 @@ def read_regular_ticks(body: Any, symbol: str) -> list[TradePrint]:
     return prints
 
 
-def read_bars(body: Any, session: str = BAR_SESSION_REGULAR) -> list[Bar]:
-    """Bars body `{result: [{delay_minutes, instrument_id, symbol, result: [bar...]}]}` -> bars,
-    oldest first per symbol (the wire order is newest first, probe M2). Any series with
-    delay_minutes != 0 raises DelayedData; a bar of another `trading_session` than the one
-    asked (`session`, a wire label) is refused. The
-    last regular bar (15:59 ET) includes the closing auction volume."""
+def read_bars(body: Any, session: str = BAR_SESSION_REGULAR,
+              asked: tuple[str, ...] = (BAR_SESSION_REGULAR,)) -> list[Bar]:
+    """Bars body `{result: [{delay_minutes, instrument_id, symbol, result: [bar...]}]}` -> the
+    bars labelled `session` (a wire label), oldest first per symbol (the wire order is newest
+    first, probe M2). Any series with delay_minutes != 0 raises DelayedData; a bar of a
+    `trading_session` not in `asked` (the labels the request sent) is refused, one of another
+    asked session is left out. The last regular bar (15:59 ET) includes the closing auction
+    volume."""
     if not isinstance(body, Mapping):
         raise MalformedResponse("bars: expected an object with 'result'")
     series = body.get("result")
@@ -1470,8 +1474,10 @@ def read_bars(body: Any, session: str = BAR_SESSION_REGULAR) -> list[Bar]:
         for number, row in enumerate(rows):
             at = f"{where}.result[{number}]"
             row_session = str(_require(row, "trading_session", at))
-            if row_session != session:
+            if row_session not in asked:
                 raise MalformedResponse(f"{at}: trading_session {row_session!r} not requested")
+            if row_session != session:
+                continue
             own.append(Bar(
                 symbol=symbol,
                 start=_bar_time(_require(row, "time", at), f"{at}.time"),
@@ -1710,9 +1716,11 @@ class WebullMarketData:
             "count": str(count),
         }
         label = BAR_SESSION_LABELS[session]
-        if label != BAR_SESSION_REGULAR:  # omitted = the regular session only (probe M4)
-            params["trading_sessions"] = label
-        return read_bars(self._read(Route.BARS, params, budget_reserve), label)
+        asked: tuple[str, ...] = (BAR_SESSION_REGULAR,)  # omitted = regular only (probe M4)
+        if label != BAR_SESSION_REGULAR:
+            asked = BAR_SESSIONS_ALL
+            params["trading_sessions"] = ",".join(asked)
+        return read_bars(self._read(Route.BARS, params, budget_reserve), label, asked)
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]:

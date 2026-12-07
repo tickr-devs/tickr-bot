@@ -42,15 +42,18 @@ class Sink:
         self.bars_seen: list = []
         self.quotes_seen: list = []
         self.skipped: list = []
+        self.sessions: list = []
 
-    def screener(self, rows, provider, receipt_time):
+    def screener(self, rows, provider, receipt_time, *, session=None):
         self.screener_rows.extend(rows)
+        self.sessions.append(("screener", session))
 
     def screener_skipped(self, kinds, cause, source, receipt_time):
         self.skipped.extend((kind, cause, source) for kind in kinds)
 
-    def bars(self, bars, provider, receipt_time):
+    def bars(self, bars, provider, receipt_time, *, session=None):
         self.bars_seen.extend(bars)
+        self.sessions.append(("bars", session))
 
     def quotes(self, quotes, provider, source):
         self.quotes_seen.extend(quotes)
@@ -731,3 +734,11 @@ def test_an_extended_pass_ranks_and_reads_bars_of_its_own_session():
     asked = [args for name, args in md.calls if name == "screener"]
     assert [a[1] for a in asked if a[0] != A.value] == ["POST", "POST"]
     assert sessions == [ScreenerSession.POST]
+    capture = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, capture,
+             trading_session=ScreenerSession.POST)
+    assert capture.sessions and set(capture.sessions) <= {("screener", ScreenerSession.POST),
+                                                          ("bars", ScreenerSession.POST)}
+    regular = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, regular)
+    assert regular.sessions and {s for _, s in regular.sessions} == {None}

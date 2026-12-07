@@ -1,8 +1,10 @@
 """Screener recorder: the three screener lists, read and captured outside discovery.
 
-Discovery reads and captures the gainers, losers and top actives in the regular session. The
-recorder covers the rest of the trading day the bot is running in: from the calendar's
-pre-market open to the regular open, and from the regular close to the extended close. It reads
+Discovery reads and captures the gainers, losers and top actives in every session the active
+strategy decides in (`decision_session`: the regular one, and an enabled pre-market or
+post-market window it is listed for). The recorder covers the time outside the regular session
+the bot is running in, whether or not discovery runs there: from the calendar's pre-market open
+to the regular open, and from the regular close to the extended close. It reads
 the three lists once every `[market_data] screener_record_seconds`, in the loop pass that is the
 first of a minute, and appends them to the capture's `screener-recorded.jsonl` with the session
 they rank by, so the lists the bot received are kept as they came, with their time, for

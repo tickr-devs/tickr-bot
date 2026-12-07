@@ -220,12 +220,14 @@ class Evaluator:
             deciding = decision_session(day, now, self.config)
         except CalendarRefused:
             return
-        if deciding is None:
-            # Reads only: outside every session the active strategy decides in.
+        if not day.in_regular_session(now):
+            # Outside the regular session the screener recorder and, before the open, the
+            # history preload of its rows run whether or not the strategy decides there.
             rows = market.record_screeners(day, now)
             if now < day.regular_open:
                 self.preload.tick(day, now, rows)
-            return
+        if deciding is None:
+            return  # reads only: outside every session the active strategy decides in
         self._session, session_open = deciding
         bar_start = now.replace(second=0, microsecond=0) - M1
         if bar_start >= session_open and bar_start != self._last_bar:

@@ -39,7 +39,7 @@ from tickr.data.base import (
     StreamNotice,
     StreamTrade,
 )
-from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
+from tickr.data.capture import DISCOVERY_FILE, SCREENER_RECORDED_FILE, CaptureError, CaptureWriter
 from tickr.data.discovery import (
     Candidate,
     CheckedSymbols,
@@ -238,7 +238,15 @@ class _Tee:
         except Exception as exc:  # noqa: BLE001 - an observer never stops discovery
             self.error = self.error or exc
 
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime) -> None:
+    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
+                 *, session: ScreenerSession | None = None) -> None:
+        """Regular-session lists go to screener.jsonl and the ignition observer; an extended
+        pass's lists go to screener-recorded.jsonl with their session (data/capture.py)."""
+        if session is not None:
+            if self.capture is not None:
+                self.capture.screener(rows, provider, receipt_time,
+                                      file=SCREENER_RECORDED_FILE, session=session)
+            return
         if self.capture is not None:
             self.capture.screener(rows, provider, receipt_time)
         self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
@@ -248,9 +256,10 @@ class _Tee:
         if self.capture is not None:
             self.capture.screener_skipped(kinds, cause, source, receipt_time)
 
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime) -> None:
+    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
+             *, session: ScreenerSession | None = None) -> None:
         if self.capture is not None:
-            self.capture.bars(bars, provider, receipt_time)
+            self.capture.bars(bars, provider, receipt_time, session=session)
 
     def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None:
         if self.capture is not None:

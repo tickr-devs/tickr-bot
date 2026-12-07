@@ -913,3 +913,32 @@ def test_outside_every_deciding_session_nothing_is_evaluated(tmp_path):
     rig.now = datetime(2026, 11, 16, 17, 0, 20, tzinfo=NEW_YORK)
     rig.evaluator.tick(Market(["ABC"]))
     assert rig.strategy.seen == []
+
+
+def test_a_remainder_of_a_bar_in_no_deciding_session_is_journaled_not_evaluated(tmp_path):
+    rig = Rig(tmp_path)  # the extended windows off: 17:00 is in no deciding session
+    bar_start = datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK)
+    rig.evaluator._remainder = (bar_start, {"ABC": None}, None)  # noqa: SLF001
+    rig.evaluator._finish_remainder(bar_start + timedelta(minutes=1))  # noqa: SLF001
+    row = rig.store.journal(EVALUATION_STOPPED)[-1]
+    assert (row.body["stage"], row.body["symbols"], row.body["error"]) == (
+        "remainder", ["ABC"], "no-session")
+    assert rig.strategy.seen == [] and len(rig.store.journal(REMAINDER)) == 1
+
+
+def test_in_a_deciding_pre_market_the_recorder_and_the_preload_still_run(tmp_path):
+    from dataclasses import replace as dc_replace
+
+    rig = Rig(tmp_path)
+    rig.now = datetime(2026, 11, 16, 9, 10, 20, tzinfo=NEW_YORK)
+    rig.evaluator.config = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=True))
+    recorded, preloaded = [], []
+
+    class Recorder:
+        def tick(self, day, now):
+            recorded.append(now)
+            return []
+
+    rig.evaluator.preload.tick = lambda day, now, rows: preloaded.append(rows)
+    rig.evaluator.tick(Market([], recorder=Recorder()))
+    assert recorded == [rig.now] and preloaded == [[]]

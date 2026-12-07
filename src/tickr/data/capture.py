@@ -9,17 +9,22 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   `tickr.replay.bars`) plus `provider` and `receipt_time`. Discovery re-reads the same bars
   every pass, so a bar identical to one already written today by this writer is skipped; a bar
   whose values changed is written again (a provider revision is evidence, not noise).
-  `export_replay_bars` turns a captured file into a file the replay tool loads.
+  `export_replay_bars` turns a captured file into a file the replay tool loads. Regular-session
+  bars only.
+- bars-extended.jsonl: the same records for the pre-market and post-market bars discovery reads
+  when the active strategy decides there, plus `session` (PRE or POST).
 - quotes.jsonl: Quote fields plus `provider` and `source` ("snapshot" or "stream").
 - ticks.jsonl: stream trades (TICK) of the symbols held for trades: `symbol, price, volume,
   side, session` as received, `provider_time` (the message's epoch ms), `clock_time` (its
   clock-only time field), `provider` and `receipt_time`. Trades the queue had no room for are
   counted in events.jsonl (`ticks-dropped`).
 - screener.jsonl: kind, rank, typed identity fields and the complete provider row `fields`,
-  as discovery read them (the api splits this file into discovery passes).
+  as discovery read them in the regular session (the api splits this file into discovery
+  passes).
 - screener-recorded.jsonl: the same records plus `session` (PRE or POST: the change the
-  gainers and losers rank by) for the screener reads outside discovery: the recorder's reads
-  in the pre-market (the pre-open preload uses them) and the post-market (runtime.screeners).
+  gainers and losers rank by) for the screener reads outside the regular session: the
+  recorder's reads in the pre-market (the pre-open preload uses them) and the post-market
+  (runtime.screeners), and discovery's passes there when the active strategy decides there.
   Together the two files hold every screener list the bot received.
 - profiles.jsonl: instrument profile rows as read (`instrument_id`, `symbol`, the complete
   provider row `fields`: shortable, easy_to_borrow, the margin requirements ...), for the
@@ -71,6 +76,7 @@ from tickr.types import Bar, Quote
 
 SCREENER_FILE = "screener.jsonl"
 BARS_FILE = "bars.jsonl"
+BARS_EXTENDED_FILE = "bars-extended.jsonl"
 QUOTES_FILE = "quotes.jsonl"
 TICKS_FILE = "ticks.jsonl"
 TICKS_DROPPED = "ticks-dropped"
@@ -262,7 +268,10 @@ class CaptureWriter:
         with self._lock:
             self._append(_day(at), EVENTS_FILE, [line])
 
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime) -> None:
+    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
+             *, session: ScreenerSession | None = None) -> None:
+        """Discovery's regular-session bars (bars.jsonl), or with `session` (PRE or POST) its
+        extended-hours bars (bars-extended.jsonl), each record then stating its session."""
         day = _day(receipt_time)
         stamp = _time(receipt_time)
         with self._lock:
@@ -274,8 +283,9 @@ class CaptureWriter:
                 if key in seen:
                     continue
                 seen.add(key)
-                records.append({**record, "provider": provider, "receipt_time": stamp})
-            self._append(day, BARS_FILE, records)
+                extra = {} if session is None else {"session": session.value}
+                records.append({**record, **extra, "provider": provider, "receipt_time": stamp})
+            self._append(day, BARS_FILE if session is None else BARS_EXTENDED_FILE, records)
 
     def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None:
         by_day: dict[date, list[dict[str, str]]] = {}
