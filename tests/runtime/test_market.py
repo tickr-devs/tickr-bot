@@ -1277,22 +1277,35 @@ def test_a_tick_slot_a_failed_subscribe_may_hold_is_released_before_the_quote(tm
 @pytest.mark.parametrize("with_observer", [False, True])
 def test_an_extended_pass_captures_its_session_and_feeds_no_observer(tmp_path, with_observer):
     from tickr.calendar import ny_date_of
-    from tickr.data.capture import BARS_FILE, SCREENER_FILE, SCREENER_RECORDED_FILE
+    from tickr.data.capture import (
+        BARS_EXTENDED_FILE,
+        BARS_FILE,
+        SCREENER_FILE,
+        SCREENER_RECORDED_FILE,
+    )
 
     at = datetime(2026, 11, 16, 6, 0, tzinfo=NEW_YORK)
     source = screened()
     source.set_quote(Quote("THN", D("1.24"), D("1.26"), D(1), D(1), at, at))
+    source.set_quote(Quote("THN", D("10.00"), D("10.01"), D(1), D(1), at, at))
+    source.add_bars([Bar("THN", at - timedelta(minutes=n), D(10), D(10), D(10), D(10), D(100))
+                     for n in (3, 2)])
     writer = CaptureWriter(tmp_path / "capture", source.provider)
     observer = Ignition() if with_observer else None
     rig = Rig(tmp_path, now=at, source=source, capture=writer, ignition=observer,
               cfg=_extended(listed=True))
+    rig.market.screen = PassAll()
     rig.market.tick()
     writer.close()
+    assert any(c[0] == "bars" for c in source.calls)  # the pass reached its bars read
     day = ny_date_of(at)
     assert not writer.path(day, SCREENER_FILE).exists()
     recorded = [json.loads(x) for x in
                 writer.path(day, SCREENER_RECORDED_FILE).read_text("utf-8").splitlines()]
     assert recorded and {r["session"] for r in recorded} == {"PRE"}
-    assert not writer.path(day, BARS_FILE).exists()  # the bars path: tests/data
+    assert not writer.path(day, BARS_FILE).exists()
+    extended = [json.loads(x) for x in
+                writer.path(day, BARS_EXTENDED_FILE).read_text("utf-8").splitlines()]
+    assert len(extended) == 2 and {r["session"] for r in extended} == {"PRE"}
     if observer is not None:
         assert observer.rows == []
