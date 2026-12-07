@@ -876,7 +876,7 @@ def test_a_recorder_capture_not_written_is_journaled_and_the_round_not_used(tmp_
     from tickr.runtime.market import CAPTURE_FAILED
 
     class Broken(CaptureWriter):
-        def screener(self, *args, **kwargs):
+        def recorded_screener(self, *args, **kwargs):
             raise CaptureError("screener-recorded.jsonl: disk full")
 
         def screener_skipped(self, *args, **kwargs):
@@ -1299,10 +1299,12 @@ def test_an_extended_pass_captures_its_session_and_feeds_no_observer(tmp_path, w
     writer.close()
     assert any(c[0] == "bars" for c in source.calls)  # the pass reached its bars read
     day = ny_date_of(at)
-    assert not writer.path(day, SCREENER_FILE).exists()
-    recorded = [json.loads(x) for x in
-                writer.path(day, SCREENER_RECORDED_FILE).read_text("utf-8").splitlines()]
-    assert recorded and {r["session"] for r in recorded} == {"PRE"}
+    # The pass's lists go to the file api.flow splits into discovery passes, sessioned; the
+    # recorder's file (no round of it here) never holds them.
+    passes = [json.loads(x) for x in
+              writer.path(day, SCREENER_FILE).read_text("utf-8").splitlines()]
+    assert passes and {r["session"] for r in passes} == {"PRE"}
+    assert not writer.path(day, SCREENER_RECORDED_FILE).exists()
     assert not writer.path(day, BARS_FILE).exists()
     extended = [json.loads(x) for x in
                 writer.path(day, BARS_EXTENDED_FILE).read_text("utf-8").splitlines()]

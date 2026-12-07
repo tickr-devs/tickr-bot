@@ -19,13 +19,13 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   clock-only time field), `provider` and `receipt_time`. Trades the queue had no room for are
   counted in events.jsonl (`ticks-dropped`).
 - screener.jsonl: kind, rank, typed identity fields and the complete provider row `fields`,
-  as discovery read them in the regular session (the api splits this file into discovery
-  passes).
-- screener-recorded.jsonl: the same records plus `session` (PRE or POST: the change the
-  gainers and losers rank by) for the screener reads outside the regular session: the
-  recorder's reads in the pre-market (the pre-open preload uses them) and the post-market
-  (runtime.screeners), and discovery's passes there when the active strategy decides there.
-  Together the two files hold every screener list the bot received.
+  as discovery read them, in every session it runs in (the api splits this file into discovery
+  passes); a pass outside the regular session also states `session` (PRE or POST: the change
+  the gainers and losers rank by).
+- screener-recorded.jsonl: the same records, always with `session`, for the screener
+  recorder's reads outside the regular session: the pre-market (the pre-open preload uses
+  them) and the post-market (runtime.screeners). Together the two files hold every screener
+  list the bot received.
 - profiles.jsonl: instrument profile rows as read (`instrument_id`, `symbol`, the complete
   provider row `fields`: shortable, easy_to_borrow, the margin requirements ...), for the
   screeners' instruments (runtime.profiles): when first listed that day and again, at most every
@@ -238,18 +238,25 @@ class CaptureWriter:
     # -- discovery CaptureSink
     def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
                  *, session: ScreenerSession | None = None) -> None:
-        """Regular-session lists to screener.jsonl (the exact keys api.flow reads); with
-        `session` (PRE or POST, the recorder's or an extended discovery pass's) to
-        screener-recorded.jsonl, each record also stating the session the lists rank by. The
-        file follows the session, so no sessioned record reaches screener.jsonl."""
-        day = _day(receipt_time)
+        """Discovery's lists to screener.jsonl, the file api.flow splits into discovery
+        passes; with `session` (an extended discovery pass: PRE or POST) each record also
+        states the session the lists rank by."""
+        self._screener(SCREENER_FILE, rows, provider, receipt_time, session)
+
+    def recorded_screener(self, rows: Sequence[ScreenerRow], provider: str,
+                          receipt_time: datetime, session: ScreenerSession) -> None:
+        """The screener recorder's lists (runtime.screeners) to screener-recorded.jsonl, each
+        record stating the session the lists rank by; never in screener.jsonl, so they are
+        not taken for discovery passes."""
+        self._screener(SCREENER_RECORDED_FILE, rows, provider, receipt_time, session)
+
+    def _screener(self, file: str, rows: Sequence[ScreenerRow], provider: str,
+                  receipt_time: datetime, session: ScreenerSession | None) -> None:
         records = [screener_record(r, provider, receipt_time) for r in rows]
-        file = SCREENER_FILE
         if session is not None:
             records = [{**r, "session": session.value} for r in records]
-            file = SCREENER_RECORDED_FILE
         with self._lock:
-            self._append(day, file, records)
+            self._append(_day(receipt_time), file, records)
 
     def profiles(self, profiles: Sequence[InstrumentProfile], provider: str,
                  receipt_time: datetime) -> None:
