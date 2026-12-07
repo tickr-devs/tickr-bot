@@ -962,6 +962,21 @@ def documents() -> dict[str, object]:
             FlowStopV1("t-0004", "POAS", FlowStopState.WATCHED,
                        T0 - timedelta(hours=1, minutes=5), None, T0 - timedelta(hours=1)),),
             FlowReconcileV1(Agreement.MATCH, None, T0, None, (), None)),
+        # WFF bought twice (the order and stop stages count trades), one stop refused.
+        "flow-v1.refused": FlowV1("sandbox", DAY, (), (
+            FlowStageV1(FlowStage.SCREENERS, 0, ()), FlowStageV1(FlowStage.UNIVERSE, 0, ()),
+            FlowStageV1(FlowStage.STRATEGY, 2, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.RISK, 2, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.ORDER, 3, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.STOP, 2, ("WFF",))), (
+            FlowStopV1("t-0005", "WFF", FlowStopState.VERIFIED, T0 - timedelta(hours=2),
+                       T0 - timedelta(hours=2) + timedelta(seconds=3),
+                       T0 - timedelta(hours=1, minutes=30)),
+            FlowStopV1("t-0006", "SOFI", FlowStopState.REFUSED, T0 - timedelta(hours=1), None,
+                       T0 - timedelta(minutes=59)),
+            FlowStopV1("t-0007", "WFF", FlowStopState.VERIFIED, T0 - timedelta(minutes=30),
+                       T0 - timedelta(minutes=30) + timedelta(seconds=2))),
+            FlowReconcileV1(Agreement.MATCH, None, T0, None, (), None)),
         "flow-v1.empty": FlowV1("sandbox", DAY - timedelta(days=3), (), tuple(
             FlowStageV1(stage, 0, ()) for stage in FlowStage), (), FlowReconcileV1(
             None, "only the latest reconciliation is kept; it is not recorded per day", None,

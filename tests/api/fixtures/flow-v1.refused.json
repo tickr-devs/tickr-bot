@@ -1,0 +1,85 @@
+{
+  "environment": "sandbox",
+  "day": "2026-11-16",
+  "chips": [],
+  "stages": [
+    {
+      "stage": "screeners",
+      "count": 0,
+      "symbols": []
+    },
+    {
+      "stage": "universe",
+      "count": 0,
+      "symbols": []
+    },
+    {
+      "stage": "strategy",
+      "count": 2,
+      "symbols": [
+        "SOFI",
+        "WFF"
+      ]
+    },
+    {
+      "stage": "risk",
+      "count": 2,
+      "symbols": [
+        "SOFI",
+        "WFF"
+      ]
+    },
+    {
+      "stage": "order",
+      "count": 3,
+      "symbols": [
+        "SOFI",
+        "WFF"
+      ]
+    },
+    {
+      "stage": "stop",
+      "count": 2,
+      "symbols": [
+        "WFF"
+      ]
+    }
+  ],
+  "stops": [
+    {
+      "trade_id": "t-0005",
+      "symbol": "WFF",
+      "state": "verified",
+      "filled_at": "2026-11-16T13:00:00.123Z",
+      "stop_confirmed_at": "2026-11-16T13:00:03.123Z",
+      "closed_at": "2026-11-16T13:30:00.123Z"
+    },
+    {
+      "trade_id": "t-0006",
+      "symbol": "SOFI",
+      "state": "refused",
+      "filled_at": "2026-11-16T14:00:00.123Z",
+      "stop_confirmed_at": null,
+      "closed_at": "2026-11-16T14:01:00.123Z"
+    },
+    {
+      "trade_id": "t-0007",
+      "symbol": "WFF",
+      "state": "verified",
+      "filled_at": "2026-11-16T14:30:00.123Z",
+      "stop_confirmed_at": "2026-11-16T14:30:02.123Z",
+      "closed_at": null
+    }
+  ],
+  "reconcile": {
+    "agreement": "match",
+    "agreement_cause": null,
+    "read_at": "2026-11-16T15:00:00.123Z",
+    "mismatch": null,
+    "fences": [],
+    "fences_cause": null,
+    "agreement_cause_codes": [],
+    "fences_cause_codes": []
+  },
+  "api_version": 1
+}

@@ -2056,13 +2056,17 @@ and post-market's, whose records also name their `session`), most recently liste
   `[market_data]` as the API loaded them. The active strategy's liquidity refusals at discovery
   (spread, dollar volume) and halts are not recorded per symbol and are not shown.
 
-`stages`: always six, in this order, each `{stage, count, symbols}` (distinct symbols, sorted):
+`stages`: always six, in this order, each `{stage, count, symbols}` (`symbols`: distinct, sorted):
 - `screeners`: every chip; `universe`: the chips with `excluded_cause` `null`;
 - `strategy`: symbols with a decision of the active strategy (role `active`) that day;
 - `risk`: symbols with an active `ENTER` whose admission is `taken`;
-- `order`: symbols of trades of this environment opened that day whose entry order filled
-  (the bot database);
+- `order`: trades of this environment opened that day whose entry order filled (the bot
+  database);
 - `stop`: those whose stop is `verified` or `watched` (below).
+`count` is distinct symbols for the first four stages and trades for `order` and `stop` (a
+symbol bought twice in a day counts twice; its `symbols` entry stays one), so `order`'s count
+equals the number of `stops` and the stop kinds there add up to it. Before this change the
+last two also counted distinct symbols.
 
 `stops`: one per trade in `order`, oldest first (then by trade id), `{trade_id, symbol,
 state}`. `state` is its own enum, not status-v1's stop state:
@@ -2076,7 +2080,14 @@ state}`. `state` is its own enum, not status-v1's stop state:
   between windows (a `window-handed-over` journal row). The bot watched its stop itself
   (`risk.watched_stop`). Takes the place of `pending` and `never_verified`; added after
   version 1 shipped;
+- `refused`: no such read, and the broker refused one of the trade's stops (the place was
+  refused, or a Detail read showed it `REJECTED`). Takes the place of `pending` and
+  `never_verified` (a regular trade whose stop was refused is `refused` whether it is still
+  open or closed); added after version 1 shipped;
 - `unknown`: its journal rows cannot be read.
+The order of precedence is `verified`, `watched`, `refused`, then `pending` or
+`never_verified`. An app shows `pending` as "waiting for the broker" and `never_verified` as
+"closed before its stop was confirmed".
 The live state of an open position's stop (`missing` included) is in `/status`.
 Added after v1 shipped (null in an older document): `filled_at` (the first read showing the
 entry filled), `stop_confirmed_at` (the first read showing a stop working after it) and
@@ -2187,7 +2198,7 @@ Each row:
   decision always replaces a pass's `waiting`.
 - `cause`: the discovery refusal code (`SECURITY_TYPE_NOT_ALLOWED`, `QUOTE_STALE`,
   `STRATEGY_LIQUIDITY`, ...), `IGNORE`, the admission (`refused`, `not_evaluated`), the stop
-  state (`never_verified`, `unknown`), or the stopped pass's `<stage> <cause>`; `null` otherwise.
+  state (`never_verified`, `refused`, `unknown`), or the stopped pass's `<stage> <cause>`; `null` otherwise.
 - `check`: the failed strategy check (rounded like `/watching`) when a rule dropped it;
   `detail` otherwise: `measured (needs threshold)` of a platform refusal, the admission's cause
   or the stopped pass's detail.

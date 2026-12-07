@@ -203,7 +203,8 @@
               "pending",
               "never_verified",
               "unknown",
-              "watched"
+              "watched",
+              "refused"
             ]
           },
           "filled_at": {

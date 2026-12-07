@@ -647,6 +647,48 @@ def test_a_regular_trade_handed_to_the_post_market_keeps_its_unverified_broker_s
         ("closed", "never_verified"), ("open", "never_verified"), ("seen", "verified")]
 
 
+@pytest.mark.parametrize("column, value", [("send_state", "refused"),
+                                            ("broker_state", "REJECTED")])
+def test_a_stop_the_broker_refused_is_refused_open_or_closed(tmp_path, column, value):
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        for trade_id in ("open", "closed"):
+            store.execute(f"UPDATE orders SET {column} = ? WHERE client_order_id = ?",
+                          (value, f"{trade_id}-stop"))
+    store.close()
+    for today in (HDAY, HDAY + timedelta(days=1)):
+        assert _states(history, HDAY, today) == [
+            ("closed", "refused"), ("open", "refused"), ("seen", "verified")]
+
+
+def test_a_watched_stop_wins_over_a_refused_one_and_a_verified_over_both(tmp_path):
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        store.execute("UPDATE orders SET send_state = 'refused' WHERE leg = 'stop'")
+        store.execute("UPDATE trades SET trading_window = 'pre-market' WHERE trade_id = ?",
+                      ("closed",))
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "watched"), ("open", "refused"), ("seen", "verified")]
+
+
+def test_order_and_stop_stages_count_trades_and_list_each_symbol_once():
+    from tickr.api import flow
+
+    S = contract.FlowStopState
+    stops = tuple(contract.FlowStopV1(f"t{n}", symbol, state) for n, (symbol, state) in
+                  enumerate((("WFF", S.VERIFIED), ("WFF", S.VERIFIED), ("POAS", S.WATCHED),
+                             ("JD", S.REFUSED), ("MAT", S.NEVER_VERIFIED))))
+    reconciled = contract.FlowReconcileV1(None, "x", None, None, None, "x")
+    got = {s.stage: (s.count, s.symbols) for s in
+           flow.flow_document("sandbox", HDAY, (), (), stops, reconciled).stages}
+    assert got[contract.FlowStage.ORDER] == (5, ("JD", "MAT", "POAS", "WFF"))
+    assert got[contract.FlowStage.STOP] == (3, ("POAS", "WFF"))
+    assert got[contract.FlowStage.SCREENERS] == (0, ())
+
+
 def test_a_hand_over_row_without_its_window_is_an_unknown_stop(tmp_path):
     from tickr.engine.core import WINDOW_HANDED_OVER
 
