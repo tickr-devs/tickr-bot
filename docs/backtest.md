@@ -69,8 +69,8 @@ a rerun resumes. The first response of each kind and every failed one are kept i
 
 `python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
-(`[api] lab_replay_data_dir` is its `current/`). Its timer runs it after the close
-(`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A full fetch of
+(`[api] lab_replay_data_dir` is its `current/`). Its timer runs it at the extended close, when
+the bot's trading day ends (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A full fetch of
 that many sessions takes many hours under Webull's limits, so a night adds only what the newest
 completed sessions bring:
 
@@ -87,11 +87,12 @@ completed sessions bring:
 The night is built in `staging/` (minute and daily files hard-linked from `current/`, every file
 it changes written under a new name, so `current/` is never modified), then swapped in.
 `raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder).
-Refused, leaving `current/` as it was and the cause in `nightly.json`: during the regular
-session, with less free disk than `nightly_min_free_disk_mb`, with more missing sessions than
-`nightly_max_new_sessions` (run `fetch-all` instead), and once the next session's open minus
-`nightly_stop_minutes_before_open` is reached, so it never shares the market-data budget with
-the bot. GET /jobs shows the last outcome. The universe is not refreshed: a new listing enters
+Refused, leaving `current/` as it was and the cause in `nightly.json`: during the bot's
+trading day (pre-market open to extended close), with less free disk than
+`nightly_min_free_disk_mb`, with more missing sessions than `nightly_max_new_sessions` (run
+`fetch-all` instead), and once the next session's pre-market open (the bot's start) minus
+`nightly_stop_minutes_before_open` is reached, so it never shares the market-data budget or
+the CPU with the bot. GET /jobs shows the last outcome. The universe is not refreshed: a new listing enters
 the pool only after the next `fetch-all`.
 
 ## How a pool day is replayed

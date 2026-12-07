@@ -156,9 +156,9 @@ def test_nightly_fetch_outcome_is_read_as_written(tmp_path):
     done = _nightly(tmp_path / "nightly.json")
     assert (done.last_day, done.new_sessions, done.cause) == (date(2026, 11, 16), 1, None)
     _write_outcome(tmp_path, Outcome("2026-11-17T00:42:07+00:00", None, None, 0, 3,
-                                     "refused during the regular session"))
+                                     "refused during the bot's trading day"))
     refused = _nightly(tmp_path / "nightly.json")
-    assert refused.last_day is None and refused.cause == "refused during the regular session"
+    assert refused.last_day is None and refused.cause == "refused during the bot's trading day"
     (tmp_path / "nightly.json").write_text("{")
     assert _nightly(tmp_path / "nightly.json").cause.startswith("nightly.json unreadable")
 

@@ -122,14 +122,19 @@ def test_a_swap_cut_short_restores_the_last_good_data(tmp_path):
 
 def test_refusals_leave_current_as_it_was(tmp_path):
     folder = seed(tmp_path)
-    with pytest.raises(BacktestError, match="regular session"):
-        night(tmp_path, source(), at(NEW_DAY, 10), seed_folder=folder)
+    # The bot's trading day, 04:00 to 20:00, its edges included and excluded.
+    for hour, minute in ((4, 0), (10, 0), (19, 59)):
+        with pytest.raises(BacktestError, match="bot's trading day"):
+            night(tmp_path, source(), at(NEW_DAY, hour, minute), seed_folder=folder)
     with pytest.raises(BacktestError, match="pass --seed"):
         night(tmp_path, source(), at(NEW_DAY, 20))
-    # 07:45 Tuesday is past the stop (09:30 open minus 120 minutes): nothing is fetched.
+    # 03:59 is outside the day but past the stop (04:00 pre-market open minus 120 minutes).
+    with pytest.raises(BacktestError, match="before the next session"):
+        night(tmp_path, source(), at(NEW_DAY, 3, 59), seed_folder=folder)
+    # 02:30 Tuesday is past the stop as well: nothing is fetched.
     history = source()
     with pytest.raises(BacktestError, match="before the next session"):
-        night(tmp_path, history, at(date(2026, 11, 17), 7, 45), seed_folder=folder)
+        night(tmp_path, history, at(date(2026, 11, 17), 2, 30), seed_folder=folder)
     assert history.requests == 0
     outcome = json.loads((tmp_path / "nightly" / "nightly.json").read_text())
     assert "before the next session" in outcome["cause"]

@@ -115,14 +115,14 @@ def test_idle_get_and_refusals_answer_409_with_one_cause(cfg):
         assert resp.status == 200 and body["state"] == "idle" and body["sessions"] == 20
         assert errors(contract.json_schema(contract.LabReplayV1), body) == []
         # In the session the document says when a start is allowed again, before any POST.
-        assert body["available_at"] == "2026-11-16T21:00:00.000Z"
+        assert body["available_at"] == "2026-11-17T01:00:00.000Z"
         resp, payload = request(server, "POST", "/lab/replay", {})
         refusal = doc(payload)
         assert resp.status == 409 and refusal["cause"] == (
-            "refused during the regular session until 2026-11-16T21:00:00.000Z "
+            "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
             "([api] lab_replay_outside_session_only)")
         assert refusal["cause_codes"] == [
-            {"code": "outside_session_only", "params": {"until": "16:00"}}]
+            {"code": "outside_session_only", "params": {"until": "20:00"}}]
         clock.now = SATURDAY
         assert doc(request(server, "GET", "/lab/replay")[1])["available_at"] is None
         resp, payload = request(server, "POST", "/lab/replay", {})
@@ -443,3 +443,27 @@ def _report():
             "pool": {"replayed_symbol_days": 3},
             "last_sessions": {"requested": 20, "first": "2026-10-19", "last": "2026-11-13",
                               "sessions_without_replayed_days": 17}}
+
+
+CLOSE = "2026-11-17T01:00:00.000Z"  # 20:00 New York on Monday 2026-11-16
+HALF_DAY_CLOSE = "2026-11-27T22:00:00.000Z"  # 17:00 New York, the half day's extended close
+
+
+@pytest.mark.parametrize("offset, until", [
+    (-timedelta(hours=6, minutes=1), None),  # 03:59, before the pre-market open
+    (-timedelta(hours=6), CLOSE),  # 04:00, the pre-market open
+    (timedelta(hours=9, minutes=59), CLOSE),  # 19:59, the post-market
+    (timedelta(hours=10), None),  # 20:00, the extended close
+    (timedelta(days=11), HALF_DAY_CLOSE),  # 10:00 on the half day 2026-11-27
+    (timedelta(days=11, hours=7), None),  # 17:00 that day, its extended close
+])
+def test_a_start_is_refused_through_the_whole_trading_day(cfg, spawner, offset, until):
+    _pool(cfg)
+    lab = _lab(cfg, T0 + offset, spawner())
+    found = lab.state().available_at
+    assert (None if found is None else contract.format_time(found)) == until
+    if until is not None:
+        with pytest.raises(LabReplayRefused, match=f"bot's trading day until {until}"):
+            lab.start()
+    else:
+        assert lab.start().state is contract.LabReplayState.RUNNING
