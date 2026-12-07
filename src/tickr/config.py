@@ -159,6 +159,7 @@ class SessionConfig:
     regular_trail_min_interval_seconds: Decimal
     regular_trail_replaces_per_minute: int
     regular_trail_confirm_seconds: Decimal
+    regular_trail_escalate_seconds: Decimal
     regular_trail_max_spread_ratio: Decimal
 
 
@@ -879,6 +880,9 @@ def check_extended_sessions(session: SessionConfig) -> None:
         raise ConfigError("[session] regular_trail_replaces_per_minute must be at least 1")
     if session.regular_trail_confirm_seconds <= 0:
         raise ConfigError("[session] regular_trail_confirm_seconds must be above 0")
+    if session.regular_trail_escalate_seconds <= session.regular_trail_confirm_seconds:
+        raise ConfigError("[session] regular_trail_escalate_seconds must be above "
+                          "regular_trail_confirm_seconds")
     if not 0 < session.regular_trail_max_spread_ratio < 1:
         raise ConfigError("[session] regular_trail_max_spread_ratio must be above 0 and below 1")
     if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:

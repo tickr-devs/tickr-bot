@@ -254,10 +254,15 @@ regular_trail_min_interval_seconds = 30
 # 30 requests per 60 s per route (docs/webull-facts.md, Rate limits), so other order requests keep room; read by
 # Engine._trail_broker.
 regular_trail_replaces_per_minute = 10
-# Regular-session trailing: seconds after a replace request within which a Detail read must show the stop working at the
-# new price. Past it, with no answer proving the order unchanged, the replace-unresolved operator fence is set (entries
-# blocked, alert) and nothing is resent. A chosen setting, not measured; read by Engine._trail_broker.
+# Regular-session trailing: seconds after a replace request within which a Detail read may show the stop working at the
+# new price. A Detail read past it that shows the same order working, unfilled, at its old price ends the replace as not
+# taken (the old stop keeps protecting; no fence, the trail may ask again). A chosen setting, not measured; read by
+# Engine._settle_trail.
 regular_trail_confirm_seconds = 30
+# Regular-session trailing: seconds after a replace request with no Detail read showing the stop at either price, past
+# which the replace-unresolved operator fence is set (entries blocked, alert) and nothing is resent. Above
+# regular_trail_confirm_seconds. A chosen setting, not measured; read by Engine._escalate_trails.
+regular_trail_escalate_seconds = 90
 # Regular-session trailing: widest Massive book, (ask - bid) / mid, whose bid may raise the stop; a wider book raises
 # nothing. A chosen setting, not measured; read by Engine._trail_broker.
 regular_trail_max_spread_ratio = 0.02

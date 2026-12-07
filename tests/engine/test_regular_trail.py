@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from tickr.broker.base import OutcomeUnknown
 from tickr.engine.core import Fence
 from tickr.risk.timers import WindowKind
 from tickr.runtime.extended_watch import ExtendedWatchFeed
@@ -19,6 +20,7 @@ from .test_watched_stop_engine import CFG, POLL, Rig, guard, open_regular, stops
 
 INTERVAL = float(CFG.session.regular_trail_min_interval_seconds)
 CONFIRM = float(CFG.session.regular_trail_confirm_seconds)
+ESCALATE = float(CFG.session.regular_trail_escalate_seconds)
 NS = 10**9
 
 
@@ -105,17 +107,64 @@ def test_an_unknown_answer_is_settled_by_detail_never_resent(rig: Rig) -> None:
     assert kinds(rig, t)[-2:] == ["replace-unknown", "replace-confirmed"]
 
 
-def test_a_replace_detail_never_shows_goes_to_the_operator(rig: Rig) -> None:
+def test_a_replace_detail_shows_not_taken_keeps_the_old_stop_without_a_fence(rig: Rig) -> None:
     t = regular(rig)
     rig.broker.replace_outcomes.append("unknown-lost")  # nothing changed, no answer
     rig.bid = D("10.50")
     rig.run()
+    rig.run(int(CONFIRM / POLL) - 1)
+    assert len(rig.broker.replaced) == 1  # within the confirm time: only Detail is read
+    assert rig.engine.trade(t).stop_price == D("9.80")
+    rig.run(int(INTERVAL / POLL) + 3)  # the old price shown: not taken, then a new decision
+    assert len(rig.broker.replaced) == 2 and not rig.engine.fences()
+    assert kinds(rig, t) == ["replace-intent", "replace-attempted", "replace-unknown",
+                             "replace-not-taken", "replace-intent", "replace-attempted",
+                             "replace-acknowledged", "replace-confirmed"]
+    assert rig.engine.trade(t).stop_price == D("10.30")
+
+
+def test_a_not_taken_target_shown_later_is_the_stop_not_a_conflict(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = regular(rig)
+    rig.broker.replace_outcomes.append("unknown-lost")
+    rig.bid = D("10.50")
+    rig.run()
+    with_session(rig, monkeypatch, regular_stop_trails=False)  # no second request
     rig.run(int(CONFIRM / POLL) + 2)
-    assert len(rig.broker.replaced) == 1  # never resent
+    assert kinds(rig, t)[-1] == "replace-not-taken"
+    rig.engine._trail_late.clear()  # a new process: the journal names the late target
+    rig.engine.recover()
     [stop] = stops(rig, t)
+    rig.broker.orders[stop.client_order_id] = replace(
+        rig.broker.orders[stop.client_order_id], stop_price=D("10.30"))  # applied late
+    rig.run(3)
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    assert kinds(rig, t)[-1] == "replace-confirmed" and not rig.engine.fences()
+    assert len(rig.broker.replaced) == 1
+
+
+def test_a_replace_detail_never_answers_goes_to_the_operator(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = regular(rig)
+    [stop] = stops(rig, t)
+    rig.broker.replace_outcomes.append("unknown-lost")
+    rig.bid = D("10.50")
+    rig.run()
+    answer = rig.broker.order_detail
+
+    def unreadable(cid: str):
+        if cid == stop.client_order_id:
+            raise OutcomeUnknown("read timed out")
+        return answer(cid)
+
+    monkeypatch.setattr(rig.broker, "order_detail", unreadable)
+    monkeypatch.setattr(rig.broker, "open_orders", lambda *a, **k: (_ for _ in ()).throw(
+        OutcomeUnknown("read timed out")))
+    rig.run(int(ESCALATE / POLL) + 2)
+    assert len(rig.broker.replaced) == 1  # never resent
     assert f"{Fence.REPLACE_UNRESOLVED}:{stop.client_order_id}" in rig.engine.fences()
     assert rig.engine.trade(t).stop_price == D("9.80")
-    assert kinds(rig, t)[-1] == "replace-escalated"
+    assert "replace-escalated" in kinds(rig, t)
 
 
 def test_a_stop_replaced_by_a_new_order_is_fenced_at_once(rig: Rig) -> None:

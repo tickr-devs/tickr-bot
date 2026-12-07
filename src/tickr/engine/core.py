@@ -55,7 +55,8 @@ STOP_TRAILED = "watched-stop-trailed"
 TRAIL_BY = "trail"
 # Rows that settle a trail replace's intent: proven moved, proven unchanged, moot (the order
 # ended first) or handed to the operator.
-TRAIL_SETTLED = ("replace-confirmed", "replace-not-sent", "replace-moot", "replace-escalated")
+TRAIL_SETTLED = ("replace-confirmed", "replace-not-sent", "replace-moot", "replace-escalated",
+                 "replace-not-taken")
 # The refusal code of a send our own request budget refused: nothing reached the broker.
 RATE_LIMITED = "rate-limited"
 # Journal row and send refusal: an extended trade's order held back because its own trading
@@ -534,6 +535,9 @@ class Engine:
         # Detail showing the target confirms it; past `regular_trail_confirm_seconds` it goes to
         # the operator (`_trail_broker`). Rebuilt from the journal by `recover`.
         self._trailing: dict[str, tuple[Decimal, float]] = {}
+        # Per stop order: targets of trail replaces Detail showed not taken. Webull might still
+        # apply one late; Detail then showing it is the stop at that price, not a conflict.
+        self._trail_late: dict[str, set[Decimal]] = {}
         # Per trade: when its stop was last asked to move (monotonic); and every trail replace
         # sent in the last minute, for `regular_trail_replaces_per_minute`.
         self._trail_last: dict[str, float] = {}
@@ -1294,7 +1298,7 @@ class Engine:
                              if row.stop_price is not None
                              else ("limit", row.limit_price, detail.limit_price))
         moved = (ours is not None and shown is not None and abs(shown - ours) >= CENT
-                 and shown != self._replace_target(row))
+                 and shown not in self._replace_targets(row))
         if not moved and detail.quantity == row.quantity:
             return None
         if ours is None:
@@ -1304,18 +1308,22 @@ class Engine:
                        f"{shown if moved else ours}, sent {row.quantity} at {word} {ours}; "
                        "not counted until it agrees")
 
-    def _replace_target(self, row: OrderRow) -> Decimal | None:
-        """The stop price an unresolved replace of this order asked for (`replace_intent`),
-        while its fence is set: Detail may show it before the replace is confirmed."""
+    def _replace_targets(self, row: OrderRow) -> set[Decimal]:
+        """The stop prices replaces of this order asked for that Detail may show before we
+        count them: a trail replace in flight or shown not taken, and an unresolved replace's
+        (`replace_intent`) while its fence is set."""
         if row.leg is not Leg.STOP:
-            return None
-        pending = self._trailing.get(row.client_order_id)
+            return set()
+        cid = row.client_order_id
+        targets = set(self._trail_late.get(cid, ()))
+        pending = self._trailing.get(cid)
         if pending is not None:
-            return pending[0]
-        if not self._has_fence(Fence.REPLACE_UNRESOLVED, row.client_order_id):
-            return None
-        rows = self.store.journal("replace-intent", row.client_order_id)
-        return None if not rows else _dec(rows[-1].body["to"])
+            targets.add(pending[0])
+        if self._has_fence(Fence.REPLACE_UNRESOLVED, cid):
+            rows = self.store.journal("replace-intent", cid)
+            if rows:
+                targets.add(_dec(rows[-1].body["to"]))
+        return targets
 
     def _note_conflict(self, row: OrderRow, detail: OrderDetail,
                        conflict: tuple[bool, str] | None, *, listed: bool = False) -> None:
@@ -2296,7 +2304,9 @@ class Engine:
         The intent is journaled before the request, the request is sent once (hard rule 3), and
         the stop row and the trade take the new price only once Detail shows it
         (`_settle_trail`). An answer proving the order unchanged ends it; any other answer
-        waits for Detail, and past `regular_trail_confirm_seconds` it goes to the operator."""
+        waits for Detail: past `regular_trail_confirm_seconds` a Detail read showing the old
+        price ends it as not taken, and past `regular_trail_escalate_seconds` with neither price
+        shown it goes to the operator."""
         session = self.config.session
         self._escalate_trails()
         if (not session.regular_stop_trails or trade.trading_window is not WindowKind.REGULAR
@@ -2364,19 +2374,26 @@ class Engine:
 
     def _settle_trail(self, row: OrderRow, detail: OrderDetail) -> None:
         """Inside a transaction, on a Detail (or listed) read of a stop with a trail replace in
-        flight: the same order working, unfilled, same quantity, at the target confirms it (the
-        stop row and the trade take the new price, so a later stop is never placed looser);
-        the order filled, or ended after our own cancel, makes it moot. Ended unfilled with no
-        cancel of ours, Webull may have answered with a new order we do not track (the probe's
-        ADOPTED case): the operator fence is set at once, so `_replace_blocks` holds every stop
-        and close of the trade until open orders prove no such order. Anything else waits."""
+        flight or shown not taken. The same order working, unfilled, same quantity, at a target
+        confirms it (the stop row and the trade take the new price, so a later stop is never
+        placed looser). Past `regular_trail_confirm_seconds`, the same order working at its old
+        price ends the replace as not taken: the old stop protects, as the broker shows, and a
+        later read showing the target still confirms it. The order filled, or ended after our
+        own cancel, makes it moot. Ended unfilled with no cancel of ours, Webull may have
+        answered with a new order we do not track (the probe's ADOPTED case): the operator
+        fence is set at once, so `_replace_blocks` holds every stop and close of the trade until
+        open orders prove no such order. Anything else waits."""
         cid = row.client_order_id
         pending = self._trailing.get(cid)
-        if pending is None:
+        late = self._trail_late.get(cid, set())
+        if pending is None and not late:
             return
-        target = pending[0]
         if detail.state.terminal:
+            self._trail_late.pop(cid, None)
+            if pending is None:
+                return
             self._trailing.pop(cid)
+            target = pending[0]
             if detail.filled_quantity > 0 or row.cancel_state is not None:
                 self.store.append("replace-moot", {"state": detail.state}, key=cid,
                                   run_id=self.run_id)
@@ -2387,24 +2404,40 @@ class Engine:
                     f"stop ended {detail.state} unfilled during a trail replace to {target}; "
                     "Webull may hold a new stop; operator must look"))
             return
-        if (detail.state in (OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED)
-                and detail.filled_quantity == 0 and detail.quantity == row.quantity
-                and detail.stop_price == target):
-            self._trailing.pop(cid)
+        working = (detail.state in (OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED)
+                   and detail.filled_quantity == 0 and detail.quantity == row.quantity)
+        if not working:
+            return
+        targets = late | ({pending[0]} if pending is not None else set())
+        if detail.stop_price in targets:
+            assert detail.stop_price is not None
+            shown = detail.stop_price
+            self._trailing.pop(cid, None)
+            self._trail_late.pop(cid, None)
             self.store.execute("UPDATE orders SET stop_price = ?, updated_at = ? "
                                "WHERE client_order_id = ?",
-                               (str(target), self.store.stamp(), cid))
+                               (str(shown), self.store.stamp(), cid))
             self.store.execute("UPDATE trades SET stop_price = ? WHERE trade_id = ?",
-                               (str(target), row.trade_id))
+                               (str(shown), row.trade_id))
             self.store.append("replace-confirmed", {
-                "stop_price": target, "by": TRAIL_BY,
+                "stop_price": shown, "by": TRAIL_BY,
                 "broker_order_id": detail.broker_order_id}, key=cid, run_id=self.run_id)
+            return
+        if (pending is not None and detail.stop_price == row.stop_price
+                and self.monotonic() - pending[1]
+                >= float(self.config.session.regular_trail_confirm_seconds)):
+            self._trailing.pop(cid)
+            self._trail_late.setdefault(cid, set()).add(pending[0])
+            self.store.append("replace-not-taken", {"to": pending[0],
+                                                    "shown": detail.stop_price},
+                              key=cid, run_id=self.run_id)
 
     def _escalate_trails(self) -> None:
-        """A trail replace not confirmed in `regular_trail_confirm_seconds` goes to the
-        operator: the replace-unresolved fence (entries blocked, alert; `_replace_target` and
-        `_replace_blocks` then treat it as the probe's), nothing resent."""
-        limit = float(self.config.session.regular_trail_confirm_seconds)
+        """A trail replace that no Detail read showed at either price within
+        `regular_trail_escalate_seconds` goes to the operator: the replace-unresolved fence
+        (entries blocked, alert; `_replace_targets` and `_replace_blocks` then treat it as the
+        probe's), nothing resent."""
+        limit = float(self.config.session.regular_trail_escalate_seconds)
         mono = self.monotonic()
         for cid, (target, sent) in list(self._trailing.items()):
             if mono - sent < limit:
@@ -2414,8 +2447,8 @@ class Engine:
                 self.store.append("replace-escalated", {"to": target}, key=cid,
                                   run_id=self.run_id)
                 self._fence_row(Fence.REPLACE_UNRESOLVED, cid, (
-                    f"stop trail replace to {target} not shown by Detail in {limit:g} s; "
-                    "operator must look"))
+                    f"stop trail replace to {target} not shown by Detail at either price in "
+                    f"{limit:g} s; operator must look"))
 
     def _note_usable(self, trade_id: str, state: watched_stop.WatchState) -> None:
         if state.last_usable_bid is not None and state.last_usable_time is not None:
@@ -3227,18 +3260,25 @@ class Engine:
                 self._open_at_start.add(t.trade_id)  # unwatched meanwhile: as an outage
                 self._handed_since[t.trade_id] = datetime.fromisoformat(handed[-1].at_utc)
         self._trailing = {}
+        self._trail_late = {}
         mono = self.monotonic()
+        marks = ", ".join("?" * (len(TRAIL_SETTLED) + 1))
         for row in self.live_orders():
             if row.leg is not Leg.STOP:
                 continue
             rows = self.store.query(
-                "SELECT seq, kind, body FROM journal WHERE key = ? AND kind IN (?, ?, ?, ?, ?) "
-                "ORDER BY seq DESC LIMIT 1", (row.client_order_id, "replace-intent",
-                                             *TRAIL_SETTLED))
+                f"SELECT seq, kind, body FROM journal WHERE key = ? AND kind IN ({marks}) "
+                "ORDER BY seq DESC", (row.client_order_id, "replace-intent", *TRAIL_SETTLED))
             if rows and rows[0]["kind"] == "replace-intent":
                 body = json.loads(rows[0]["body"])
-                if body.get("by") == TRAIL_BY:  # its Detail decides now, within the limit
+                if body.get("by") == TRAIL_BY:  # its Detail decides now, within the limits
                     self._trailing[row.client_order_id] = (_dec(body["to"]), mono)
+            for later in rows:  # newest first: the not-taken targets since the last confirm
+                if later["kind"] == "replace-confirmed":
+                    break
+                if later["kind"] == "replace-not-taken":
+                    self._trail_late.setdefault(row.client_order_id, set()).add(
+                        _dec(json.loads(later["body"])["to"]))
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
         # A CLEARED_BY_CLOSE fence whose trade was closed by a version that did not clear it
