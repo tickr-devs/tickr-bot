@@ -315,9 +315,9 @@ REFUSAL_SAMPLES = (
     "[observers] strategy_modules is malformed",
     "calendar: 2026-11-16 is not in the calendar",
     "calendar unreadable: [Errno 2] No such file",
-    "refused during the regular session until 2026-11-16T21:00:00.000Z "
+    "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
     "([api] lab_replay_outside_session_only)",
-    "refused during the regular session until 2026-11-16T21:00:00.000Z "
+    "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
     "([api] trade_whatif_outside_session_only)",
     "no start command is configured on this machine ([api] start_bot_command is empty): start "
     "the bot where it runs",

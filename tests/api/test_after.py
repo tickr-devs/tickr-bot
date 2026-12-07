@@ -33,6 +33,7 @@ from .test_skipped import M1, _capture, _enter, cfg  # noqa: F401 - pytest fixtu
 
 CALENDAR = ROOT / "config" / "calendar"
 CLOSE = datetime(2026, 11, 16, 21, 0, tzinfo=UTC)  # 16:00 New York
+EXTENDED_CLOSE = datetime(2026, 11, 17, 1, 0, tzinfo=UTC)  # 20:00 New York
 AFTER = AfterSettings((1, 5, 15, 60), 4, CALENDAR)
 
 
@@ -55,6 +56,20 @@ def test_the_close_of_the_bar_covering_the_moment():
     assert (one.minutes, one.at, one.price, one.change_usd, one.cause) == (
         1, anchor + M1, Decimal("12.01"), Decimal("0.01"), None)
     assert (five.price, five.change_usd) == (Decimal("12.05"), Decimal("0.05"))
+
+
+def test_a_point_in_the_post_market_reads_its_bar_until_the_extended_close():
+    """The day's end is the extended close: a point after 16:00 is the post-market bar's close,
+    and only a point at or after 20:00 ends with the session."""
+    first = int((CLOSE - OPEN) / M1)  # the 16:00 minute, counted from the open
+    bars = [_bar(m, "12.10", "12.30") for m in range(first, first + 7)]
+    anchor = CLOSE + timedelta(seconds=20)
+    one, five = _points(bars, anchor, close=EXTENDED_CLOSE)
+    assert (one.price, five.price, one.cause, five.cause) == (
+        Decimal("12.30"), Decimal("12.30"), None, None)
+    (late,) = _points(bars, EXTENDED_CLOSE - timedelta(seconds=30), close=EXTENDED_CLOSE,
+                      minutes=(1,))
+    assert late.cause == "the session ended at 2026-11-17T01:00:00.000Z"
 
 
 @pytest.mark.parametrize("bars, close, cause", [
@@ -123,7 +138,7 @@ def test_the_overshoot_window_stops_at_the_regular_close():
 
 def test_closes_come_from_the_calendar_and_name_a_refused_day():
     closes = Closes(CALENDAR)
-    assert closes.close(DAY) == CLOSE
+    assert closes.close(DAY) == EXTENDED_CLOSE
     assert closes.close(DAY - timedelta(days=1)).startswith("calendar refuses 2026-11-15")
     assert Closes(CALENDAR / "missing").close(DAY).startswith("session calendar unreadable")
 

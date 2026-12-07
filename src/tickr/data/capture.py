@@ -59,7 +59,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import IO, Any
 
-from tickr.archive import GZ_SUFFIX, complete_lines, open_text
+from tickr.archive import GZ_SUFFIX, complete_lines, existing, open_text
 from tickr.calendar import ny_date_of
 from tickr.config import Config
 from tickr.data.base import (
@@ -93,6 +93,9 @@ BOT_STOP = "bot-stop"
 NOTICE_STATUS_TYPE = "1001"
 STREAM_SOURCE = "stream"
 CAPTURE_KEYS = frozenset({"provider", "receipt_time"})
+# A record of bars-extended.jsonl also names its session: PRE or POST.
+SESSION_KEY = "session"
+EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 NEWLINE = b"\n"
 
 
@@ -427,8 +430,13 @@ def _captured_bar(captured: Path, number: int, text: str) -> Bar:
         record = json.loads(text)
     except json.JSONDecodeError as exc:
         raise CaptureError(f"{captured.name}:{number}: invalid JSON: {exc.msg}") from exc
-    if not isinstance(record, dict) or set(record) != BAR_KEYS | CAPTURE_KEYS:
+    # bars-extended.jsonl names each bar's session; bars.jsonl never does.
+    extended = captured.name.removesuffix(GZ_SUFFIX) == BARS_EXTENDED_FILE
+    keys = BAR_KEYS | CAPTURE_KEYS | ({SESSION_KEY} if extended else set())
+    if not isinstance(record, dict) or set(record) != keys:
         raise CaptureError(f"{captured.name}:{number}: not a captured bar record")
+    if extended and record[SESSION_KEY] not in EXTENDED_SESSIONS:
+        raise CaptureError(f"{captured.name}:{number}: a bar names an unknown session")
     bar_only = {k: record[k] for k in BAR_KEYS}
     try:
         return bar_from_record(captured.name, number, bar_only)
@@ -543,6 +551,7 @@ class CapturedBarsDays:
         self._locks = {"_open": threading.Lock(), "_closed": threading.Lock()}
         self._open: _BarsTail | None = None  # today's file, still being appended to
         self._closed: _BarsTail | None = None  # the last other day's file read
+        self._extended: CapturedBarsDays | None = None  # bars-extended.jsonl files (whole_day)
 
     def by_symbol(self, captured: Path, *, open_tail: bool) -> dict[str, tuple[Bar, ...]]:
         """Each symbol's bars of `captured` (plain or archived), oldest first, one per start:
@@ -567,6 +576,33 @@ class CapturedBarsDays:
         past day's answers and bars index are on disk, so the API does not keep its parse."""
         with self._locks["_closed"]:
             self._closed = None
+        if self._extended is not None:
+            self._extended.release_past()
+
+    def whole_day(self, folder: Path, *, open_tail: bool) -> dict[str, tuple[Bar, ...]] | None:
+        """Each symbol's bars of the day folder `folder` across its whole trading day: the
+        regular session's bars.jsonl and the pre-market's and post-market's
+        bars-extended.jsonl (plain or archived), oldest first, one per start (a start in both
+        keeps the regular file's bar). None when the folder has neither file. The extended file
+        is held in its own reader, so the two never evict each other. Raises CaptureError or
+        OSError like `by_symbol`."""
+        regular = existing(folder / BARS_FILE)
+        extended = existing(folder / BARS_EXTENDED_FILE)
+        if regular is None and extended is None:
+            return None
+        main = {} if regular is None else self.by_symbol(regular, open_tail=open_tail)
+        if extended is None:
+            return main
+        if self._extended is None:
+            self._extended = CapturedBarsDays()
+        outside = self._extended.by_symbol(extended, open_tail=open_tail)
+        merged = dict(main)
+        for symbol, bars in outside.items():
+            have = {b.start for b in main.get(symbol, ())}
+            merged[symbol] = tuple(sorted((*main.get(symbol, ()),
+                                           *(b for b in bars if b.start not in have)),
+                                          key=lambda b: b.start))
+        return merged
 
     def _taken_over(self, captured: Path) -> _BarsTail | None:
         """Today's tail of `captured`, removed from its slot, when that slot holds it; it then

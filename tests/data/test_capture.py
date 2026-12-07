@@ -349,3 +349,23 @@ def test_discovery_lists_go_to_the_flow_file_and_recorder_lists_to_their_own(tmp
     assert [(r["symbol"], r.get("session")) for r in passes] == [("AAA", None), ("BBB", "PRE")]
     recorded = lines(tmp_path / DAY / "screener-recorded.jsonl")
     assert [(r["symbol"], r["session"]) for r in recorded] == [("CCC", "POST")]
+
+
+def test_whole_day_merges_the_extended_bars_and_keeps_the_regular_bar_of_a_shared_start(tmp_path):
+    from tickr.data.base import ScreenerSession
+    from tickr.data.capture import CapturedBarsDays
+
+    w = CaptureWriter(tmp_path, "fake")
+    regular = bars("AAA", 2)
+    w.bars(regular, "fake", NOW)
+    early = [Bar("AAA", b.start - timedelta(hours=5), b.open, b.high, b.low, b.close, b.volume)
+             for b in regular]
+    same = Bar("AAA", regular[0].start, D("1"), D("1"), D("1"), D("1"), D("1"))
+    w.bars([*early, same], "fake", NOW, session=ScreenerSession.PRE)
+    w.close()
+    reader = CapturedBarsDays()
+    found = reader.whole_day(tmp_path / DAY, open_tail=False)
+    assert found is not None
+    assert [b.start for b in found["AAA"]] == sorted(b.start for b in (*early, *regular))
+    assert found["AAA"][2] == regular[0]  # the regular file's bar of a start in both
+    assert reader.whole_day(tmp_path / "2000-01-01", open_tail=False) is None

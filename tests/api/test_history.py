@@ -22,7 +22,7 @@ from tickr.api.history import (
     trade_metrics,
 )
 from tickr.calendar import SessionCalendar
-from tickr.data.capture import BARS_FILE
+from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE
 from tickr.store import Store
 
 from .schema_check import errors
@@ -611,6 +611,35 @@ def test_a_day_shows_only_its_own_bars_never_the_sessions_before(paths):
     assert [b.start for b in bars.bars] == [OPEN, OPEN + timedelta(minutes=2)]
     assert history.day(DAY, DAY).bar_symbols == ("ABCD",)
     assert history.bars("OLD", DAY, DAY).bars == ()
+
+
+def test_a_day_shows_its_pre_market_and_post_market_bars_with_the_regular_ones(paths):
+    """The day's chart, symbols and trades read the whole trading day: bars-extended.jsonl (the
+    pre-market's and post-market's, each naming its session) beside bars.jsonl."""
+    _bars_file(paths, DAY, [_bar("ABCD", 0), _bar("ABCD", 1)])
+    pre = json.loads(_bar("ABCD", -330))  # 04:00 New York
+    post = json.loads(_bar("POST", 400))  # 16:10 New York
+    extended = paths.capture / DAY.isoformat() / BARS_EXTENDED_FILE
+    extended.write_text("".join(json.dumps(r) + "\n" for r in (
+        {**pre, "session": "PRE"}, {**post, "session": "POST"})), "utf-8")
+    history = History(paths)
+    starts = [b.start for b in history.bars("ABCD", DAY, DAY).bars]
+    assert starts == [OPEN - timedelta(minutes=330), OPEN, OPEN + timedelta(minutes=1)]
+    assert history.day(DAY, DAY).bar_symbols == ("ABCD", "POST")
+    # A record naming another session, or none, is refused like any malformed line.
+    extended.write_text(json.dumps({**pre, "session": "RTH"}) + "\n", "utf-8")
+    with pytest.raises(HistoryUnavailable, match="capture file unreadable"):
+        History(paths).bars("ABCD", DAY, LATER)
+
+
+def test_a_day_with_only_pre_market_bars_still_has_bars(paths):
+    folder = paths.capture / DAY.isoformat()
+    folder.mkdir(parents=True, exist_ok=True)
+    pre = json.loads(_bar("ABCD", -300))
+    (folder / BARS_EXTENDED_FILE).write_text(json.dumps({**pre, "session": "PRE"}) + "\n",
+                                             "utf-8")
+    assert [b.start for b in History(paths).bars("ABCD", DAY, DAY).bars] == [
+        OPEN - timedelta(minutes=300)]
 
 
 def test_todays_half_written_last_line_waits_other_days_refuse_it(paths):

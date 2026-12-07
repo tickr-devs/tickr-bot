@@ -115,14 +115,14 @@ def test_idle_get_and_refusals_answer_409_with_one_cause(cfg):
         assert resp.status == 200 and body["state"] == "idle" and body["sessions"] == 20
         assert errors(contract.json_schema(contract.LabReplayV1), body) == []
         # In the session the document says when a start is allowed again, before any POST.
-        assert body["available_at"] == "2026-11-16T21:00:00.000Z"
+        assert body["available_at"] == "2026-11-17T01:00:00.000Z"
         resp, payload = request(server, "POST", "/lab/replay", {})
         refusal = doc(payload)
         assert resp.status == 409 and refusal["cause"] == (
-            "refused during the regular session until 2026-11-16T21:00:00.000Z "
+            "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
             "([api] lab_replay_outside_session_only)")
         assert refusal["cause_codes"] == [
-            {"code": "outside_session_only", "params": {"until": "16:00"}}]
+            {"code": "outside_session_only", "params": {"until": "20:00"}}]
         clock.now = SATURDAY
         assert doc(request(server, "GET", "/lab/replay")[1])["available_at"] is None
         resp, payload = request(server, "POST", "/lab/replay", {})
