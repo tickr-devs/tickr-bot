@@ -1,11 +1,13 @@
-"""The chart feed: the one process that reads chart bars from Webull for GET /chart.
+"""The chart feed: the one process that reads chart bars for GET /chart, from Massive's REST
+aggregates (`[chart] massive_enabled`, tickr.data.massive_history, never a WebSocket) or from
+Webull (`[chart] webull_enabled`).
 
-The API is the internet-facing process, so it holds no Webull credential and no token: a process
-that took it over could otherwise sign any request of the account. The chart's Webull client
-lives here instead, in a process that listens on no port. The API's chart (api/chart.py) keeps
-its whole logic (sessions, aggregation, cache, pending) and reads raw bars through `FeedSource`,
-which hands each `history_bars` read to this process through files in `[chart] feed_dir` under
-the data folder:
+The API is the internet-facing process, so it holds no market-data credential and no token: a
+process that took it over could otherwise use the Massive key or sign any request of the Webull
+account. The chart's client lives here instead, in a process that listens on no port. The API's
+chart (api/chart.py) keeps its whole logic (sessions, aggregation, cache, pending) and reads raw
+bars through `FeedSource`, which hands each `history_bars` read to this process through files in
+`[chart] feed_dir` under the data folder:
 
 - The API writes `requests/<id>.json` {symbol, span, end, count} (id: 32 hex digits) and waits
   up to `[chart] feed_answer_timeout_seconds` for `answers/<id>.json`, polling every
@@ -542,13 +544,21 @@ def _gate(cfg: config_module.Config) -> str | None:
     return chart_client_gate(cfg)
 
 
+def _massive_source(cfg: config_module.Config) -> MarketData:
+    from tickr.data.massive_history import MassiveHistory
+
+    return MassiveHistory(cfg)  # type: ignore[return-value]  # history_bars and provider only
+
+
 def run(cfg: config_module.Config, stop: threading.Event,
         build: Callable[[config_module.Config], MarketData] = _webull_source,
         gate: Callable[[config_module.Config], str | None] = _gate,
-        log: Callable[[str], None] = print) -> int:
-    """Serve until `stop`. Off (state written, exit 0, nothing read) unless `[chart]
-    webull_enabled` and the chart probe C1 has passed; a client that cannot be built is exit 1
-    with the cause in the state file."""
+        log: Callable[[str], None] = print,
+        build_massive: Callable[[config_module.Config], MarketData] = _massive_source) -> int:
+    """Serve until `stop`. With `[chart] massive_enabled` the bars come from Massive's REST
+    aggregates (no Webull client, no gate). Otherwise off (state written, exit 0, nothing read)
+    unless `[chart] webull_enabled` and the chart probe C1 has passed; a client that cannot be
+    built is exit 1 with the cause in the state file."""
     paths = FeedPaths.from_config(cfg)
     try:
         paths.root.parent.mkdir(parents=True, exist_ok=True)  # the data folder
@@ -565,6 +575,13 @@ def run(cfg: config_module.Config, stop: threading.Event,
     if problem is not None:
         refuse_folders(paths, problem, log)
         stop.wait()
+        return 0
+    if cfg.chart.massive_enabled:
+        source = build_massive(cfg)  # builds nothing remote: the key is read at each request
+        log("tickr chartfeed: serving chart bars from Massive aggregates")
+        serve(paths, source, cfg.chart.bars_per_request, float(cfg.chart.feed_poll_seconds),
+              float(cfg.chart.feed_answer_timeout_seconds), stop, log)
+        remove_state(paths)
         return 0
     if not cfg.chart.webull_enabled:
         write_state(paths, OFF, "chart market data is off ([chart] webull_enabled = false)")

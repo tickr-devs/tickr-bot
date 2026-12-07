@@ -1,0 +1,130 @@
+"""Chart bars from Massive's REST aggregates; no network (a stand-in reference)."""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from tickr import chartfeed, config
+from tickr.calendar import SessionCalendar
+from tickr.data.base import BarSpan
+from tickr.data.massive_history import PROVIDER, HistoryUnavailable, MassiveHistory
+from tickr.model.errors import ModelRefused
+
+ROOT = Path(__file__).resolve().parents[2]
+CFG = config.load(ROOT / "config" / "bot.toml")
+CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
+# Monday 2026-12-07: pre-market 09:00Z, regular 14:30Z-21:00Z, post-market to 01:00Z.
+END = datetime(2026, 12, 8, 1, 0, tzinfo=UTC)
+MS = 1000
+
+
+def ms(when: datetime) -> int:
+    return int(when.timestamp() * MS)
+
+
+def row(when: datetime, price: float = 1.5, volume: float = 100) -> dict:
+    return {"t": ms(when), "o": price, "h": price + 0.1, "l": price - 0.1, "c": price,
+            "v": volume, "vw": price, "n": 3}
+
+
+class FakeReference:
+    def __init__(self, rows=(), refusal=None):
+        self.rows = list(rows)
+        self.refusal = refusal
+        self.calls = []
+
+    def listing(self, path, query):
+        self.calls.append((path, dict(query)))
+        if self.refusal:
+            raise ModelRefused(self.refusal, path)
+        return self.rows
+
+
+def source(ref: FakeReference) -> MassiveHistory:
+    return MassiveHistory(CFG, ref, calendar=lambda: CALENDAR)
+
+
+def test_minute_bars_are_unadjusted_labelled_by_the_calendar_and_before_end():
+    pre = datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    rth = datetime(2026, 12, 7, 14, 30, tzinfo=UTC)
+    post = datetime(2026, 12, 7, 21, 0, tzinfo=UTC)
+    ref = FakeReference([row(rth), row(pre, 0.25, 12.5), row(post), row(END)])
+    got = source(ref).history_bars("BRK.B", BarSpan.M1, END, 960)
+    assert [(r.bar.start, r.session) for r in got] == [(pre, "PRE"), (rth, "RTH"), (post, "ATH")]
+    assert got[0].bar.open == Decimal("0.25") and got[0].bar.volume == Decimal("12.5")
+    assert got[0].bar.symbol == "BRK.B"
+    path, query = ref.calls[0]
+    first = END - timedelta(minutes=960)
+    assert path == f"/v2/aggs/ticker/BRK.B/range/1/minute/{ms(first)}/{ms(END) - 1}"
+    assert query == {"adjusted": "false", "sort": "asc"}
+    assert source(FakeReference()).provider == PROVIDER
+
+
+def test_at_most_count_newest_bars_and_unknown_days_get_no_label():
+    start = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
+    rows = [row(start + timedelta(minutes=i)) for i in range(5)]
+    rows.append(row(start - timedelta(minutes=10)))  # outside the window asked
+    got = source(FakeReference(rows)).history_bars("ABCD", BarSpan.M1,
+                                                   start + timedelta(minutes=5), 3)
+    assert [r.bar.start for r in got] == [start + timedelta(minutes=i) for i in (2, 3, 4)]
+    saturday = datetime(2026, 12, 5, 15, 0, tzinfo=UTC)
+    late = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)  # 21:00 ET, after the post-market
+    got = source(FakeReference([row(saturday), row(late)])).history_bars(
+        "ABCD", BarSpan.M1, datetime(2026, 12, 8, 3, 0, tzinfo=UTC), 3 * 24 * 60)
+    assert [r.session for r in got] == [None, None]
+
+
+def test_daily_bars_are_adjusted_and_unlabelled():
+    days = [datetime(2026, 12, d, 5, 0, tzinfo=UTC) for d in (3, 4, 7)]
+    ref = FakeReference([row(d) for d in days])
+    got = source(ref).history_bars("ABCD", BarSpan.D, END, 400)
+    assert [(r.bar.start, r.session) for r in got] == [(d, None) for d in days]
+    path, query = ref.calls[0]
+    assert "/range/1/day/" in path and query["adjusted"] == "true"
+
+
+@pytest.mark.parametrize("bad", [{"t": 1}, {"t": "x", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},
+                                 {"t": 1, "o": True, "h": 1, "l": 1, "c": 1, "v": 1},
+                                 {"t": 1, "o": float("nan"), "h": 1, "l": 1, "c": 1, "v": 1},
+                                 "row"])
+def test_an_unreadable_row_refuses_the_read(bad):
+    with pytest.raises(HistoryUnavailable) as exc:
+        source(FakeReference([bad])).history_bars("ABCD", BarSpan.M1, END, 10)
+    assert exc.value.cause == "aggregates_unreadable"
+
+
+def test_a_failed_read_is_one_typed_refusal():
+    with pytest.raises(HistoryUnavailable) as exc:
+        source(FakeReference(refusal="credential_missing")).history_bars(
+            "ABCD", BarSpan.D, END, 10)
+    assert exc.value.cause == "credential_missing"
+    with pytest.raises(ValueError, match="naive"):
+        source(FakeReference()).history_bars("ABCD", BarSpan.D, END.replace(tzinfo=None), 10)
+
+
+def test_the_chart_feed_serves_massive_without_a_webull_client_or_gate(tmp_path):
+    from dataclasses import replace
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    built = []
+
+    def never(_cfg):
+        raise AssertionError("no Webull client or gate with massive_enabled")
+
+    def massive(c):
+        built.append(c)
+        return source(FakeReference())
+
+    stop = threading.Event()
+    stop.set()
+    code = chartfeed.run(cfg, stop, build=never, gate=never, log=lambda line: None,
+                         build_massive=massive)
+    assert code == 0 and built == [cfg]
+    assert not chartfeed.FeedPaths.from_config(cfg).state.exists()  # removed on stop
+    off = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
+    assert off.chart.webull_enabled is False

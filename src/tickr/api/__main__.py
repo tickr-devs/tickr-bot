@@ -17,9 +17,10 @@ spent (run it again once the cause is fixed), possibly or certainly spent (never
 resolve it through recovery, docs/auth.md), or `checkpoint_not_durable` (installed: check the
 file and sync its folder).
 
-With `[chart] webull_enabled` GET /chart reads its bars through the chart feed process
-(`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Webull client: this
-process, the one that faces the network, holds no Webull credential and builds no Webull client.
+With `[chart] massive_enabled` or `webull_enabled` GET /chart reads its bars through the chart
+feed process (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's
+market-data client: this process, the one that faces the network, holds no Massive or Webull
+credential and builds no such client.
 While the feed has not started GET /chart answers 503 "starting"; while it is off, 503 with its
 cause.
 
@@ -80,11 +81,11 @@ CHART_STARTING = FEED_NOT_READY
 
 
 def attach_chart_source(server: ApiServer, cfg: config_module.Config) -> FeedSource | None:
-    """Give GET /chart its source when `[chart] webull_enabled`: the chart feed process
-    (tickr.chartfeed), which alone holds the chart's Webull client. This process builds no
-    Webull client and holds no Webull credential or token. While the feed is off or starting,
-    GET /chart answers 503 with the cause the feed states."""
-    if not cfg.chart.webull_enabled:
+    """Give GET /chart its source when `[chart] massive_enabled` or `webull_enabled`: the chart feed
+    process (tickr.chartfeed), which alone holds the chart's market-data client. This process builds
+    no such client and holds no Massive or Webull credential or token. While the feed is off or
+    starting, GET /chart answers 503 with the cause the feed states."""
+    if not (cfg.chart.webull_enabled or cfg.chart.massive_enabled):
         return None
     source = FeedSource.from_config(cfg)
     server.chart.use(source)

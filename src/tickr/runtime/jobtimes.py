@@ -256,10 +256,17 @@ _SHELL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def chart_feed_credential_variables(config: Config) -> tuple[str, ...]:
-    """The NAMES of the env-file variables the chart feed job receives: none unless `[chart]
+    """The NAMES of the env-file variables the chart feed job receives: with `[chart]
+    massive_enabled` the Massive API key only (tickr.data.massive_history); none unless `[chart]
     webull_enabled`; then the active environment's app key and app secret only, which the chart
     client needs (broker/webull.py chart_market_data_from_config reads no account id). Never the
     account id, never another environment's, never any other credential."""
+    if config.chart.massive_enabled:
+        name = config.massive.api_key_variable
+        if not _SHELL_NAME.match(name):
+            raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got "
+                              f"{name!r}")
+        return (name,)
     if not config.chart.webull_enabled:
         return ()
     env = config.environment

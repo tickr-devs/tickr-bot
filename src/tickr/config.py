@@ -420,6 +420,7 @@ class MarketDataConfig:
 @dataclass(frozen=True)
 class ChartConfig:
     webull_enabled: bool
+    massive_enabled: bool
     requests_per_minute: int
     quiet_requests_per_minute: int
     bars_per_request: int
@@ -1176,6 +1177,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Webull)")
+    if chart.webull_enabled and chart.massive_enabled:
+        raise ConfigError("[chart] webull_enabled and massive_enabled cannot both be true: the "
+                          "chart feed reads one provider")
     if chart.webull_enabled:
         for name, env in environments.items():
             check_chart_slice(chart, name, env)

@@ -1,9 +1,9 @@
 """GET /chart: candles of any US stock from market data, for the apps' chart.
 
-Reads go through a `MarketData.history_bars` source owned by the API process: Webull
-(`[chart] webull_enabled`, its own transport and request budget, never the bot's) or the demo
-world. Nothing here talks to the bot or to the broker's trading routes, and nothing is retried:
-a refused or failed read is one typed answer.
+Reads go through a `MarketData.history_bars` source: the chart feed process (Massive with `[chart]
+massive_enabled`, or Webull with `[chart] webull_enabled`, its own transport and request budget,
+never the bot's) or the demo world. Nothing here talks to the bot or to the broker's trading routes,
+and nothing is retried: a refused or failed read is one typed answer.
 
 How an answer is built:
 - Ranges 1d and 5d (intervals 1m, 5m, 30m, 1h): the latest 1 or 5 sessions of the calendar whose
@@ -127,7 +127,7 @@ class ChartRefused(Exception):
 
 @dataclass(frozen=True)
 class ChartSettings:
-    webull_enabled: bool
+    enabled: bool  # [chart] webull_enabled or massive_enabled
     bars_per_request: int
     live_ttl: timedelta
     closed_day_settle: timedelta
@@ -139,7 +139,7 @@ class ChartSettings:
     def from_config(cls, cfg: Config) -> ChartSettings:
         chart = cfg.chart
         return cls(
-            webull_enabled=chart.webull_enabled,
+            enabled=chart.webull_enabled or chart.massive_enabled,
             bars_per_request=chart.bars_per_request,
             live_ttl=timedelta(seconds=float(chart.live_ttl_seconds)),
             closed_day_settle=timedelta(seconds=float(chart.closed_day_settle_seconds)),

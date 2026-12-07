@@ -1,0 +1,126 @@
+"""Chart bars from Massive's REST aggregates (`MassiveHistory`), for the chart feed only.
+
+`history_bars(symbol, span, end, count)` of the `MarketData` protocol, read from
+`/v2/aggs/ticker/<symbol>/range/1/<minute|day>/<from>/<to>` on `[massive] api_host` through
+the model's REST client (`tickr.model.massive.Reference`: the key by its variable NAME, sent only
+in the request header, a next page only to the same https host). It never opens a WebSocket:
+Massive allows one stocks socket per account, and the bot holds it.
+
+- M1: unadjusted minute bars (a settled chart day is cached for good, so its bars must never be
+  rescaled), every session of the day. The window asked is the `count` minutes before `end`, so
+  it holds at most `count` bars. Each bar is labelled PRE, RTH or ATH by the session calendar
+  (half days included); a bar outside the day's sessions, or on a day the calendar refuses, gets
+  no label (None), and the chart refuses it as it refuses any bar it cannot place.
+- D: split-adjusted daily bars of the `count` calendar days before `end` (at most `count` bars),
+  each starting at New York midnight of its date, without a session label.
+
+Bars start strictly before `end` and come oldest first, at most `count` of them. A failed or
+unreadable read is `HistoryUnavailable` with one cause; nothing is retried.
+"""
+
+from __future__ import annotations
+
+import urllib.parse
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
+from tickr.config import Config
+from tickr.data.base import BarSpan, MarketDataError, SessionBar
+from tickr.model.errors import ModelRefused
+from tickr.model.massive import MS_PER_S, Reference
+from tickr.types import Bar
+
+PROVIDER = "massive"
+PRE, REGULAR, POST = "PRE", "RTH", "ATH"  # the labels api/chart.py checks
+# Massive aggregate timespans per bar size, and whether the bars are split-adjusted.
+TIMESPANS: Mapping[BarSpan, tuple[str, str, timedelta]] = {
+    BarSpan.M1: ("minute", "false", timedelta(minutes=1)),
+    BarSpan.D: ("day", "true", timedelta(days=1)),
+}
+# Massive aggregate row keys: o, h, l, c, v and t = the bar's start in Unix ms.
+PRICE_KEYS = ("o", "h", "l", "c")
+
+
+class HistoryUnavailable(MarketDataError):
+    """A chart bars read from Massive failed or answered rows it could not read."""
+
+    def __init__(self, cause: str, detail: str) -> None:
+        super().__init__(f"{cause}: {detail}")
+        self.cause = cause
+        self.detail = detail
+
+
+def _decimal(row: Mapping[str, Any], key: str) -> Decimal:
+    value = row[key]
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise TypeError(key)
+    number = Decimal(str(value))
+    if not number.is_finite():
+        raise ValueError(key)
+    return number
+
+
+def bar_of(symbol: str, row: Any) -> Bar:
+    """One Massive aggregate row -> Bar; TypeError, KeyError or ValueError if malformed."""
+    if not isinstance(row, dict):
+        raise TypeError("row")
+    start = row["t"]
+    if isinstance(start, bool) or not isinstance(start, int):
+        raise TypeError("t")
+    o, h, low, c = (_decimal(row, k) for k in PRICE_KEYS)
+    return Bar(symbol, datetime.fromtimestamp(start / MS_PER_S, UTC), o, h, low, c,
+               _decimal(row, "v"))
+
+
+class MassiveHistory:
+    """`history_bars` and `provider` of `MarketData`, as the chart feed uses them."""
+
+    def __init__(self, cfg: Config, reference: Reference | None = None,
+                 calendar: Callable[[], SessionCalendar] | None = None) -> None:
+        self.reference = reference or Reference(cfg)
+        folder = (cfg.root / cfg.session.calendar_file).parent
+        self._load_calendar = calendar or (lambda: SessionCalendar.load(folder))
+        self._calendar: SessionCalendar | None = None
+
+    @property
+    def provider(self) -> str:
+        return PROVIDER
+
+    def history_bars(self, symbol: str, span: BarSpan, end: datetime,
+                     count: int) -> list[SessionBar]:
+        if end.tzinfo is None or end.utcoffset() is None:
+            raise ValueError(f"naive end time {end!r}")
+        timespan, adjusted, step = TIMESPANS[span]
+        first = end - step * count
+        path = (f"/v2/aggs/ticker/{urllib.parse.quote(symbol, safe='')}/range/1/{timespan}/"
+                f"{int(first.timestamp() * MS_PER_S)}/{int(end.timestamp() * MS_PER_S) - 1}")
+        try:
+            rows = self.reference.listing(path, {"adjusted": adjusted, "sort": "asc"})
+        except ModelRefused as exc:
+            raise HistoryUnavailable(exc.cause, f"{symbol} {span.value} bars") from None
+        try:
+            bars = sorted((bar_of(symbol, row) for row in rows), key=lambda b: b.start)
+        except (KeyError, TypeError, ValueError, InvalidOperation) as exc:
+            raise HistoryUnavailable("aggregates_unreadable",
+                                     f"{symbol} {span.value} bars ({type(exc).__name__})") \
+                from None
+        kept = [b for b in bars if first <= b.start < end][-count:]
+        if span is BarSpan.D:
+            return [SessionBar(b, None) for b in kept]
+        return [SessionBar(b, self._label(b.start)) for b in kept]
+
+    def _label(self, start: datetime) -> str | None:
+        try:
+            if self._calendar is None:
+                self._calendar = self._load_calendar()
+            day = self._calendar.day(ny_date_of(start))
+        except CalendarRefused:
+            return None
+        if not day.premarket_open <= start < day.extended_close:
+            return None
+        if start < day.regular_open:
+            return PRE
+        return REGULAR if start < day.regular_close else POST

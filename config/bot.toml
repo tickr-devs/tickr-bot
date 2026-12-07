@@ -1650,8 +1650,16 @@ telegram_text = "Tickr.bot server silent: no heartbeat from the bot server. Chec
 # docs/webull-facts.md section C: C1 and C2 must pass first, and C1 in the environment being enabled (a Sandbox pass
 # does not prove Production); C3 must pass before daily ranges (1m/3m/1y) are trusted, C4 before the newest minute and
 # half days are; C5 is optional. false = GET /chart answers 503 unavailable (the demo serves its simulated world
-# instead); read by the chart feed, the api server and the request budget.
-webull_enabled = true
+# instead); read by the chart feed, the api server and the request budget. false while massive_enabled serves the chart
+# (both true is refused when the config is loaded).
+webull_enabled = false
+# Serve GET /chart from Massive's REST aggregates instead (tickr.data.massive_history: unadjusted M1 of every session,
+# split-adjusted D). true makes the chart feed process read them with the Massive API key ([massive]
+# api_key_variable, the only credential it is given; the internet-facing API holds none) and never open a WebSocket
+# (Massive allows one stocks socket per account, and the bot holds it); no Webull request, budget or chart probe is
+# involved, so the bot keeps its whole Webull bars budget. false = the chart is off unless webull_enabled; read by the
+# chart feed, the api server and the chart feed's job (runtime.jobtimes).
+massive_enabled = true
 # Webull bars requests the chart feed may send per 60 s for charts, count: the chart's own request budget, never the bot's;
 # exhausted = GET /chart answers 429 rate_limited, nothing is queued or retried. With webull_enabled the bot's budget for
 # the bars route is lowered by this many, so the two processes together stay within one route limit (in case Webull

@@ -145,7 +145,7 @@ def test_an_unreadable_state_is_unavailable_and_reads_nothing(tmp_path):
 
 def _cfg(tmp_path: Path, charts: bool) -> config.Config:
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=charts))
+    return replace(cfg, chart=replace(cfg.chart, webull_enabled=charts, massive_enabled=False))
 
 
 def _run(cfg: config.Config, **kwargs: object) -> tuple[int, dict]:

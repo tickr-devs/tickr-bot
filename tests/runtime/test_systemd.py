@@ -142,7 +142,14 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
     cfg = _pinned(config_path)
     env = cfg.environment
     values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
-    assert cfg.chart.webull_enabled
+    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == cfg.massive.api_key_variable
+    text = config_path.read_text("utf-8")
+    text, count = re.subn(r"(?m)^massive_enabled = true", "massive_enabled = false", text)
+    text, more = re.subn(r"(?m)^webull_enabled = false", "webull_enabled = true", text)
+    assert count == more == 1
+    config_path.write_text(text, "utf-8")
+    values = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
     assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == (
         f"{env.app_key_variable},{env.app_secret_variable}")
     assert env.account_variable not in values["TICKR_CHART_FEED_ENV_VARIABLES"]
@@ -848,8 +855,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     rendered = (out / "limits.env").read_text("utf-8")
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
-                        f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.environment.app_key_variable},"
-                        f"{cfg.environment.app_secret_variable}\n"
+                        f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         f"TICKR_TOKEN_DIR={cfg.environment.token_dir}\n"
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"

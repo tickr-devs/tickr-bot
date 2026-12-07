@@ -677,8 +677,9 @@ def _copy_in(tmp_path: Path, name: str, text: str) -> Path:
 
 
 def _chart_on(text: str | None = None) -> str:
-    return (text or BOT.read_text("utf-8")).replace("webull_enabled = false",
-                                                    "webull_enabled = true", 1)
+    return (text or BOT.read_text("utf-8")).replace(
+        "webull_enabled = false", "webull_enabled = true", 1).replace(
+        "massive_enabled = true", "massive_enabled = false", 1)
 
 
 def _chart_off(text: str | None = None) -> str:
@@ -714,6 +715,12 @@ def test_chart_slice_is_checked_when_the_config_loads(tmp_path):
     assert window_off.chart.webull_enabled is False
     with pytest.raises(config.ConfigError, match="per 60 s"):
         config.load(_copy_in(tmp_path, "window", _chart_on(window)))
+
+
+def test_one_chart_provider_at_a_time(tmp_path):
+    both = BOT.read_text("utf-8").replace("webull_enabled = false", "webull_enabled = true", 1)
+    with pytest.raises(config.ConfigError, match="cannot both be true"):
+        config.load(_copy_in(tmp_path, "both", both))
 
 
 def test_bars_route_constant_is_the_adapter_route():

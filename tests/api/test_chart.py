@@ -77,7 +77,7 @@ def daily(day: date, o: str, h: str, lo: str, c: str, v: str = "1000") -> Sessio
 
 
 def settings(tmp_path: Path, **overrides) -> ChartSettings:
-    base = ChartSettings(webull_enabled=False, bars_per_request=1200, live_ttl=TTL,
+    base = ChartSettings(enabled=False, bars_per_request=1200, live_ttl=TTL,
                          closed_day_settle=SETTLE,
                          cache_dir=tmp_path / "chart", calendar_dir=CALENDAR_DIR,
                          session_lookback_days=14)
@@ -709,8 +709,10 @@ def test_a_feed_that_does_not_answer_is_503_and_its_request_is_withdrawn(served,
 
 def test_chart_off_attaches_nothing(served, tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    cfg = replace(cfg, chart=replace(cfg.chart, webull_enabled=False))
+    cfg = replace(cfg, chart=replace(cfg.chart, webull_enabled=False, massive_enabled=False))
     assert attach_chart_source(served, cfg) is None
+    on = replace(cfg, chart=replace(cfg.chart, massive_enabled=True))
+    assert attach_chart_source(served, on) is not None
 
 
 # ---------------------------------------------------------------- demo

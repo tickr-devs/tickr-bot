@@ -136,7 +136,20 @@ def test_watchdog_after_the_bot_or_a_warning_below_the_floor_refused(config_path
 def _with_charts(cfg: config_module.Config, enabled: bool) -> config_module.Config:
     from dataclasses import replace
 
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=enabled))
+    return replace(cfg, chart=replace(cfg.chart, webull_enabled=enabled, massive_enabled=False))
+
+
+def test_a_massive_chart_feed_reads_the_massive_key_only(config_path):
+    from dataclasses import replace
+
+    cfg = config_module.load(config_path)
+    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    assert jobtimes.chart_feed_credential_variables(cfg) == (cfg.massive.api_key_variable,)
+    bad = replace(cfg, massive=replace(cfg.massive, api_key_variable="K; id"))
+    with pytest.raises(config_module.ConfigError, match="shell variable name"):
+        jobtimes.chart_feed_credential_variables(bad)
+    off = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
+    assert jobtimes.chart_feed_credential_variables(off) == ()
 
 
 def test_chart_feed_credential_variables_are_the_active_key_and_secret_only(config_path):
