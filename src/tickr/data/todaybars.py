@@ -1,7 +1,8 @@
 """Today's M1 bars, one read shared by discovery and the strategy's evaluation.
 
 Discovery reads the deciding session's M1 bars of several hundred symbols every pass;
-evaluation needs the same bars for the candidates each completed minute. `TodayBars` keeps, per symbol, the bars of the
+evaluation needs the same bars for the candidates each completed minute. `TodayBars` keeps, per
+symbol, the bars of the
 latest read and the time that read was SENT, taken from the local clock before the request.
 Evaluation of the minute starting at M uses a symbol's kept bars only when that read was sent
 at or after M + 1 minute by our clock; otherwise it reads the symbol itself. This is the same
