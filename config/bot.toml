@@ -1361,6 +1361,10 @@ bars_recent_minutes = 5
 # Calendar days before the end of a prior-session history page that one REST aggregates read of a symbol covers
 # (runtime.massive_bars bars_before; data.history pages further back on its own); read by tickr.runtime.massive_bars.
 bars_before_lookback_days = 10
+# Most symbols whose whole day of stream bars the bot keeps (runtime.massive_bars); beyond it the least recently read
+# symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
+# full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
+bars_kept_symbols = 200
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

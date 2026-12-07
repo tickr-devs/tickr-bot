@@ -16,12 +16,17 @@ Holes. Bars the stream did not deliver are a hole, bounded in event time like th
 the first minute received after the stream is back, both inclusive (a minute's bars arrive as a
 burst, so both edge minutes may be partial). The bot's start is a hole from 04:00 too: the
 stream begins mid-day. A hole is repaired per symbol, the first time a read needs that symbol,
-by one REST aggregates read of the whole range; the REST bars replace the stream's in that
-range. Until a hole's last minute is known and has ended `[massive] bars_backfill_settle_seconds`
-ago (so the REST aggregate of that minute is complete), every `bars` read refuses
+by one REST aggregates read of the whole range; a REST bar replaces the stream's of its minute,
+and a delivered bar of a minute REST does not return stays. Until a hole's last minute is
+known and has ended `[massive] bars_backfill_settle_seconds` ago (so the REST aggregate of
+that minute is complete), every `bars` read refuses
 (`BarsRefused`, cause `bars_gap`): the bars are not guessed. A failed repair read refuses
 (`bars_backfill_failed`) and is tried again by the next read. REST is read only for holes and
 for prior sessions; there is no other fallback.
+
+The day is the clock's New York day: it turns when the clock does, never because a bar says
+so, and a bar of another day (earlier, or stamped ahead of the clock) is counted
+(`counts["bars_not_today"]`) and dropped.
 
 A symbol outside `known` (the universe of tickers Massive lists) is refused as
 `SymbolsRefused`, the same refusal the reads of `data.base` give for an unknown symbol, so the
@@ -33,6 +38,7 @@ Massive has no request budget on these reads: `budget_reserve` is accepted for t
 
 from __future__ import annotations
 
+import collections
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -99,10 +105,11 @@ class StreamBars:
 
     Memory: the full market sends some million bars a day, too many to keep on the server. The
     bars of every symbol are kept only for the last `[massive] bars_recent_minutes` minutes; a
-    symbol's whole day is kept from the first read that asks for it. That read takes the day so
-    far from one REST aggregates read up to the latest settled minute (ended
-    `bars_backfill_settle_seconds` ago) and the minutes after it from the recent bars, then the
-    stream keeps it."""
+    symbol's whole day is kept from the first read that asks for it, for at most
+    `bars_kept_symbols` symbols (the least recently read is forgotten). That read takes the day
+    so far from one REST aggregates read up to the latest settled minute (ended
+    `bars_backfill_settle_seconds` ago) and the recent bars for every minute REST lacks, then
+    the stream keeps it."""
 
     def __init__(self, cfg: Config, calendar: SessionCalendar, known: Callable[[str], bool],
                  reference: Reference | None = None,
@@ -113,7 +120,7 @@ class StreamBars:
         self.reference = reference if reference is not None else Reference(cfg)
         self.clock = clock
         self._lock = threading.Lock()
-        self._day = ny_date_of(datetime.fromtimestamp(clock() / 1e9, UTC))
+        self._day = self._today()
         self._recent: dict[int, dict[str, Bar]] = {}  # minute start ms -> symbol -> bar
         self._kept: dict[str, dict[int, Bar]] = {}  # symbol -> minute start ms -> bar
         self._latest_ms: int | None = None
@@ -121,6 +128,9 @@ class StreamBars:
         self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
         self._ready: set[str] = set()  # kept symbols whose day so far has been read
+        self._used: dict[str, int] = {}  # kept symbol -> number of the read that last used it
+        self._reads = 0
+        self.counts: collections.Counter[str] = collections.Counter()
 
     # --- the stream side (model.stream.GapBarSink) ------------------------------------------
 
@@ -146,9 +156,9 @@ class StreamBars:
             raise ModelRefused("stream_message_unreadable", exc.detail) from exc
         day = ny_date_of(bar.start)
         with self._lock:
-            if day > self._day:
-                self._roll(day)
-            elif day < self._day:
+            self._follow_clock()
+            if day != self._day:  # an earlier day, or one ahead of the clock: never served
+                self.counts["bars_not_today"] += 1
                 return
             self._recent.setdefault(start_ms, {})[symbol] = bar
             if symbol in self._kept:
@@ -160,7 +170,17 @@ class StreamBars:
                     del self._recent[minute]
             for hole in self._holes:
                 if hole.last_ms is None and hole.up_ns is not None and arrived >= hole.up_ns:
-                    hole.last_ms = start_ms
+                    hole.last_ms = max(start_ms, hole.first_ms)
+
+    def _today(self) -> date:
+        return ny_date_of(datetime.fromtimestamp(self.clock() / 1e9, UTC))
+
+    def _follow_clock(self) -> None:
+        """Under the lock: the sink's day is the clock's New York day, rolled when it turns (a
+        bar never moves it, so one stamped ahead cannot drop today's)."""
+        today = self._today()
+        if today > self._day:
+            self._roll(today)
 
     def _roll(self, day: date) -> None:
         """A new New York day: yesterday's bars go; a hole still open carries over from the new
@@ -169,6 +189,7 @@ class StreamBars:
         self._day, self._latest_ms = day, None
         self._recent, self._kept, self._repaired, self._holes = {}, {}, {}, []
         self._ready = set()
+        self._used = {}
         if open_hole is not None:
             self._holes.append(Hole(self._day_start_ms(), open_hole.down_ns, open_hole.cause,
                                     up_ns=open_hole.up_ns))
@@ -229,6 +250,7 @@ class StreamBars:
         module text). Returns the day the bars are of."""
         settled = self._settled_ms()
         with self._lock:
+            self._follow_clock()
             day, holes = self._day, list(enumerate(self._holes))
             first_ms = self._day_start_ms()
         for _, hole in holes:
@@ -242,10 +264,11 @@ class StreamBars:
                 if not fresh and symbol not in self._ready:
                     raise BarsRefused("bars_gap", f"{symbol}: its day is being read")
                 due = [(i, h) for i, h in holes if i not in self._repaired.get(symbol, set())]
-                if fresh:  # the stream keeps it from now, the recent minutes after `settled`
+                if fresh:  # the stream keeps it from now, with its recent minutes
                     self._kept[symbol] = {m: bars[symbol] for m, bars in self._recent.items()
-                                          if m > settled and symbol in bars}
-            if fresh:  # and the day so far up to `settled` from REST
+                                          if symbol in bars}
+            if fresh:  # and the day so far up to `settled` from REST, which wins where it has
+                # the minute; a minute it lacks keeps the stream's bar
                 try:
                     fetched = self._aggregates(symbol, first_ms, settled)
                 except BarsRefused:
@@ -257,7 +280,7 @@ class StreamBars:
                         raise BarsRefused("bars_gap", "the day turned during the read")
                     kept = self._kept.setdefault(symbol, {})
                     for bar in fetched:
-                        kept.setdefault(int(bar.start.timestamp() * 1000), bar)
+                        kept[int(bar.start.timestamp() * 1000)] = bar
                     self._repaired[symbol] = {i for i, _ in holes}
                     self._ready.add(symbol)
                 continue
@@ -268,9 +291,7 @@ class StreamBars:
                     if self._day != day:
                         raise BarsRefused("bars_gap", "the day turned during the read")
                     kept = self._kept.setdefault(symbol, {})
-                    for start in [s for s in kept if hole.first_ms <= s <= hole.last_ms]:
-                        del kept[start]
-                    for bar in fetched:
+                    for bar in fetched:  # a delivered bar REST lacks stays
                         kept[int(bar.start.timestamp() * 1000)] = bar
                     self._repaired.setdefault(symbol, set()).add(index)
         return day
@@ -296,7 +317,26 @@ class StreamBars:
                 own = sorted((b for b in self._kept.get(symbol, {}).values()
                               if start <= b.start < end), key=lambda b: b.start)
                 out.extend(own[-count:] if count > 0 else [])
+            self._evict(symbols)
         return out
+
+    def _evict(self, symbols: Sequence[str]) -> None:
+        """Under the lock: the symbols just read are the most recently used; beyond
+        `[massive] bars_kept_symbols` the least recently read ones (never those of this read)
+        are forgotten, to be read again from REST when asked."""
+        self._reads += 1
+        for symbol in symbols:
+            self._used[symbol] = self._reads
+        over = len(self._kept) - self.m.bars_kept_symbols
+        if over <= 0:
+            return
+        asked = set(symbols)
+        for symbol in sorted((s for s in self._kept if s not in asked),
+                             key=lambda s: self._used.get(s, 0))[:over]:
+            del self._kept[symbol]
+            self._ready.discard(symbol)
+            self._repaired.pop(symbol, None)
+            self._used.pop(symbol, None)
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]:

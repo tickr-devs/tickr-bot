@@ -3,6 +3,7 @@ at start and after a drop repaired from REST aggregates, sessions, refusals."""
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -185,8 +186,9 @@ def test_only_recent_minutes_are_kept_for_symbols_not_asked() -> None:
         bars.add(am("BBB", at, 1.0 + minute), ns(at) + 61 * NS)
     clock.at = t0 + timedelta(minutes=10, seconds=10)
     got = bars.bars(["BBB"], 20, session=ScreenerSession.PRE)
-    # REST (empty here) up to the settled minute 8, the stream's recent minutes after it
-    assert [b.close for b in got] == [D("10.0")]
+    # REST (empty here) up to the settled minute 8; the stream's last 5 minutes fill what REST
+    # lacks
+    assert [b.close for b in got] == [D(str(6.0 + m)) for m in range(5)]
     assert rest.calls == [("BBB", ms(PRE_OPEN), ms(t0 + timedelta(minutes=8)))]
 
 
@@ -224,3 +226,52 @@ def test_bars_before_keeps_regular_session_bars_before_end() -> None:
     assert first == ms(end - timedelta(days=CFG.massive.bars_before_lookback_days))
     with pytest.raises(ValueError):
         bars.bars_before(["AAA"], end.replace(tzinfo=None), 1)
+
+
+def test_the_clock_turns_the_day_not_a_bar() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    bars, rest, clock = started(t0)
+    clock.at = PRE_OPEN + timedelta(days=1, seconds=30)  # Tuesday 04:00:30 ET, no bar yet
+    assert bars.bars(["AAA"], 10, session=ScreenerSession.PRE) == []  # never Monday's
+
+
+def test_a_bar_stamped_ahead_of_the_clock_is_dropped() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    bars, rest, clock = started(t0)
+    bars.add(am("ZZZ", t0 + timedelta(days=3), 1.0), ns(clock.at))
+    bars.add(am("AAA", t0 + timedelta(minutes=2), 5.5), ns(clock.at))
+    clock.at = t0 + timedelta(minutes=5)
+    got = bars.bars(["AAA"], 10, session=ScreenerSession.PRE)
+    assert [b.close for b in got] == [D("1.0"), D("5.5")]
+    assert bars.counts["bars_not_today"] == 1 and bars.refusal(None) is None
+
+
+def test_a_delivered_bar_stays_when_rest_lacks_its_minute() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    bars, rest, clock = make(t0)
+    bars.add(am("AAA", t0, 5.0), ns(t0) + NS)  # REST does not hold it yet
+    clock.at = t0 + timedelta(seconds=80)
+    assert [b.close for b in bars.bars(["AAA"], 10, session=ScreenerSession.PRE)] == [D("5.0")]
+    down = ns(clock.at)
+    bars.down(down, "closed")
+    bars.gap(down, down + NS, "closed")
+    back = t0 + timedelta(minutes=3)
+    bars.add(am("AAA", back, 6.0), down + 2 * NS)  # the edge minute, REST lacks it too
+    clock.at = back + timedelta(seconds=80)
+    got = bars.bars(["AAA"], 10, session=ScreenerSession.PRE)
+    assert [b.close for b in got] == [D("5.0"), D("6.0")]
+
+
+def test_kept_symbols_are_bounded_least_recently_read_out() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=2))
+    rest, clock = Rest(), Clock(t0)
+    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
+    bars.add(am("AAA", t0, 1.0), ns(t0) + NS)
+    clock.at = t0 + timedelta(minutes=2)
+    for symbol in ("AAA", "BBB", "AAA", "CCC"):
+        bars.bars([symbol], 1, session=ScreenerSession.PRE)
+    assert set(bars._kept) == {"AAA", "CCC"}  # BBB was read least recently
+    calls = len(rest.calls)
+    bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
+    assert len(rest.calls) == calls + 1  # read again from REST

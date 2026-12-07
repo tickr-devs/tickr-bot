@@ -560,6 +560,7 @@ class MassiveConfig:
     bars_backfill_settle_seconds: Decimal
     bars_recent_minutes: int
     bars_before_lookback_days: int
+    bars_kept_symbols: int
 
 
 @dataclass(frozen=True)
@@ -1031,6 +1032,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
             or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
+            or massive.bars_kept_symbols < 1
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE):
@@ -1040,7 +1042,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
-                          "at least 1, bars_recent_minutes covering the settle plus "
+                          "and bars_kept_symbols at least 1, bars_recent_minutes covering the "
+                          "settle plus "
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
