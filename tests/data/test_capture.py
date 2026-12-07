@@ -323,3 +323,14 @@ def test_malformed_trades_are_one_counted_event_per_flush(tmp_path):
     assert (refused["event"], refused["count"], refused["error"]) == (
         "ticks-refused", "300", "ValueError")
     assert inbox.take_events() == []  # nothing for the journal
+
+
+def test_extended_bars_go_to_their_own_file_with_their_session(tmp_path):
+    from tickr.data.base import ScreenerSession
+
+    w = CaptureWriter(tmp_path, "fake")
+    w.bars(bars("AAA", 2), "fake", NOW, session=ScreenerSession.PRE)
+    w.close()
+    assert not (tmp_path / DAY / "bars.jsonl").exists()
+    written = lines(tmp_path / DAY / "bars-extended.jsonl")
+    assert len(written) == 2 and {r["session"] for r in written} == {"PRE"}

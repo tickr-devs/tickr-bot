@@ -68,6 +68,7 @@ from tickr.data.base import (
     MarketData,
     ScreenerKind,
     ScreenerRow,
+    ScreenerSession,
     read_without_refused,
 )
 from tickr.data.movers import Mover, Signal
@@ -237,14 +238,18 @@ class DiscoverySettings:
 
 
 class CaptureSink(Protocol):
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime) -> None:
+    """Where a pass's reads go. `session` is None in the regular session, else PRE or POST."""
+
+    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
+                 *, session: ScreenerSession | None = None) -> None:
         ...
 
     def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
                          receipt_time: datetime) -> None:
         ...
 
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime) -> None: ...
+    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
+             *, session: ScreenerSession | None = None) -> None: ...
 
     def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None: ...
 
@@ -481,7 +486,8 @@ def quote_check(instrument: Instrument, quote: Quote | None, now: datetime,
 
 def completed_session_bars(bars: Sequence[Bar], session_open: datetime,
                            now: datetime) -> tuple[Bar, ...]:
-    """Bars of the current regular session whose minute has ended by `now`, oldest first."""
+    """Bars of the session that opened at `session_open` (the regular one or an extended
+    window) whose minute has ended by `now`, oldest first."""
     kept = (b for b in bars if b.start >= session_open and b.start + BAR_LENGTH <= now)
     return tuple(sorted(kept, key=lambda b: b.start))
 
@@ -497,6 +503,7 @@ def discover(
     today_bars: TodayBars | None = None,
     wait: Callable[[float], object] | None = None,
     checked_symbols: CheckedSymbols | None = None,
+    trading_session: ScreenerSession = ScreenerSession.REGULAR,
 ) -> DiscoveryResult:
     """Run one discovery pass with `screen` (the active strategy) as the liquidity rules.
     `clock` returns the aware current time. `refused_symbols` carries the symbols refused as
@@ -507,7 +514,9 @@ def discover(
     whole pass (`BudgetPacer`); without it, and always for a snapshot read (that route keeps no
     reserve for the trading path), the pass stops at the first refusal. `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
-    least recently decided first, and keeps its candidates in screener order.
+    least recently decided first, and keeps its candidates in screener order. `trading_session`
+    is the trading session discovered in (from `session_open`): the gainers and losers rank by its
+    change, and the bars read is of that session.
 
     A bar counts as complete only when its minute ended before the request that returned it
     was sent (that request's own send time, taken after any wait for the budget), and the
@@ -531,9 +540,11 @@ def discover(
     stopped: Stopped | None = None
 
     kinds = list(ScreenerKind)
+    # Captures name an extended session; regular-session reads keep their files and shape.
+    extended = None if trading_session is ScreenerSession.REGULAR else trading_session
     for number, kind in enumerate(kinds):
         try:
-            got = source.screener(kind)
+            got = source.screener(kind, trading_session)
         except RateLimited as exc:
             if capture is not None:
                 capture.screener_skipped(kinds[number:], SKIPPED_BUDGET, DISCOVERY_SOURCE,
@@ -546,7 +557,7 @@ def discover(
                                          DISCOVERY_SOURCE, clock())
             raise
         if capture is not None:
-            capture.screener(got, provider, clock())
+            capture.screener(got, provider, clock(), session=extended)
         rows.extend(got)
         read.append(kind)
 
@@ -630,7 +641,8 @@ def discover(
                       sent_at: dict[str, datetime] = sent_at) -> list[Bar]:
             at = clock()  # right before the send, after any wait for the budget
             got = source.bars(symbols, settings.bars_per_symbol,
-                              budget_reserve=settings.bars_budget_reserve)
+                              budget_reserve=settings.bars_budget_reserve,
+                              session=trading_session)
             sent_at.update(dict.fromkeys(symbols, at))
             return got
 
@@ -648,7 +660,7 @@ def discover(
         completed = [b for b in bars if b.symbol in entries and b.symbol in sent_at
                      and b.start + BAR_LENGTH <= sent_at[b.symbol]]
         if capture is not None:
-            capture.bars(completed, provider, clock())
+            capture.bars(completed, provider, clock(), session=extended)
         for symbol in chunk:
             instrument, quote = entries[symbol]
             own = [b for b in completed if b.symbol == symbol]

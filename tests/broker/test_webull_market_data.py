@@ -590,3 +590,30 @@ def test_regular_trades_reads_the_ticks_route_for_the_regular_session() -> None:
     assert len(md.regular_trades("QQQ", 1000)) == 5
     assert transport.sent[0] == (Route.TICKS, {"symbol": "QQQ", "category": "US_STOCK",
                                                "count": "1000", "trading_sessions": "RTH"})
+
+
+@pytest.mark.parametrize(("session", "label"), [(ScreenerSession.PRE, "PRE"),
+                                                (ScreenerSession.POST, "ATH")])
+def test_an_extended_bars_read_asks_every_session_and_keeps_its_own(session, label):
+    def body(*row_labels: str) -> dict[str, Any]:
+        rows = [{**bar_row(n), "trading_session": row} for n, row in enumerate(row_labels)]
+        return {"result": [{"delay_minutes": 0, "instrument_id": "1", "symbol": "AAA",
+                            "result": rows}]}
+    md, transport = adapter(ok(body(label, "RTH", label)), ok(body(label, "OVN")))
+    assert len(md.bars(["AAA"], 5, session=session)) == 2  # the regular bar is left out
+    assert transport.sent[0] == (Route.BARS, {"symbols": ["AAA"], "category": "US_STOCK",
+                                              "timespan": "M1", "count": "5",
+                                              "trading_sessions": "PRE,RTH,ATH"})
+    with pytest.raises(MalformedResponse, match="OVN"):
+        md.bars(["AAA"], 5, session=session)  # a session the read did not ask for
+
+
+def test_the_recorded_m4_read_of_every_session_keeps_the_pre_market_bars():
+    from tickr.broker.webull import BAR_SESSIONS_ALL
+
+    body = recorded("stocks_bars_list_aapl_m1_window_pre_rth.json")
+    rows = body["result"][0]["result"]
+    pre = [r for r in rows if r["trading_session"] == "PRE"]
+    assert pre and len(pre) < len(rows)
+    kept = read_bars(body, "PRE", BAR_SESSIONS_ALL)
+    assert [b.start for b in kept] == sorted(wire_start(r) for r in pre)

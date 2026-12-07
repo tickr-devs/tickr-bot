@@ -37,10 +37,10 @@ active = "price-action-v3"
 # Observer strategy folders under strategies/: they decide on the same live data on their own worker thread, never trade
 # and never delay the trading loop (docs/observers.md); at most [observers] max_observers; read by runtime and the api server.
 observers = ["price-action-v3-relvol-1.5", "price-action-v3-relvol-1.75"]
-# Strategy names (folders under strategies/) whose ENTER may be admitted in the pre-market or post-market window; empty =
-# none. No strategy defines what its session, day high or dollar volume mean outside the regular session yet (design:
-# docs/decisions.md 2026-11-16), so none is listed; read by safety (admission check 5).
-extended_hours_strategies = []
+# Strategy names (folders under strategies/) whose ENTER may be admitted in the pre-market or post-market window, and
+# that discovery and evaluation run for there; empty = none. price-action-v3 trades only its spike setup there, on the
+# window's own bars (docs/decisions.md); read by safety (admission check 5) and runtime.screeners.decision_session.
+extended_hours_strategies = ["price-action-v3"]
 
 [risk]
 # Planned loss per trade in USD. The only copy: every strategy sizes on it from

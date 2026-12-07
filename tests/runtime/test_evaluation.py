@@ -483,12 +483,12 @@ def _reads_take(rig: Rig, delay: timedelta, quote_on_the_way: bool) -> None:
     """Make the bar read last `delay`, optionally with an L1 quote arriving during it."""
     read = rig.source.bars
 
-    def slow(symbols, count):
+    def slow(symbols, count, **kw):
         rig.now += delay
         if quote_on_the_way:
             rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.05"), D(100), D(100),
                                      rig.now, rig.now))
-        return read(symbols, count)
+        return read(symbols, count, **kw)
 
     rig.source.bars = slow
     rig.evaluator.desk.last_broker_read_at = lambda: rig.now
@@ -878,3 +878,67 @@ def test_a_strategy_sees_the_entry_stop_of_a_trailed_position(tmp_path):
     (seen,) = rig.strategy.seen
     assert rig.engine.trade(trade).stop_price == D("9.50")
     assert seen.position is not None and seen.position.stop == D(9)
+
+
+def test_in_the_pre_market_the_listed_strategy_decides_on_that_session_s_bars(tmp_path):
+    from dataclasses import replace as dc_replace
+
+    from tickr.data.base import ScreenerSession
+
+    rig = Rig(tmp_path)
+    pre_open = datetime(2026, 11, 16, 4, 0, tzinfo=NEW_YORK)
+    rig.now = datetime(2026, 11, 16, 4, 5, 20, tzinfo=NEW_YORK)
+    rig.evaluator.config = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=True))
+    sessions: list[ScreenerSession] = []
+    read = rig.source.bars
+
+    def bars_of(symbols, count, *, budget_reserve=0, session=ScreenerSession.REGULAR):
+        sessions.append(session)
+        return read(symbols, count, budget_reserve=budget_reserve, session=session)
+
+    rig.source.bars = bars_of
+    rig.source.add_bars(prior_bars("ABC"))
+    rig.source.add_bars(bars("ABC", pre_open, 6))  # 04:00-04:04 completed, 04:05 forming
+    rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.05"), D(100), D(100), rig.now, rig.now))
+    rig.evaluator.tick(Market(["ABC"]))
+    (context,) = rig.strategy.seen
+    assert context.extended and sessions == [ScreenerSession.PRE]
+    today = [b for b in context.bars if b.start.date() == MONDAY]
+    assert [b.start.minute for b in today] == [0, 1, 2, 3, 4]
+
+
+def test_outside_every_deciding_session_nothing_is_evaluated(tmp_path):
+    rig = Rig(tmp_path)  # the platform tests' config: the extended windows off
+    rig.symbol("ABC")
+    rig.now = datetime(2026, 11, 16, 17, 0, 20, tzinfo=NEW_YORK)
+    rig.evaluator.tick(Market(["ABC"]))
+    assert rig.strategy.seen == []
+
+
+def test_a_remainder_of_a_bar_in_no_deciding_session_is_journaled_not_evaluated(tmp_path):
+    rig = Rig(tmp_path)  # the extended windows off: 17:00 is in no deciding session
+    bar_start = datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK)
+    rig.evaluator._remainder = (bar_start, {"ABC": None}, None)  # noqa: SLF001
+    rig.evaluator._finish_remainder(bar_start + timedelta(minutes=1))  # noqa: SLF001
+    row = rig.store.journal(EVALUATION_STOPPED)[-1]
+    assert (row.body["stage"], row.body["symbols"], row.body["error"]) == (
+        "remainder", ["ABC"], "no-session")
+    assert rig.strategy.seen == [] and len(rig.store.journal(REMAINDER)) == 1
+
+
+def test_in_a_deciding_pre_market_the_recorder_and_the_preload_still_run(tmp_path):
+    from dataclasses import replace as dc_replace
+
+    rig = Rig(tmp_path)
+    rig.now = datetime(2026, 11, 16, 9, 10, 20, tzinfo=NEW_YORK)
+    rig.evaluator.config = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=True))
+    recorded, preloaded = [], []
+
+    class Recorder:
+        def tick(self, day, now):
+            recorded.append(now)
+            return []
+
+    rig.evaluator.preload.tick = lambda day, now, rows: preloaded.append(rows)
+    rig.evaluator.tick(Market([], recorder=Recorder()))
+    assert recorded == [rig.now] and preloaded == [[]]

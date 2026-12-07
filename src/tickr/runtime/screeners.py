@@ -1,8 +1,10 @@
 """Screener recorder: the three screener lists, read and captured outside discovery.
 
-Discovery reads and captures the gainers, losers and top actives in the regular session. The
-recorder covers the rest of the trading day the bot is running in: from the calendar's
-pre-market open to the regular open, and from the regular close to the extended close. It reads
+Discovery reads and captures the gainers, losers and top actives in every session the active
+strategy decides in (`decision_session`: the regular one, and an enabled pre-market or
+post-market window it is listed for). The recorder covers the time outside the regular session
+the bot is running in, whether or not discovery runs there: from the calendar's pre-market open
+to the regular open, and from the regular close to the extended close. It reads
 the three lists once every `[market_data] screener_record_seconds`, in the loop pass that is the
 first of a minute, and appends them to the capture's `screener-recorded.jsonl` with the session
 they rank by, so the lists the bot received are kept as they came, with their time, for
@@ -26,8 +28,9 @@ from tickr.broker.base import BrokerError, RateLimited
 from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
-from tickr.data.capture import SCREENER_RECORDED_FILE, CaptureWriter
+from tickr.data.capture import CaptureWriter
 from tickr.data.discovery import SKIPPED_BUDGET
+from tickr.risk.timers import WindowKind, trading_windows, window_at
 
 RECORDER_SOURCE = "recorder"  # the `source` of the recorder's screener-skipped events
 
@@ -40,6 +43,27 @@ def extended_session(day: MarketDay, now: datetime) -> ScreenerSession | None:
     if day.regular_close <= now < day.extended_close:
         return ScreenerSession.POST
     return None
+
+
+# The screener and bars session of each trading window.
+WINDOW_SESSIONS = {WindowKind.PRE: ScreenerSession.PRE, WindowKind.REGULAR: ScreenerSession.REGULAR,
+                   WindowKind.POST: ScreenerSession.POST}
+
+
+def decision_session(day: MarketDay, now: datetime, config: Config,
+                     ) -> tuple[ScreenerSession, datetime] | None:
+    """(session, its window's open) when the active strategy decides at `now`: in the regular
+    session, and in an enabled pre-market or post-market window when the active strategy is
+    one of `[strategy] extended_hours_strategies`; else None. Discovery and evaluation read
+    that session's screeners and bars, from that open. Raises CalendarRefused on invalid
+    window offsets."""
+    window = window_at(trading_windows(day, config.session), now)
+    if window is None:
+        return None
+    if (window.kind is not WindowKind.REGULAR
+            and config.strategy.active not in config.strategy.extended_hours_strategies):
+        return None
+    return WINDOW_SESSIONS[window.kind], window.opens
 
 
 class ScreenerRecorder:
@@ -70,7 +94,6 @@ class ScreenerRecorder:
                     self.capture.screener_skipped(kinds[number:], cause, RECORDER_SOURCE, now)
                 return None
             if self.capture is not None:
-                self.capture.screener(got, self.source.provider, now,
-                                      file=SCREENER_RECORDED_FILE, session=session)
+                self.capture.screener(got, self.source.provider, now, session=session)
             rows.extend(got)
         return rows

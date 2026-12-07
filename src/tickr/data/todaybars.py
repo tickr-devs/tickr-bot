@@ -1,7 +1,8 @@
 """Today's M1 bars, one read shared by discovery and the strategy's evaluation.
 
-Discovery reads the session's M1 bars of several hundred symbols every pass; evaluation needs the
-same bars for the candidates each completed minute. `TodayBars` keeps, per symbol, the bars of the
+Discovery reads the deciding session's M1 bars of several hundred symbols every pass;
+evaluation needs the same bars for the candidates each completed minute. `TodayBars` keeps, per
+symbol, the bars of the
 latest read and the time that read was SENT, taken from the local clock before the request.
 Evaluation of the minute starting at M uses a symbol's kept bars only when that read was sent
 at or after M + 1 minute by our clock; otherwise it reads the symbol itself. This is the same
@@ -10,7 +11,8 @@ local clock, and a bar the provider publishes late is simply absent from the rea
 strategy then decides on the previous bar (as it did before this cache existed). Discovery's
 reserve rule (`[market_data] discovery_bars_reserve_requests`) is unchanged.
 
-Keyed by the regular session's open: the first use for another session drops everything. A put
+Keyed by the open of the session being decided in (the regular session's, or an extended
+window's: 04:00 or 16:00 ET): the first use for another session drops everything. A put
 also drops the reads sent before the minute it was sent in: they can no longer serve the
 minute being evaluated, so memory does not grow all session (a remainder of an older minute
 then reads for itself). Thread safe (one lock); nothing here sends a request.

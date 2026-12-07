@@ -42,15 +42,18 @@ class Sink:
         self.bars_seen: list = []
         self.quotes_seen: list = []
         self.skipped: list = []
+        self.sessions: list = []
 
-    def screener(self, rows, provider, receipt_time):
+    def screener(self, rows, provider, receipt_time, *, session=None):
         self.screener_rows.extend(rows)
+        self.sessions.append(("screener", session))
 
     def screener_skipped(self, kinds, cause, source, receipt_time):
         self.skipped.extend((kind, cause, source) for kind in kinds)
 
-    def bars(self, bars, provider, receipt_time):
+    def bars(self, bars, provider, receipt_time, *, session=None):
         self.bars_seen.extend(bars)
+        self.sessions.append(("bars", session))
 
     def quotes(self, quotes, provider, source):
         self.quotes_seen.extend(quotes)
@@ -223,7 +226,7 @@ class Budgeted(FakeMarketData):
         self._refuse("snapshot")
         return super().snapshot(symbols)
 
-    def bars(self, symbols, count, *, budget_reserve=0):
+    def bars(self, symbols, count, *, budget_reserve=0, session=None):
         self._refuse("bars")
         return super().bars(symbols, count, budget_reserve=budget_reserve)
 
@@ -368,7 +371,7 @@ class Unknown(FakeMarketData):
             raise SymbolsRefused("SNAPSHOT", 417, "INVALID_SYMBOL")
         return quotes
 
-    def bars(self, symbols, count, *, budget_reserve=0):
+    def bars(self, symbols, count, *, budget_reserve=0, session=None):
         got = super().bars(symbols, count, budget_reserve=budget_reserve)
         if self.unknown["bars"] & set(symbols):
             raise SymbolsRefused("BARS", 417, "INVALID_SYMBOL")
@@ -634,7 +637,7 @@ class SlowFor(FakeMarketData):
         super().__init__()
         self.clock, self.slow, self.delay = clock, slow, delay
 
-    def bars(self, symbols, count, *, budget_reserve=0):
+    def bars(self, symbols, count, *, budget_reserve=0, session=None):
         got = super().bars(symbols, count, budget_reserve=budget_reserve)
         if self.slow & set(symbols):
             self.clock.at += self.delay
@@ -709,3 +712,33 @@ def test_check_times_are_kept_in_the_record_and_seed_a_restart():
     assert latest_checked([json.dumps({"old": "record"}) + "\n"], "x") is None
     restarted.start(OPEN + timedelta(days=1))  # the next session starts from screener order
     assert restarted.remembered() == ()
+
+
+def test_an_extended_pass_ranks_and_reads_bars_of_its_own_session():
+    from tickr.data.base import ScreenerSession
+
+    md = FakeMarketData()
+    md.set_screener(G, [row(G, 1, "AAA")])
+    liquid(md, "AAA")
+    sessions = []
+    read = md.bars
+
+    def bars_of(symbols, count, *, budget_reserve=0, session=ScreenerSession.REGULAR):
+        sessions.append(session)
+        return read(symbols, count, budget_reserve=budget_reserve, session=session)
+
+    md.bars = bars_of
+    result = discover(md, settings(), Screen(), OPEN, lambda: NOW, None,
+                      trading_session=ScreenerSession.POST)
+    assert [c.instrument.symbol for c in result.candidates] == ["AAA"]
+    asked = [args for name, args in md.calls if name == "screener"]
+    assert [a[1] for a in asked if a[0] != A.value] == ["POST", "POST"]
+    assert sessions == [ScreenerSession.POST]
+    capture = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, capture,
+             trading_session=ScreenerSession.POST)
+    assert set(capture.sessions) == {("screener", ScreenerSession.POST),
+                                     ("bars", ScreenerSession.POST)}
+    regular = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, regular)
+    assert regular.sessions and {s for _, s in regular.sessions} == {None}
