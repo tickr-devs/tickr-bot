@@ -1618,9 +1618,10 @@ class BackupJobV1:
 
 @dataclass(frozen=True)
 class SessionTimesV1:
-    """Today's New York session and the bot's cutoffs from the calendar and [session].
-    `premarket_open` and `extended_close` (the calendar's extended hours, shown, not traded) were
-    added after version 1 shipped."""
+    """Today's New York session and the bot's cutoffs from the calendar and [session]:
+    `last_entry_at` and `flatten_at` are those of the day's last enabled trading window (the
+    post-market's when it is on). `premarket_open` and `extended_close` (the calendar's extended
+    hours) were added after version 1 shipped."""
 
     day: date
     regular_open: datetime

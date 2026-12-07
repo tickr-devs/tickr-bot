@@ -361,8 +361,9 @@ def test_at_the_most_slots_the_flatten_takes_one_position_at_a_time(tmp_path):
                 stopless[symbol] = stopless.get(symbol, 0) + 1
         assert steps <= 2 * MAX
     assert max(stopless.values()) <= 1
-    window = (CFG.session.flatten_minutes_before_close * 60
-              - CFG.session.close_order_cutoff_seconds)
+    shipped = config.load(ROOT / "config" / "bot.toml", ROOT).session
+    flatten_minutes = min(m for _, _, m in jobtimes.flattening_windows(shipped))
+    window = flatten_minutes * 60 - CFG.session.close_order_cutoff_seconds
     assert (steps + 1) * POLL <= window / 2
 
 
@@ -542,8 +543,9 @@ def test_a_close_never_waits_on_a_stop_whose_detail_cannot_be_read(tmp_path):
 
 def test_config_refuses_a_poll_too_slow_for_the_flatten_of_every_slot(tmp_path):
     text = (ROOT / "config" / "bot.toml").read_text("utf-8")
-    window = (CFG.session.flatten_minutes_before_close * 60
-              - CFG.session.close_order_cutoff_seconds)
+    shipped = config.load(ROOT / "config" / "bot.toml", ROOT).session
+    flatten_minutes = min(m for _, _, m in jobtimes.flattening_windows(shipped))
+    window = flatten_minutes * 60 - CFG.session.close_order_cutoff_seconds
     poll = int(window / (2 * STOPS * MAX)) + 1
     text = re.sub(r"(?m)^max_open_positions = \d+", f"max_open_positions = {MAX}", text)
     text = re.sub(r"(?m)^detail_poll_seconds = \d+", f"detail_poll_seconds = {poll}", text)

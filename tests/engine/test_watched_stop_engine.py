@@ -17,7 +17,6 @@ import pytest
 from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
-from tickr.engine import core
 from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
     HANDED_WATCH_ENDED,
@@ -85,7 +84,6 @@ class Rig:
 
     def open(self, monkeypatch: pytest.MonkeyPatch, window: WindowKind = WindowKind.POST,
              qty: str = "2") -> str:
-        monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
         self.engine.recover()
         t = self.engine.open_trade("ABC", D(qty), D(10), D("9.80"), D(1), window=window,
                                    reserved_usd=D(20))
@@ -184,7 +182,6 @@ def test_a_watch_gap_goes_blind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_a_working_entry_is_cancelled_on_exit(rig: Rig,
                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(4), D(10), D("9.80"), D(1), window=WindowKind.PRE,
                               reserved_usd=D(40))
@@ -204,7 +201,6 @@ def test_no_partial_sale_outside_the_regular_session(rig: Rig,
 
 
 def test_nothing_held_is_not_watched(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                               reserved_usd=D(20))
@@ -661,7 +657,6 @@ def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays
 
 def test_at_0930_a_partly_filled_pre_market_entry_is_cancelled_and_the_rest_protected(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
                               reserved_usd=D(20))
@@ -863,7 +858,6 @@ def test_at_0930_the_broker_stop_is_the_trailed_one(
 
 def test_a_stop_derived_from_the_fill_never_undoes_a_trailed_stop(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     # Filled at the limit: the 2 % stop equals its bound, so no stop-from-fill row is written.
     t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
@@ -888,3 +882,16 @@ def test_strategies_keep_the_entry_stop_as_their_risk(
     rig.run()
     trade = rig.engine.trade(t)
     assert (trade.stop_price, rig.engine.entry_stop(trade)) == (D("10.30"), D("9.80"))
+
+
+def test_a_trade_handed_to_the_post_market_reserves_its_whole_position(rig: Rig) -> None:
+    t = open_regular(rig)
+    assert rig.engine.trade(t).reserved_usd is None  # a broker stop: its planned loss
+    guard(rig, WindowKind.POST)
+    rig.run(3)
+    trade = rig.engine.trade(t)
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    held = entry.filled_quantity * entry.average_fill_price
+    assert trade.trading_window is WindowKind.POST and trade.reservation == held
+    [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
+    assert D(str(row.body["reserved_usd"])) == held

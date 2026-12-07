@@ -1756,3 +1756,33 @@ def test_leave_open_is_refused_while_a_close_is_in_progress(tmp_path):
     rec = record(bot, cmd)
     assert (rec.outcome, rec.cause) == (api.CommandOutcome.REFUSED, service.CLOSE_IN_PROGRESS)
     assert bot.service.stopped_by is None and stopmarker.describe(bot.service.config) is None
+
+
+@pytest.mark.parametrize("listed, now, cause, params", [
+    (True, datetime(2026, 11, 16, 3, 0, tzinfo=NEW_YORK), "outside_regular_session",
+     {"open": "04:00", "close": "20:00"}),
+    (True, datetime(2026, 11, 16, 9, 20, tzinfo=NEW_YORK), "after_last_entry", {"time": "09:15"}),
+    (True, datetime(2026, 11, 16, 19, 10, tzinfo=NEW_YORK), "after_last_entry",
+     {"time": "19:00"}),
+    (True, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), None, None),
+    (False, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), "strategy_not_extended",
+     {"window": "post-market"}),
+])
+def test_with_both_extended_sessions_on_the_status_follows_the_window(tmp_path, listed, now,
+                                                                      cause, params):
+    from dataclasses import replace
+
+    bot = Bot(tmp_path, now=now)
+    session = replace(CFG.session, premarket_enabled=True, postmarket_enabled=True)
+    strategy = replace(CFG.strategy, extended_hours_strategies=(
+        (CFG.strategy.active,) if listed else ()))
+    bot.service.config = replace(CFG, session=session, strategy=strategy)
+    block = bot.service._ordinary_block()
+    assert (None if block is None else (block.cause, block.params)) == (
+        None if cause is None else (cause, params))
+    if listed and cause is None:
+        later = replace(session, postmarket_first_entry_minutes_after_open=90)  # 17:30
+        bot.service.config = replace(bot.service.config, session=later)
+        block = bot.service._ordinary_block()
+        assert block is not None and (block.cause, block.params) == (
+            "before_first_entry", {"time": "17:30"})

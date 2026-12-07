@@ -63,8 +63,7 @@ def test_a_broken_calendar_folder_is_refused_without_its_path(tmp_path, calendar
 
 
 def test_jobs_name_a_broken_calendar_without_its_path(tmp_path):
-    settings = SimpleNamespace(calendar=tmp_path / "gone", last_entry_minutes_before_close=1,
-                               flatten_minutes_before_close=1, half_days_enabled=True)
+    settings = SimpleNamespace(calendar=tmp_path / "gone", session=None, half_days_enabled=True)
     times, cause = jobs._session(settings, T0)  # noqa: SLF001
     assert times is None and cause
     no_path(cause, tmp_path)

@@ -1192,9 +1192,9 @@ reads and writes nothing for it.
 - `launchd`: the preflight, bot and watchdog jobs as configured: `local_time` "HH:MM" in the Mac's
   own time zone and launchd `weekdays` (1 = Monday ... 5 = Friday). No next time is computed: the
   API does not guess the Mac's time zone rules, and the session calendar still decides each day.
-- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` and
-  `regular_close`, and the calendar's extended hours `premarket_open` and `extended_close`
-  (shown, not traded), or null with `session_cause` (a weekend, a closure, a half day with
+- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` (those of
+  the day's last enabled trading window: the post-market's when it is on) and `regular_close`,
+  and the calendar's extended hours `premarket_open` and `extended_close`, or null with `session_cause` (a weekend, a closure, a half day with
   `half_days_enabled = false`, a calendar that does not cover today). `premarket_open` and
   `extended_close` were added after version 1 shipped: a reader takes a session without them as
   having unknown extended hours; the bot always writes them.

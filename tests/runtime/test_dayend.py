@@ -261,13 +261,11 @@ def test_carried_trades_flatten_at_the_last_window_not_the_regular_one(tmp_path)
 
 
 def test_without_carry_a_trade_flattens_at_its_own_window(tmp_path, monkeypatch):
-    from tickr.engine import core
     from tickr.risk.timers import WindowKind, flatten_times
 
     day, session = extended_day(tmp_path, carry=False)
     times = flatten_times(CALENDAR.day_at(MONDAY), session)
     assert times[WindowKind.PRE] < times[WindowKind.REGULAR] == FLATTEN < times[WindowKind.POST]
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     post = day.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                                  reserved_usd=D(20))
     day.now = FLATTEN

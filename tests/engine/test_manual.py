@@ -5,7 +5,6 @@ from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
-from baseline import set_keys
 
 from tickr import cli, config
 from tickr.broker.fake import FakeBroker
@@ -115,11 +114,7 @@ def test_flatten_deadline(tmp_path):
 def copy_config(tmp_path) -> Path:
     (tmp_path / "config").mkdir()
     bot = tmp_path / "config" / "bot.toml"
-    # The operator commands here script a regular-session trade and its 15:45 flatten.
-    regular_only = {("session", "premarket_enabled"): "false",
-                    ("session", "postmarket_enabled"): "false"}
-    bot.write_text(set_keys((ROOT / "config" / "bot.toml").read_text("utf-8"), regular_only),
-                   "utf-8")
+    bot.write_text((ROOT / "config" / "bot.toml").read_text("utf-8"), "utf-8")
     calendar_dir = tmp_path / Path(CFG.session.calendar_file).parent
     calendar_dir.mkdir(parents=True, exist_ok=True)
     for f in (ROOT / Path(CFG.session.calendar_file).parent).iterdir():
@@ -259,20 +254,22 @@ def test_resume_late_closes_only_before_the_close(tmp_path, monkeypatch, capsys,
 def test_flatten_deadline_from_calendar():
     from dataclasses import replace as dc_replace
 
-    from tickr.engine.manual import flatten_deadline
+    from tickr.engine.manual import flatten_deadline, operator_flatten_deadline
+    from tickr.risk.timers import WindowKind, flatten_times
+
+    late = MONDAY_11.replace(hour=15, minute=59)
+    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
+    # The operator commands' engine cannot hand a trade over at 16:00: the regular flatten.
+    assert operator_flatten_deadline(CFG, CAL, MONDAY_11) > MONDAY_11
+    assert operator_flatten_deadline(CFG, CAL, late) == late
+    assert operator_flatten_deadline(CFG, CAL, saturday) == saturday
+    # The bot's timer: carried across sessions into the enabled post-market, its flatten.
+    last = flatten_times(CAL.day_at(late), CFG.session)[WindowKind.POST]
+    assert flatten_deadline(CFG, CAL, late) == last > late
+    assert flatten_deadline(CFG, CAL, saturday) == saturday
     regular = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=False,
                                                  postmarket_enabled=False))
-    assert flatten_deadline(regular, CAL, MONDAY_11) > MONDAY_11
-    late = MONDAY_11.replace(hour=15, minute=59)
     assert flatten_deadline(regular, CAL, late) == late
-    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
-    assert flatten_deadline(regular, CAL, saturday) == saturday
-    # Carried across sessions into an enabled post-market: its flatten, not the regular one.
-    post = dc_replace(CFG, session=dc_replace(CFG.session, postmarket_enabled=True,
-                                              carry_across_sessions=True))
-    from tickr.risk.timers import WindowKind, flatten_times
-    last = flatten_times(CAL.day_at(late), post.session)[WindowKind.POST]
-    assert flatten_deadline(post, CAL, late) == last > late
 
 
 def test_refused_close_never_loops(tmp_path):

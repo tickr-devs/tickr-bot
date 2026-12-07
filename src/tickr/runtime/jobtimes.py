@@ -14,7 +14,7 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
-from tickr.config import Config, ConfigError, RuntimeConfig
+from tickr.config import Config, ConfigError, RuntimeConfig, SessionConfig
 
 # The nightly fetch writes its outcome here, in [runtime] nightly_fetch_out (backtest/nightly.py);
 # GET /jobs reads it.
@@ -104,6 +104,23 @@ def check_lab_folder(config: Config) -> None:
                           "replays data never refreshed")
 
 
+def flattening_windows(session: SessionConfig) -> tuple[tuple[str, int, int], ...]:
+    """The enabled windows that flatten their own trades, in time order, as (name, last-entry
+    minutes before close, flatten minutes before close): the day's last enabled window always,
+    and every other one when `carry_across_sessions` is false (as `risk.timers.trading_windows`
+    sets `flatten`). The watchdog checks and restart follow the last one."""
+    enabled = []
+    if session.premarket_enabled:
+        enabled.append(("pre-market", session.premarket_last_entry_minutes_before_close,
+                        session.premarket_flatten_minutes_before_close))
+    enabled.append(("regular", session.last_entry_minutes_before_close,
+                    session.flatten_minutes_before_close))
+    if session.postmarket_enabled:
+        enabled.append(("post-market", session.postmarket_last_entry_minutes_before_close,
+                        session.postmarket_flatten_minutes_before_close))
+    return tuple(enabled) if not session.carry_across_sessions else (enabled[-1],)
+
+
 def check_timings(config: Config) -> None:
     """Refuse unless the engine drain ends before the supervisor alert, which ends before SIGKILL:
     0 < [orders] shutdown_deadline_seconds < [runtime] stop_alert_after_seconds
@@ -127,7 +144,11 @@ def check_timings(config: Config) -> None:
     and unless every working entry can fill in the same poll and still have its stops verified
     in time, with a poll to spare: (working + 1 + stop_listing_polls) x detail_poll_seconds
     <= [orders] max_unprotected_seconds - detail_poll_seconds, where working is the lesser of
-    [risk] max_working_entries and max_open_positions (a working entry takes a slot)."""
+    [risk] max_working_entries and max_open_positions (a working entry takes a slot).
+    Where this names flatten_minutes_before_close and last_entry_minutes_before_close, the
+    flatten and cutoff bounds use every window that flattens its own trades
+    (`flattening_windows`), and the watchdog bounds use the day's last one (the post-market's
+    keys when it is on)."""
     schedule(config.runtime)
     drain = config.orders.shutdown_deadline_seconds
     alert_after = config.runtime.stop_alert_after_seconds
@@ -157,15 +178,19 @@ def check_timings(config: Config) -> None:
     if not grace < after:
         raise ConfigError(f"[runtime] watchdog_after_flatten_seconds ({after}) must be above "
                           f"[session] flatten_grace_seconds ({grace})")
-    window = config.session.flatten_minutes_before_close * SECONDS_PER_MINUTE
-    if not (before > 0 and after + before < window):
+    flattening = flattening_windows(config.session)
+    last_name, last_entry_minutes, last_flatten_minutes = flattening[-1]
+    last_window = last_flatten_minutes * SECONDS_PER_MINUTE
+    if not (before > 0 and after + before < last_window):
         raise ConfigError(
             f"[runtime] watchdog_after_flatten_seconds ({after}) + watchdog_before_close_seconds "
-            f"({before}) must be below the flatten-to-close time ({window} s), both positive")
+            f"({before}) must be below the {last_name} flatten-to-close time ({last_window} s), "
+            "both positive")
     cutoff = config.session.close_order_cutoff_seconds
+    window = min(minutes for _, _, minutes in flattening) * SECONDS_PER_MINUTE
     if not 0 <= cutoff < window:
         raise ConfigError(f"[session] close_order_cutoff_seconds ({cutoff}) must be from 0 to "
-                          f"below the flatten-to-close time ({window} s)")
+                          f"below every flattening window's flatten-to-close time ({window} s)")
     # The session flatten cancels one stop at a time across every trade: the cancel goes out,
     # the next poll's read confirms it and the shares' close goes out at once (at most two
     # polls per stop): every slot's stops must be closed before the cutoff. It counts no entry
@@ -180,7 +205,7 @@ def check_timings(config: Config) -> None:
     if flatten > window - cutoff:
         raise ConfigError(
             f"[risk] max_open_positions x [orders] max_stops_per_trade x 2 x detail_poll_seconds "
-            f"({flatten} s) must fit between the flatten and [session] "
+            f"({flatten} s) must fit between every flattening window's flatten and [session] "
             f"close_order_cutoff_seconds ({window - cutoff} s)")
     # The day-end check reads the broker `grace` after the flatten time: every slot's flatten
     # and one reconcile pass after it must be done by then, or a sound flatten alerts.
@@ -206,12 +231,12 @@ def check_timings(config: Config) -> None:
             f"max_unprotected_seconds less one poll ({limit} s): fills arriving together are "
             "read one at a time")
     restart = runtime.watchdog_restart_before_flatten_seconds
-    entry_gap = (config.session.last_entry_minutes_before_close
-                 - config.session.flatten_minutes_before_close) * SECONDS_PER_MINUTE
+    entry_gap = (last_entry_minutes - last_flatten_minutes) * SECONDS_PER_MINUTE
     if not 0 < restart < entry_gap:
         raise ConfigError(
             f"[runtime] watchdog_restart_before_flatten_seconds ({restart}) must be positive and "
-            f"below the last-entry-to-flatten time ({entry_gap} s): a restarted bot must never "
+            f"below the {last_name} last-entry-to-flatten time ({entry_gap} s): a restarted bot "
+            "must never "
             "be able to open a trade (an early restart for a resting entry is fenced instead)")
     if not runtime.watchdog_restart_command or runtime.watchdog_restart_timeout_seconds <= 0:
         raise ConfigError("[runtime] watchdog_restart_command must be non-empty and "

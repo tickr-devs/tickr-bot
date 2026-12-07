@@ -73,12 +73,14 @@ def test_without_status_or_database_only_config_and_calendar_answer(cfg):
     assert session["day"] == MONDAY.isoformat() and body["session_cause"] is None
     close = datetime(2026, 11, 16, 21, 0, tzinfo=UTC)
     assert contract.parse_time(session["regular_close"]) == close
-    assert contract.parse_time(session["last_entry_at"]) == close - timedelta(
-        minutes=cfg.session.last_entry_minutes_before_close)
-    assert contract.parse_time(session["flatten_at"]) == close - timedelta(
-        minutes=cfg.session.flatten_minutes_before_close)
     # The calendar's extended hours: pre-market from 04:00, post-market to 20:00 New York.
     premarket, extended = datetime(2026, 11, 16, 9, 0, tzinfo=UTC), close + timedelta(hours=4)
+    # The cutoffs are the day's last enabled window's: the post-market's in the shipped config.
+    assert cfg.session.postmarket_enabled
+    assert contract.parse_time(session["last_entry_at"]) == extended - timedelta(
+        minutes=cfg.session.postmarket_last_entry_minutes_before_close)
+    assert contract.parse_time(session["flatten_at"]) == extended - timedelta(
+        minutes=cfg.session.postmarket_flatten_minutes_before_close)
     assert contract.parse_time(session["premarket_open"]) == premarket
     assert contract.parse_time(session["extended_close"]) == extended
 
@@ -222,3 +224,17 @@ def test_no_next_session_within_the_search_days(cfg):
     body = contract.to_jsonable(jobs)
     assert body["next_session_cause_codes"] == [{"code": "no_next_session",
                                                  "params": {"days": "1", "day": "2026-11-20"}}]
+
+
+def test_with_the_post_market_off_the_cutoffs_are_the_regular_sessions(cfg):
+    from tickr.api.jobs import JobsSettings, _session
+
+    off = replace(cfg, session=replace(cfg.session, premarket_enabled=False,
+                                       postmarket_enabled=False))
+    times, cause = _session(JobsSettings.from_config(off), datetime(2026, 11, 16, 15, 0,
+                                                                    tzinfo=UTC))
+    close = datetime(2026, 11, 16, 21, 0, tzinfo=UTC)
+    assert cause is None and times is not None
+    assert times.last_entry_at == close - timedelta(
+        minutes=cfg.session.last_entry_minutes_before_close)
+    assert times.flatten_at == close - timedelta(minutes=cfg.session.flatten_minutes_before_close)

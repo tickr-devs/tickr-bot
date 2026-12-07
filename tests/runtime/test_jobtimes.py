@@ -176,3 +176,28 @@ def test_start_grace_must_cover_the_token_wait(config_path):
     with pytest.raises(config_module.ConfigError, match="watchdog_start_grace_seconds"):
         jobtimes.check_timings(config_module.load(config_path))
 
+
+
+def test_the_watchdog_bounds_follow_the_days_last_window(config_path):
+    from dataclasses import replace
+
+    from tickr.runtime.jobtimes import check_timings, flattening_windows
+
+    base = config_module.load(config_path)
+    cfg = replace(base, session=replace(base.session, premarket_enabled=True,
+                                        postmarket_enabled=True, carry_across_sessions=True))
+    assert flattening_windows(cfg.session) == ((
+        "post-market", cfg.session.postmarket_last_entry_minutes_before_close,
+        cfg.session.postmarket_flatten_minutes_before_close),)
+    regular = replace(cfg.session, premarket_enabled=False, postmarket_enabled=False)
+    assert flattening_windows(regular) == ((
+        "regular", cfg.session.last_entry_minutes_before_close,
+        cfg.session.flatten_minutes_before_close),)
+    split = replace(cfg.session, carry_across_sessions=False)
+    assert [name for name, _, _ in flattening_windows(split)] == [
+        "pre-market", "regular", "post-market"]
+    # A restart lead that fits the post-market's 30-minute gap but not the regular 10 minutes.
+    late = replace(cfg, runtime=replace(cfg.runtime, watchdog_restart_before_flatten_seconds=900))
+    check_timings(late)
+    with pytest.raises(config_module.ConfigError, match="regular last-entry-to-flatten"):
+        check_timings(replace(late, session=regular))

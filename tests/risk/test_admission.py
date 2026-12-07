@@ -371,8 +371,7 @@ HALF = decision(quantity=D("62"))  # 62 x 0.40 = 24.80 USD, under the half-size 
 
 
 def _extended(lim, *strategies: str):
-    """Both extended windows on (config.load refuses that until the path exists; admission
-    itself must already be right) and `strategies` allowed to enter in them."""
+    """Both extended windows on and `strategies` allowed to enter in them."""
     session = replace(lim.session, premarket_enabled=True, postmarket_enabled=True)
     # The whole position is reserved outside RTH (B2): use the planned 5,000 USD ceiling.
     return replace(lim, session=session, extended_hours_strategies=frozenset(strategies),
@@ -391,6 +390,9 @@ def test_extended_window_times(lim):
     assert admit(_moved(_at(4, 0), decision=HALF), on).ok  # first entry 04:00
     assert admit(_moved(_at(9, 15)), on).cause is C.AFTER_LAST_ENTRY
     assert admit(_moved(_at(16, 0), decision=HALF), on).ok  # first entry 16:00
+    later = replace(on, session=replace(on.session, postmarket_first_entry_minutes_after_open=5))
+    assert admit(_moved(_at(16, 4)), later).cause is C.BEFORE_FIRST_ENTRY  # first entry 16:05
+    assert admit(_moved(_at(16, 5), decision=HALF), later).ok
     assert admit(_moved(_at(18, 59), decision=HALF), on).ok
     assert admit(_moved(_at(19, 0)), on).cause is C.AFTER_LAST_ENTRY
     outside = admit(_moved(_at(3, 59)), on)

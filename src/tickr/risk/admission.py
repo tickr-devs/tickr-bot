@@ -293,8 +293,8 @@ def entry_window(day: object, now: datetime,
                  lim: AdmissionLimits) -> TradingWindow | Admission:
     """Check 3: the enabled trading window that admits an entry at `now`, or the refusal.
     The status document asks the same question to say why entries are refused, so it cannot
-    drift from admission. With both extended sessions off (as shipped) only the regular
-    window exists, so this is the regular session's check unchanged."""
+    drift from admission. With both extended sessions off only the regular window exists,
+    so this is the regular session's check unchanged."""
     if isinstance(day, CalendarRefused):
         return _refuse(C.CALENDAR_UNKNOWN, f"{day.cause}: {day.detail}")
     if not isinstance(day, MarketDay):

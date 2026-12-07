@@ -1163,3 +1163,13 @@ def test_every_journal_line_carries_the_time_it_was_written(tmp_path):
     assert [r[watchdog.LOGGED_AT] for r in rows] == [at.isoformat()] * 2
     assert rows[0] == {"record": watchdog.START, "no_session": "weekend",
                        watchdog.LOGGED_AT: at.isoformat()}
+
+
+def test_the_alerts_name_the_stop_a_position_has_at_that_time(cfg, tmp_path):
+    post = dataclasses.replace(cfg, session=dataclasses.replace(cfg.session,
+                                                                postmarket_enabled=True))
+    guard, _ = make(post, Clock(MONDAY_OPEN), FakeBroker, tmp_path)
+    assert guard._stop_note(MONDAY_OPEN) == "the stop is DAY and expires at 16:00:00 ET"
+    evening = MONDAY_OPEN + timedelta(hours=8)  # 17:30 ET
+    assert guard._stop_note(evening) == ("Webull holds no stop after 16:00:00 ET; sell before "
+                                         "20:00:00 ET")
