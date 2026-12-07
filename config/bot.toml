@@ -1348,6 +1348,19 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Seconds after a minute ends before Massive's REST aggregate of that minute is taken as complete: the bot's bars
+# (runtime.massive_bars) fill a stream hole and a symbol's day so far from REST only up to the latest minute that ended
+# this long ago, and refuse the bars (bars_gap) until a hole's last minute has. EXPERIMENTAL, UNMEASURED: late trade
+# reports can still change a just-ended minute; compare REST aggregates read at several delays with the next day's
+# flat file to set it; read by tickr.runtime.massive_bars.
+bars_backfill_settle_seconds = 15
+# Minutes of every symbol's stream bars the bot keeps (runtime.massive_bars); a symbol's whole day is kept only from the
+# first read that asks for it, which takes the minutes after the settled one from here. Must cover
+# bars_backfill_settle_seconds plus 3 minutes (config check); read by tickr.runtime.massive_bars.
+bars_recent_minutes = 5
+# Calendar days before the end of a prior-session history page that one REST aggregates read of a symbol covers
+# (runtime.massive_bars bars_before; data.history pages further back on its own); read by tickr.runtime.massive_bars.
+bars_before_lookback_days = 10
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

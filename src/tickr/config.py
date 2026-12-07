@@ -25,6 +25,9 @@ from typing import Any, get_type_hints
 BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
+# Minutes runtime.massive_bars keeps beyond the backfill settle: the settled minute itself, the
+# minute in progress, and the one whose bars may still be arriving (structural, not tunable).
+BARS_RECENT_MARGIN_MINUTES = 3
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -554,6 +557,9 @@ class MassiveConfig:
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    bars_backfill_settle_seconds: Decimal
+    bars_recent_minutes: int
+    bars_before_lookback_days: int
 
 
 @dataclass(frozen=True)
@@ -1023,12 +1029,19 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
-            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types):
+            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
+            or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
+            or massive.bars_recent_minutes * SECONDS_PER_MINUTE
+            < massive.bars_backfill_settle_seconds
+            + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
-                          "revision_poll_overlap_seconds at least 0")
+                          "revision_poll_overlap_seconds at least 0, "
+                          "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
+                          "at least 1, bars_recent_minutes covering the settle plus "
+                          f"{BARS_RECENT_MARGIN_MINUTES} minutes")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")
