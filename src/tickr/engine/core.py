@@ -2159,6 +2159,12 @@ class Engine:
                     "last_usable_time": result.state.last_usable_time},
                     key=tid, run_id=self.run_id)
 
+    def entry_stop(self, trade: TradeRow) -> Decimal:
+        """The stop the trade was entered with: before any trailing raise (`_trail`), so a
+        strategy's 1 R (entry less stop) stays the trade's own risk, not the trailed one."""
+        raised = self.store.journal(STOP_TRAILED, trade.trade_id)
+        return Decimal(str(raised[0].body["from"])) if raised else trade.stop_price
+
     def _trail(self, trade: TradeRow, bid: Decimal | None) -> None:
         """Raise an extended trade's stop behind a usable bid above it (`[session]
         extended_stop_trails`), by the trade's own risk distance: its average fill less its stop
@@ -2570,6 +2576,8 @@ class Engine:
         for it (the limit-based price was only the worst case for the planned-loss check)."""
         if trade.stop_percent_below_fill is None or stops:
             return trade
+        if self.store.journal(STOP_TRAILED, trade.trade_id):
+            return trade  # a trailed stop was derived already and never moves down
         entry = next(o for o in self.orders(trade.trade_id) if o.leg is Leg.ENTRY)
         if entry.average_fill_price is None:
             return trade

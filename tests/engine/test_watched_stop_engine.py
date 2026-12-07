@@ -858,3 +858,32 @@ def test_at_0930_the_broker_stop_is_the_trailed_one(
     [stop] = stops(rig, t)
     assert stop.stop_price == D("10.30")
     assert rig.engine.trade(t).stop_price == D("10.30")
+
+
+def test_a_stop_derived_from_the_fill_never_undoes_a_trailed_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
+    rig.engine.recover()
+    # Filled at the limit: the 2 % stop equals its bound, so no stop-from-fill row is written.
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20), stop_percent_below_fill=D(2))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(2), D(10))
+    rig.run()
+    rig.bid = D("10.50")
+    rig.run(3)
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.30")
+
+
+def test_strategies_keep_the_entry_stop_as_their_risk(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    assert rig.engine.entry_stop(rig.engine.trade(t)) == D("9.80")
+    rig.bid = D("10.50")
+    rig.run()
+    trade = rig.engine.trade(t)
+    assert (trade.stop_price, rig.engine.entry_stop(trade)) == (D("10.30"), D("9.80"))

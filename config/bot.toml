@@ -232,8 +232,8 @@ postmarket_max_spread_ratio = 0.02
 extended_stop_confirm_checks = 2
 # Bot-watched stop trails (true/false): on a check whose usable book has its bid above the stop, the stop rises to that bid
 # less the trade's own risk distance (its average fill less its stop when the watch first raised it); it never moves down,
-# and the raised stop is the one the 09:30 hand-over gives the broker. false = the stop stays at the entry's. Read by the
-# engine (Engine._watch_stop) through risk.watched_stop.trailed_stop.
+# and the raised stop is the one the 09:30 hand-over gives the broker. false = the stop stays at the entry's. Read by
+# Engine._trail (engine/core.py).
 extended_stop_trails = true
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
 # a stuck pass). Proposal awaiting the owner; read by risk.watched_stop.
