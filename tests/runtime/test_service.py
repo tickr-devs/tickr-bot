@@ -1786,3 +1786,18 @@ def test_with_both_extended_sessions_on_the_status_follows_the_window(tmp_path, 
         block = bot.service._ordinary_block()
         assert block is not None and (block.cause, block.params) == (
             "before_first_entry", {"time": "17:30"})
+
+
+def test_a_position_whose_stop_the_bot_watches_says_so(tmp_path):
+    from tickr.risk.timers import WindowKind
+
+    bot = Bot(tmp_path)
+    bot.engine.recover()
+    t = bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20))
+    bot.broker.fill(bot.engine.orders(t)[0].client_order_id, D(2), D(10))
+    bot.service.state = api.BotState.RUNNING
+    bot.engine.step()
+    position = bot.service.status().position
+    assert position is not None and bot.engine.trade(t).trading_window is WindowKind.PRE
+    assert position.stop == api.Stop(api.StopState.WATCHED, D("9.80"), None)

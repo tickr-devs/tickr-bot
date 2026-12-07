@@ -1,0 +1,66 @@
+{
+  "environment": "sandbox",
+  "day": "2026-11-16",
+  "chips": [],
+  "stages": [
+    {
+      "stage": "screeners",
+      "count": 0,
+      "symbols": []
+    },
+    {
+      "stage": "universe",
+      "count": 0,
+      "symbols": []
+    },
+    {
+      "stage": "strategy",
+      "count": 1,
+      "symbols": [
+        "POAS"
+      ]
+    },
+    {
+      "stage": "risk",
+      "count": 1,
+      "symbols": [
+        "POAS"
+      ]
+    },
+    {
+      "stage": "order",
+      "count": 1,
+      "symbols": [
+        "POAS"
+      ]
+    },
+    {
+      "stage": "stop",
+      "count": 1,
+      "symbols": [
+        "POAS"
+      ]
+    }
+  ],
+  "stops": [
+    {
+      "trade_id": "t-0004",
+      "symbol": "POAS",
+      "state": "watched",
+      "filled_at": "2026-11-16T13:55:00.123Z",
+      "stop_confirmed_at": null,
+      "closed_at": "2026-11-16T14:00:00.123Z"
+    }
+  ],
+  "reconcile": {
+    "agreement": "match",
+    "agreement_cause": null,
+    "read_at": "2026-11-16T15:00:00.123Z",
+    "mismatch": null,
+    "fences": [],
+    "fences_cause": null,
+    "agreement_cause_codes": [],
+    "fences_cause_codes": []
+  },
+  "api_version": 1
+}

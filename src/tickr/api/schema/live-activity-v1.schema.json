@@ -77,6 +77,9 @@
                   },
                   "stop_verified": {
                     "type": "boolean"
+                  },
+                  "stop_watched": {
+                    "type": "boolean"
                   }
                 },
                 "required": [
@@ -124,6 +127,20 @@
               "anyOf": [
                 {
                   "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "silent_stops": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "broker",
+                    "none"
+                  ]
                 },
                 {
                   "type": "null"

@@ -158,6 +158,10 @@ class StopState(StrEnum):
     PENDING = "pending"  # sent, not yet verified
     MISSING = "missing"  # no working stop: an alert condition
     UNKNOWN = "unknown"  # outcome unknown: broker read in progress
+    # No broker stop acts in this session (pre-market, post-market, or a trade handed to the
+    # regular session until its broker stop is verified): the bot watches the stop itself and
+    # exits by a marketable limit (risk.watched_stop). Added after version 1 shipped.
+    WATCHED = "watched"
 
 
 class SendOutcome(StrEnum):
@@ -1651,6 +1655,24 @@ class NextSessionV1:
     kind: SessionKind
 
 
+class DayBoundaryKind(StrEnum):
+    """Which edge of the bot's trading day `DayBoundaryV1.at` is."""
+
+    OPENS = "opens"  # the bot's trading day starts then (its first enabled window opens)
+    CLOSES = "closes"  # the bot's trading day ends then (its last enabled window closes)
+
+
+@dataclass(frozen=True)
+class DayBoundaryV1:
+    """The next edge of the bot's trading day after `served_at`: inside the day its end, else
+    the start of the next day the bot trades (a half day only with `half_days_enabled`). The
+    day is the enabled windows of [session], pre-market to post-market. Display only, for the
+    apps' headline countdown: the apps count to `at` and never decide which edge it is."""
+
+    kind: DayBoundaryKind
+    at: datetime
+
+
 @dataclass(frozen=True)
 class JournalRowV1:
     """One row of the bot's durable journal. `kind` is the bot's own event name
@@ -1905,6 +1927,11 @@ class JobsV1:
     next_session: NextSessionV1 | None = _added_later(None)
     next_session_cause: str | None = _added_later(None)
     next_session_cause_codes: tuple[ReasonV1, ...] = _reasons_of("next_session_cause")
+    # The next edge of the bot's trading day; null with `day_boundary_cause` when the calendar
+    # cannot answer (not covered, invalid, none within [api] next_session_search_days).
+    day_boundary: DayBoundaryV1 | None = _added_later(None)
+    day_boundary_cause: str | None = _added_later(None)
+    day_boundary_cause_codes: tuple[ReasonV1, ...] = _reasons_of("day_boundary_cause")
 
 # ---------------------------------------------------------------- system (read-only)
 
@@ -2309,6 +2336,14 @@ class LiveActivityState(StrEnum):
     FLAT = "flat"  # nothing open: the activity ends
 
 
+class SilentStops(StrEnum):
+    """A silent bot's footnote on the Live Activity."""
+
+    BROKER = "broker"  # every position has a verified broker stop, in the regular session
+    NONE = "none"  # nothing protects: a stop the bot watches, one not verified, or broker
+    # stops outside the regular session, where they do not act
+
+
 @dataclass(frozen=True)
 class LiveActivityPositionV1:
     """One open position's row of the Live Activity."""
@@ -2321,6 +2356,9 @@ class LiveActivityPositionV1:
     # true only while the broker shows this stop working (StopState.VERIFIED); the silent bot's
     # footnote promises broker stops only when every row's is true
     stop_verified: bool = False
+    # true while the bot itself watches this stop (StopState.WATCHED): a silent bot then
+    # protects nothing, whatever the time. Added after version 1 shipped.
+    stop_watched: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
@@ -2336,6 +2374,10 @@ class LiveActivityContentV1:
     # or bot_silent; open: bot_answering on the first update after a silence
     alarm_symbol: str | None  # alarm: the position whose stop is not confirmed
     status_at: int | None = None  # unix seconds the bot wrote the last status read fresh
+    # bot_silent only: what still protects the positions while the bot is silent, decided by
+    # the watchdog when it pushes (again when the regular session opens or closes); null
+    # otherwise. Added after version 1 shipped.
+    silent_stops: SilentStops | None = _added_later(None)
 
     def jsonable(self) -> dict[str, Any]:
         return to_jsonable(self)
@@ -2970,7 +3012,7 @@ class FlowStage(StrEnum):
     STRATEGY = "strategy"  # the active strategy recorded a decision
     RISK = "risk"  # an ENTER that admission took
     ORDER = "order"  # an entry order of a trade opened that day filled
-    STOP = "stop"  # that trade's broker stop was seen working (verified)
+    STOP = "stop"  # that trade's broker stop was seen working (verified), or the bot watched it
 
 
 class FlowStopState(StrEnum):
@@ -2980,6 +3022,9 @@ class FlowStopState(StrEnum):
     PENDING = "pending"  # open today, no such read yet
     NEVER_VERIFIED = "never_verified"  # closed, or a past day, without any such read
     UNKNOWN = "unknown"  # its journal rows cannot be read
+    # No such read, and the trade was held outside the regular session, where no broker stop
+    # acts: the bot watched its stop (StopState.WATCHED). Added after version 1 shipped.
+    WATCHED = "watched"
 
 
 class Agreement(StrEnum):

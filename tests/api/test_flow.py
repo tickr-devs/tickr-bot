@@ -609,6 +609,25 @@ def test_stop_never_seen_on_a_past_day_is_never_verified(tmp_path):
     assert _states(history, HDAY - timedelta(days=1), later) == [("before", "never_verified")]
 
 
+def test_a_trade_held_outside_the_regular_session_had_the_stop_the_bot_watched(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        # `closed` was a pre-market trade closed in it; `open` was handed to the regular
+        # session at 09:30 and its broker stop has not been seen yet.
+        store.execute("UPDATE trades SET trading_window = 'pre-market' WHERE trade_id = ?",
+                      ("closed",))
+        store.append(WINDOW_HANDED_OVER, {"from": "pre-market", "to": "regular"}, key="open",
+                     run_id="r1")
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "watched"), ("open", "watched"), ("seen", "verified")]
+    assert _states(history, HDAY, HDAY + timedelta(days=1)) == [
+        ("closed", "watched"), ("open", "watched"), ("seen", "verified")]
+
+
 def _capture_lines(tmp_path) -> str:
     """Six passes over a rotating set of symbols, as the bot captures them."""
     writer = CaptureWriter(tmp_path / "w", "webull")

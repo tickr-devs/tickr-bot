@@ -10,13 +10,15 @@
         "stop": "11.90",
         "target": null,
         "unrealized_cents": -50,
-        "stop_verified": true
+        "stop_verified": true,
+        "stop_watched": false
       }
     ],
     "stops_confirmed_at": 1764604800,
     "reason_code": null,
     "alarm_symbol": null,
-    "status_at": 1764604801
+    "status_at": 1764604801,
+    "silent_stops": null
   },
   "api_version": 1
 }

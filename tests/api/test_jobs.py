@@ -14,6 +14,7 @@ from tickr import config
 from tickr.api import contract
 from tickr.api.jobs import NIGHTLY_NEVER_RAN, NO_BACKUP, NO_DATABASE, _nightly, jobs_document
 from tickr.api.server import make_server, settings_from_config
+from tickr.calendar import NEW_YORK
 from tickr.runtime.watch import BACKUP, BACKUP_FAILED
 from tickr.store import Store
 
@@ -238,3 +239,59 @@ def test_with_the_post_market_off_the_cutoffs_are_the_regular_sessions(cfg):
     assert times.last_entry_at == close - timedelta(
         minutes=cfg.session.last_entry_minutes_before_close)
     assert times.flatten_at == close - timedelta(minutes=cfg.session.flatten_minutes_before_close)
+
+
+OPENS, CLOSES = contract.DayBoundaryKind.OPENS, contract.DayBoundaryKind.CLOSES
+
+
+def _ny(day: date, hour: int, minute: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=NEW_YORK)
+
+
+@pytest.mark.parametrize(("now", "kind", "at"), [
+    # Monday 2026-11-16: before 04:00 the day opens; from 04:00 to 20:00 it closes at 20:00.
+    (_ny(MONDAY, 3, 59), OPENS, _ny(MONDAY, 4)),
+    (_ny(MONDAY, 4), CLOSES, _ny(MONDAY, 20)),
+    (_ny(MONDAY, 9, 29), CLOSES, _ny(MONDAY, 20)),
+    (_ny(MONDAY, 16, 30), CLOSES, _ny(MONDAY, 20)),
+    (_ny(MONDAY, 19, 59), CLOSES, _ny(MONDAY, 20)),
+    (_ny(MONDAY, 20), OPENS, _ny(date(2026, 11, 17), 4)),
+    # Friday at 20:00: Monday's pre-market.
+    (_ny(date(2026, 11, 20), 20), OPENS, _ny(date(2026, 11, 23), 4)),
+])
+def test_the_day_boundary_is_the_next_edge_of_the_bots_trading_day(cfg, now, kind, at):
+    jobs = _next(settings_from_config(cfg), now)
+    assert jobs.day_boundary_cause is None
+    assert jobs.day_boundary == contract.DayBoundaryV1(kind, at)
+
+
+def test_the_day_boundary_follows_the_enabled_windows_and_skips_untraded_half_days(cfg):
+    regular_only = replace(cfg, session=replace(cfg.session, premarket_enabled=False,
+                                                postmarket_enabled=False))
+    jobs = _next(settings_from_config(regular_only), _ny(MONDAY, 8))
+    assert jobs.day_boundary == contract.DayBoundaryV1(OPENS, _ny(MONDAY, 9, 30))
+    jobs = _next(settings_from_config(regular_only), _ny(MONDAY, 12))
+    assert jobs.day_boundary == contract.DayBoundaryV1(CLOSES, _ny(MONDAY, 16))
+    # The evening before Thanksgiving: the half day after it is skipped unless it is traded.
+    eve = _ny(date(2026, 11, 25), 20)
+    off = replace(cfg, session=replace(cfg.session, half_days_enabled=False))
+    assert _next(settings_from_config(off), eve).day_boundary == contract.DayBoundaryV1(
+        OPENS, _ny(date(2026, 11, 30), 4))
+    on = replace(cfg, session=replace(cfg.session, half_days_enabled=True))
+    assert _next(settings_from_config(on), eve).day_boundary == contract.DayBoundaryV1(
+        OPENS, _ny(date(2026, 11, 27), 4))
+
+
+def test_no_day_boundary_when_the_calendar_cannot_answer(cfg, tmp_path):
+    for later in (tmp_path / "config" / "calendar").glob("us-equity-2027*.json"):
+        later.unlink()
+    # New Year's Eve at 20:00 New York, the day ended, with no 2027 calendar file.
+    jobs = _next(settings_from_config(cfg), _ny(date(2026, 12, 31), 20))
+    assert jobs.day_boundary is None
+    assert jobs.day_boundary_cause == "OUT_OF_COVERAGE: 2027-01-01 is not covered by any file"
+    short = replace(cfg, api=replace(cfg.api, next_session_search_days=1))
+    jobs = _next(settings_from_config(short), datetime(2026, 11, 21, 1, 0, tzinfo=UTC))
+    assert jobs.day_boundary is None
+    assert jobs.day_boundary_cause == "no regular session within 1 days after 2026-11-20"
+    assert contract.to_jsonable(jobs)["day_boundary_cause_codes"] == [
+        {"code": "no_next_session", "params": {"days": "1", "day": "2026-11-20"}}]

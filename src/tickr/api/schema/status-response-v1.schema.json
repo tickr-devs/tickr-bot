@@ -187,7 +187,8 @@
                             "verified",
                             "pending",
                             "missing",
-                            "unknown"
+                            "unknown",
+                            "watched"
                           ]
                         },
                         "price": {
@@ -849,7 +850,8 @@
                           "verified",
                           "pending",
                           "missing",
-                          "unknown"
+                          "unknown",
+                          "watched"
                         ]
                       },
                       "price": {

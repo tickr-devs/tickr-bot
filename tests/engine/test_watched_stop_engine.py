@@ -895,3 +895,25 @@ def test_a_trade_handed_to_the_post_market_reserves_its_whole_position(rig: Rig)
     assert trade.trading_window is WindowKind.POST and trade.reservation == held
     [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
     assert D(str(row.body["reserved_usd"])) == held
+
+
+def test_watches_stop_names_who_protects_the_trade_for_the_operator(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    assert rig.engine.watches_stop(rig.engine.trade(t))  # pre-market: the bot watches it
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # handed over, its broker stop not out yet
+    rig.run()
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    regular = rig.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1))
+    assert not rig.engine.watches_stop(rig.engine.trade(regular))
+
+
+def test_once_its_broker_stop_is_verified_the_bot_no_longer_watches_it(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    assert not rig.engine.watches_stop(rig.engine.trade(t))

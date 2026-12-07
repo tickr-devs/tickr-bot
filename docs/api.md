@@ -1006,7 +1006,10 @@ trade on the bars the history reader already caches.
 #### Entry send
 
 The protection chain per position is: entry sent once -> filled -> broker stop verified
-(`stop`). `entry` (status `Position` and `Trade`, `day-v1` trades) is its first link, read from
+(`stop`). Outside the regular session Webull takes no stop that acts, so there the last link
+is the stop the bot watches itself: `stop.state` `watched` (with the watched stop's `price`,
+no `client_order_id`) for a trade of the pre-market or post-market, and for one handed to the
+regular session until its broker stop is verified. Added after version 1 shipped. `entry` (status `Position` and `Trade`, `day-v1` trades) is its first link, read from
 the journal rows the engine writes for the trade's entry order (`journal.key` = its client
 order id; the engine records every send durably before the HTTP call, sends it once and never
 retries it):
@@ -1218,6 +1221,15 @@ reads and writes nothing for it.
   day not covered by any calendar file, an invalid file, or no session within `[api]
   next_session_search_days` days (`no_next_session`). Added after version 1 shipped (with its
   cause fields): a reader takes a document without it as null.
+- `day_boundary`: the next edge of the bot's trading day after `served_at`, `{kind, at}`:
+  `closes` with the end of the day `served_at` is in, else `opens` with the start of the next
+  day the bot trades (a half day only with `half_days_enabled`). The day is the enabled windows
+  of `[session]`: the pre-market open to the extended close with both extended sessions on, the
+  regular session alone with both off. Display only, for the apps' headline countdown: the apps
+  count to `at` and show `kind`, deciding nothing by the clock. Null with `day_boundary_cause`
+  (and `day_boundary_cause_codes`) when the calendar cannot answer, as for `next_session`.
+  Added after version 1 shipped (with its cause fields): a reader takes a document without it
+  as null.
 - `nightly_fetch`: the nightly backtest-data refresh's last outcome, from its `nightly.json`
   (docs/backtest.md, "Nightly"): `finished_at`, `last_day` (where the Lab's data now ends),
   `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped (the
@@ -1545,9 +1557,10 @@ reading the file, since no publisher runs to update or end it. On
   fees are unknown, plus every open position's `unrealized_cents`; the closed trades alone
   while an open position has none; a closed trade is an event, the open share moves with the
   price refresh only);
-  `positions` `[{symbol, last, stop, target, unrealized_cents, stop_verified}]` with prices as decimal
-  strings, `stop_verified` true only while the broker shows that stop working (the app promises
-  broker stops in the silent bot's footnote only when every row's is true), `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
+  `positions` `[{symbol, last, stop, target, unrealized_cents, stop_verified, stop_watched}]` with prices as decimal
+  strings, `stop_verified` true only while the broker shows that stop working, `stop_watched`
+  true while the bot itself watches that stop (status stop state `watched`; added after
+  version 1 shipped, false in an older state file), `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
   value a position (a bid the apps would show as live: `[api] live_quote_max_age_seconds`),
   else both from the broker's account read (null while it lacks them or is stale), `stop` null without a stop, `target` always null until the bot has a
   profit target (backlog T13); `stops_confirmed_at` (unix seconds of the last broker read with
@@ -1555,8 +1568,12 @@ reading the file, since no publisher runs to update or end it. On
   alarm: the unprotected fence's reason code, or `bot_silent`; open: `bot_answering` on the first
   update after a silence; `contract/codes.json` `live_activity_reasons` lists the activity's own
   codes); `alarm_symbol` (alarm: the first position whose stop is not verified); `status_at`
-  (unix seconds the bot wrote the last status read fresh: "Bot silent since", "Last update").
-  An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
+  (unix seconds the bot wrote the last status read fresh: "Bot silent since", "Last update");
+  `silent_stops` (the `bot_silent` alarm only, else null): `broker` when every position's stop
+  is verified at the broker, none is watched by the bot, and the regular session is open (a
+  broker stop acts only then), else `none`; decided by the watchdog when it pushes the alarm,
+  and again when the regular session opens or closes, so the app shows it as sent. Added after
+  version 1 shipped. An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
   alarm with "Other reason".
 
 ### GET /journal (read-only)
@@ -2045,7 +2062,7 @@ and post-market's, whose records also name their `session`), most recently liste
 - `risk`: symbols with an active `ENTER` whose admission is `taken`;
 - `order`: symbols of trades of this environment opened that day whose entry order filled
   (the bot database);
-- `stop`: those whose stop is `verified` (below).
+- `stop`: those whose stop is `verified` or `watched` (below).
 
 `stops`: one per trade in `order`, oldest first (then by trade id), `{trade_id, symbol,
 state}`. `state` is its own enum, not status-v1's stop state:
@@ -2054,6 +2071,11 @@ state}`. `state` is its own enum, not status-v1's stop state:
 - `pending`: no such read yet, and the trade is still open and the date is today;
 - `never_verified`: no such read, and the trade is closed (a rejected stop on a flattened
   trade, a stop that filled before any read saw it working) or the date is past;
+- `watched`: no such read, and the trade was held outside the regular session, where Webull
+  takes no stop that acts: its trading window is pre-market or post-market, or it was handed
+  between windows (a `window-handed-over` journal row). The bot watched its stop itself
+  (`risk.watched_stop`). Takes the place of `pending` and `never_verified`; added after
+  version 1 shipped;
 - `unknown`: its journal rows cannot be read.
 The live state of an open position's stop (`missing` included) is in `/status`.
 Added after v1 shipped (null in an older document): `filled_at` (the first read showing the
