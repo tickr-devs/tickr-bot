@@ -91,5 +91,11 @@
     "kind": "regular"
   },
   "next_session_cause": null,
-  "next_session_cause_codes": []
+  "next_session_cause_codes": [],
+  "day_boundary": {
+    "kind": "opens",
+    "at": "2026-11-23T09:00:00.000Z"
+  },
+  "day_boundary_cause": null,
+  "day_boundary_cause_codes": []
 }

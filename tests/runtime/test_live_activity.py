@@ -150,8 +150,9 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
     assert aps["content-state"] == {
         "state": "open", "day_pnl_cents": -107, "stops_confirmed_at": None,
         "reason_code": None, "alarm_symbol": None, "status_at": int(world.now.at.timestamp()),
+        "silent_stops": None,
         "positions": [{"symbol": "ABCD", "last": "12.40", "stop": "11.90", "target": None,
-                       "unrealized_cents": 60, "stop_verified": False}]}
+                       "unrealized_cents": 60, "stop_verified": False, "stop_watched": False}]}
     # Nothing changed: no push, however often it looks.
     assert world.look(positions=(PENDING,)) == (None, [])
     assert world.look(positions=(PENDING,)) == (None, [])
@@ -391,6 +392,7 @@ def test_a_silent_alarm_is_pushed_again_after_each_regular_open_or_close(world):
     _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
     assert world.publisher.step() is Event.UPDATE  # the silent alarm, still in the session
     alarm = _aps(world.wire.calls[-1])["content-state"]
+    assert alarm["silent_stops"] == "broker"  # a verified broker stop, in the session
     before = len(world.wire.calls)
     world.now.at = datetime(2026, 11, 16, 20, 59, 59, tzinfo=UTC)
     assert world.publisher.step() is None  # 15:59:59 ET: still the same session
@@ -399,7 +401,8 @@ def test_a_silent_alarm_is_pushed_again_after_each_regular_open_or_close(world):
     (call,) = world.wire.calls[before:]
     assert call[2]["apns-priority"] == "10"
     assert _token(call) == UPDATE_TOKEN
-    assert _aps(call)["content-state"] == alarm  # the same alarm, drawn again
+    # The same alarm, drawn again: the broker stop no longer acts after the close.
+    assert _aps(call)["content-state"] == {**alarm, "silent_stops": "none"}
     # Once per boundary, also across a restart: nothing more until the next open.
     _silence(world, 3600)
     assert world.publisher.step() is None
@@ -888,7 +891,7 @@ def test_the_content_state_has_exactly_the_agreed_fields():
     content = live_activity.ContentState(ActivityState.OPEN, 0, (), None, None, None)
     assert set(content.jsonable()) == {"state", "day_pnl_cents", "positions",
                                        "stops_confirmed_at", "reason_code", "alarm_symbol",
-                                       "status_at"}
+                                       "status_at", "silent_stops"}
     position = live_activity.ActivityPosition("A", Decimal("1E+1"), None, None, None)
     assert contract.to_jsonable(position)["last"] == "10"  # a decimal string, never a float
 
@@ -1250,3 +1253,19 @@ def test_a_stale_stopped_status_with_a_position_is_the_silent_alarm_on_a_flat_ca
     (call,) = world.wire.calls[before:]
     assert _aps(call)["event"] == "update"
     assert _aps(call)["content-state"]["reason_code"] == "bot_silent"
+
+
+def test_a_position_under_the_stop_the_bot_watches_is_never_promised_broker_stops(world):
+    watched = replace(POSITION, stop=replace(POSITION.stop, state=StopState.WATCHED,
+                                             client_order_id=None))
+    # Monday 2026-11-16, 09:40 ET: a pre-market trade handed over, its broker stop not out yet.
+    world.now.at = datetime(2026, 11, 16, 14, 40, tzinfo=UTC)
+    event, calls = world.look(positions=(watched,))
+    assert event is Event.START
+    [row] = _aps(calls[0])["content-state"]["positions"]
+    assert (row["stop_verified"], row["stop_watched"]) == (False, True)
+    assert _aps(calls[0])["content-state"]["silent_stops"] is None  # the bot answers
+    _silence(world, world.cfg.runtime.watchdog_status_stale_seconds + 1)
+    assert world.publisher.step() is Event.UPDATE
+    # In the regular session, but only the silent bot watched that stop: nothing protects it.
+    assert _aps(world.wire.calls[-1])["content-state"]["silent_stops"] == "none"

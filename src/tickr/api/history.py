@@ -39,11 +39,13 @@ from tickr.engine.core import (
     ORDER_HELD,
     ORDER_OBSERVED,
     TRADE_OPENED,
+    WINDOW_HANDED_OVER,
     Leg,
     OrderRow,
     SendState,
     order_from_row,
 )
+from tickr.risk.timers import WindowKind
 from tickr.store import DATABASE_FILE, IN_LIST_LIMIT, MIGRATIONS, Store, marks
 from tickr.types import Bar, OrderState
 from tickr.version import recorded
@@ -155,6 +157,23 @@ def _observed(row: Any, body: dict[str, Any]) -> tuple[Decimal, str]:
     except (KeyError, ArithmeticError) as exc:
         raise MalformedJournal(f"journal row {row['seq']} ({row['kind']} {row['key']}): "
                                f"{type(exc).__name__}") from exc
+
+
+def _watched(store: Store, trade: Any) -> bool:
+    """A trade the bot protected with its own watched stop: one that began in an extended
+    window, the `from` of its first `window-handed-over` row, else its window now (a
+    pre-market trade handed to the regular session before its broker stop was seen included).
+    A trade that began in the regular session had a broker stop to verify, so a hand-over to
+    the post-market never turns its missing broker stop into a watched one."""
+    rows = store.query("SELECT seq, at_utc, kind, key, body FROM journal WHERE kind = ? AND "
+                       "key = ? ORDER BY seq LIMIT 1", (WINDOW_HANDED_OVER, trade["trade_id"]))
+    if not rows:
+        return trade["trading_window"] != WindowKind.REGULAR
+    first = _parsed(rows[0])[1].get("from")
+    if not isinstance(first, str):
+        raise MalformedJournal(f"journal row {rows[0]['seq']} ({WINDOW_HANDED_OVER} "
+                               f"{trade['trade_id']}): no window it was handed from")
+    return first != WindowKind.REGULAR
 
 
 def fill_times(store: Store, orders: list[OrderRow]) -> FillTimes:
@@ -483,7 +502,9 @@ class History:
         """Trades of this environment opened on `day` whose entry filled, oldest first, each
         with its stop as the journal proves it (`fill_times`, the same rows as
         `stop_confirmed_after_seconds`): `verified` once seen working; else `pending` while
-        the trade is open today, `never_verified` once it is closed or the day is past."""
+        the trade is open today, `never_verified` once it is closed or the day is past;
+        `watched` instead of both for a trade held outside the regular session, whose stop the
+        bot watched (`_watched`)."""
         store = self._open()
         if store is None:
             return ()
@@ -493,7 +514,8 @@ class History:
         try:
             found = []
             for row in store.query(
-                    "SELECT t.trade_id, t.symbol, t.opened_at, t.closed_at FROM trades t "
+                    "SELECT t.trade_id, t.symbol, t.opened_at, t.closed_at, t.trading_window "
+                    "FROM trades t "
                     "JOIN runs r ON r.run_id = t.run_id WHERE r.environment = ? "
                     "AND t.opened_at >= ? AND t.opened_at < ? ORDER BY t.opened_at, t.trade_id",
                     (self.paths.environment, start, end)):
@@ -507,12 +529,14 @@ class History:
                           else datetime.fromisoformat(row["closed_at"]))
                 try:
                     times = fill_times(store, orders)
+                    watched = times.stop_confirmed is None and _watched(store, row)
                 except MalformedJournal:
                     found.append(api.FlowStopV1(row["trade_id"], row["symbol"],
                                                 api.FlowStopState.UNKNOWN, closed_at=closed))
                     continue
                 open_today = day == today and row["closed_at"] is None
                 state = (api.FlowStopState.VERIFIED if times.stop_confirmed is not None
+                         else api.FlowStopState.WATCHED if watched
                          else api.FlowStopState.PENDING if open_today
                          else api.FlowStopState.NEVER_VERIFIED)
                 found.append(api.FlowStopV1(row["trade_id"], row["symbol"], state,

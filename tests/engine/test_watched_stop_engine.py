@@ -895,3 +895,44 @@ def test_a_trade_handed_to_the_post_market_reserves_its_whole_position(rig: Rig)
     assert trade.trading_window is WindowKind.POST and trade.reservation == held
     [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
     assert D(str(row.body["reserved_usd"])) == held
+
+
+def test_watches_stop_names_who_protects_the_trade_for_the_operator(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    assert rig.engine.watches_stop(rig.engine.trade(t))  # pre-market: the bot watches it
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # handed over, its broker stop not out yet
+    rig.run()
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    regular = rig.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1))
+    assert not rig.engine.watches_stop(rig.engine.trade(regular))
+
+
+def test_once_its_broker_stop_is_verified_the_bot_no_longer_watches_it(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_bot_does_not_claim_a_watch_it_cannot_act_on(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    box = guard(rig, WindowKind.PRE)
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = None  # no window open at all: nothing can be sent for it
+    rig.run()
+    assert any(n.startswith(Fence.HELD_OUTSIDE_SESSIONS) for n in rig.engine.fences())
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = WindowKind.PRE
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    rig.engine.request_exit(t, "test")  # exiting: the watch is dropped, only the close works
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.EXITING
+    assert not rig.engine.watches_stop(rig.engine.trade(t))

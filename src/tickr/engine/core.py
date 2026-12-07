@@ -1332,6 +1332,19 @@ class Engine:
         engine's protection fence, the loop's busy check and the operator's screen."""
         return row.leg is Leg.STOP and row.verified and not self._unproven(row)
 
+    def watches_stop(self, trade: TradeRow) -> bool:
+        """The bot watches this trade's stop now and can act on it: a trade of an extended
+        window (Webull takes no stop that acts there) while its window is open, or one handed
+        to the regular session until a broker stop of it is verified
+        (`_watched_until_protected`); never while it is exiting (the watch is dropped then). A
+        held position outside every window, or one whose close does not fill, is not watched.
+        The operator's screen reads it."""
+        if trade.state is TradeState.EXITING:
+            return False
+        if trade.trading_window is not WindowKind.REGULAR:
+            return self._window_refusal(trade) is None
+        return trade.trade_id in self._watched_until_stop
+
     def _apply_detail(self, row: OrderRow, detail: OrderDetail, *, resurrected: bool) -> None:
         """Inside a transaction: record a Detail read (or a listed row read like one). A row
         that cannot describe our order (`_read_conflict`) proves only that the order exists:

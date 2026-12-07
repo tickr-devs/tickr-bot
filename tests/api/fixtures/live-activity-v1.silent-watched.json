@@ -1,0 +1,24 @@
+{
+  "active": true,
+  "content": {
+    "state": "alarm",
+    "day_pnl_cents": -1250,
+    "positions": [
+      {
+        "symbol": "POAS",
+        "last": "2.58",
+        "stop": "2.40",
+        "target": null,
+        "unrealized_cents": -1200,
+        "stop_verified": false,
+        "stop_watched": true
+      }
+    ],
+    "stops_confirmed_at": null,
+    "reason_code": "bot_silent",
+    "alarm_symbol": null,
+    "status_at": 1764590400,
+    "silent_stops": "none"
+  },
+  "api_version": 1
+}

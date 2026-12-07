@@ -328,12 +328,17 @@ def reconcile(day: date, today: date, status_path: Path,
                                fences_cause)
 
 
+# A trade's stop that protected it: a broker stop seen working, or outside the regular session
+# the stop the bot watched itself.
+PROTECTED = frozenset({api.FlowStopState.VERIFIED, api.FlowStopState.WATCHED})
+
+
 def flow_document(environment: str, day: date, chip_list: tuple[api.FlowChipV1, ...],
                   records: tuple[DecisionRecord, ...], stops: tuple[api.FlowStopV1, ...],
                   reconciled: api.FlowReconcileV1) -> api.FlowV1:
     """`records`: the active strategy's records of `day`; `stops`: one per trade whose entry
     filled that day (`History.entries`)."""
-    verified = [s.symbol for s in stops if s.state is api.FlowStopState.VERIFIED]
+    verified = [s.symbol for s in stops if s.state in PROTECTED]
     stages = (
         (api.FlowStage.SCREENERS, [c.symbol for c in chip_list]),
         (api.FlowStage.UNIVERSE, [c.symbol for c in chip_list if c.excluded_cause is None]),

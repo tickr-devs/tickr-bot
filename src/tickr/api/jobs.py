@@ -76,6 +76,7 @@ def jobs_document(settings: JobsSettings, response: api.StatusResponseV1) -> api
     started, backup = _from_database(settings, status.run_id if status is not None else None)
     session, cause = _session(settings, now)
     next_session, next_cause = _next_session(settings, now)
+    boundary, boundary_cause = _day_boundary(settings, now)
     return api.JobsV1(
         served_at=now,
         bot_state=status.bot_state if status is not None else None,
@@ -89,6 +90,8 @@ def jobs_document(settings: JobsSettings, response: api.StatusResponseV1) -> api
         nightly_fetch=_nightly(settings.nightly_outcome),
         next_session=next_session,
         next_session_cause=next_cause,
+        day_boundary=boundary,
+        day_boundary_cause=boundary_cause,
     )
 
 
@@ -179,6 +182,35 @@ def _next_session(settings: JobsSettings,
                 kind = api.SessionKind.HALF_DAY if day.half_day else api.SessionKind.REGULAR
                 return api.NextSessionV1(day.ny_date, day.regular_open, day.regular_close,
                                          kind), None
+    except CalendarRefused as exc:
+        return None, safe_cause(exc)
+    return None, (f"no regular session within {settings.next_session_search_days} days after "
+                  f"{today.isoformat()}")
+
+
+def _day_boundary(settings: JobsSettings,
+                  now: datetime) -> tuple[api.DayBoundaryV1 | None, str | None]:
+    """The next edge of the bot's trading day after `now` (api.DayBoundaryV1): the end of the
+    day `now` is in, else the start of the next day the bot trades, looked for over
+    `[api] next_session_search_days` days from today; any other calendar refusal is the cause."""
+    try:
+        calendar = SessionCalendar.load(settings.calendar)
+        today = ny_date_of(now)
+        for ahead in range(settings.next_session_search_days + 1):
+            try:
+                day = calendar.day(today + timedelta(days=ahead))
+            except CalendarRefused as refused:
+                if refused.cause in _NO_SESSION:
+                    continue
+                raise
+            if day.half_day and not settings.half_days_enabled:  # a day the bot does not trade
+                continue
+            windows = trading_windows(day, settings.session)
+            opens, closes = windows[0].opens, windows[-1].closes
+            if now < opens:
+                return api.DayBoundaryV1(api.DayBoundaryKind.OPENS, opens), None
+            if now < closes:
+                return api.DayBoundaryV1(api.DayBoundaryKind.CLOSES, closes), None
     except CalendarRefused as exc:
         return None, safe_cause(exc)
     return None, (f"no regular session within {settings.next_session_search_days} days after "

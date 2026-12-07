@@ -163,6 +163,25 @@ def test_a_filled_trade_is_at_the_stop_stage():
         contract.SymbolStage.STOP, contract.SymbolStage.STOP, contract.SymbolState.WAITING)
 
 
+def test_a_trade_under_the_stop_the_bot_watched_passed_the_stop_stage():
+    from tickr.api import flow
+
+    folded = symbols.DiscoveryFolded()
+    folded.fold(_pass(0, candidates=("ABCD",)))
+    filled = BAR + timedelta(minutes=1)
+    stops = (contract.FlowStopV1("t1", "ABCD", contract.FlowStopState.WATCHED, filled),)
+    records = (_watch("ABCD", 0, PASS, verdict=Verdict.ENTER, admission=Admission.TAKEN),)
+    rows = {r.symbol: r for r in symbols.symbols_document(DAY, folded, (), records, stops,
+                                                          4).rows}
+    row = rows["ABCD"]
+    assert (row.furthest, row.stage, row.state, row.at) == (
+        contract.SymbolStage.STOP, contract.SymbolStage.STOP, contract.SymbolState.PASSED, filled)
+    reconciled = contract.FlowReconcileV1(None, "none", None, None, None, "none")
+    document = flow.flow_document("sandbox", DAY, (), records, stops, reconciled)
+    assert [(s.stage, s.count) for s in document.stages][-2:] == [
+        (contract.FlowStage.ORDER, 1), (contract.FlowStage.STOP, 1)]
+
+
 def test_the_order_and_stop_stages_carry_the_journal_times_not_a_later_decisions():
     folded = symbols.DiscoveryFolded()
     folded.fold(_pass(0, candidates=("ABCD", "EFGH")))

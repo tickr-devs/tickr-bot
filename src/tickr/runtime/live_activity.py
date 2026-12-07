@@ -186,7 +186,7 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
         positions.append(ActivityPosition(
             p.symbol, last, p.stop.price, None,
             None if unrealized is None else cents(unrealized),
-            p.stop.state is StopState.VERIFIED))
+            p.stop.state is StopState.VERIFIED, p.stop.state is StopState.WATCHED))
     unverified = [p.symbol for p in held if p.stop.state is not StopState.VERIFIED]
     state, reason, alarm_symbol = ActivityState.OPEN, None, None
     fence = _alarm_fence(status, now, alarm_after) if unverified else None
@@ -211,7 +211,8 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     events = {"state": state.value, "day_pnl_cents": cents(closed), "reason_code": reason,
               "alarm_symbol": alarm_symbol,
               "positions": [[p.symbol, contract.to_jsonable(p.stop.price),
-                             p.stop.state is StopState.VERIFIED] for p in held]}
+                             p.stop.state is StopState.VERIFIED,
+                             p.stop.state is StopState.WATCHED] for p in held]}
     return Observation(content, events, confirmed)
 
 
@@ -517,6 +518,7 @@ class Publisher:
         self._no_silent = None
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
+        content["silent_stops"] = self._silent_stops(content, datetime.fromtimestamp(unix, UTC))
         self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix, sent.started_at)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
@@ -535,11 +537,23 @@ class Publisher:
         devices, failures = self._recipients(Event.UPDATE)
         if not devices:
             return None
-        self._sent = replace(sent, sent_at=unix)
+        content = {**sent.content, "silent_stops": self._silent_stops(sent.content, now)}
+        self._sent = replace(sent, content=content, sent_at=unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
-        data = payload(Event.UPDATE, sent.content, unix, self._live)
+        data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
         return Event.UPDATE
+
+    def _silent_stops(self, content: dict[str, Any], now: datetime) -> str | None:
+        """The silent bot's footnote (contract.SilentStops): broker stops only when every
+        position's stop is verified at the broker, none is watched by the bot, and the regular
+        session is open now (a broker stop acts only then); null with no position."""
+        positions = content.get("positions") or []
+        if not positions:
+            return None
+        broker = (all(p.get("stop_verified") and not p.get("stop_watched") for p in positions)
+                  and self._regular(now) is True)
+        return (contract.SilentStops.BROKER if broker else contract.SilentStops.NONE).value
 
     def _renewal_due(self, sent: Sent, unix: int) -> bool:
         """Whether the live activity has stood `[live_activity] renew_after_seconds` since its

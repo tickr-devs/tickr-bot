@@ -340,6 +340,9 @@ def symbols_document(day: date, folded: DiscoveryFolded, chips: Sequence[api.Flo
             if stop.state is api.FlowStopState.VERIFIED:
                 furthest = S.STOP
                 now = _Outcome(S.STOP, api.SymbolState.PASSED, stop.stop_confirmed_at)
+            elif stop.state is api.FlowStopState.WATCHED:
+                furthest = S.STOP
+                now = _Outcome(S.STOP, api.SymbolState.PASSED, stop.filled_at)
             elif stop.state is api.FlowStopState.PENDING:
                 now = _Outcome(S.STOP, api.SymbolState.WAITING, stop.filled_at)
             else:

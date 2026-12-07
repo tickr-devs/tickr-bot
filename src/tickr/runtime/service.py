@@ -1021,6 +1021,8 @@ class Service:
         if verified:
             return api.Stop(api.StopState.VERIFIED, trade.stop_price,
                             verified[0].client_order_id)
+        if self.engine.watches_stop(trade):
+            return api.Stop(api.StopState.WATCHED, trade.stop_price, None)
         # A stop once seen working whose broker row now disagrees or cannot be read is not
         # shown as verified: the engine does not count it either (`Engine.protects`).
         unknown = [s for s in live if s.send_state is SendState.UNKNOWN or s.verified]

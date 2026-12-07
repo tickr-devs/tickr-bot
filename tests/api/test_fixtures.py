@@ -138,7 +138,7 @@ from tickr.runtime.alerts import AlertKind
 from tickr.settings_schema import Applies, Cause, Compare, Kind, Loosens, Unit
 from tickr.strategy.base import Verdict
 
-from .samples import T0, account, entry, run_facts, served, status
+from .samples import POSITION, T0, account, entry, run_facts, served, status
 from .schema_check import errors
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -308,6 +308,10 @@ def documents() -> dict[str, object]:
                                       contract.SendOutcome.ACKNOWLEDGED,
                                       contract.SendOutcome.ACKNOWLEDGED, 1, None),
                                   None, False),)), Decimal("2.000"), False),
+        # A pre-market position: no broker stop acts before 09:30, the bot watches its stop.
+        "status-response-v1.watched-stop": _response(status(positions=(
+            replace(POSITION, stop=contract.Stop(contract.StopState.WATCHED, Decimal("11.90"),
+                                                 None)),)), Decimal("2.000"), False),
         "status-response-v1.unavailable": _response(
             None, None, False, "the bot has not written a status file"),
         # Off by schedule over a weekend: the bot's last status, stale, and no alarm.
@@ -568,7 +572,10 @@ def documents() -> dict[str, object]:
             next_session=NextSessionV1(DAY + timedelta(days=1),
                                        datetime(2026, 11, 17, 14, 30, tzinfo=UTC),
                                        datetime(2026, 11, 17, 21, 0, tzinfo=UTC),
-                                       SessionKind.REGULAR)),
+                                       SessionKind.REGULAR),
+            # Inside the bot's day (04:00-20:00 New York): it ends at 20:00.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
+                                                datetime(2026, 11, 17, 1, 0, tzinfo=UTC))),
         # A Saturday with the bot stopped: no session, the last backup failed after Friday's.
         "jobs-v1.weekend": JobsV1(
             T0 + timedelta(days=5), BotState.STOPPED, True, None,
@@ -584,7 +591,10 @@ def documents() -> dict[str, object]:
             next_session=NextSessionV1(DAY + timedelta(days=7),
                                        datetime(2026, 11, 23, 14, 30, tzinfo=UTC),
                                        datetime(2026, 11, 23, 21, 0, tzinfo=UTC),
-                                       SessionKind.REGULAR)),
+                                       SessionKind.REGULAR),
+            # Monday's pre-market opens the bot's next day at 04:00 New York.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.OPENS,
+                                                datetime(2026, 11, 23, 9, 0, tzinfo=UTC))),
         # New Year's Eve after the close on a Mac with no calendar file for 2027 yet.
         "jobs-v1.no-next-session": JobsV1(
             datetime(2026, 12, 31, 22, 0, tzinfo=UTC), BotState.STOPPED, False, None,
@@ -598,7 +608,10 @@ def documents() -> dict[str, object]:
                 datetime(2026, 12, 31, 9, 0, tzinfo=UTC),
                 datetime(2027, 1, 1, 1, 0, tzinfo=UTC)), None,
             NightlyFetchJobV1(None, None, None, "the nightly fetch has not run yet"),
-            next_session_cause="OUT_OF_COVERAGE: 2027-01-01 is not covered by any file"),
+            next_session_cause="OUT_OF_COVERAGE: 2027-01-01 is not covered by any file",
+            # 17:00 New York: still in the bot's day, which the 2026 file answers.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
+                                                datetime(2027, 1, 1, 1, 0, tzinfo=UTC))),
         # The System card at 10:00 New York on a Monday: link fresh, the morning check passed,
         # the wide model training, the watchdog started with two restarts on record.
         "system-v1": contract.SystemV1(
@@ -677,6 +690,13 @@ def documents() -> dict[str, object]:
             contract.LiveActivityState.OPEN, 4439, (contract.LiveActivityPositionV1(
                 "SMMT", Decimal("12.34"), Decimal("11.90"), None, -50, True),),
             1764604800, None, None, 1764604801)),
+        # The silent bot's card at 07:10 New York: a pre-market position under the stop the bot
+        # watches, so nothing protects it while the bot is silent.
+        "live-activity-v1.silent-watched": contract.LiveActivityV1(
+            True, contract.LiveActivityContentV1(
+                contract.LiveActivityState.ALARM, -1250, (contract.LiveActivityPositionV1(
+                    "POAS", Decimal("2.58"), Decimal("2.40"), None, -1200, False, True),),
+                None, "bot_silent", None, 1764590400, contract.SilentStops.NONE)),
         # GET /live-activity while no card is live (flat, or none started yet).
         "live-activity-v1.none": contract.LiveActivityV1(False, None),
         # GET /app-support: iOS builds below 12 and Mac builds below 7 must update.
@@ -932,6 +952,16 @@ def documents() -> dict[str, object]:
                 Fence("foreign-position:EFGH", T0, "position not opened by this bot",
                       "foreign_position"),),
                 None)),
+        # A pre-market trade closed before 09:30: its stop was the one the bot watched.
+        "flow-v1.watched": FlowV1("sandbox", DAY, (), (
+            FlowStageV1(FlowStage.SCREENERS, 0, ()), FlowStageV1(FlowStage.UNIVERSE, 0, ()),
+            FlowStageV1(FlowStage.STRATEGY, 1, ("POAS",)),
+            FlowStageV1(FlowStage.RISK, 1, ("POAS",)),
+            FlowStageV1(FlowStage.ORDER, 1, ("POAS",)),
+            FlowStageV1(FlowStage.STOP, 1, ("POAS",))), (
+            FlowStopV1("t-0004", "POAS", FlowStopState.WATCHED,
+                       T0 - timedelta(hours=1, minutes=5), None, T0 - timedelta(hours=1)),),
+            FlowReconcileV1(Agreement.MATCH, None, T0, None, (), None)),
         "flow-v1.empty": FlowV1("sandbox", DAY - timedelta(days=3), (), tuple(
             FlowStageV1(stage, 0, ()) for stage in FlowStage), (), FlowReconcileV1(
             None, "only the latest reconciliation is kept; it is not recorded per day", None,
