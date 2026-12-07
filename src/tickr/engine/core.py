@@ -1586,9 +1586,12 @@ class Engine:
                    or (to_regular and t.trading_window is not WindowKind.REGULAR)}
         now = datetime.fromtimestamp(self.clock(), UTC)
         self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
+        # A regular trade is read too once an extended window is open: this pass hands it over
+        # and checks its watched stop, which needs this pass's book (16:00, REGULAR to POST).
+        extended_open = self._window_open_now() in (WindowKind.PRE, WindowKind.POST)
         self.watch_refresh([t.symbol for t in trades
                             if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watched_until_stop],
+                            or t.trade_id in self._watched_until_stop or extended_open],
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
                             if t.trade_id in handing})
         self._positions = None
@@ -2031,17 +2034,20 @@ class Engine:
         outside the regular session) are cancelled first, once each; only when Detail shows
         them ended does the trade change window, in one transaction with its journal row.
         Nothing else is sent meanwhile. Its stop is watched from the change on, not from the
-        transaction: into an extended window with that window's limits (the first check then
-        needs a usable book above the stop, as after an outage), into the regular session
+        transaction: into an extended window with that window's limits, into the regular session
         with the limits of the window it leaves until a broker stop is verified
         (`_watched_until_protected`). A new window's exit is never priced from the bids seen
-        before the change (`_exit_base`)."""
+        before the change (`_exit_base`). From another extended window or a day held over (no
+        session watched it meanwhile) the first check needs a usable book above the stop, as
+        after an outage; from the regular session it does not, since the broker stop protected
+        the trade until this change: its blind clock starts here."""
         tid = trade.trade_id
         watch_window = (target if target is not WindowKind.REGULAR
                         else trade.trading_window if trade.trading_window is not WindowKind.REGULAR
                         else None)
         if watch_window is not None and trade.state is not TradeState.EXITING:
-            if tid not in self._watches and target is not WindowKind.REGULAR:
+            if (tid not in self._watches and target is not WindowKind.REGULAR
+                    and trade.trading_window is not WindowKind.REGULAR):
                 self._open_at_start.add(tid)  # first check: a usable book above the stop
             self._watch_stop(trade, expected, window=watch_window)
             trade = self.trade(tid)
