@@ -142,6 +142,7 @@ class SessionConfig:
     premarket_max_spread_ratio: Decimal
     postmarket_max_spread_ratio: Decimal
     extended_stop_confirm_checks: int
+    extended_stop_trails: bool
     extended_watch_max_gap_seconds: Decimal
     extended_blind_seconds: Decimal
     extended_liveness_seconds: Decimal

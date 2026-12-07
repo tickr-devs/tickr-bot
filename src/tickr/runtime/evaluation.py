@@ -166,7 +166,7 @@ class Evaluator:
             entry = next((o for o in orders if o.leg is Leg.ENTRY), None)
             if quantity > 0 and entry is not None and entry.average_fill_price is not None:
                 views[trade.symbol] = PositionView(
-                    entry.average_fill_price, quantity, trade.stop_price,
+                    entry.average_fill_price, quantity, self.engine.entry_stop(trade),
                     entry_quantity=entry.filled_quantity,
                     filled_at=_first_fill_seen(self.engine, entry.client_order_id))
         return views

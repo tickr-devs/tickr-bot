@@ -49,6 +49,9 @@ PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
+# One row per raise of a bot-watched stop (risk.watched_stop.trailed_stop): from, to, the bid
+# and the risk distance it trails by (the first row's distance is kept for the trade).
+STOP_TRAILED = "watched-stop-trailed"
 # The refusal code of a send our own request budget refused: nothing reached the broker.
 RATE_LIMITED = "rate-limited"
 # Journal row and send refusal: an extended trade's order held back because its own trading
@@ -2142,6 +2145,8 @@ class Engine:
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
+            if result.state.last_usable == mono and result.state.last_safe == mono:
+                self._trail(trade, result.state.last_usable_bid)
             return
         with self.store.transaction():
             if result.verdict is watched_stop.Watch.BLIND:
@@ -2153,6 +2158,39 @@ class Engine:
                     "stop": trade.stop_price, "last_usable_bid": result.state.last_usable_bid,
                     "last_usable_time": result.state.last_usable_time},
                     key=tid, run_id=self.run_id)
+
+    def entry_stop(self, trade: TradeRow) -> Decimal:
+        """The stop the trade was entered with: before any trailing raise (`_trail`), so a
+        strategy's 1 R (entry less stop) stays the trade's own risk, not the trailed one."""
+        raised = self.store.journal(STOP_TRAILED, trade.trade_id)
+        return Decimal(str(raised[0].body["from"])) if raised else trade.stop_price
+
+    def _trail(self, trade: TradeRow, bid: Decimal | None) -> None:
+        """Raise an extended trade's stop behind a usable bid above it (`[session]
+        extended_stop_trails`), by the trade's own risk distance: its average fill less its stop
+        at the first raise, kept from then on. Called only on a HOLD whose book was usable and
+        above the stop on this very check; a stop never moves down."""
+        if (not self.config.session.extended_stop_trails or bid is None
+                or trade.trading_window is WindowKind.REGULAR):
+            return  # a regular trade's stop is the broker's: never moved under it here
+        tid = trade.trade_id
+        raised_rows = self.store.journal(STOP_TRAILED, tid)
+        if raised_rows:
+            distance = Decimal(str(raised_rows[0].body["distance"]))
+        else:
+            entry = next((o for o in self.orders(tid) if o.leg is Leg.ENTRY), None)
+            if entry is None or entry.average_fill_price is None:
+                return
+            distance = entry.average_fill_price - trade.stop_price
+        raised = watched_stop.trailed_stop(trade.stop_price, bid, distance)
+        if raised is None:
+            return
+        with self.store.transaction():
+            self.store.execute("UPDATE trades SET stop_price = ? WHERE trade_id = ?",
+                               (str(raised), tid))
+            self.store.append(STOP_TRAILED, {"from": trade.stop_price, "to": raised,
+                                             "bid": bid, "distance": distance},
+                              key=tid, run_id=self.run_id)
 
     def _note_usable(self, trade_id: str, state: watched_stop.WatchState) -> None:
         if state.last_usable_bid is not None and state.last_usable_time is not None:
@@ -2538,6 +2576,8 @@ class Engine:
         for it (the limit-based price was only the worst case for the planned-loss check)."""
         if trade.stop_percent_below_fill is None or stops:
             return trade
+        if self.store.journal(STOP_TRAILED, trade.trade_id):
+            return trade  # a trailed stop was derived already and never moves down
         entry = next(o for o in self.orders(trade.trade_id) if o.leg is Leg.ENTRY)
         if entry.average_fill_price is None:
             return trade
