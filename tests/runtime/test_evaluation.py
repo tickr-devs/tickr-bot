@@ -859,9 +859,6 @@ def test_a_stale_previous_quote_is_no_collar_reference(tmp_path):
     assert record.refusal_cause == (f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: previous quote "
                                     "6.0 s old > 5 s (regular)")
     assert rig.broker.sent == []
-    assert record.refusal_cause == (f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: previous quote "
-                                    "6.0 s old > 5 s (regular)")
-    assert rig.broker.sent == []
 
 
 def test_a_strategy_sees_the_entry_stop_of_a_trailed_position(tmp_path):
