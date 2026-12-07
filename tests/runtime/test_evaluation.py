@@ -859,3 +859,25 @@ def test_a_stale_previous_quote_is_no_collar_reference(tmp_path):
     assert record.refusal_cause == (f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: previous quote "
                                     "6.0 s old > 5 s (regular)")
     assert rig.broker.sent == []
+    assert record.refusal_cause == (f"{AdmissionCause.PRICE_COLLAR_UNKNOWN}: previous quote "
+                                    "6.0 s old > 5 s (regular)")
+    assert rig.broker.sent == []
+
+
+def test_a_strategy_sees_the_entry_stop_of_a_trailed_position(tmp_path):
+    from tickr.engine.core import STOP_TRAILED
+
+    rig = Rig(tmp_path)
+    rig.symbol("POS")
+    trade = rig.engine.open_trade("POS", D(1), D(10), D(9), D(1))
+    rig.broker.fill(rig.engine.orders(trade)[0].client_order_id, D(1), D(10))
+    for _ in range(3):
+        rig.engine.step()
+    with rig.store.transaction():  # as Engine._trail raises it
+        rig.store.execute("UPDATE trades SET stop_price = ? WHERE trade_id = ?", ("9.50", trade))
+        rig.store.append(STOP_TRAILED, {"from": D(9), "to": D("9.50"), "bid": D("10.50"),
+                                        "distance": D(1)}, key=trade, run_id="eval0001")
+    rig.evaluator.tick(Market([]))
+    (seen,) = rig.strategy.seen
+    assert rig.engine.trade(trade).stop_price == D("9.50")
+    assert seen.position is not None and seen.position.stop == D(9)
