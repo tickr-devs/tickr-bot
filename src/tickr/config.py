@@ -554,6 +554,8 @@ class MassiveConfig:
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    profile_cache_dir: str
+    profile_security_types: dict[str, str]
 
 
 @dataclass(frozen=True)
