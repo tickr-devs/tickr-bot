@@ -18,6 +18,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from tickr.config import Config
+from tickr.risk.ticks import round_to_tick
 from tickr.risk.timers import WindowKind
 from tickr.types import Quote
 
@@ -219,3 +220,13 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
         return WatchResult(Watch.BLIND, f"no usable book above the stop for {since:.1f} s: "
                            f"{cause}", state)
     return WatchResult(Watch.HOLD, cause, state)
+
+
+def trailed_stop(stop_price: Decimal, bid: Decimal, distance: Decimal) -> Decimal | None:
+    """The trailed stop for a usable `bid`: the bid less the trade's risk `distance`, rounded
+    down to a valid price increment, when that is above `stop_price`; else None (a stop never
+    moves down, and a distance that is not positive trails nothing)."""
+    if distance <= 0:
+        return None
+    raised = round_to_tick(bid - distance)
+    return raised if stop_price < raised < bid else None

@@ -23,6 +23,7 @@ from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
     HANDED_WATCH_ENDED,
     OUTSIDE_WINDOW,
+    STOP_TRAILED,
     WATCH_VERDICT,
     WINDOW_HANDED_OVER,
     Engine,
@@ -785,3 +786,75 @@ def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_no
     assert len(calls) == 3
     assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
         "watched-stop-breach"]
+
+
+def test_a_bid_above_the_stop_trails_it_up_by_the_risk_distance(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)  # filled at 10, stop 9.80: the distance is 0.20
+    rig.bid = D("10.50")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    [row] = rig.store.journal(STOP_TRAILED, t)
+    assert (D(str(row.body["from"])), D(str(row.body["to"])), D(str(row.body["distance"]))) == (
+        D("9.80"), D("10.30"), D("0.20"))
+
+
+def test_a_trailed_stop_never_moves_down_and_keeps_its_first_distance(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    rig.bid = D("10.40")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    rig.bid = D("11.00")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.80")  # 0.20 again, not fill less 10.30
+    assert len(rig.store.journal(STOP_TRAILED, t)) == 2
+
+
+def test_a_breach_is_measured_against_the_trailed_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    rig.bid = D("10.20")  # above the entry's stop, under the trailed one
+    rig.run(CONFIRM + 1)
+    assert rig.verdicts(t)[-1]["verdict"] == "breach"
+    assert rig.engine.trade(t).exit_requested == "watched-stop-breach"
+
+
+def test_a_bid_with_no_book_this_check_trails_nothing(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = None
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("9.80")
+    assert not rig.store.journal(STOP_TRAILED, t)
+
+
+def test_trailing_off_keeps_the_entry_stop(tmp_path: Path,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig(tmp_path)
+    off = replace(rig.engine.config, session=replace(rig.engine.config.session,
+                                                     extended_stop_trails=False))
+    monkeypatch.setattr(rig.engine, "config", off)
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("9.80")
+    rig.store.close()
+
+
+def test_at_0930_the_broker_stop_is_the_trailed_one(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.bid = D("10.50")
+    rig.run()
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    rig.bid = D("11.00")  # a regular trade's stop is the broker's: not trailed here
+    rig.run(3)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.30")
+    assert rig.engine.trade(t).stop_price == D("10.30")

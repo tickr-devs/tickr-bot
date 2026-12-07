@@ -9,7 +9,14 @@ from baseline import load_baseline
 
 from tickr.calendar import NEW_YORK
 from tickr.risk.timers import WindowKind
-from tickr.risk.watched_stop import Watch, WatchState, book_refusal, watch, watch_limits
+from tickr.risk.watched_stop import (
+    Watch,
+    WatchState,
+    book_refusal,
+    trailed_stop,
+    watch,
+    watch_limits,
+)
 from tickr.types import Quote
 
 D = Decimal
@@ -248,3 +255,17 @@ def test_ticks_a_newer_print_above_the_stop_resets_the_count() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 2.0, state, LIM, feed_alive=False,
                    prints=[up], newest_print=up)
     assert result.verdict is Watch.HOLD and result.state.breach_checks == 0
+
+
+@pytest.mark.parametrize(("stop", "bid", "distance", "out"), [
+    ("9.80", "10.50", "0.20", "10.30"),
+    ("9.80", "10.00", "0.20", None),       # the bid less the distance is the stop itself
+    ("10.30", "10.40", "0.20", None),      # never down
+    ("9.80", "10.50", "0", None),          # no distance trails nothing
+    ("9.80", "10.50", "-0.10", None),
+    ("0.5000", "0.61234", "0.1", "0.5123"),  # rounded down to the increment under $1
+    ("9.80", "10.509", "0.20", "10.30"),
+])
+def test_trailed_stop(stop: str, bid: str, distance: str, out: str | None) -> None:
+    got = trailed_stop(D(stop), D(bid), D(distance))
+    assert got == (None if out is None else D(out))
