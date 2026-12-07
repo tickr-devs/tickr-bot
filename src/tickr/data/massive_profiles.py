@@ -14,7 +14,8 @@ carried as Massive names it, so the filter refuses it. A row without a type has 
 
 A symbol absent from the table makes the read download the table again, at most once per
 `[massive] profile_unknown_refresh_seconds` (a ticker listed after the morning's download, on
-its first trading day, is found that way).
+its first trading day, is found that way). A refresh that fails keeps the day's table, so the
+absent symbol alone is refused as unknown.
 
 Refusals, each typed with one cause:
 - a symbol still absent: `UnknownSymbols` (a `SymbolsRefused`, so `read_without_refused`
@@ -124,8 +125,13 @@ class MassiveProfiles:
                 self._day = day
             unknown = [s for s in symbols if s not in self._table]
             if unknown and self.clock() - self._downloaded >= self.unknown_refresh:
-                # a ticker listed after the download (a first trading day) is found here
-                self._table = self._download(day)
+                # a ticker listed after the download (a first trading day) is found here; a
+                # failed refresh keeps the day's table and waits the same pause
+                self._downloaded = self.clock()
+                try:
+                    self._table = self._download(day)
+                except ProfilesUnavailable:
+                    pass
                 unknown = [s for s in symbols if s not in self._table]
             table = self._table
         if unknown:

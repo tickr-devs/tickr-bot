@@ -186,3 +186,29 @@ def test_the_cache_folder_must_stay_under_the_data_dir(tmp_path):
         with pytest.raises(ProfilesUnavailable) as exc:
             MassiveProfiles(bent, FakeReference(), Clock(EVENING))
         assert exc.value.cause == "cache_dir_outside"
+
+
+def test_a_failed_refresh_keeps_the_table_and_waits_the_pause(tmp_path):
+    cfg = cfg_at(tmp_path)
+    ref = FakeReference()
+    ticks = [100.0]
+    source = MassiveProfiles(cfg, ref, Clock(EVENING), clock=lambda: ticks[0])
+    source.profiles(["AAPL"])
+    ticks[0] += float(cfg.massive.profile_unknown_refresh_seconds)
+    ref.refusal = "http_failed"
+    for _ in range(3):
+        with pytest.raises(UnknownSymbols) as exc:
+            source.profiles(["AAPL", "NEWCO"])
+        assert exc.value.symbols == ("NEWCO",)
+    assert len(ref.calls) == 2  # one refresh attempt, then the pause
+    rows = read_without_refused(source.profiles, ["AAPL", "NEWCO"], lambda s: None)
+    assert [p.symbol for p in rows] == ["AAPL"]
+
+
+def test_a_negative_refresh_pause_is_refused_at_load(tmp_path):
+    text = (ROOT / "config" / "bot.toml").read_text("utf-8").replace(
+        "profile_unknown_refresh_seconds = 300", "profile_unknown_refresh_seconds = -1", 1)
+    path = tmp_path / "bot.toml"
+    path.write_text(text, "utf-8")
+    with pytest.raises(config.ConfigError, match="profile_unknown_refresh_seconds"):
+        config.load(path, root=ROOT)
