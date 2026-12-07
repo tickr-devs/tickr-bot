@@ -46,15 +46,15 @@ class FakeEC2:
 
         class P:
             def paginate(self, Filters):
-                assert Filters == [{"Name": "tag:tickr:job", "Values": ["train"]}]
-                mine = [
-                    i
-                    for i in ec2.instances
-                    if {"Key": "tickr:job", "Value": "train"} in i.get("Tags", [])
-                    and i["InstanceId"] not in ec2.hidden
-                ]
+                (f,) = Filters
+                if f == {"Name": "tag:tickr:job", "Values": ["train"]}:
+                    sel = lambda i: {"Key": "tickr:job", "Value": "train"} in i.get("Tags", [])  # noqa: E731
+                else:
+                    assert f == {"Name": "iam-instance-profile.arn", "Values": [PILOT_PROFILE]}
+                    sel = lambda i: i.get("IamInstanceProfile", {}).get("Arn") == PILOT_PROFILE  # noqa: E731
+                mine = [i for i in ec2.instances if sel(i) and i["InstanceId"] not in ec2.hidden]
                 for n, i in enumerate(mine):  # one instance a page
-                    if ec2.fail_page == n:
+                    if ec2.fail_page == n and f["Name"] == "tag:tickr:job":
                         raise ClientError("RequestLimitExceeded")
                     yield {"Reservations": [{"Instances": [i]}]}
 
@@ -161,6 +161,7 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_BUCKET", "b")
     monkeypatch.setenv("REAPER_JOB", "train")
     monkeypatch.setenv("REAPER_OWNER", "pilot")
+    monkeypatch.setenv("REAPER_PILOT_PROFILE_ARN", PILOT_PROFILE)
     monkeypatch.setenv("REAPER_HEARTBEAT_KEY", HB)
     monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
     monkeypatch.setenv("REAPER_OBLIGATION_PREFIX", OB)
@@ -1035,3 +1036,36 @@ def test_a_removed_kill_at_tag_still_ends_the_machine_by_its_first_seen_bound(en
     m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:kill-at"]
     run(ec2, s3, NOW + 120)
     assert ec2.terminated == ["i-demo"]
+
+
+@pytest.mark.parametrize("left", [["tickr:owner", "tickr:kill-at"], ["tickr:kill-at"], []])
+def test_a_pilot_machine_without_its_job_tag_before_the_first_pass_is_listed_by_its_profile(
+    env, left
+):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at=str(NOW + 60))
+    m["IamInstanceProfile"] = {"Arn": PILOT_PROFILE}
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] in left]  # removed before any pass saw it
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    hb = run(ec2, s3)
+    assert "i-demo" not in hb["foreign"] and "i-demo.json" in obligations(s3)
+    if "tickr:kill-at" in left:
+        assert ec2.terminated == [] and hb["watched"] == ["i-demo"]
+        run(ec2, s3, NOW + 120)
+    assert ec2.terminated == ["i-demo"]  # at its kill-at, or launch + fallback without one
+
+
+def test_a_machine_of_another_profile_without_the_job_tag_is_not_listed(env):
+    m = inst("i-other", "running", kill_at="1")
+    m["IamInstanceProfile"] = {"Arn": "arn:aws:iam::0:instance-profile/tickr-training"}
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != "tickr:job"]
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    hb = run(ec2, s3)
+    assert ec2.terminated == [] and hb["seen"] == [] and hb["pages"] == 0
+
+
+def test_one_machine_listed_by_its_tag_and_its_profile_is_judged_once(env):
+    m = inst("i-demo", "running", run=RUN, token="tok", kill_at="1")
+    m["IamInstanceProfile"] = {"Arn": PILOT_PROFILE}
+    ec2, s3 = PolicyEC2([m]), FakeS3()
+    hb = run(ec2, s3)
+    assert ec2.terminated == ["i-demo"] and [x["id"] for x in hb["seen"]] == ["i-demo"]

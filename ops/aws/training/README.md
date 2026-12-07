@@ -116,7 +116,7 @@ The boot wrapper (`user-data.sh`) runs the job script and:
   paid run;
 - before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
   <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
-  job-finished, failure-limit, boot-mismatch);
+  job-finished, failure-limit, boot-mismatch, job-failed);
 - checks `until` and `done` again right after the job script is fetched, so a deadline that
   passed or a done marker set during the download stops the machine before the job starts;
 - on exit 0 writes `jobs/<job>/done` and sets the group to 0, so a finished job never restarts
@@ -231,9 +231,13 @@ request with `tickr:job=train`, `tickr:owner=<reaper_owner>`, `tickr:kill-at` (e
 money cutoff plus grace), `tickr:run` and `tickr:dispatch`. Two bounds then hold with no Mac, no
 wrapper and no job script:
 
-- the Lambda `tickr-training-reaper` runs every minute. It acts only on machines with both
-  `tickr:job=train` and `tickr:owner` (IAM allows termination only with both); other train
-  machines are listed as foreign and left alone. It terminates such a machine past its
+- the Lambda `tickr-training-reaper` runs every minute. It lists every machine tagged
+  `tickr:job=train` and every machine of the pilot template's instance profile
+  `tickr-training-pilot` (so a machine whose tags were removed before the first pass is still
+  seen), each once. It acts on a machine first seen with `tickr:owner=<reaper_owner>` or with that
+  profile, and on every machine it has stored an obligation for; IAM allows termination of a
+  machine whose current tags carry `tickr:job=train` and the owner, or which has that profile.
+  Other train machines are listed as foreign and left alone. It terminates such a machine past its
   `tickr:kill-at`. Without a valid kill-at the machine is a fault: it is listed as unbounded and
   terminated `reaper_fallback_seconds` (3600) after its EC2 launch time. A requested or failed
   termination stays in the heartbeat's `pending` by instance id, and is sent again each pass,
@@ -263,8 +267,11 @@ wrapper and no job script:
   shared job script: it reads its own `tickr:dispatch` and `tickr:boot-md5` tags from the metadata
   service, fetches `<job script without .sh>-<dispatch>.sh` (written create-only by the launcher
   for that dispatch) and runs it only when its MD5 equals the tag. Missing or unreadable tags, a
-  malformed token or digest, or a different MD5 stop the machine with `boot-mismatch`, so a script
-  another start wrote meanwhile never runs under this dispatch.
+  malformed token or digest, a script that cannot be fetched (three tries) or a different MD5 stop
+  the machine with `boot-mismatch`, so a script another start wrote meanwhile never runs under
+  this dispatch. A pilot machine is never a group member: it never sets the group's capacity and
+  never counts in the shared failure counter (a failed job is recorded as `job-failed` and ends
+  only that machine).
 
 **Held machines.** The reaper never guesses an end. It puts a machine under `held` (in the
 heartbeat, with an entry in `errors`) and leaves it to a person, or to the machine's own shutdown

@@ -407,6 +407,11 @@ def _pilot(tmp_path, own, dispatch=TOKEN, md5=None, shared="touch shared\nexit 0
                 curl=_imds_tags(dispatch, named))
 
 
+def _own_end_only(read):
+    """A pilot machine ended itself only: no group capacity call, no shared failure counter."""
+    return read("stopped") is None and read("failures") is None and read("shutdown") == "-h now"
+
+
 def test_a_pilot_machine_runs_the_exact_script_of_its_dispatch(tmp_path):
     r, read = _pilot(tmp_path, RAN)
     assert (tmp_path / "work/ran").exists() and not (tmp_path / "work/shared").exists()
@@ -416,7 +421,7 @@ def test_a_pilot_machine_runs_the_exact_script_of_its_dispatch(tmp_path):
 
 def test_a_dispatch_script_whose_md5_differs_from_its_tag_never_runs(tmp_path):
     r, read = _pilot(tmp_path, RAN, md5="0" * 32)
-    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
     cause = read("cause").split(" ", 1)[1]
     assert cause.startswith(f"boot-mismatch dispatch {TOKEN}: scripts/job-{TOKEN}.sh has md5 ")
     assert cause.endswith("the dispatch named " + "0" * 32)
@@ -427,7 +432,7 @@ def test_unreadable_dispatch_tags_stop_and_never_fall_back_to_the_shared_script(
         tmp_path, dispatch, md5):
     r, read = _run(tmp_path, job="touch shared\nexit 0\n", dispatch_boot="required",
                    curl=_imds_tags(dispatch, md5))
-    assert not (tmp_path / "work/shared").exists() and read("stopped") == "stop"
+    assert not (tmp_path / "work/shared").exists() and _own_end_only(read)
     assert read("cause").split(" ", 1)[1] == (
         "boot-mismatch no tickr:dispatch and tickr:boot-md5 tags from the metadata service")
     assert "s3 cp s3://b/scripts/" not in read("calls")
@@ -441,7 +446,7 @@ def test_unreadable_dispatch_tags_stop_and_never_fall_back_to_the_shared_script(
 ])
 def test_malformed_dispatch_tags_stop_before_any_fetch(tmp_path, dispatch, md5, why):
     r, read = _run(tmp_path, job=RAN, dispatch_boot="required", curl=_imds_tags(dispatch, md5))
-    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
     assert read("cause").split(" ", 1)[1] == "boot-mismatch " + why
     assert "s3 cp s3://b/scripts/" not in read("calls")
 
@@ -451,8 +456,25 @@ def test_a_pilot_dispatch_whose_deadline_passes_during_its_download_does_not_run
     r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
                    curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest()),
                    until_at_fetch=past)
-    assert not (tmp_path / "work/ran").exists() and read("stopped") == "stop"
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
     assert "until-passed" in read("cause")
+
+
+def test_a_missing_dispatch_script_ends_only_its_own_machine_after_three_tries(tmp_path):
+    r, read = _run(tmp_path, job="touch shared\nexit 0\n", dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, "a" * 32))
+    assert not (tmp_path / "work/shared").exists() and _own_end_only(read)
+    assert read("calls").count(f"s3 cp s3://b/scripts/job-{TOKEN}.sh") == 3
+    assert read("cause").split(" ", 1)[1] == (
+        f"boot-mismatch dispatch {TOKEN}: scripts/job-{TOKEN}.sh could not be fetched")
+
+
+def test_a_failed_pilot_job_is_its_own_failure_never_the_groups(tmp_path):
+    fail = "exit 3\n"
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": fail}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(fail.encode()).hexdigest()))
+    assert _own_end_only(read) and read("done") is None
+    assert read("cause").split(" ", 1)[1] == "job-failed job exited 3"
 
 
 def test_a_spot_notice_that_arrives_while_the_script_downloads_stops_before_the_job(tmp_path):

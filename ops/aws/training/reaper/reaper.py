@@ -101,17 +101,22 @@ def epoch(v) -> int | None:
     return None
 
 
-def listed(ec2, job: str) -> tuple[list[dict], int]:
-    """Every instance with the job tag, all pages. -> (instances, pages); raises on any failure."""
-    out: list[dict] = []
+def listed(ec2, job: str, profile: str) -> tuple[list[dict], int]:
+    """Every instance with the job tag, and every instance of the pilot template's instance
+    profile (its tags may be removed before the first pass), all pages of both, each instance
+    once. -> (instances, pages); raises on any failure."""
+    out: dict[str, dict] = {}
     pages = 0
-    for page in ec2.get_paginator("describe_instances").paginate(
-        Filters=[{"Name": "tag:tickr:job", "Values": [job]}]
+    for flt in (
+        {"Name": "tag:tickr:job", "Values": [job]},
+        {"Name": "iam-instance-profile.arn", "Values": [profile]},
     ):
-        pages += 1
-        for r in page["Reservations"]:
-            out.extend(r["Instances"])
-    return out, pages
+        for page in ec2.get_paginator("describe_instances").paginate(Filters=[flt]):
+            pages += 1
+            for r in page["Reservations"]:
+                for i in r["Instances"]:
+                    out.setdefault(i["InstanceId"], i)
+    return list(out.values()), pages
 
 
 def by_id(ec2, iid: str) -> dict | None:
@@ -176,6 +181,7 @@ def doc(d: dict) -> bytes:
 def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     """One pass. -> the heartbeat."""
     bucket, job, owner, fallback = cfg["bucket"], cfg["job"], cfg["owner"], cfg["fallback"]
+    profile = cfg["profile"]
     max_life, ob = cfg["max_life"], cfg["obligations"]
     hb: dict = {
         "contract": CONTRACT,
@@ -449,7 +455,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             terminate(iid, ident, f"no valid kill-at; launch + {fallback} s passed")
 
     try:
-        insts, hb["pages"] = listed(ec2, job)
+        insts, hb["pages"] = listed(ec2, job, profile)
     except Exception as e:
         hb["errors"].append(f"listing: {code_of(e)}")
         insts = None
@@ -463,8 +469,10 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             continue
         # Ownership comes from the stored obligation first: a machine this reaper has seen as the
         # pilot's stays the pilot's whatever its tags say now (any tag can fade, the owner tag
-        # too). Only a machine never seen before is judged by its owner tag.
-        if iid not in idents and tags.get("tickr:owner") != owner:
+        # too). Only a machine never seen before is judged by its owner tag, or by the pilot
+        # template's instance profile, which no other template uses and no tag change removes.
+        pilot_profile = (inst.get("IamInstanceProfile") or {}).get("Arn") == profile
+        if iid not in idents and tags.get("tickr:owner") != owner and not pilot_profile:
             hb["foreign"].append(iid)
             continue
         if tags.get("tickr:owner") != owner:
@@ -519,6 +527,7 @@ def handler(event, context, ec2=None, s3=None, now=None):
         "bucket": os.environ["REAPER_BUCKET"],
         "job": os.environ["REAPER_JOB"],
         "owner": os.environ["REAPER_OWNER"],
+        "profile": os.environ["REAPER_PILOT_PROFILE_ARN"],
         "obligations": os.environ["REAPER_OBLIGATION_PREFIX"],
         "fallback": int(os.environ["REAPER_FALLBACK_SECONDS"]),
         "max_life": int(os.environ["REAPER_MAX_LIFE_SECONDS"]),

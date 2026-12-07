@@ -42,7 +42,8 @@ echo "bucket=${bucket}" > /work/README
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
 # job-stopped (the job wrote /work/STOP itself), failure-limit, boot-mismatch (a dispatch's own
-# script is missing its digest tag or differs from it).
+# script is missing, unreadable, or differs from its digest tag), job-failed (a pilot machine's
+# job exited non-zero).
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
@@ -68,8 +69,11 @@ record_stop() {
   echo "$(date -u +%s) $1 $2" | timeout 15 aws s3 cp - "$M/stop-$iid.txt" || true
   echo "stop: $1 $2"
 }
+# A pilot machine (dispatch_boot "required") is never a member of the group: it ends only itself
+# and never sets the group's capacity, which belongs to the group's own work.
 stop_group() {
-  aws autoscaling set-desired-capacity --auto-scaling-group-name ${group} --desired-capacity 0 || true
+  [ "${dispatch_boot}" = required ] ||
+    aws autoscaling set-desired-capacity --auto-scaling-group-name ${group} --desired-capacity 0 || true
   shutdown -h now
 }
 # Reads retry a few times, so one S3 hiccup does not end the job. Each attempt is captured on its
@@ -149,10 +153,14 @@ while :; do
   [ "$unreadable" -eq 0 ] && break
   sleep 60
 done
-# Crash loop guard: every failed run counts in the shared counter, a job script that cannot be
+# Crash loop guard (group machines): every failed run counts in the shared counter, a job script that cannot be
 # fetched as well as one that exits non-zero, so a permanent error cannot relaunch machines
 # forever; after max_failures failed runs the group stops until research looks.
 fail_run() {
+  if [ "${dispatch_boot}" = required ]; then
+    # a pilot machine's failure is its own dispatch's: recorded, never in the shared counter
+    record_stop job-failed "$1"; sleep 60; shutdown -h now; return 0
+  fi
   f=$(( $(s3_read "$M/failures" | tr -dc 0-9 || true) + 1 ))
   echo "$f" | timeout 20 aws s3 cp - "$M/failures" || true
   echo "$1 (failure $f of ${max_failures})"
@@ -167,6 +175,9 @@ fail_run() {
 # by the launcher, and runs it only when its MD5 is the tickr:boot-md5 the dispatch named, so a
 # script another start wrote meanwhile is never run. A tag that cannot be read is retried, then the
 # machine stops: it never falls back to the shared script. Other machines run the shared job script.
+# A pilot machine that cannot run its own script ends only itself (own_end): it never sets the
+# group's capacity and never counts in the shared failure counter, which belong to other work.
+own_end() { record_stop boot-mismatch "$1"; shutdown -h now; exit 0; }
 src="${job_script}"
 if [ "${dispatch_boot}" = required ]; then
   tok=""; want=""
@@ -175,21 +186,25 @@ if [ "${dispatch_boot}" = required ]; then
     tok=""; want=""
     sleep 3
   done
-  [ -n "$tok" ] || { record_stop boot-mismatch "no tickr:dispatch and tickr:boot-md5 tags from the metadata service"; stop_group; exit 0; }
+  [ -n "$tok" ] || own_end "no tickr:dispatch and tickr:boot-md5 tags from the metadata service"
   case "$tok" in
-    -* | *[!A-Za-z0-9-]*) record_stop boot-mismatch "the dispatch tag is not a token"; stop_group; exit 0 ;;
+    -* | *[!A-Za-z0-9-]*) own_end "the dispatch tag is not a token" ;;
   esac
   case "$want" in
-    *[!0-9a-f]*) record_stop boot-mismatch "dispatch $tok: boot digest not lowercase hex"; stop_group; exit 0 ;;
+    *[!0-9a-f]*) own_end "dispatch $tok: boot digest not lowercase hex" ;;
     ????????????????????????????????) ;;
-    *) record_stop boot-mismatch "dispatch $tok: boot digest is not 32 characters"; stop_group; exit 0 ;;
+    *) own_end "dispatch $tok: boot digest is not 32 characters" ;;
   esac
   src=$(printf '%s' "${job_script}" | sed "s/[.]sh$/-$tok.sh/")
-fi
-timeout 120 aws s3 cp "s3://${bucket}/$src" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
-if [ "${dispatch_boot}" = required ]; then
-  got=$(md5sum /work/job.sh | cut -c1-32)
-  [ "$got" = "$want" ] || { record_stop boot-mismatch "dispatch $tok: $src has md5 $got, the dispatch named $want"; stop_group; exit 0; }
+  got=""
+  for _ in 1 2 3; do
+    timeout 120 aws s3 cp "s3://${bucket}/$src" /work/job.sh && { got=$(md5sum /work/job.sh | cut -c1-32); break; }
+    sleep 5
+  done
+  [ -n "$got" ] || own_end "dispatch $tok: $src could not be fetched"
+  [ "$got" = "$want" ] || own_end "dispatch $tok: $src has md5 $got, the dispatch named $want"
+else
+  timeout 120 aws s3 cp "s3://${bucket}/$src" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
 fi
 # Admission again right before the job starts: the deadline may have passed, the done marker
 # appeared or a Spot notice arrived while the script was fetched. The Spot notice is read last,

@@ -140,6 +140,7 @@ resource "aws_lambda_function" "reaper" {
       REAPER_JOB               = var.reaper_job
       REAPER_HEARTBEAT_KEY     = var.reaper_heartbeat_key
       REAPER_OWNER             = var.reaper_owner
+      REAPER_PILOT_PROFILE_ARN = aws_iam_instance_profile.pilot.arn
       REAPER_FALLBACK_SECONDS  = tostring(var.reaper_fallback_seconds)
       REAPER_OBLIGATION_PREFIX = var.reaper_obligation_prefix
       REAPER_MAX_LIFE_SECONDS  = tostring(var.reaper_max_life_seconds)
