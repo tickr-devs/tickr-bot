@@ -275,3 +275,24 @@ def test_kept_symbols_are_bounded_least_recently_read_out() -> None:
     calls = len(rest.calls)
     bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
     assert len(rest.calls) == calls + 1  # read again from REST
+
+
+def test_a_symbol_in_its_first_read_is_never_evicted() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=1))
+    rest, clock = Rest(), Clock(t0)
+    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
+    bars.add(am("AAA", t0, 1.0), ns(t0) + NS)
+    clock.at = t0 + timedelta(minutes=2)
+    bars.bars(["AAA"], 1, session=ScreenerSession.PRE)
+    listing = rest.listing
+
+    def slow(path: str, query: dict[str, str]) -> list[dict[str, Any]]:
+        if "/XXX/" in path:  # another reader ends while XXX's REST read is out
+            bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
+            assert "XXX" in bars._kept
+        return listing(path, query)
+
+    rest.listing = slow  # type: ignore[method-assign]
+    bars.bars(["XXX"], 1, session=ScreenerSession.PRE)
+    assert "XXX" in bars._ready

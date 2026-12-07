@@ -278,7 +278,9 @@ class StreamBars:
                 with self._lock:
                     if self._day != day:
                         raise BarsRefused("bars_gap", "the day turned during the read")
-                    kept = self._kept.setdefault(symbol, {})
+                    kept = self._kept.get(symbol)
+                    if kept is None:  # forgotten during the REST read: its recent bars went
+                        raise BarsRefused("bars_gap", f"{symbol}: forgotten while read")
                     for bar in fetched:
                         kept[int(bar.start.timestamp() * 1000)] = bar
                     self._repaired[symbol] = {i for i, _ in holes}
@@ -322,8 +324,9 @@ class StreamBars:
 
     def _evict(self, symbols: Sequence[str]) -> None:
         """Under the lock: the symbols just read are the most recently used; beyond
-        `[massive] bars_kept_symbols` the least recently read ones (never those of this read)
-        are forgotten, to be read again from REST when asked."""
+        `[massive] bars_kept_symbols` the least recently read ones (never those of this read,
+        nor one whose first read is still in its REST call) are forgotten, to be read again
+        from REST when asked."""
         self._reads += 1
         for symbol in symbols:
             self._used[symbol] = self._reads
@@ -331,7 +334,7 @@ class StreamBars:
         if over <= 0:
             return
         asked = set(symbols)
-        for symbol in sorted((s for s in self._kept if s not in asked),
+        for symbol in sorted((s for s in self._kept if s not in asked and s in self._ready),
                              key=lambda s: self._used.get(s, 0))[:over]:
             del self._kept[symbol]
             self._ready.discard(symbol)
