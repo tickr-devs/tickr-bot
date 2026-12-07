@@ -404,6 +404,17 @@ From SDK 3.0.3 (`webull/trade/trade_events_client.py`, `trade/events/*`), read, 
   request through the SDK's stub and signer, once per connection, and leaves resubscribing to the
   probe.
 
+Probe M3 run 2026-12-07 15:58-16:33 ET (Sandbox, bot running, `bot-journal` mode): one
+subscription held for 35 min without ending; 104 Ping, 1 SubscribeSuccess and 7 order events
+(type 1024, JSON). Each order event named its order by `client_order_id`, and each came 1.1 to
+6.9 s before the bot's polling journaled the change.
+- **How Tickr uses it:** with `[orders] trade_event_wakes` on, `runtime.trade_events` holds one
+  subscription (`[orders] event_wake_connect_seconds`, reopened `event_wake_reconnect_seconds`
+  after any end) and passes each `client_order_id` an event names to `Engine.wake_detail`: that
+  order's Detail read goes first within its rank on the next pass (`detail-woken` journal row).
+  The loop's spacing and `detail_reads_per_step` are unchanged, so the request budget is too.
+  Nothing is sent and nothing is recorded from an event; Detail stays the truth.
+
 Open questions (probe `tickr probe-trade-events`, docs/manual-trade.md):
 - E1 latency vs polling: seconds an event arrives before the Detail / open-orders poll (or the
   bot's `order-observed` row) that sees the same change, for accepted, partly filled, filled,

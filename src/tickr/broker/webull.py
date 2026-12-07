@@ -2669,7 +2669,7 @@ def tick_probe_stream_from_config(
 
 
 # --------------------------------------------------------------------------------------------
-# gRPC trade events (probe M3 only; the bot never subscribes, docs/webull-facts.md)
+# gRPC trade events (probe M3, and the bot's Detail wake-ups: runtime/trade_events.py)
 # --------------------------------------------------------------------------------------------
 
 # What SDK 3.0.3's TradeEventsClient subscribes to: ORDER_STATUS_CHANGED 1 | POSITION_STATUS_
@@ -2710,7 +2710,9 @@ def trade_event_record(response: Any, event_names: Mapping[int, str],
 
 
 class SdkTradeEventsSource:
-    """Probe-only source of the account's gRPC trade events (`tickr probe-trade-events`).
+    """Source of the account's gRPC trade events, for `tickr probe-trade-events` and, as
+    wake-ups for Detail reads only, the bot (`runtime.trade_events`, `[orders]
+    trade_event_wakes`).
 
     It does not construct the SDK's `TradeEventsClient`, which prints the request's signature
     and metadata (the App Key among them) to stdout (KD-3) and resubscribes forever on its own;
@@ -2719,7 +2721,7 @@ class SdkTradeEventsSource:
     `connect` opens one stream with a deadline and yields its messages as records until the
     stream ends, then one `ended` record: the gRPC code, the detail with the account id
     removed, and whether the SDK would subscribe again. It never subscribes again itself:
-    the probe decides. It sends no order and reads nothing else."""
+    its caller decides. It sends no order and reads nothing else."""
 
     def __init__(self, settings: TradeEventsSettings) -> None:
         if settings.events_host not in settings.allowed_hosts:

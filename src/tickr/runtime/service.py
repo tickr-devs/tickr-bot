@@ -59,6 +59,7 @@ from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
 from tickr.runtime.protection import LatencyLog, busy
+from tickr.runtime.trade_events import TradeEventWakes
 from tickr.runtime.watchdog import (
     BYTES_PER_MB,
     DiskFree,
@@ -235,8 +236,12 @@ class Service:
                  account_reads: AccountReads | None = None,
                  quote_file: QuoteFile | None = None,
                  disk_free: DiskFree = disk_free,
-                 protection: LiveProtection | None = None) -> None:
+                 protection: LiveProtection | None = None,
+                 trade_events: TradeEventWakes | None = None) -> None:
         self.engine = engine
+        # The account's trade events waking Detail reads (`[orders] trade_event_wakes`), run
+        # by `run` on their own thread; None: polling alone.
+        self.trade_events = trade_events
         self._disk_free = disk_free
         self.market = market
         self.evaluator = evaluator
@@ -1389,6 +1394,8 @@ class Service:
             self._record_exact_fills()
             self.write_account()
         self.state = api.BotState.RUNNING
+        if self.trade_events is not None:
+            self.trade_events.start()
         last_reconcile = monotonic()
         while not should_stop():
             self.process_commands()
@@ -1413,6 +1420,8 @@ class Service:
         self.write_status()
         self.day_end.finish()
         clean = drain(self.engine, sleep=sleep, monotonic=monotonic)
+        if self.trade_events is not None:
+            self.trade_events.stop(float(orders.detail_poll_seconds))
         self.state = api.BotState.STOPPED
         if self._progress is not None and self.stopped_by == self._progress[0]:
             cid, mode, _, _ = self._progress

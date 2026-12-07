@@ -185,6 +185,9 @@ class OrdersConfig:
     reconcile_max_gap_seconds: Decimal
     balance_read_seconds: Decimal
     fees_unknown_alert_seconds: Decimal
+    trade_event_wakes: bool
+    event_wake_connect_seconds: Decimal
+    event_wake_reconnect_seconds: Decimal
 
 
 @dataclass(frozen=True)

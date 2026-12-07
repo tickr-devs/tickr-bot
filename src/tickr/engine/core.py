@@ -14,6 +14,7 @@ protected by guesswork.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -213,6 +214,9 @@ DETAIL_ANSWERED = "detail-read-answered"
 # match the entry as sent (ignored: Detail decides).
 HISTORY_READ_FAILED = "history-read-failed"
 HISTORY_ROW_IGNORED = "history-row-ignored"
+# A Detail read moved ahead of its turn by a broker trade event naming the order
+# (`Engine.wake_detail`): {"event_age_seconds": engine-clock seconds from the event to the read}.
+DETAIL_WOKEN = "detail-woken"
 # A filled order's exact average fill price, recorded once from the account's cash activity of
 # the fill (runtime/account.py, `record_exact_fills`); the body is the evidence it came from.
 EXACT_FILL_PRICE = "exact-fill-price"
@@ -550,6 +554,12 @@ class Engine:
         # whether the latest one failed (its streak is journaled once). Memory only.
         self._history_read_at: float | None = None
         self._history_failing = False
+        # Orders a broker trade event named (`wake_detail`, called from the event thread):
+        # client order id -> (wake number, engine-clock time of the latest event). A hint only:
+        # it moves the order's Detail read ahead in the queue and nothing else. Memory only.
+        self._woken: dict[str, tuple[int, float]] = {}
+        self._wakes = 0
+        self._woken_lock = threading.Lock()
 
     # --- fences ----------------------------------------------------------------------------
 
@@ -1664,6 +1674,36 @@ class Engine:
         for trade in self.trades():
             self._advance(trade, None)
 
+    def wake_detail(self, client_order_id: str) -> None:
+        """A broker trade event named this order: its Detail read goes ahead of its poll
+        interval on the next step (`_observe`), within `[orders] detail_reads_per_step` and
+        behind the reads `_read_first` puts first. Nothing is sent and nothing is recorded from
+        the event: the Detail read stays the truth. Safe to call from any thread; an id that
+        is not a live order of ours is dropped on the next step."""
+        with self._woken_lock:
+            self._wakes += 1
+            self._woken[client_order_id] = (self._wakes, self.clock())
+
+    def _woken_now(self) -> dict[str, tuple[int, float]]:
+        """The woken orders that are still live orders of ours; the rest are forgotten."""
+        live = {o.client_order_id for o in self.live_orders()
+                if o.broker_state is None or not o.broker_state.terminal}
+        with self._woken_lock:
+            for cid in [cid for cid in self._woken if cid not in live]:
+                del self._woken[cid]
+            return dict(self._woken)
+
+    def _woken_read(self, cid: str, woken: dict[str, tuple[int, float]]) -> None:
+        """A woken order was read this step: journaled, and its wake cleared unless a newer
+        event named it meanwhile (that one waits for the next read)."""
+        number, at = woken[cid]
+        with self._woken_lock:
+            if self._woken.get(cid, (None, None))[0] == number:
+                del self._woken[cid]
+        with self.store.transaction():
+            self.store.append(DETAIL_WOKEN, {"event_age_seconds": round(self.clock() - at, 3)},
+                              key=cid, run_id=self.run_id)
+
     def _observe(self, held: dict[str, Decimal] | None) -> None:
         """Detail reads within `detail_reads_per_step`, one queue for everything: orders still
         open, and orders we gave up on in a symbol whose position we cannot explain. `held`
@@ -1685,7 +1725,10 @@ class Engine:
         moved = self._read_history(due, held)
         due = [self.order(row.client_order_id) if row.client_order_id in moved else row
                for row in due]
+        # A woken order (`wake_detail`) goes first within its `_read_first` rank.
+        woken = self._woken_now()
         due.sort(key=lambda row: (self._read_first(row, cancelling),
+                                  row.client_order_id not in woken,
                                   _detail_priority(row, poll)))
         for row in due[:self.config.orders.detail_reads_per_step]:
             try:
@@ -1693,6 +1736,8 @@ class Engine:
                     self._recheck_absent(row)
                 else:
                     self._refresh(row, held)
+                if row.client_order_id in woken:
+                    self._woken_read(row.client_order_id, woken)
             except RateLimited:
                 self._set_fence(Fence.DETAIL_BUDGET, "", "Detail reads refused by the budget")
                 return
