@@ -163,6 +163,23 @@ def test_a_filled_trade_is_at_the_stop_stage():
         contract.SymbolStage.STOP, contract.SymbolStage.STOP, contract.SymbolState.WAITING)
 
 
+def test_a_refused_stop_waits_while_its_trade_is_open_and_drops_once_closed():
+    folded = symbols.DiscoveryFolded()
+    folded.fold(_pass(0, candidates=("ABCD", "EFGH")))
+    filled = BAR + timedelta(minutes=1)
+    stops = (contract.FlowStopV1("t1", "ABCD", contract.FlowStopState.REFUSED, filled),
+             contract.FlowStopV1("t2", "EFGH", contract.FlowStopState.REFUSED, filled, None,
+                                 filled + timedelta(minutes=2)))
+    records = (_watch("ABCD", 0, PASS, verdict=Verdict.ENTER, admission=Admission.TAKEN),
+               _watch("EFGH", 0, PASS, verdict=Verdict.ENTER, admission=Admission.TAKEN))
+    rows = {r.symbol: r for r in symbols.symbols_document(DAY, folded, (), records, stops,
+                                                          4).rows}
+    assert (rows["ABCD"].stage, rows["ABCD"].state, rows["ABCD"].cause) == (
+        contract.SymbolStage.STOP, contract.SymbolState.WAITING, "stop_refused")
+    assert (rows["EFGH"].stage, rows["EFGH"].state, rows["EFGH"].cause) == (
+        contract.SymbolStage.STOP, contract.SymbolState.DROPPED, "stop_refused")
+
+
 def test_a_trade_under_the_stop_the_bot_watched_passed_the_stop_stage():
     from tickr.api import flow
 

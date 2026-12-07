@@ -3025,6 +3025,10 @@ class FlowStopState(StrEnum):
     # No such read, and the trade was held outside the regular session, where no broker stop
     # acts: the bot watched its stop (StopState.WATCHED). Added after version 1 shipped.
     WATCHED = "watched"
+    # No such read, and the broker refused one of its stops (the place was refused, or Detail
+    # showed it REJECTED). Takes the place of `pending` and `never_verified`. Added after
+    # version 1 shipped.
+    REFUSED = "refused"
 
 
 class Agreement(StrEnum):

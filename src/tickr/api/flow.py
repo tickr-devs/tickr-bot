@@ -337,8 +337,10 @@ def flow_document(environment: str, day: date, chip_list: tuple[api.FlowChipV1, 
                   records: tuple[DecisionRecord, ...], stops: tuple[api.FlowStopV1, ...],
                   reconciled: api.FlowReconcileV1) -> api.FlowV1:
     """`records`: the active strategy's records of `day`; `stops`: one per trade whose entry
-    filled that day (`History.entries`)."""
-    verified = [s.symbol for s in stops if s.state in PROTECTED]
+    filled that day (`History.entries`). The order and stop stages count trades (a symbol
+    bought twice is two), the earlier stages symbols; every stage lists distinct symbols."""
+    protected = [s for s in stops if s.state in PROTECTED]
+    verified = [s.symbol for s in protected]
     stages = (
         (api.FlowStage.SCREENERS, [c.symbol for c in chip_list]),
         (api.FlowStage.UNIVERSE, [c.symbol for c in chip_list if c.excluded_cause is None]),
@@ -348,8 +350,10 @@ def flow_document(environment: str, day: date, chip_list: tuple[api.FlowChipV1, 
         (api.FlowStage.ORDER, [s.symbol for s in stops]),
         (api.FlowStage.STOP, verified),
     )
+    trades = {api.FlowStage.ORDER: len(stops), api.FlowStage.STOP: len(protected)}
     return api.FlowV1(
         environment=environment, day=day, chips=chip_list,
-        stages=tuple(api.FlowStageV1(stage, len(set(symbols)), tuple(sorted(set(symbols))))
+        stages=tuple(api.FlowStageV1(stage, trades.get(stage, len(set(symbols))),
+                                     tuple(sorted(set(symbols))))
                      for stage, symbols in stages),
         stops=stops, reconcile=reconciled)

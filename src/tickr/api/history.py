@@ -504,7 +504,8 @@ class History:
         `stop_confirmed_after_seconds`): `verified` once seen working; else `pending` while
         the trade is open today, `never_verified` once it is closed or the day is past;
         `watched` instead of both for a trade held outside the regular session, whose stop the
-        bot watched (`_watched`)."""
+        bot watched (`_watched`); else `refused` instead of both when the broker refused one of
+        its stops."""
         store = self._open()
         if store is None:
             return ()
@@ -535,8 +536,12 @@ class History:
                                                 api.FlowStopState.UNKNOWN, closed_at=closed))
                     continue
                 open_today = day == today and row["closed_at"] is None
+                refused = any(o.leg is Leg.STOP and (o.send_state is SendState.REFUSED
+                                                      or o.broker_state is OrderState.REJECTED)
+                              for o in orders)
                 state = (api.FlowStopState.VERIFIED if times.stop_confirmed is not None
                          else api.FlowStopState.WATCHED if watched
+                         else api.FlowStopState.REFUSED if refused
                          else api.FlowStopState.PENDING if open_today
                          else api.FlowStopState.NEVER_VERIFIED)
                 found.append(api.FlowStopV1(row["trade_id"], row["symbol"], state,
