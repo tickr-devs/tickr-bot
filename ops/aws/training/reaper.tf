@@ -192,9 +192,13 @@ resource "aws_launch_template" "pilot" {
     }
   }
 
+  # Instance tags readable from the instance metadata: the boot script binds its shutdown timer,
+  # its money watchdog and its arming line to this instance's own tickr:run, tickr:dispatch and
+  # tickr:kill-at (set by the launcher's fleet request), never to a shared key.
   metadata_options {
-    http_tokens   = "required"
-    http_endpoint = "enabled"
+    http_tokens            = "required"
+    http_endpoint          = "enabled"
+    instance_metadata_tags = "enabled"
   }
 
   user_data = base64encode(templatefile("${path.module}/user-data.sh", {

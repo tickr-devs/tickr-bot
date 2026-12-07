@@ -857,3 +857,10 @@ def test_a_malformed_gap_key_makes_the_pass_incomplete(env):
     run(ec2, s3)
     s3.objects[OB + "gap-1-2-3.json"] = b"{}"
     assert run(ec2, s3, NOW + 60)["complete"] is False
+
+
+def test_the_pilot_template_exposes_its_instance_tags_to_the_boot_script():
+    tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
+    pilot = tf.split('resource "aws_launch_template" "pilot"', 1)[1]
+    meta = pilot.split("metadata_options {", 1)[1].split("}", 1)[0]
+    assert 'instance_metadata_tags = "enabled"' in meta and 'http_tokens            = "required"' in meta
