@@ -5,8 +5,8 @@
 # list is a floor for the code where a mistake costs most, not a complete inventory: a pull request
 # that matches nothing is triaged by meaning, and the triage sends anything critical to the same
 # model. A new folder or file of such code gets a pattern in the pull request that adds it. Only
-# trading, the broker keys, sign-in and the bot's startup belong here; CI, the repository rules,
-# the review workflow, the image's dependencies and training go to the triage.
+# trading, the broker keys, sign-in, the bot's startup and the review gate belong here; CI, the
+# repository rules, the image's dependencies and training go to the triage.
 
 # Orders, stops, risk, reconciliation, the live loop and startup/recovery.
 src/tickr/broker/*
