@@ -626,13 +626,77 @@ def test_at_1600_a_regular_trade_drops_its_stop_and_is_watched_in_the_post_marke
     assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.ALL
 
 
-def test_at_1600_the_first_check_needs_a_usable_book_above_the_stop(rig: Rig) -> None:
+def refreshed_only(rig: Rig) -> list[list[str]]:
+    """As the real feed: a symbol has a quote only when the pass's refresh named it."""
+    asked: list[list[str]] = []
+    serve = rig.quote
+    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(list(symbols))
+    rig.engine.watch_quote = lambda symbol: (
+        serve(symbol) if asked and symbol in asked[-1] else None)
+    return asked
+
+
+def regular_until_1600(rig: Rig) -> str:
+    """A regular trade this run passes in the open regular session, then 16:00."""
     t = open_regular(rig)
-    guard(rig, WindowKind.POST)
-    rig.bid = None  # no book at the change: as after an outage, blind at once
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    return t
+
+
+def test_at_1600_the_handing_pass_reads_the_regular_trades_book_and_holds(rig: Rig) -> None:
+    t = open_regular(rig)
+    asked = refreshed_only(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.run()
+    assert "ABC" in asked[-1]
+    assert rig.verdicts(t) == []  # held: only an exit verdict is journaled
+    rig.run(3)
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
+    assert rig.engine.trade(t).exit_requested is None
+
+
+def test_at_1600_no_book_is_blind_only_after_the_blind_time(rig: Rig) -> None:
+    """The broker stop protected the trade until the change: no outage, the blind clock
+    starts at the change."""
+    t = regular_until_1600(rig)
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).exit_requested is None
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+
+
+def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(
+        rig: Rig) -> None:
+    """Nothing watched the trade while the process was down across 16:00: an outage."""
+    t = regular_until_1600(rig)
+    rig.bid = None
+    rig.engine.recover()
     rig.run()
     assert rig.verdicts(t)[0]["verdict"] == "blind"
-    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
+def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = regular_until_1600(rig)
+    monkeypatch.setattr(rig.engine, "protects", lambda row: False)  # no stop verified
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
+
+
+def test_in_the_regular_session_a_regular_trade_is_not_read(rig: Rig) -> None:
+    open_regular(rig)
+    asked = refreshed_only(rig)
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    assert asked[-1] == []
 
 
 def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
