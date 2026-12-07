@@ -448,7 +448,7 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
 def test_every_step_refreshes_the_watched_books_the_drain_too(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
-    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(symbols)
+    rig.engine.watch_refresh = lambda symbols, _handed, _books: asked.append(symbols)
     t = rig.open(monkeypatch)
     asked.clear()
     rig.engine.shutdown_pending()
@@ -636,7 +636,8 @@ def refreshed_only(rig: Rig) -> list[list[str]]:
     """As the real feed: a symbol has a quote only when the pass's refresh named it."""
     asked: list[list[str]] = []
     serve = rig.quote
-    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(list(symbols))
+    rig.engine.watch_refresh = lambda symbols, _handed, books: asked.append(
+        [*symbols, *(f"book:{b}" for b in books)])
     rig.engine.watch_quote = lambda symbol: (
         serve(symbol) if asked and symbol in asked[-1] else None)
     return asked
@@ -697,12 +698,13 @@ def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
     assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
 
 
-def test_in_the_regular_session_a_regular_trade_is_followed_ahead_of_1600(rig: Rig) -> None:
+def test_in_the_regular_session_a_regular_trade_is_followed_for_its_book_only(
+        rig: Rig) -> None:
     open_regular(rig)
     asked = refreshed_only(rig)
     guard(rig, WindowKind.REGULAR)
     rig.run()
-    assert asked[-1] == ["ABC"]
+    assert asked[-1] == ["book:ABC"]
 
 
 def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
@@ -796,7 +798,7 @@ def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_
     snapshot has none), from the time the hand-over began until the broker stop is verified."""
     asked: list[dict] = []
     t = rig.open(monkeypatch, WindowKind.PRE)
-    rig.engine.watch_refresh = lambda _symbols, handed: asked.append(dict(handed))
+    rig.engine.watch_refresh = lambda _symbols, handed, _books: asked.append(dict(handed))
     rig.run()
     assert asked[-1] == {}  # still the pre-market
     guard(rig, WindowKind.REGULAR)

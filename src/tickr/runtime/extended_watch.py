@@ -1,9 +1,11 @@
 """What a bot-watched stop is checked against, all from Massive (`runtime.massive_feed`; design
 v2.1 sections 3 and 4).
 
-Each loop pass the engine names the symbols of every open trade (a regular one too, so its book
-is already on the stream when 16:00 hands it to the post-market), and among them the trades
-handed to the regular session whose broker stop is not verified yet. Their trades and
+Each loop pass the engine names the symbols it watches: its extended-hours trades, the trades
+handed to the regular session whose broker stop is not verified yet, and every regular trade
+once an extended window is open (the pass that hands it over). The other regular trades are
+named for their book only: followed, so the book is already on the stream at 16:00, while
+their prints are not kept. Their trades and
 quotes are subscribed on the Massive stream (once each for the run). For each one the watch
 gets the latest NBBO while the symbol's subscription is live, and the trades that arrived since
 the last pass that may set a price in the trade's session: a trade whose SIP time falls in the
@@ -101,14 +103,16 @@ class ExtendedWatchFeed:
         self._awaiting: set[str] = set()  # watched through a drop, no book since
 
     def refresh(self, symbols: Sequence[str],
-                handed: Mapping[str, datetime] | None = None) -> None:
+                handed: Mapping[str, datetime] | None = None,
+                books: Sequence[str] = ()) -> None:
         """Take the stream's book and new prints for `symbols`. `handed`: the symbols of trades
         handed to the regular session and still watched (their prints are the regular
-        session's), each with its hand-over time."""
+        session's), each with its hand-over time. `books`: symbols only followed, so their book
+        is on the stream when they are watched later; their prints are not kept."""
         handed = dict(handed or {})
         wanted = frozenset(symbols) | frozenset(handed)
         session = self.config.session
-        self.feed.follow(wanted)
+        self.feed.follow(wanted | frozenset(books))
         self.feed.ticks.watch(wanted, session.watch_prints_max)
         for gone in set(self._newest) - wanted:
             del self._newest[gone]

@@ -467,8 +467,8 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
-                 watch_refresh: Callable[[list[str], dict[str, datetime]], None] = (
-                     lambda _symbols, _handed: None),
+                 watch_refresh: Callable[[list[str], dict[str, datetime], list[str]], None] = (
+                     lambda _symbols, _handed, _books: None),
                  monotonic: Callable[[], float] = time.monotonic,
                  window_now: Callable[[], WindowKind | None] | None = None,
                  market_live: Callable[[], bool] = lambda: True,
@@ -1608,17 +1608,23 @@ class Engine:
                    or (to_regular and t.trading_window is not WindowKind.REGULAR)}
         now = datetime.fromtimestamp(self.clock(), UTC)
         self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
-        # Every open trade's symbol is followed, a regular one too: the pass that hands it to
-        # the post-market at 16:00 checks its watched stop, which needs a book the stream had
-        # before the change (a symbol first subscribed then may see no quote for a while).
+        # The watched symbols: extended and handed trades, and every regular trade once an
+        # extended window is open (this pass hands it over and checks its watched stop). The
+        # other regular trades are named for their book only, so the stream has it before
+        # 16:00 (a symbol first subscribed then may see no quote for a while); their prints are
+        # not kept.
         open_now = self._window_open_now()
+        extended_open = open_now in (WindowKind.PRE, WindowKind.POST)
         if open_now is WindowKind.REGULAR:
             mono = self.monotonic()
             self._regular_seen = {t.trade_id: mono for t in trades
                                   if t.trading_window is WindowKind.REGULAR}
-        self.watch_refresh([t.symbol for t in trades],
+        watched = [t.symbol for t in trades if t.trading_window is not WindowKind.REGULAR
+                   or t.trade_id in self._watched_until_stop or extended_open]
+        self.watch_refresh(watched,
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
-                            if t.trade_id in handing})
+                            if t.trade_id in handing},
+                           sorted({t.symbol for t in trades} - set(watched)))
         self._note_market_feed()
         self._positions = None
         try:
