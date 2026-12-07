@@ -236,8 +236,9 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
 
 ## F7 — stops outside the regular session (probed 2026-11-16 19:06 ET and 2026-12-02 16:46 ET, Sandbox, post-market, `tickr probe-extended SOFI`; pre-market 2026-12-07 07:26 ET, below)
 
-- Every DAY stop and every session-ALL stop is refused outside the regular session, at PLACE, with HTTP 417 and nothing
-  working afterwards (Detail read); a GTC stop with session CORE is accepted (2026-12-02, below):
+- Every session-ALL stop is refused outside the regular session, and in the post-market every DAY stop too, at PLACE,
+  with HTTP 417 and nothing working afterwards (Detail read); a GTC stop with session CORE is accepted (2026-12-02,
+  below). The pre-market differs in two answers (2026-12-07, below). Post-market answers:
   - BUY STOP_LOSS, DAY, session ALL: `OPENAPI_GTX_NOT_SUPPORT_MARKET` (a stop becomes a market order; extended hours take none).
   - BUY STOP_LOSS_LIMIT, DAY, session ALL: `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`.
   - BUY STOP_LOSS, DAY, session CORE placed in the post-market: `OPENAPI_DAY_ORDER_NOT_ALLOWED_AFT_CORE_TIME_STOP_LIMIT` (no DAY stop can be placed after the regular close for later).
@@ -254,12 +255,13 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
   So a GTC CORE stop can be placed after the close. Not yet seen: whether it waits until the next 09:30 and works
   there, and how Detail and open orders show it overnight.
 - Pre-market, 2026-12-07 07:26-07:30 ET, Sandbox, server, release 465691b (evidence
-  `data/probes/2026-12-07/extended-122605/` SOFI, entry not filled, and `extended-122744/` NIO, 1 share held): the same
-  answers as in the post-market. BUY STOP_LOSS DAY ALL: `OPENAPI_GTX_NOT_SUPPORT_MARKET`; BUY STOP_LOSS_LIMIT DAY ALL:
-  `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`; BUY STOP_LOSS DAY CORE: accepted (`SUBMITTED`, it can act only from
-  09:30). With NIO held, the protective SELLs: STOP_LOSS_LIMIT DAY ALL and GTC ALL refused
-  (`OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`); STOP_LOSS GTC CORE accepted; STOP_LOSS_LIMIT GTC CORE refused
-  (`OPENAPI_ORDER_RISK_RULE_PRICE_AGGRESSIVE`). BUY LIMIT DAY ALL at the ask filled (NIO, 2.40); the closing SELL LIMIT,
+  `data/probes/2026-12-07/extended-122605/` SOFI, entry not filled, and `extended-122744/` NIO, 1 share held).
+  The same as in the post-market: every session-ALL stop refused (BUY STOP_LOSS DAY ALL:
+  `OPENAPI_GTX_NOT_SUPPORT_MARKET`; BUY STOP_LOSS_LIMIT DAY ALL and, with NIO held, SELL STOP_LOSS_LIMIT DAY ALL and GTC
+  ALL: `OPENAPI_STOP_ORDER_NOT_SUPPORT_EXTEND_HOUR`), and SELL STOP_LOSS GTC CORE accepted. Two differences: BUY
+  STOP_LOSS DAY CORE is accepted (`SUBMITTED`) before the open, where the post-market refuses it; SELL STOP_LOSS_LIMIT
+  GTC CORE was refused with `OPENAPI_ORDER_RISK_RULE_PRICE_AGGRESSIVE`, a price refusal, so whether the pre-market takes
+  that type at another price is UNPROVEN. Every accepted stop has session CORE and can act only from 09:30. BUY LIMIT DAY ALL at the ask filled (NIO, 2.40); the closing SELL LIMIT,
   session ALL, did not fill in the probe's wait and was cancelled, leaving 1 share to sell by hand (as with the slow
   post-market fills below). So no broker stop acts in the pre-market either.
 - BUY LIMIT, DAY, session ALL at the ask filled (1 share at 14.87); the closing SELL LIMIT, session ALL, below the bid filled; the final read showed position 0 and no working order.
