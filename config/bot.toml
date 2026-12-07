@@ -177,8 +177,8 @@ close_order_cutoff_seconds = 60
 half_days_enabled = false
 # Extended sessions. Each enabled session is its own trading window; orders in them are
 # LIMIT only with Webull session ALL. Nothing is held overnight: the last enabled window of the day flattens itself.
-# Webull takes no stop outside the regular session (proven for the post-market, F7 in docs/webull-facts.md; assumed for
-# the pre-market, not probed), so there the bot-watched stop protects
+# Webull takes no stop that acts outside the regular session (F7 in docs/webull-facts.md, probed in both sessions), so
+# there the bot-watched stop protects
 # (risk.watched_stop, exits by LIMIT: risk.extended_exit) and a trade gets its broker stop at the 09:30 hand-over
 # (docs/decisions.md).
 # Hold open positions from one enabled session into the next enabled one on the same day:

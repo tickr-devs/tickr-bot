@@ -266,7 +266,7 @@ All sessions (the thread "Enable premarket and after-hours trading" owns X4):
   protection at 09:30 (broker stop confirmed, else close) and at 16:00, session ALL or CORE per
   order; (4) the watchdog for an extended position, the app "watched by the bot" badge (mockup
   first) and lifting the load refusal. Waiting on the owner: probe Q1 in a pre-market (one command
-  any morning 04:00-09:30 ET); a pre-market stop probe (decision C, decisions.md 2026-12-02, which
+  any morning 04:00-09:30 ET); decision C (decisions.md 2026-12-02, which
   also settled normal size, 2 % spread, 2 confirm checks and a trailing watched stop; still open: exit
   offset steps, watch gap and blind counts measured first); a Sandbox probe of
   a DAY order with session ALL in each session and across 09:30 and 16:00.
