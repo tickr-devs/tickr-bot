@@ -31,19 +31,30 @@ def test_known_critical_files_match() -> None:
         "src/tickr/config.py",
         "config/bot.toml",
         "src/tickr/auth/__init__.py",
-        "Dockerfile",
-        "CLAUDE.md",
+        "ops/systemd/tickr-bot.service.template",
+        "ops/docker/entrypoint.sh",
+        "ops/auth/compose.yaml",
         "tests/test_invariants.py",
         "tests/risk/test_new.py",
         "tests/test_store.py",
         "tests/baseline.py",
         "tests/conftest.py",
-        ".github/workflows/claude-review.yml",
-        ".github/claude-review-critical.txt",
-        "tests/test_claude_review_critical.py",
     ]
     assert [path for path in known if not critical(path)] == []
 
 
 def test_ordinary_files_do_not_match() -> None:
-    assert [path for path in ("docs/backlog.md", "README.md") if critical(path)] == []
+    ordinary = [
+        "docs/backlog.md",
+        "README.md",
+        "CLAUDE.md",
+        "Dockerfile",
+        "uv.lock",
+        "ops/aws/training/main.tf",
+        "tests/ops/test_tickrun.py",
+        "tests/test_no_env_dumps.py",
+        ".github/workflows/ci.yml",
+        ".github/claude-review-critical.txt",
+        "tests/test_claude_review_critical.py",
+    ]
+    assert [path for path in ordinary if critical(path)] == []
