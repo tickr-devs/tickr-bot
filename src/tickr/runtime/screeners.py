@@ -28,6 +28,7 @@ from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.data.capture import SCREENER_RECORDED_FILE, CaptureWriter
 from tickr.data.discovery import SKIPPED_BUDGET
+from tickr.risk.timers import WindowKind, trading_windows, window_at
 
 RECORDER_SOURCE = "recorder"  # the `source` of the recorder's screener-skipped events
 
@@ -40,6 +41,27 @@ def extended_session(day: MarketDay, now: datetime) -> ScreenerSession | None:
     if day.regular_close <= now < day.extended_close:
         return ScreenerSession.POST
     return None
+
+
+# The screener and bars session of each trading window.
+WINDOW_SESSIONS = {WindowKind.PRE: ScreenerSession.PRE, WindowKind.REGULAR: ScreenerSession.REGULAR,
+                   WindowKind.POST: ScreenerSession.POST}
+
+
+def decision_session(day: MarketDay, now: datetime, config: Config,
+                     ) -> tuple[ScreenerSession, datetime] | None:
+    """(session, its window's open) when the active strategy decides at `now`: in the regular
+    session, and in an enabled pre-market or post-market window when the active strategy is
+    one of `[strategy] extended_hours_strategies`; else None. Discovery and evaluation read
+    that session's screeners and bars, from that open. Raises CalendarRefused on invalid
+    window offsets."""
+    window = window_at(trading_windows(day, config.session), now)
+    if window is None:
+        return None
+    if (window.kind is not WindowKind.REGULAR
+            and config.strategy.active not in config.strategy.extended_hours_strategies):
+        return None
+    return WINDOW_SESSIONS[window.kind], window.opens
 
 
 class ScreenerRecorder:

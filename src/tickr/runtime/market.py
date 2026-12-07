@@ -57,7 +57,7 @@ from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine, Leg
 from tickr.observers.ignition import Ignition
 from tickr.runtime.profiles import ProfileRecorder
-from tickr.runtime.screeners import ScreenerRecorder
+from tickr.runtime.screeners import ScreenerRecorder, decision_session
 from tickr.store import Store
 from tickr.strategy.base import Liquidity
 from tickr.types import Bar, Quote
@@ -205,9 +205,10 @@ class _StopsBetweenRequests:
         self._check()
         return self._source.profiles(symbols, budget_reserve=budget_reserve)
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0) -> list[Bar]:
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._check()
-        return self._source.bars(symbols, count, budget_reserve=budget_reserve)
+        return self._source.bars(symbols, count, budget_reserve=budget_reserve, session=session)
 
 
 @dataclass(frozen=True)
@@ -719,7 +720,9 @@ class MarketRuntime:
                 self.engine.request_exit(trade.trade_id, STREAM_LOST_EXIT)
 
     def discover(self) -> None:
-        """Start one discovery pass on the discovery thread, in the regular session, only in
+        """Start one discovery pass on the discovery thread, in a session the active strategy
+        decides in (`decision_session`: the regular one, or an enabled extended window it is
+        listed for), only in
         the first loop pass of a minute (after `tick` of that pass), only when no pass is in
         flight, and at least `discovery_interval_seconds` after the previous start, so the bars
         route's 60 s window is not asked twice for a whole pass. The interval is counted from
@@ -737,11 +740,16 @@ class MarketRuntime:
         interval = timedelta(seconds=float(self.config.market_data.discovery_interval_seconds))
         if self._discovery_anchor is not None and now - self._discovery_anchor < interval:
             return
-        regular, session_open = self._in_regular_session(now)
-        if not regular or session_open is None:
+        if self.calendar is None:
             return
-        assert self.calendar is not None  # a regular session was found in it
-        day = self.calendar.day_at(now)
+        try:
+            day = self.calendar.day_at(now)
+            deciding = decision_session(day, now, self.config)
+        except CalendarRefused:
+            return
+        if deciding is None:
+            return
+        session, session_open = deciding
         if self._worker.busy():
             return
         startup = self._discovery_anchor is None and now - self._started < interval
@@ -762,7 +770,7 @@ class MarketRuntime:
             begun = monotonic()
             try:
                 result = discover(source, settings, screen, session_open, clock, capture,
-                                  refused, today_bars, wait, checked)
+                                  refused, today_bars, wait, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
             failed: Exception | None = None

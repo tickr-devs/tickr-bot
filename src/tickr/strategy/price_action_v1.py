@@ -349,6 +349,13 @@ class PriceActionV1:
         if not checks[-1].passed:
             return ignore()
 
+        if context.extended:
+            # Relative volume and the session's VWAP compare today with regular sessions; an
+            # extended session's bars have no such reference, so these setups do not trade there.
+            checks.append(_flag("regular_session", False,
+                                "breakout and continuation trade the regular session only"))
+            return ignore()
+
         session = ind.current_session(bars)
         closes = [b.close for b in bars]
         last = bars[-1]

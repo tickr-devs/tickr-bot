@@ -1,7 +1,9 @@
 """Run the active strategy once per completed minute (spec 5) and hand each decision to the
 entry desk with exactly the bar and quote the strategy saw.
 
-Per completed minute, in the regular session, its bar fixed once: first the open positions' symbols
+Per completed minute, in a session the active strategy decides in (the regular one, and an
+enabled pre-market or post-market window it is listed for: `runtime.screeners.decision_session`),
+its bar fixed once: first the open positions' symbols
 and the WATCH symbols, with their own today's-bars read and their own history call, so a position's
 decision never waits behind discovery or the candidates; then, unless a decision now needs the
 loop, discovery starts on its own thread (`MarketRuntime.discover`, when due) and the loop goes on
@@ -9,7 +11,8 @@ with its broker work. The latest discovery candidates, 20 at a time, are evaluat
 loop pass of that same minute where no discovery pass is in flight (at once when none was started),
 from the candidate list the loop last collected; a minute that ends before that gets no candidate
 evaluation (journaled `evaluation-stopped`, stage `candidates-late`): the next minute is evaluated
-on its own bar, never the old one. Today's completed regular-session M1 bars come from `TodayBars`
+on its own bar, never the old one. Today's completed M1 bars of that session (from its window's
+open) come from `TodayBars`
 when a read was sent after the minute was over by our clock (discovery's, data/todaybars.py), else
 from `MarketData.bars` (only the symbols missing). As with any read, completeness trusts the local
 clock: a bar the provider publishes late is absent, and the strategy decides on the previous bar.
@@ -43,7 +46,7 @@ from typing import Protocol
 from tickr.broker.base import BrokerError
 from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, ScreenerRow
+from tickr.data.base import MarketData, MarketDataError, ScreenerRow, ScreenerSession
 from tickr.data.history import HistoryRead, HistoryReader, SessionHistory
 from tickr.data.todaybars import TodayBars, reaches_open
 from tickr.engine.core import Engine, Leg
@@ -51,6 +54,7 @@ from tickr.runtime.entries import EntryDesk, daily_loss_room
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.preload import HistoryPreload
 from tickr.runtime.protection import busy
+from tickr.runtime.screeners import decision_session
 from tickr.strategy.base import (
     PositionView,
     SizingLimits,
@@ -152,6 +156,8 @@ class Evaluator:
         # The minute being evaluated and how many histories it read back from their files.
         self._reloads: tuple[datetime, int] | None = None
         self._budget: Decimal | None = None  # daily loss room of the current minute
+        # The session the strategy decides in now (its bars are read from it).
+        self._session = ScreenerSession.REGULAR
         self._remainder = self._pending_remainder()
 
     def _journal(self, kind: str, body: dict[str, object]) -> None:
@@ -211,22 +217,23 @@ class Evaluator:
             return
         try:
             day = self.calendar.day_at(now)
+            deciding = decision_session(day, now, self.config)
         except CalendarRefused:
             return
-        if now < day.regular_open:
-            # Reads only; nothing before the open decides.
-            self.preload.tick(day, now, market.record_screeners(day, now))
+        if deciding is None:
+            # Reads only: outside every session the active strategy decides in.
+            rows = market.record_screeners(day, now)
+            if now < day.regular_open:
+                self.preload.tick(day, now, rows)
             return
-        if not day.in_regular_session(now):
-            market.record_screeners(day, now)
-            return
+        self._session, session_open = deciding
         bar_start = now.replace(second=0, microsecond=0) - M1
-        if bar_start >= day.regular_open and bar_start != self._last_bar:
+        if bar_start >= session_open and bar_start != self._last_bar:
             self._late()
             positions = self._positions()
             self._budget = self._loss_budget(now)
             first = list(dict.fromkeys([*sorted(positions), *sorted(self.watch)]))
-            stopped = self._run(first, bar_start, day.regular_open, positions, late=None,
+            stopped = self._run(first, bar_start, session_open, positions, late=None,
                                 rest=lambda: [s for s in market.candidates()
                                               if s not in first])
             self._last_bar = bar_start  # only once the positions' minute is done
@@ -245,7 +252,7 @@ class Evaluator:
         first = self._waiting[1]
         self._waiting = None
         later = [s for s in market.candidates() if s not in first]
-        self._run(later, bar_start, day.regular_open, self._positions(), late=None)
+        self._run(later, bar_start, session_open, self._positions(), late=None)
 
     def _late(self) -> None:
         """The candidates of the waiting minute were never evaluated: its minute is over
@@ -266,15 +273,21 @@ class Evaluator:
             self.engine.store.append(REMAINDER, {"symbols": symbols}, key=bar_start.isoformat(),
                                      run_id=self.engine.run_id)
         try:
-            regular_open = self.calendar.day_at(bar_start).regular_open
+            deciding = decision_session(self.calendar.day_at(bar_start), bar_start, self.config)
         except CalendarRefused as exc:
             self._journal(EVALUATION_STOPPED, {"bar_start": bar_start.isoformat(),
                                                "stage": "remainder", "symbols": symbols,
                                                "error": exc.cause})
             return
-        self._run(symbols, bar_start, regular_open, self._positions(), late=quotes)
+        if deciding is None:  # the bar is of no session the strategy decides in (config changed)
+            self._journal(EVALUATION_STOPPED, {"bar_start": bar_start.isoformat(),
+                                               "stage": "remainder", "symbols": symbols,
+                                               "error": "no-session"})
+            return
+        self._session, session_open = deciding
+        self._run(symbols, bar_start, session_open, self._positions(), late=quotes)
 
-    def _run(self, ordered: list[str], bar_start: datetime, regular_open: datetime,
+    def _run(self, ordered: list[str], bar_start: datetime, session_open: datetime,
              positions: dict[str, PositionView], late: dict[str, Quote | None] | None,
              rest: Callable[[], list[str]] = list) -> bool:
         """Evaluate `ordered` on the bar starting at `bar_start`, 20 symbols at a time (their
@@ -290,7 +303,7 @@ class Evaluator:
         for n, chunk in enumerate(_chunks(ordered, size)):
             left = list(ordered[n * size:])
             now = self.now()
-            read = self._today_bars(list(chunk), bar_start, regular_open)
+            read = self._today_bars(list(chunk), bar_start, session_open)
             if isinstance(read, Exception):  # RateLimited, DelayedData, a failed read
                 self._stopped(late, {"bar_start": bar_start.isoformat(),
                                      "stage": stage + "bars", "error": type(read).__name__},
@@ -300,10 +313,10 @@ class Evaluator:
             whole: set[str] = set()
             for symbol in chunk:
                 own = [b for b in read[symbol]
-                       if regular_open <= b.start <= bar_start and b.start + M1 <= now]
+                       if session_open <= b.start <= bar_start and b.start + M1 <= now]
                 if own:
                     owns[symbol] = own
-                    if reaches_open(read[symbol], regular_open, md.bars_per_symbol):
+                    if reaches_open(read[symbol], session_open, md.bars_per_symbol):
                         whole.add(symbol)
                 elif late is not None:
                     self._stopped(late, {"bar_start": bar_start.isoformat(),
@@ -322,11 +335,11 @@ class Evaluator:
                     return True
                 if late is not None:
                     self._evaluate(symbol, owns[symbol], history, positions.get(symbol), now,
-                                   regular_open if symbol in whole else None,
+                                   session_open if symbol in whole else None,
                                    late_quote=late.get(symbol), late=True)
                     continue
                 self._evaluate(symbol, owns[symbol], history, positions.get(symbol), now,
-                               regular_open if symbol in whole else None)
+                               session_open if symbol in whole else None)
                 cause = busy(self.engine)
                 if cause is not None:  # an entry or exit just went out: protect it first
                     after = left[left.index(symbol) + 1:]
@@ -348,7 +361,7 @@ class Evaluator:
         self._reloads = held
 
     def _today_bars(self, chunk: list[str], bar_start: datetime,
-                    regular_open: datetime) -> dict[str, tuple[Bar, ...]] | Exception:
+                    session_open: datetime) -> dict[str, tuple[Bar, ...]] | Exception:
         """Today's bars of `chunk`: discovery's read when it was sent after the minute was
         over, else one read here of the symbols missing (kept for later minutes and
         remainders too). The read's error is returned, not raised."""
@@ -356,7 +369,7 @@ class Evaluator:
         found: dict[str, tuple[Bar, ...]] = {}
         missing: list[str] = []
         for symbol in chunk:
-            kept = self.today_bars.complete(regular_open, symbol, bar_start + M1)
+            kept = self.today_bars.complete(session_open, symbol, bar_start + M1)
             if kept is None:
                 missing.append(symbol)
             else:
@@ -365,10 +378,10 @@ class Evaluator:
             return found
         sent = self.now()  # before the request (see TodayBars)
         try:
-            bars = self.source.bars(missing, md.bars_per_symbol)
+            bars = self.source.bars(missing, md.bars_per_symbol, session=self._session)
         except (MarketDataError, BrokerError) as exc:  # RateLimited, DelayedData included
             return exc
-        self.today_bars.put(regular_open, missing, bars, sent)
+        self.today_bars.put(session_open, missing, bars, sent)
         for symbol in missing:
             found[symbol] = tuple(b for b in bars if b.symbol == symbol)
         return found
@@ -426,7 +439,8 @@ class Evaluator:
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
         context = SymbolContext(symbol, tuple(bars), prior, quote, position, self._budget,
-                                session_open, SizingLimits.of(self.config.risk))
+                                session_open, SizingLimits.of(self.config.risk),
+                                extended=self._session is not ScreenerSession.REGULAR)
         try:
             decision = self.strategy.evaluate(context)
         except Exception as exc:  # noqa: BLE001 - a strategy bug never ends the loop

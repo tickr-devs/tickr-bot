@@ -1250,8 +1250,11 @@ MILLISECONDS_PER_SECOND = 1000
 SECURITY_TYPE_KEY = "sub_category"
 # Bar `time` wire format (probe M2): "2026-11-13T20:59:00.000+0000", UTC, the bar's START.
 BAR_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%f%z"
-# Bars are requested for the regular session only (the default); any other session is refused.
+# Bars are requested for one session at a time (the regular one by default, probe M4); a bar of
+# any other session is refused.
 BAR_SESSION_REGULAR = "RTH"
+BAR_SESSION_LABELS = {ScreenerSession.REGULAR: BAR_SESSION_REGULAR, ScreenerSession.PRE: "PRE",
+                      ScreenerSession.POST: "ATH"}
 # Chart M1 bars ask for every session probe M4 proved (PRE 04:00-09:29, RTH, ATH 16:00-19:59 ET;
 # no overnight bars), sent comma-joined as the SDK does (`set_trading_sessions`).
 BAR_SESSIONS_ALL = ("PRE", BAR_SESSION_REGULAR, "ATH")
@@ -1437,10 +1440,11 @@ def read_regular_ticks(body: Any, symbol: str) -> list[TradePrint]:
     return prints
 
 
-def read_bars(body: Any) -> list[Bar]:
+def read_bars(body: Any, session: str = BAR_SESSION_REGULAR) -> list[Bar]:
     """Bars body `{result: [{delay_minutes, instrument_id, symbol, result: [bar...]}]}` -> bars,
     oldest first per symbol (the wire order is newest first, probe M2). Any series with
-    delay_minutes != 0 raises DelayedData; a bar outside the regular session is refused. The
+    delay_minutes != 0 raises DelayedData; a bar of another `trading_session` than the one
+    asked (`session`, a wire label) is refused. The
     last regular bar (15:59 ET) includes the closing auction volume."""
     if not isinstance(body, Mapping):
         raise MalformedResponse("bars: expected an object with 'result'")
@@ -1465,9 +1469,9 @@ def read_bars(body: Any) -> list[Bar]:
         own = []
         for number, row in enumerate(rows):
             at = f"{where}.result[{number}]"
-            session = str(_require(row, "trading_session", at))
-            if session != BAR_SESSION_REGULAR:
-                raise MalformedResponse(f"{at}: trading_session {session!r} not requested")
+            row_session = str(_require(row, "trading_session", at))
+            if row_session != session:
+                raise MalformedResponse(f"{at}: trading_session {row_session!r} not requested")
             own.append(Bar(
                 symbol=symbol,
                 start=_bar_time(_require(row, "time", at), f"{at}.time"),
@@ -1697,14 +1701,18 @@ class WebullMarketData:
                                     self._utc_now()))
         return found
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0) -> list[Bar]:
-        body = self._read(Route.BARS, {
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
+        params: dict[str, Any] = {
             "symbols": list(symbols),
             "category": self._category,
             "timespan": BARS_TIMESPAN_M1,
             "count": str(count),
-        }, budget_reserve)
-        return read_bars(body)
+        }
+        label = BAR_SESSION_LABELS[session]
+        if label != BAR_SESSION_REGULAR:  # omitted = the regular session only (probe M4)
+            params["trading_sessions"] = label
+        return read_bars(self._read(Route.BARS, params, budget_reserve), label)
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]:

@@ -34,8 +34,8 @@ class ScreenerKind(StrEnum):
 
 
 class ScreenerSession(StrEnum):
-    """Which session's change the gainers and losers rank by: the regular session's (also
-    discovery's), the pre-market's or the post-market's. The top actives have one ranking."""
+    """A trading session of the day: which session's change the gainers and losers rank by
+    (the top actives have one ranking), and which session's M1 bars a bars read returns."""
 
     REGULAR = "REGULAR"
     PRE = "PRE"
@@ -243,10 +243,12 @@ class MarketData(Protocol):
         instrument_id), leaving `budget_reserve` requests of the route free."""
         ...
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0) -> list[Bar]:
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         """Up to `count` most recent M1 bars per symbol, oldest first per symbol.
 
         May include the bar of the minute in progress; callers keep completed bars only.
+        `session`: the session whose bars are returned (the regular session's by default).
         `budget_reserve`: requests of the bars route this read must leave free in the budget
         window (discovery keeps them for evaluation and history); refused as `RateLimited`
         (cause `reserved`) when only those are left.
@@ -407,7 +409,8 @@ class FakeMarketData:
         self._call("profiles", symbols)
         return [p for s in symbols for p in self._profiles.get(s, [])]
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0) -> list[Bar]:
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self.bars_reserves.append(budget_reserve)
         self._call("bars", symbols)
         if self._bars_delay is not None:

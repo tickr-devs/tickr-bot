@@ -590,3 +590,19 @@ def test_regular_trades_reads_the_ticks_route_for_the_regular_session() -> None:
     assert len(md.regular_trades("QQQ", 1000)) == 5
     assert transport.sent[0] == (Route.TICKS, {"symbol": "QQQ", "category": "US_STOCK",
                                                "count": "1000", "trading_sessions": "RTH"})
+
+
+@pytest.mark.parametrize(("session", "label"), [(ScreenerSession.PRE, "PRE"),
+                                                (ScreenerSession.POST, "ATH")])
+def test_an_extended_bars_read_asks_that_session_alone_and_refuses_others(session, label):
+    def body(row_label: str) -> dict[str, Any]:
+        rows = [{**bar_row(0), "trading_session": row_label}]
+        return {"result": [{"delay_minutes": 0, "instrument_id": "1", "symbol": "AAA",
+                            "result": rows}]}
+    md, transport = adapter(ok(body(label)), ok(body("RTH")))
+    assert len(md.bars(["AAA"], 5, session=session)) == 1
+    assert transport.sent[0] == (Route.BARS, {"symbols": ["AAA"], "category": "US_STOCK",
+                                              "timespan": "M1", "count": "5",
+                                              "trading_sessions": label})
+    with pytest.raises(MalformedResponse, match="RTH"):
+        md.bars(["AAA"], 5, session=session)  # a regular bar in an extended read

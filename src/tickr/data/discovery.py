@@ -68,6 +68,7 @@ from tickr.data.base import (
     MarketData,
     ScreenerKind,
     ScreenerRow,
+    ScreenerSession,
     read_without_refused,
 )
 from tickr.data.movers import Mover, Signal
@@ -497,6 +498,7 @@ def discover(
     today_bars: TodayBars | None = None,
     wait: Callable[[float], object] | None = None,
     checked_symbols: CheckedSymbols | None = None,
+    trading_session: ScreenerSession = ScreenerSession.REGULAR,
 ) -> DiscoveryResult:
     """Run one discovery pass with `screen` (the active strategy) as the liquidity rules.
     `clock` returns the aware current time. `refused_symbols` carries the symbols refused as
@@ -507,7 +509,9 @@ def discover(
     whole pass (`BudgetPacer`); without it, and always for a snapshot read (that route keeps no
     reserve for the trading path), the pass stops at the first refusal. `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
-    least recently decided first, and keeps its candidates in screener order.
+    least recently decided first, and keeps its candidates in screener order. `trading_session`
+    is the trading session discovered in (from `session_open`): the gainers and losers rank by its
+    change, and the bars read is of that session.
 
     A bar counts as complete only when its minute ended before the request that returned it
     was sent (that request's own send time, taken after any wait for the budget), and the
@@ -533,7 +537,7 @@ def discover(
     kinds = list(ScreenerKind)
     for number, kind in enumerate(kinds):
         try:
-            got = source.screener(kind)
+            got = source.screener(kind, trading_session)
         except RateLimited as exc:
             if capture is not None:
                 capture.screener_skipped(kinds[number:], SKIPPED_BUDGET, DISCOVERY_SOURCE,
@@ -630,7 +634,8 @@ def discover(
                       sent_at: dict[str, datetime] = sent_at) -> list[Bar]:
             at = clock()  # right before the send, after any wait for the budget
             got = source.bars(symbols, settings.bars_per_symbol,
-                              budget_reserve=settings.bars_budget_reserve)
+                              budget_reserve=settings.bars_budget_reserve,
+                              session=trading_session)
             sent_at.update(dict.fromkeys(symbols, at))
             return got
 
