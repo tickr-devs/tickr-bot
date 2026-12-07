@@ -452,8 +452,8 @@ is fetched again (request budget) the next time its history is not in memory.
 From the pre-market open to the regular open, and from the regular close to the extended close
 (the calendar's hours), the bot reads the gainers, losers and top actives every `[market_data]
 screener_record_seconds`, on the first loop pass of a minute, and appends them as they came to
-`<capture>/<date>/screener-recorded.jsonl` (discovery's own reads in the regular session stay in
-`screener.jsonl`). There the gainers and losers rank by the pre-market's or the post-market's
+`<capture>/<date>/screener-recorded.jsonl` (discovery's own reads, in every session it runs in, go
+to `screener.jsonl`, the file the app's flow splits into passes). There the gainers and losers rank by the pre-market's or the post-market's
 change (`[market_data] premarket_gainers_losers_rank_type`,
 `postmarket_gainers_losers_rank_type`), and each record says which in `session`. A list not
 read, because the request budget was spent or the read failed, is written to `events.jsonl` in

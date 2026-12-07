@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -495,6 +496,31 @@ def test_flow_reads_a_half_written_last_line_later_and_refuses_a_malformed_one(a
     resp, payload = request(api, "GET", "/flow")
     assert (resp.status, doc(payload)["error"]) == (503, "unavailable")
     assert "capture file unreadable" in doc(payload)["cause"]
+
+
+def test_flow_shows_an_extended_discovery_pass_and_refuses_an_unknown_session(api, cfg):
+    from tickr.data.base import ScreenerSession
+
+    writer = CaptureWriter.from_config(cfg, "webull")
+    at = BAR - timedelta(minutes=20)
+    g, act = ScreenerKind.GAINERS, ScreenerKind.TOP_ACTIVES
+    writer.screener([_row(g, 1, "ABCD")], "webull", at, session=ScreenerSession.PRE)
+    writer.screener([_row(act, 1, "SPY", security="ETF")], "webull",
+                    at + timedelta(seconds=1), session=ScreenerSession.PRE)
+    # The recorder's lists are no discovery pass: they never reach the flow.
+    writer.recorded_screener([_row(g, 1, "QQQQ")], "webull", at, ScreenerSession.PRE)
+    writer.close()
+    body = _get(api, "/flow", "flow-v1")
+    assert {c["symbol"] for c in body["chips"]} == {"ABCD", "SPY"}
+    stages = {s["stage"]: s["symbols"] for s in body["stages"]}
+    assert (stages["screeners"], stages["universe"]) == (["ABCD", "SPY"], ["ABCD"])
+    path = api.settings.history.capture / DAY.isoformat() / "screener.jsonl"
+    record = json.loads(path.read_text("utf-8").splitlines()[0])
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**record, "session": "REGULAR"}) + "\n")
+    resp, payload = request(api, "GET", "/flow")
+    assert (resp.status, doc(payload)["error"]) == (503, "unavailable")
+    assert "unknown session" in doc(payload)["cause"]
 
 
 def test_flow_reads_the_screener_capture_again_only_when_it_changed(api, cfg, monkeypatch):

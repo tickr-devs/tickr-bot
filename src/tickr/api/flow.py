@@ -1,8 +1,9 @@
 """GET /flow: the day's pipeline from screeners to broker stops, from records only.
 
 Read-only. Sources (docs/api.md, "GET /flow"):
-- screener chips, the screeners and universe stages: the day's captured `screener.jsonl`; the
-  universe filter is applied again to each captured pass with the discovery code itself
+- screener chips, the screeners and universe stages: the day's captured `screener.jsonl` (every
+  discovery pass, in the regular session and in an extended one the active strategy decides
+  in); the universe filter is applied again to each captured pass with the discovery code itself
   (`merge`, `universe_cause`) and the configured allowed lists, because the bot records only
   the pass totals, not each symbol's refusal;
 - strategy and risk stages: the decision file (active strategy);
@@ -24,7 +25,7 @@ from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
 from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_text
 from tickr.calendar import ny_date_of
-from tickr.data.base import ScreenerKind, ScreenerRow
+from tickr.data.base import ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.data.capture import SCREENER_FILE, CaptureError
 from tickr.data.discovery import DiscoverySettings, merge, universe_cause
 from tickr.research.records import Admission, DecisionRecord
@@ -32,6 +33,9 @@ from tickr.strategy.base import Verdict
 
 _RECORD_KEYS = frozenset({"kind", "rank", "instrument_id", "symbol", "exchange_code", "currency",
                           "security_type", "fields", "provider", "receipt_time"})
+# A discovery pass outside the regular session also names the session its lists rank by.
+_SESSION_KEY = "session"
+_EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 _KIND_ORDER = {kind: index for index, kind in enumerate(ScreenerKind)}
 PERCENT = Decimal(100)
 PRICE, PRE_CLOSE = "price", "pre_close"  # Webull screener row keys (docs/webull-facts.md)
@@ -45,8 +49,10 @@ def screener_path(capture: Path, day: date) -> Path | None:
 
 
 def _row(raw: Any) -> tuple[datetime, ScreenerRow]:
-    if not isinstance(raw, dict) or set(raw) != _RECORD_KEYS:
+    if not isinstance(raw, dict) or set(raw) - {_SESSION_KEY} != _RECORD_KEYS:
         raise RowRefused("not a captured screener record")
+    if _SESSION_KEY in raw and raw[_SESSION_KEY] not in _EXTENDED_SESSIONS:
+        raise RowRefused("a screener record names an unknown session")
     texts = ("instrument_id", "symbol", "exchange_code", "currency")
     fields = raw["fields"]
     if (not all(isinstance(raw[k], str) for k in texts)

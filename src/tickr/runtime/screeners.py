@@ -94,6 +94,6 @@ class ScreenerRecorder:
                     self.capture.screener_skipped(kinds[number:], cause, RECORDER_SOURCE, now)
                 return None
             if self.capture is not None:
-                self.capture.screener(got, self.source.provider, now, session=session)
+                self.capture.recorded_screener(got, self.source.provider, now, session)
             rows.extend(got)
         return rows

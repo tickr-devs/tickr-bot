@@ -334,3 +334,18 @@ def test_extended_bars_go_to_their_own_file_with_their_session(tmp_path):
     assert not (tmp_path / DAY / "bars.jsonl").exists()
     written = lines(tmp_path / DAY / "bars-extended.jsonl")
     assert len(written) == 2 and {r["session"] for r in written} == {"PRE"}
+
+
+def test_discovery_lists_go_to_the_flow_file_and_recorder_lists_to_their_own(tmp_path):
+    from tickr.data.base import ScreenerSession
+
+    w = CaptureWriter(tmp_path, "fake")
+    w.screener([row(ScreenerKind.GAINERS, 1, "AAA")], "fake", NOW)
+    w.screener([row(ScreenerKind.GAINERS, 1, "BBB")], "fake", NOW, session=ScreenerSession.PRE)
+    w.recorded_screener([row(ScreenerKind.GAINERS, 1, "CCC")], "fake", NOW,
+                        ScreenerSession.POST)
+    w.close()
+    passes = lines(tmp_path / DAY / "screener.jsonl")
+    assert [(r["symbol"], r.get("session")) for r in passes] == [("AAA", None), ("BBB", "PRE")]
+    recorded = lines(tmp_path / DAY / "screener-recorded.jsonl")
+    assert [(r["symbol"], r["session"]) for r in recorded] == [("CCC", "POST")]

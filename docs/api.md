@@ -2013,8 +2013,9 @@ value is derived from what the bot already records; nothing is written, the brok
 read. Archived (`.gz`) files are read the same way; a last line still being written today is
 not read yet.
 
-`chips`: one per symbol a screener listed that day, from the captured `screener.jsonl`, most
-recently listed first (within a discovery pass: gainers, losers, top actives, each by rank).
+`chips`: one per symbol a screener listed that day, from the captured `screener.jsonl` (every
+discovery pass: the regular session's and, when the active strategy decides there, the pre-market's
+and post-market's, whose records also name their `session`), most recently listed first (within a discovery pass: gainers, losers, top actives, each by rank).
 - `sources`: every screener that listed it that day: `GAINERS` `LOSERS` `TOP_ACTIVES`.
 - `ranks`: `{kind, rank}` per screener in `sources` order: its rank (1 is first) in the
   latest list of that screener that held it. Added later; older bots omit it.
