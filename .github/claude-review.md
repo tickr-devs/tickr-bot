@@ -27,8 +27,8 @@ whether something is a bug, read more code until you know.
 
 The model reviewing this pull request was chosen by `.github/claude-review-critical.txt` (a
 list of path patterns) and a triage by meaning. When the pull request adds code of trading,
-the broker keys, sign-in or the bot's startup under a path that no pattern there covers, ask for
-a pattern to be added in the same pull request.
+the broker keys, sign-in, the bot's startup or the review gate under a path that no pattern
+there covers, ask for a pattern to be added in the same pull request.
 
 Rules that apply in every repository here:
 

@@ -47,3 +47,7 @@ tests/conftest.py
 tests/baseline.py
 tests/funded.py
 tests/rehearsal/*
+# The review gate: the model list above, the review instructions and the workflow that calls the
+# reviewer. Without it here a change that removes this floor would skip the critical-path model.
+.github/claude-review*
+.github/workflows/claude-review.yml

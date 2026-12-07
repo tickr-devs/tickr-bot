@@ -39,6 +39,9 @@ def test_known_critical_files_match() -> None:
         "tests/test_store.py",
         "tests/baseline.py",
         "tests/conftest.py",
+        ".github/claude-review-critical.txt",
+        ".github/claude-review.md",
+        ".github/workflows/claude-review.yml",
     ]
     assert [path for path in known if not critical(path)] == []
 
@@ -54,7 +57,6 @@ def test_ordinary_files_do_not_match() -> None:
         "tests/ops/test_tickrun.py",
         "tests/test_no_env_dumps.py",
         ".github/workflows/ci.yml",
-        ".github/claude-review-critical.txt",
         "tests/test_claude_review_critical.py",
     ]
     assert [path for path in ordinary if critical(path)] == []
