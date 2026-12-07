@@ -77,6 +77,7 @@
  ],
  "entry_block_causes": [
   "after_last_entry",
+  "before_first_entry",
   "bot_starting",
   "bot_stopped",
   "bot_stopping",
@@ -89,6 +90,7 @@
   "outside_regular_session",
   "own_trade_open",
   "stop_out_streak",
+  "strategy_not_extended",
   "strategy_not_loaded",
   "trading_gate_closed",
   "weekly_ceiling",

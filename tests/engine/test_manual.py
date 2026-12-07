@@ -252,19 +252,24 @@ def test_resume_late_closes_only_before_the_close(tmp_path, monkeypatch, capsys,
 
 
 def test_flatten_deadline_from_calendar():
-    from tickr.engine.manual import flatten_deadline
-    assert flatten_deadline(CFG, CAL, MONDAY_11) > MONDAY_11
-    late = MONDAY_11.replace(hour=15, minute=59)
-    assert flatten_deadline(CFG, CAL, late) == late
-    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
-    assert flatten_deadline(CFG, CAL, saturday) == saturday
-    # Carried across sessions into an enabled post-market: its flatten, not the regular one.
     from dataclasses import replace as dc_replace
-    post = dc_replace(CFG, session=dc_replace(CFG.session, postmarket_enabled=True,
-                                              carry_across_sessions=True))
+
+    from tickr.engine.manual import flatten_deadline, operator_flatten_deadline
     from tickr.risk.timers import WindowKind, flatten_times
-    last = flatten_times(CAL.day_at(late), post.session)[WindowKind.POST]
-    assert flatten_deadline(post, CAL, late) == last > late
+
+    late = MONDAY_11.replace(hour=15, minute=59)
+    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
+    # The operator commands' engine cannot hand a trade over at 16:00: the regular flatten.
+    assert operator_flatten_deadline(CFG, CAL, MONDAY_11) > MONDAY_11
+    assert operator_flatten_deadline(CFG, CAL, late) == late
+    assert operator_flatten_deadline(CFG, CAL, saturday) == saturday
+    # The bot's timer: carried across sessions into the enabled post-market, its flatten.
+    last = flatten_times(CAL.day_at(late), CFG.session)[WindowKind.POST]
+    assert flatten_deadline(CFG, CAL, late) == last > late
+    assert flatten_deadline(CFG, CAL, saturday) == saturday
+    regular = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=False,
+                                                 postmarket_enabled=False))
+    assert flatten_deadline(regular, CAL, late) == late
 
 
 def test_refused_close_never_loops(tmp_path):

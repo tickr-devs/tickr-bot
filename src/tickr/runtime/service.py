@@ -43,9 +43,9 @@ from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, OrderRow, Sen
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
-from tickr.risk.admission import Admission, AdmissionLimits, session_refusal
+from tickr.risk.admission import Admission, AdmissionLimits, entry_window
 from tickr.risk.causes import AdmissionCause
-from tickr.risk.timers import WindowKind, flatten_times
+from tickr.risk.timers import WindowKind, flatten_times, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
     AccountReads,
@@ -899,9 +899,15 @@ class Service:
 
         now = self.now()
         day = entries.session_at(self.calendar, now)
-        refused = session_refusal(day, now, AdmissionLimits.from_config(self.config))
-        if refused is not None:
-            return self._session_block(day, refused)
+        limits = AdmissionLimits.from_config(self.config)
+        found = entry_window(day, now, limits)
+        if isinstance(found, Admission):
+            return self._session_block(day, found)
+        if (found.kind is not WindowKind.REGULAR
+                and self.config.strategy.active not in limits.extended_hours_strategies):
+            return api.EntryBlock("strategy_not_extended",
+                                  f"The active strategy does not trade the {found.kind}.",
+                                  attention=False, params={"window": str(found.kind)})
         if entries.slots_in_use(self.engine) >= self._entry_config().risk.max_open_positions:
             return api.EntryBlock(api.OWN_TRADE_OPEN, "The bot already has a trade open.",
                                   attention=False)
@@ -923,18 +929,26 @@ class Service:
             return api.EntryBlock("no_session_today",
                                   "Half day: the bot does not trade half days.",
                                   attention=False, params={"day": "half_day"})
-        if refused.cause is AdmissionCause.OUTSIDE_REGULAR_SESSION:
-            opens = f"{day.regular_open.astimezone(NEW_YORK):%H:%M}"
-            closes = f"{day.regular_close.astimezone(NEW_YORK):%H:%M}"
+        try:
+            windows = trading_windows(day, self.config.session)
+        except CalendarRefused:  # SESSION_TIMES_INVALID: the calendar block below
+            windows = ()
+        window = window_at(windows, self.now())
+        if refused.cause is AdmissionCause.OUTSIDE_REGULAR_SESSION and windows:
+            # The enabled windows touch end to end: their span is one interval.
+            opens = f"{windows[0].opens.astimezone(NEW_YORK):%H:%M}"
+            closes = f"{windows[-1].closes.astimezone(NEW_YORK):%H:%M}"
             return api.EntryBlock(
                 "outside_regular_session",
-                f"Outside the regular session ({opens}-{closes} New York).", attention=False,
+                f"Outside the trading sessions ({opens}-{closes} New York).", attention=False,
                 params={"open": opens, "close": closes})
-        if refused.cause is AdmissionCause.AFTER_LAST_ENTRY:
-            session = self.config.session
-            times = day.session_times(session.last_entry_minutes_before_close,
-                                      session.flatten_minutes_before_close)
-            last = f"{times.last_entry.astimezone(NEW_YORK):%H:%M}"
+        if refused.cause is AdmissionCause.BEFORE_FIRST_ENTRY and window is not None:
+            first = f"{window.first_entry.astimezone(NEW_YORK):%H:%M}"
+            return api.EntryBlock("before_first_entry",
+                                  f"Before the first entry time ({first} New York).",
+                                  attention=False, params={"time": first})
+        if refused.cause is AdmissionCause.AFTER_LAST_ENTRY and window is not None:
+            last = f"{window.last_entry.astimezone(NEW_YORK):%H:%M}"
             return api.EntryBlock("after_last_entry",
                                   f"Past the last entry time ({last} New York).",
                                   attention=False, params={"time": last})

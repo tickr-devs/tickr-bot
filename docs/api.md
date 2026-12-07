@@ -412,7 +412,8 @@ is set after a stop-bot, which refuses every scheduled start until Start (`opera
 code and `attention` says how to show it. `attention: true` is a real block (trading gate,
 operator pause, a fence: the code is the fence name with `_`, a daily ceiling, strategy not
 loaded, `calendar_unknown`). `attention: false` is an ordinary state that passes on its own:
-`no_session_today`, `outside_regular_session`, `after_last_entry`, `own_trade_open`.
+`no_session_today`, `outside_regular_session`, `before_first_entry`, `after_last_entry`,
+`strategy_not_extended`, `own_trade_open`.
 `fences[].kind` is the bot's fence name, with its key after a colon when it has one
 (`foreign-position:ABCD`, `foreign-order:<client order id>`, `broker-read-failed:open-orders`,
 `unprotected:<trade>`): match the part before the colon.
@@ -424,7 +425,11 @@ fallback). Each `params` is an object of plain-text values: numbers as written, 
 New York, days `YYYY-MM-DD`. Codes are read from the bot's own texts against the exact shapes
 it writes (`api/reasons.py`); a text of any other shape is code `unrecognized` with `{}`, and
 clients show the text.
-- `entry_block.params`: `outside_regular_session` `{open, close}`; `after_last_entry` `{time}`;
+- `entry_block.params`: `outside_regular_session` `{open, close}` (the first enabled window's
+  open and the last one's close); `before_first_entry` `{time}` (the open window's first entry);
+  `after_last_entry` `{time}` (the open window's last entry); `strategy_not_extended` `{window}`
+  (`pre-market`, `post-market`: the active strategy is not in `[strategy]
+  extended_hours_strategies`);
   `daily_ceiling` `{limit_usd, min_room_usd}`; `weekly_ceiling` `{limit_usd}`;
   `stop_out_streak` `{count, limit}`; `no_session_today` `{day}` (`weekend`,
   `holiday`, `half_day`); `calendar_unknown` `{calendar}` (`not_loaded`, or the calendar or
@@ -1192,9 +1197,9 @@ reads and writes nothing for it.
 - `launchd`: the preflight, bot and watchdog jobs as configured: `local_time` "HH:MM" in the Mac's
   own time zone and launchd `weekdays` (1 = Monday ... 5 = Friday). No next time is computed: the
   API does not guess the Mac's time zone rules, and the session calendar still decides each day.
-- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` and
-  `regular_close`, and the calendar's extended hours `premarket_open` and `extended_close`
-  (shown, not traded), or null with `session_cause` (a weekend, a closure, a half day with
+- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` (those of
+  the day's last enabled trading window: the post-market's when it is on) and `regular_close`,
+  and the calendar's extended hours `premarket_open` and `extended_close`, or null with `session_cause` (a weekend, a closure, a half day with
   `half_days_enabled = false`, a calendar that does not cover today). `premarket_open` and
   `extended_close` were added after version 1 shipped: a reader takes a session without them as
   having unknown extended hours; the bot always writes them.

@@ -160,12 +160,14 @@ calendar_file = "config/calendar/us-equity-2026.json"
 # the flatten); read by safety.
 last_entry_minutes_before_close = 25
 # All positions closed this many minutes before the regular close (15:45 ET on a normal day: room for
-# the flatten of up to 20 slots, one stop at a time, before close_order_cutoff_seconds); read by runtime.
+# the flatten of up to 20 slots, one stop at a time, before close_order_cutoff_seconds) when the regular session flattens
+# its own trades (no post-market, or carry_across_sessions = false); read by runtime.
 flatten_minutes_before_close = 15
 # Seconds after the flatten time before broker reads must show nothing of ours left (alert not-flat-after-flatten,
 # day-end record); must cover the flatten of every slot ([risk] max_open_positions x [orders] max_stops_per_trade x 2 x
 # detail_poll_seconds, 480 s at 20 slots) plus [orders] reconcile_interval_seconds (start-time check,
-# runtime.jobtimes.check_timings); 500 s = 15:53:20 ET on a normal day, sized for 20 slots; read by runtime.dayend.
+# runtime.jobtimes.check_timings); 500 s after the day's last flatten (19:38:20 ET with the post-market on, 15:53:20 ET
+# without), sized for 20 slots; read by runtime.dayend.
 flatten_grace_seconds = 500
 # Seconds before the regular close (the calendar's early close on a half day) from which no closing MARKET order is sent
 # until the next regular open: the trade keeps its broker stop, the engine sets the market-closed fence and the owner gets
@@ -175,16 +177,17 @@ close_order_cutoff_seconds = 60
 half_days_enabled = false
 # Extended sessions. Each enabled session is its own trading window; orders in them are
 # LIMIT only with Webull session ALL. Nothing is held overnight: the last enabled window of the day flattens itself.
-# The offsets and sizes below are proposals awaiting the owner's confirmation before either session is enabled.
-# config.load refuses either *_enabled = true until the bot-watched protection outside the regular session is built
-# (Webull takes no stop there: F7 in docs/webull-facts.md; docs/decisions.md).
+# Webull takes no stop outside the regular session (proven for the post-market, F7 in docs/webull-facts.md; assumed for
+# the pre-market, not probed), so there the bot-watched stop protects
+# (risk.watched_stop, exits by LIMIT: risk.extended_exit) and a trade gets its broker stop at the 09:30 hand-over
+# (docs/decisions.md).
 # Hold open positions from one enabled session into the next enabled one on the same day:
 # true = a window followed by another enabled window does not flatten, its trades are
 # handed over at the boundary (09:30 to a broker stop, 16:00 to the bot-watched stop); false = every window flattens
 # itself; read by risk.timers.
 carry_across_sessions = true
 # Trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
-premarket_enabled = false
+premarket_enabled = true
 # Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET: entries from the
 # market's open); read by risk.timers.
 premarket_first_entry_minutes_after_open = 0
@@ -194,40 +197,40 @@ premarket_last_entry_minutes_before_close = 15
 # auction; used only when the pre-market is the day's last enabled window or carry_across_sessions = false; read by
 # risk.timers.
 premarket_flatten_minutes_before_close = 5
-# Pre-market: share of the planned loss per trade and of the notional cap an entry may use (0.5 = half size); read by
-# risk.timers.
-premarket_size_fraction = 0.5
+# Pre-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
+# the regular session); read by risk.timers.
+premarket_size_fraction = 1.0
 # Trade in the post-market (calendar regular_close to extended_close, 16:00-20:00 ET, 13:00-17:00 on half days); read
 # by risk.timers.
-postmarket_enabled = false
-# Post-market: first entry this many minutes after the regular close (16:05 ET: after the closing prints); read by
-# risk.timers.
-postmarket_first_entry_minutes_after_open = 5
+postmarket_enabled = true
+# Post-market: first entry this many minutes after the regular close (0 = 16:00 ET: entries from the post-market's
+# open); read by risk.timers.
+postmarket_first_entry_minutes_after_open = 0
 # Post-market: last entry this many minutes before the post-market closes (19:00 ET); read by risk.timers.
 postmarket_last_entry_minutes_before_close = 60
 # Post-market: everything closed this many minutes before the post-market closes (19:30 ET; assumed, not probed (F10
 # in docs/webull-facts.md): DAY orders with session ALL expire at 20:00 ET); read by risk.timers.
 postmarket_flatten_minutes_before_close = 30
-# Post-market: share of the planned loss per trade and of the notional cap an entry may use (0.5 = half size); read by
-# risk.timers.
-postmarket_size_fraction = 0.5
+# Post-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
+# the regular session); read by risk.timers.
+postmarket_size_fraction = 1.0
 # Pre-market: maximum quote age for an entry, seconds, from provider time; the regular session uses [risk]
-# max_quote_age_seconds. Placeholder equal to it until probe Q1 (docs/webull-facts.md) shows which read is fresh there;
-# read by safety.
+# max_quote_age_seconds. Equal to it: probe Q1 (docs/webull-facts.md) found every read carries the same book time, so
+# an old book is a quiet book, not a slow read, and an entry needs one this fresh; read by safety.
 premarket_max_quote_age_seconds = 5
-# Post-market: maximum quote age for an entry, seconds, from provider time; placeholder as above until probe Q1; read by
+# Post-market: maximum quote age for an entry, seconds, from provider time; equal to the regular one, as above; read by
 # safety.
 postmarket_max_quote_age_seconds = 5
 # Pre-market: widest book an entry may meet, (ask - bid) / mid, on top of the strategy's own spread rule (the stricter
-# wins): extended-hours books are thin. Proposal awaiting the owner; read by safety.
+# wins): extended-hours books are thin. A chosen setting, not measured; read by safety.
 premarket_max_spread_ratio = 0.02
-# Post-market: widest book an entry may meet, as above. Proposal awaiting the owner; read by safety.
+# Post-market: widest book an entry may meet, as above. A chosen setting, not measured; read by safety.
 postmarket_max_spread_ratio = 0.02
 # Bot-watched stop outside the regular session (design v2.1 section 3): a breach is the bid at or under the stop on this
 # many watch checks with a usable book since the last usable book above the stop. Counts checks, not distinct quotes:
 # one unchanged book seen on two passes is two checks (a fallen thin stock whose book stops changing is still exited).
 # A broken book neither counts nor clears them. The symbol's newest trade at or under the stop also counts, whatever the
-# book, but once per trade time: one print seen on several checks is one count. Proposal awaiting the owner; read by
+# book, but once per trade time: one print seen on several checks is one count. A chosen setting, not measured; read by
 # risk.watched_stop.
 extended_stop_confirm_checks = 2
 # Bot-watched stop trails (true/false): on a check whose usable book has its bid above the stop, the stop rises to that bid
@@ -236,17 +239,17 @@ extended_stop_confirm_checks = 2
 # Engine._trail (engine/core.py).
 extended_stop_trails = true
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
-# a stuck pass). Proposal awaiting the owner; read by risk.watched_stop.
+# a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
 extended_watch_max_gap_seconds = 10
 # Bot-watched stop: seconds without a usable book above the stop (usable: both sides, not crossed, spread within the
 # window's max_spread_ratio, provider time not ahead by more than [risk] max_clock_skew_seconds, and fresh or the feed
-# proven alive) and without a confirmed breach, after which the watch is blind. Proposal awaiting the owner; read by
+# proven alive) and without a confirmed breach, after which the watch is blind. Not measured yet: revisit with recorded extended-hours data; read by
 # risk.watched_stop.
 extended_blind_seconds = 30
 # Bot-watched stop: a symbol whose own newest pre-market or post-market trade is at most this many seconds old is proven
 # live, so its unchanged book is a thin book, not a dead feed; without that proof the book must be fresh by its own
-# provider time (premarket_/postmarket_max_quote_age_seconds). Proposal awaiting the owner and probe Q1 in the
-# pre-market; read by runtime.extended_watch.
+# provider time (premarket_/postmarket_max_quote_age_seconds). Not measured yet: revisit with recorded
+# pre-market and post-market data; read by runtime.extended_watch.
 extended_liveness_seconds = 10
 # Bot-watched stop of a trade handed to the regular session, until its broker stop is verified: trades asked per ticks
 # read (one symbol per request; the SDK's maximum, 1000), count. After 09:30 the snapshot carries no regular trade price,
@@ -257,27 +260,27 @@ extended_liveness_seconds = 10
 handed_watch_ticks_count = 1000
 # Bot-watched stop: oldest book, seconds from its provider time, that still counts as usable while the symbol's own trades
 # prove the feed live; older, it is not usable (the watch goes blind in its time and exits), so a book that stopped
-# moving cannot hold a trade forever while the symbol trades. Proposal awaiting the owner and a measure of how long
+# moving cannot hold a trade forever while the symbol trades. Not measured yet: revisit with a measure of how long
 # pre-market and post-market books stay unchanged; read by risk.watched_stop.
 extended_alive_book_max_age_seconds = 120
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
-# percent under the base (the current usable bid, else the last usable bid seen); percent. Proposal awaiting the owner;
+# percent under the base (the current usable bid, else the last usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
 # read by risk.extended_exit.
 extended_exit_offset_percent = 0.5
 # Exit of an extended-hours trade: each further attempt is priced this many percent further under its base, so an exit
-# that does not fill follows the market down; percent. Proposal awaiting the owner; read by risk.extended_exit.
+# that does not fill follows the market down; percent. Not measured yet: revisit with recorded extended-hours data; read by risk.extended_exit.
 extended_exit_offset_step_percent = 0.5
 # Exit of an extended-hours trade: the largest offset under the base any attempt uses, so no attempt is priced far under
-# a usable bid (a stub quote); percent. Proposal awaiting the owner; read by risk.extended_exit.
+# a usable bid (a stub quote); percent. Not measured yet: revisit with recorded extended-hours data; read by risk.extended_exit.
 extended_exit_max_offset_percent = 3
 # Exit of an extended-hours trade: seconds an unfilled attempt works before it is cancelled (a Detail read confirms the
-# cancel) and the rest is offered again at a new price. Proposal awaiting the owner; read by risk.extended_exit.
+# cancel) and the rest is offered again at a new price. Not measured yet: revisit with recorded extended-hours data; read by risk.extended_exit.
 extended_exit_reprice_seconds = 20
 # Exit of an extended-hours trade: from this many attempts on, the spacing grows to extended_exit_slow_seconds (a halt
-# or no buyers: keep trying without a tight loop); count. Proposal awaiting the owner; read by risk.extended_exit.
+# or no buyers: keep trying without a tight loop); count. Not measured yet: revisit with recorded extended-hours data; read by risk.extended_exit.
 extended_exit_slow_after_attempts = 3
 # Exit of an extended-hours trade: seconds between attempts once extended_exit_slow_after_attempts were made, and the
-# wait after an attempt the broker refused. Proposal awaiting the owner; read by risk.extended_exit.
+# wait after an attempt the broker refused. Not measured yet: revisit with recorded extended-hours data; read by risk.extended_exit.
 extended_exit_slow_seconds = 60
 
 [orders]
@@ -1396,10 +1399,12 @@ nightly_fetch_out = "data/nightly"
 # A fetch-all folder the nightly job starts from while its folder has no current/ yet, relative to the repo root;
 # read by runtime.systemd (compose values).
 nightly_fetch_seed = "data/backtest"
-# First watchdog broker check this many seconds after the flatten time (15:54 ET on a normal day); must be above
+# First watchdog broker check this many seconds after the day's last flatten time (19:39 ET with the post-market on,
+# 15:54 ET without); must be above
 # [session] flatten_grace_seconds so the bot's own day-end check comes first; read by runtime.watchdog.
 watchdog_after_flatten_seconds = 540
-# Last watchdog broker check this many seconds before the regular close (15:59 ET on a normal day); read by runtime.watchdog.
+# Last watchdog broker check this many seconds before the day's last window closes (19:59 ET with the post-market on,
+# 15:59 ET without); read by runtime.watchdog.
 watchdog_before_close_seconds = 60
 # Seconds between watchdog checks, during the regular session, that the bot runs whenever the database shows an open trade;
 # read by runtime.watchdog.
@@ -1423,7 +1428,8 @@ watchdog_running_file = "watchdog-running.json"
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
 # environment, which it must be above) and the startup reconcile; read by runtime.watchdog.
 watchdog_start_grace_seconds = 600
-# From this many seconds before the flatten time (15:40 ET on a normal day) the watchdog starts the bot job once a day
+# From this many seconds before the day's last flatten time (19:25 ET with the post-market on, 15:40 ET without) the
+# watchdog starts the bot job once a day
 # when the bot is not running and its database shows an open trade, so the bot's own flatten closes it; must be positive
 # and below the last-entry-to-flatten time so the restarted bot can never open a trade (the earlier restart for a resting entry starts a run fenced
 # by watchdog-started, so it cannot either); read by runtime.watchdog.

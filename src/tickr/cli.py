@@ -27,7 +27,7 @@ from tickr.engine.manual import (
     ManualRefused,
     check_window,
     close_refusal,
-    flatten_deadline,
+    operator_flatten_deadline,
     plan_probe,
     run_until_closed,
 )
@@ -275,7 +275,7 @@ def _engine(path: Path, broker: Broker | None = None,
                 calendar: SessionCalendar | None = SessionCalendar.load(
                     (cfg.root / cfg.session.calendar_file).parent)
             except CalendarRefused:
-                calendar = None  # closes at once, as `flatten_deadline` without a calendar
+                calendar = None  # closes at once, as `operator_flatten_deadline` without a calendar
             engine = Engine(store, broker if broker is not None else BROKER_FACTORY(cfg), cfg,
                             run_id, lambda: config_module.trading_gate(cfg),
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()))
@@ -353,7 +353,7 @@ def _resume(args: argparse.Namespace, *, exit_all: bool) -> int:
     cfg = config_module.load(args.config)
     try:
         calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
-        flatten_at = flatten_deadline(cfg, calendar, NOW())
+        flatten_at = operator_flatten_deadline(cfg, calendar, NOW())
     except CalendarRefused as exc:
         print(f"calendar unreadable ({exc}): closing open trades now", file=sys.stderr)
         flatten_at = NOW()

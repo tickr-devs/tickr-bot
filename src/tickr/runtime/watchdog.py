@@ -199,7 +199,7 @@ def market_day(config: Config, now: datetime) -> MarketDay:
 
 def check_times(config: Config, day: MarketDay) -> tuple[datetime, datetime]:
     """The two broker checks of `day` (UTC): after the flatten time of the day's last enabled
-    window (the regular session as shipped), and before its close."""
+    window (the post-market as shipped), and before its close."""
     last = trading_windows(day, config.session)[-1]
     assert last.flatten is not None  # the day's last window always flattens
     flatten, close = last.flatten.astimezone(UTC), last.closes.astimezone(UTC)
@@ -660,8 +660,7 @@ class Watchdog:
         window boundary, every open trade must be of the window open now (a hand-over that
         did not finish); after a window's own flatten (no carry), none of its trades may be
         open; a bot check interval after the day's last close, no trade at all (held
-        overnight). None with the regular session alone (as shipped): its broker checks cover
-        it, as before."""
+        overnight). None with the regular session alone: its broker checks cover it."""
         if len(windows) == 1:
             return []
         after = timedelta(seconds=self.interval)
@@ -752,7 +751,7 @@ class Watchdog:
                                        "cause": cause})
             self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
                        f"{_ny(now)}: broker read failed ({cause}). Open the Webull app and "
-                       "check positions and orders yourself: the stop is DAY")
+                       f"check positions and orders yourself: {self._stop_note(now)}")
             return
         left = ([f"position {p.symbol} {p.quantity}" for p in positions]
                 + [f"order {o.client_order_id} {o.symbol} {o.side} {o.order_type}"
@@ -764,8 +763,20 @@ class Watchdog:
         elif left:
             self.alert(AlertKind.WATCHDOG_NOT_FLAT,
                        f"{_ny(now)}: not flat after the flatten time: " + "; ".join(left)
-                       + ". Open the Webull app: close it, or place a stop by hand; the stop "
-                       f"is DAY and expires at {_ny(self.day.regular_close)}")
+                       + ". Open the Webull app: close it by hand; "
+                       + self._stop_note(now))
+
+    def _stop_note(self, now: datetime) -> str:
+        """What broker stop a position has at `now`: none before the regular open (Webull takes
+        no stop in the pre-market; the bot's own watch protects it), a DAY stop until the regular
+        close, none after it until the day's last close."""
+        last_close = _ny(self.windows[-1].closes)
+        if now < self.day.regular_open:
+            return (f"Webull holds no stop before {_ny(self.day.regular_open)}; sell before "
+                    f"{last_close}")
+        if now < self.day.regular_close:
+            return f"the stop is DAY and expires at {_ny(self.day.regular_close)}"
+        return f"Webull holds no stop after {_ny(self.day.regular_close)}; sell before {last_close}"
 
     def not_running(self, now: datetime) -> str | None:
         """Why the bot does not count as running, or None when it does."""
@@ -808,8 +819,8 @@ class Watchdog:
         self.alert(AlertKind.BOT_DOWN_WITH_OPEN_TRADE,
                    f"the bot is not running ({why}) and the database shows {count} open "
                    "trade(s): "
-                   "nothing will flatten it. Open the Webull app: check the stop, close by hand "
-                   f"before {_ny(self.day.regular_close)}")
+                   "nothing will flatten it. Open the Webull app: close by hand; "
+                   + self._stop_note(now))
 
     def _resting(self, now: datetime) -> bool:
         """An entry with a rest time may still work at the broker while the bot is down: a
@@ -837,8 +848,7 @@ class Watchdog:
         the window they are in (the extended restart); otherwise the regular DAY-stop text."""
         self.journal.write(RESTART, {"at": now.isoformat(), "started": False, "cause": cause})
         if bare is None:
-            act = (f"close the position by hand before {_ny(self.day.regular_close)}; "
-                   "the stop is DAY")
+            act = f"close the position by hand; {self._stop_note(now)}"
         else:
             act = (f"Webull holds no stop for {bare[0]} position(s); sell by hand before "
                    f"{_ny(bare[1].closes)}")
@@ -889,7 +899,7 @@ class Watchdog:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT: the bot is not running ({why}) with {count} open trade(s) and "
                        f"the watchdog could not start it: {failure}. Open the Webull app now: "
-                       f"close the position by hand before {_ny(self.day.regular_close)}")
+                       f"close the position by hand: {self._stop_note(now)}")
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "
@@ -984,4 +994,4 @@ class Watchdog:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT {_ny(now)}: the watchdog restarted the bot today and it did not "
                        "flatten: " + "; ".join(problems) + ". Open the Webull app now: close "
-                       f"by hand; the stop is DAY and expires at {_ny(self.day.regular_close)}")
+                       f"by hand; {self._stop_note(now)}")

@@ -42,10 +42,6 @@ from tickr.types import (
 )
 
 ZERO = Decimal(0)
-# Trading windows the engine can protect a trade in: only the regular session has a broker
-# stop (F7). The pre-market and post-market join when the bot-watched stop and the LIMIT exits
-# exist (design v2.1, PRs 3 and 4).
-PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
@@ -853,14 +849,14 @@ class Engine:
         `scale_out_quantity` (whole, below `quantity`) is the part the strategy plans to sell
         first: stops are placed so that some of them cover exactly that part, and a later
         `request_reduce` of it leaves the rest protected throughout. `window` is the trading
-        window admission found; a trade is opened only in a window the engine can protect
-        (`PROTECTED_WINDOWS`). `reserved_usd`: what it reserves against the daily ceiling when
-        that is not its planned loss. `settings_version`: the settings version the entry was
+        window admission found. `reserved_usd`: what it reserves against the daily ceiling when
+        that is not its planned loss; a PRE or POST trade, which has no broker stop, must give
+        its whole position. `settings_version`: the settings version the entry was
         decided under (backlog S3, tickr.settings_version), stored on the trade and journaled."""
-        if window not in PROTECTED_WINDOWS:
-            # Second barrier behind config.load (review of #574): admission may admit an
-            # extended entry, but nothing here protects one yet (no broker stop exists there).
-            raise EntryRefused(f"no protection path for a {window} trade yet")
+        if window is not WindowKind.REGULAR and reserved_usd is None:
+            # An extended trade has no broker stop while the bot is down: the whole position
+            # is reserved against the daily ceiling, never only its planned loss.
+            raise EntryRefused(f"a {window} trade needs its reservation")
         gate = self.gate()
         if not gate.open:
             raise EntryRefused(f"trading gate closed: {gate.cause}")
@@ -1980,8 +1976,7 @@ class Engine:
         """An extended-hours trade: Webull takes no stop there (F7), so no broker stop is ever
         placed for it and the unprotected clock does not apply; the bot checks its stop price
         itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
-        market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
-        (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
+        market (`_watched_exit`), never a MARKET order."""
         if self._outside_window(trade, expected):
             if trade.state is not TradeState.EXITING:
                 self._watch_stop(trade, expected)  # a breach is still seen and requested
@@ -2043,12 +2038,20 @@ class Engine:
                 self._cancel(row)
         if live:
             return  # a cancel or an unknown send waits for a broker read
+        reserved = trade.reserved_usd
+        if target is not WindowKind.REGULAR and entry.average_fill_price is not None:
+            # No broker stop from here on: the whole position is reserved against the daily
+            # ceiling, as for a trade opened in the window; never lowered by a hand-over.
+            held_value = expected * entry.average_fill_price
+            reserved = held_value if reserved is None else max(reserved, held_value)
         with self.store.transaction():
-            self.store.execute("UPDATE trades SET trading_window = ? WHERE trade_id = ?",
-                               (target, tid))
+            self.store.execute("UPDATE trades SET trading_window = ?, reserved_usd = ? "
+                               "WHERE trade_id = ?",
+                               (target, None if reserved is None else str(reserved), tid))
             self.store.append(WINDOW_HANDED_OVER, {
                 "from": trade.trading_window, "to": target, "held": expected,
-                "stop_price": trade.stop_price}, key=tid, run_id=self.run_id)
+                "stop_price": trade.stop_price, "reserved_usd": reserved},
+                key=tid, run_id=self.run_id)
         self._last_usable.pop(tid, None)
         self._outside_noted.pop(tid, None)
         self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
