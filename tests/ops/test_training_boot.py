@@ -11,6 +11,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 USER_DATA = ROOT / "ops/aws/training/user-data.sh"
 MAX_FAILURES = 3  # the value the test fills into the template's max_failures
@@ -21,6 +23,9 @@ S={state}
 echo "$*" >> $S/calls
 case "$*" in
   "s3 cp s3://b/jobs/j/until -")
+    if [ -e $S/partial ] && [ ! -e $S/partial-used ]; then
+      touch $S/partial-used; printf 9; exit 1
+    fi
     if [ -e $S/unreadable ]; then
       left=$(cat $S/unreadable)
       echo until-unreadable >> $S/until-reads
@@ -37,7 +42,7 @@ case "$*" in
   "s3 cp s3://b/scripts/job.sh "*) [ -e $S/job.sh ] && cp $S/job.sh "$4" || exit 1 ;;
   "s3 cp s3://b/jobs/j/failures -") [ -e $S/failures ] && cat $S/failures || exit 1 ;;
   "s3 cp - s3://b/jobs/j/failures") cat > $S/failures ;;
-  "s3 cp - s3://b/jobs/j/done") cat > $S/done ;;
+  "s3 cp - s3://b/jobs/j/done") [ -e $S/done-fails ] && exit 1; cat > $S/done; touch $S/done-set ;;
   "autoscaling set-desired-capacity"*) echo stop >> $S/stopped ;;
   *) exit 1 ;;
 esac
@@ -71,8 +76,18 @@ esac
 """
 
 
-def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nexit 1\n",
-         gone=False, until=None, done=False):
+# The metadata service of a machine without a Spot notice.
+IMDS = """#!/bin/sh
+case "$*" in
+  *instance-id*) echo i-0abc ;;
+  *api/token*) echo token ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def _run(tmp_path, failures=None, job=None, unreadable=None, curl=IMDS,
+         gone=False, until=None, done=False, partial=False, done_fails=False):
     state, work, bin_ = tmp_path / "state", tmp_path / "work", tmp_path / "bin"
     for d in (state, work, bin_):
         d.mkdir()
@@ -80,6 +95,10 @@ def _run(tmp_path, failures=None, job=None, unreadable=None, curl="#!/bin/sh\nex
         (state / "failures").write_text(f"{failures}\n")
     if job is not None:
         (state / "job.sh").write_text(job)
+    if partial:  # the first deadline read prints a partial "9" and fails
+        (state / "partial").write_text("")
+    if done_fails:  # every write of jobs/j/done fails
+        (state / "done-fails").write_text("")
     if done:  # jobs/j/done exists
         (state / "done-set").write_text("")
     if gone:  # S3 answers Not Found for the deadline, with this exit code (True: 254)
@@ -246,3 +265,49 @@ def test_not_found_text_without_the_service_error_exit_code_is_not_a_404(tmp_pat
     r, read = _run(tmp_path, job="exit 0\n", unreadable="always", gone=255)
     assert read("cause").split(" ", 1)[1] == (
         "until-unreadable on 3 checks in a row (before the job started)")
+
+
+def test_a_failed_partial_read_is_never_joined_to_the_next_one(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", until=1000000000, partial=True)
+    assert "s3 cp s3://b/scripts/job.sh" not in read("calls")
+    assert read("cause").split(" ", 1)[1] == (
+        "until-passed deadline 1000000000 (before the job started)")
+
+
+@pytest.mark.parametrize("raw", ["1000000000x99999", " 99999999999", "99999999999", "12 34", "-5"])
+def test_a_deadline_that_is_not_one_whole_number_stops_at_once(tmp_path, raw):
+    r, read = _run(tmp_path, job="exit 0\n", until=f"'{raw}'")
+    assert "s3 cp s3://b/scripts/job.sh" not in read("calls")
+    assert read("cause").split(" ", 1)[1] == (
+        "until-passed deadline garbled (before the job started)")
+
+
+def test_no_instance_id_means_no_job_and_no_made_up_name(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", curl="#!/bin/sh\nexit 1\n")
+    assert r.returncode == 1 and read("shutdown") == "-h now"
+    assert read("calls") is None  # nothing read or written under any name
+    assert "no instance id" in r.stdout
+
+
+def test_a_done_marker_that_cannot_be_written_is_recorded_as_such(tmp_path):
+    r, read = _run(tmp_path, job="exit 0\n", done_fails=True)
+    assert read("done") is None and read("stopped") == "stop" and read("failures") is None
+    assert read("cause").split(" ", 1)[1] == (
+        "job-finished-unrecorded exit 0, jobs/j/done could not be written")
+
+
+def test_the_spot_watch_does_not_wait_for_a_stalled_deadline_read(tmp_path):
+    state = tmp_path / "state"
+    job = UNTIL_STOPPED.replace("/work", str(tmp_path / "work")).replace(
+        "while", f"echo always > {state}/unreadable\nwhile", 1)
+    r, read = _run(tmp_path, job=job, curl=IMDS_SPOT)
+    assert read("cause").split(" ", 1)[1] == 'spot-notice {"action": "terminate"}'
+    assert read("stopped") is None
+
+
+def test_every_metadata_and_store_call_of_the_wrapper_is_bounded():
+    body = USER_DATA.read_text().split("<<'WRAP'\n", 1)[1].split("\nWRAP\n", 1)[0]
+    curls = [x for x in body.split("\n") if re.search(r"\bcurl\b", x) and "#" not in x[:4]]
+    assert curls and all("--max-time" in x for x in curls)
+    reads = [x for x in body.split("\n") if re.search(r"\baws s3(api)? ", x)]
+    assert all("timeout " in x for x in reads if "record_stop" not in x and "set-desired" not in x)
