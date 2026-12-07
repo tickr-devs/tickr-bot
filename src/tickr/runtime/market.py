@@ -240,8 +240,8 @@ class _Tee:
 
     def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
                  *, session: ScreenerSession | None = None) -> None:
-        """Captured with their session (the writer picks the file); only regular-session lists
-        reach the ignition observer."""
+        """Captured to screener.jsonl, an extended pass's lists with their session; only
+        regular-session lists reach the ignition observer."""
         if self.capture is not None:
             self.capture.screener(rows, provider, receipt_time, session=session)
         if session is None:
