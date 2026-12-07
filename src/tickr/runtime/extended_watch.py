@@ -11,7 +11,11 @@ one (a late regular print reported after 16:00, or a print the calendar cannot p
 this trade's market and is left out). One ahead of our clock by more than `[risk]
 max_clock_skew_seconds` is left out too (journaled once per streak). There is no other source:
 with the stream down a symbol has no book, the watch says so (`stream_down`, a longer blind
-limit for one reconnect) and goes blind in its time rather than act on a guess.
+limit for one reconnect) and goes blind in its time rather than act on a guess. The longer limit
+holds for a symbol until its first book after the reconnect: Massive sends a quote only when the
+NBBO changes, so a quiet symbol has no book for a while after every re-subscription (the blind
+clock still runs from the last usable book above the stop, so the total never passes the
+limit).
 
 Liveness is decided per symbol: a symbol whose own newest such print is at most `[session]
 extended_liveness_seconds` old is proven live, so its unchanged book is a thin book and not a
@@ -93,6 +97,7 @@ class ExtendedWatchFeed:
         self._newest: dict[str, tuple[Decimal, datetime]] = {}
         self._ahead: set[str] = set()  # symbols whose last pass left a print out (journaled)
         self._down = False
+        self._awaiting: set[str] = set()  # watched through a drop, no book since
 
     def refresh(self, symbols: Sequence[str],
                 handed: Mapping[str, datetime] | None = None) -> None:
@@ -109,6 +114,9 @@ class ExtendedWatchFeed:
         self._ahead &= wanted
         up = self.feed.up()
         self._transport(up, wanted)
+        self._awaiting &= wanted
+        if not up:
+            self._awaiting |= wanted
         now = self.now()
         seen: dict[str, WatchQuote] = {}
         for symbol in sorted(wanted):
@@ -125,9 +133,11 @@ class ExtendedWatchFeed:
                 self._newest[symbol] = top
             alive = top is not None and Decimal(
                 str((now - top[1]).total_seconds())) <= session.extended_liveness_seconds
-            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None, alive,
-                                      prints=tuple(given), newest_print=top,
-                                      stream_down=not up)
+            book = self.feed.ticks.book(symbol) if up else None
+            if book is not None:
+                self._awaiting.discard(symbol)
+            seen[symbol] = WatchQuote(book, alive, prints=tuple(given), newest_print=top,
+                                      stream_down=symbol in self._awaiting)
         self._seen = seen
 
     def _transport(self, up: bool, wanted: frozenset[str]) -> None:

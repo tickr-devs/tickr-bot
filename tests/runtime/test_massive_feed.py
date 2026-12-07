@@ -47,6 +47,17 @@ def test_a_market_drop_forgets_every_book() -> None:
     assert ticks.book("A") is None and ticks.book("B") is None
 
 
+def test_a_market_acknowledgment_serves_every_symbol_and_its_drop_none() -> None:
+    ticks = BotTicks()
+    ticks.subscribe([MARKET], 5)
+    ticks.add("quotes", [quote_row("A", 1.0)], 4, "t")  # before the acknowledgment
+    assert ticks.book("A") is None
+    ticks.add("quotes", [quote_row("A", 1.0)], 5, "t")
+    assert ticks.book("A") is not None
+    ticks.down([MARKET], 6, "test", 0)
+    assert ticks.book("A") is None and not ticks.live("A")
+
+
 def test_unwatched_symbols_lose_what_was_kept() -> None:
     ticks = BotTicks()
     ticks.watch(frozenset({"A"}), 5)
@@ -72,6 +83,7 @@ class FakeStream:
         self.added: list[str] = []
         self.open = False
         self.ran = threading.Event()
+        self.failed: ModelRefused | None = None
 
     def run(self, stop: threading.Event) -> None:
         self.ran.set()
@@ -87,6 +99,9 @@ class FakeStream:
 
     def connected(self) -> bool:
         return self.open
+
+    def ticks_failed(self) -> ModelRefused | None:
+        return self.failed
 
 
 def test_the_key_is_required_at_construction(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -119,3 +134,30 @@ def test_up_follows_the_connection_and_a_refusal_ends_it(
     failed.start()
     failed.stop(5)
     assert failed.run_failed is not None and not failed.up()
+
+
+def test_a_failed_trades_or_quotes_consumer_takes_the_feed_down(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = FakeStream()
+    stream.open = True
+    feed = MassiveFeed(CFG, make_stream=lambda cfg, bars, ticks: stream)  # type: ignore[arg-type,return-value]
+    assert feed.up()
+    stream.failed = ModelRefused("stream_row", "unreadable condition")
+    assert not feed.up() and not feed.up()
+
+
+def test_one_unreadable_row_fails_its_lane_in_the_real_stream(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from tickr.model.stream import SharedStream
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    feed = MassiveFeed(CFG)
+    stream = feed.stream
+    assert stream.ticks_failed() is None
+    lane = stream.lanes["T"]
+    lane.thread.start()
+    lane.put({"ev": "T", "sym": "ABC", "p": 1.0, "s": 1, "t": 1, "c": ["x"]}, 1, 1)
+    lane.thread.join(5)  # a failed lane's thread ends
+    assert isinstance(stream, SharedStream) and stream.ticks_failed() is not None
+    stream.connected = lambda: True  # type: ignore[method-assign]
+    assert not feed.up()

@@ -533,6 +533,14 @@ regular session the broker stop protects. Causes, in order:
 2. A second Massive stocks connection on the same account (for example a script on the Mac):
    Massive allows one, and the newer one closes the bot's. Stop the other one.
 3. A network drop: the stream reconnects by itself and the fence clears.
+4. A message the bot cannot read: a frame that is not JSON ends the whole stream for the run,
+   and one trade or quote row it cannot read ends that channel's consumer for the run (log line
+   `massive feed: a trades/quotes consumer failed: <cause>`). Either way the feed counts as down
+   until a restart: entries stay fenced and watched positions go blind in their time rather
+   than run on a frozen book or lost prints. Report the cause with the log line.
+
+After a reconnect a watched symbol keeps the one-reconnect limit until its first quote arrives
+(Massive sends a quote only when the NBBO changes); a quote from before the drop is never used.
 
 ### `exit-not-filled`
 

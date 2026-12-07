@@ -4,11 +4,13 @@ trades and quotes (`T`, `Q`) of the symbols the bot asks for.
 
 `BotTicks` is the stream's trades/quotes sink for the bot: per symbol the latest usable NBBO
 (Massive's consolidated quote) and, for the symbols the watched stop watches, the trades that
-arrived since the watch last took them. A quote counts once its symbol's subscription is
-acknowledged; a drop forgets the books of the keys it ended, so a book from before a gap is
-never taken for the market after it. A quote Massive marks as not firm or not a regular book
-(indicators 2, 4, 8, or condition 20, the training converter's own rule) leaves the previous
-book in place and is counted.
+arrived since the watch last took them. A quote is taken only while its symbol's subscription
+is acknowledged and not dropped, and only when it was received at or after that
+acknowledgment: a drop forgets the books of the keys it ended, and a quote of the dropped
+connection still queued behind it is refused, so a book from before a gap is never taken for
+the market after it. A quote Massive marks as not firm or not a regular book (indicators 2, 4,
+8, or condition 20, the training converter's own rule) removes the symbol's book: the latest
+word is that there is no firm book, so the stop reads none rather than the older one.
 
 Trades are kept as they come, with their SIP time and conditions; which ones may set a price is
 `price_setting` (Massive's condition table, as the training converter v11 reads it): a trade
@@ -90,7 +92,7 @@ class BotTicks:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._books: dict[str, Quote] = {}
-        self._acked: set[str] = set()
+        self._acked: dict[str, int] = {}  # key -> receipt time (ns) of its latest acknowledgment
         self._down: set[str] = set()  # keys whose stream dropped and is not acknowledged again
         self._watched: frozenset[str] = frozenset()
         self._max = 0
@@ -109,12 +111,25 @@ class BotTicks:
                     self._trade(row)
         return len(rows)
 
+    def _acked_ns(self, symbol: str) -> int | None:
+        """When `symbol`'s live subscription was acknowledged (its own key, or the full
+        market's), None while it is not acknowledged or dropped since."""
+        if symbol in self._down or MARKET in self._down:
+            return None
+        own, market = self._acked.get(symbol), self._acked.get(MARKET)
+        return own if own is not None else market
+
     def _quote(self, row: Mapping[str, Any], recv_ns: int) -> None:
+        symbol = row["ticker"]
+        acked = self._acked_ns(symbol)
+        if acked is None or recv_ns < acked:
+            self.counts["quotes_not_on_live_subscription"] += 1
+            return
         if (_codes(row.get("indicators")) & QUOTE_BAD_INDICATORS
                 or QUOTE_BAD_CONDITION in _codes(row.get("conditions"))):
             self.counts["quotes_not_firm"] += 1
+            self._books.pop(symbol, None)
             return
-        symbol = row["ticker"]
         bid, ask = row.get("bid_price"), row.get("ask_price")
         self._books[symbol] = Quote(
             symbol=symbol, bid=_price(bid or 0), ask=_price(ask or 0),
@@ -134,7 +149,8 @@ class BotTicks:
 
     def subscribe(self, keys: list[str], at_ns: int) -> None:
         with self._lock:
-            self._acked.update(keys)
+            for key in keys:
+                self._acked[key] = at_ns
             self._down.difference_update(keys)
 
     def down(self, keys: list[str], down_ns: int, cause: str, mono_ns: int) -> None:
@@ -172,14 +188,14 @@ class BotTicks:
     def book(self, symbol: str) -> Quote | None:
         """The symbol's latest usable NBBO while its subscription is live, else None."""
         with self._lock:
-            if symbol not in self._acked or symbol in self._down:
+            if self._acked_ns(symbol) is None:
                 return None
             return self._books.get(symbol)
 
     def live(self, symbol: str) -> bool:
         """Whether `symbol`'s subscription is acknowledged and not dropped since."""
         with self._lock:
-            return symbol in self._acked and symbol not in self._down
+            return self._acked_ns(symbol) is not None
 
 
 class NoBars:
@@ -211,6 +227,7 @@ class MassiveFeed:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.run_failed: ModelRefused | None = None
+        self._failure_logged = False
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="massive-feed", daemon=True)
@@ -234,8 +251,16 @@ class MassiveFeed:
             self.stream.add(symbol)
 
     def up(self) -> bool:
-        """Whether the stream runs and has a live connection."""
-        return self.run_failed is None and self.stream.connected()
+        """Whether the stream runs, has a live connection and every consumer of its trades and
+        quotes still runs (one unreadable row ends its lane for the run: the feed is then half a
+        feed, and the bot treats it as down rather than read a frozen book or lose prints)."""
+        if self.run_failed is not None or not self.stream.connected():
+            return False
+        failed = self.stream.ticks_failed()
+        if failed is not None and not self._failure_logged:
+            self._failure_logged = True
+            log.error("massive feed: a trades/quotes consumer failed: %s", failed)
+        return failed is None
 
 
 class IdleFeed(MassiveFeed):

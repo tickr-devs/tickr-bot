@@ -65,10 +65,11 @@ class Rig:
         self.market.ticks.subscribe(list(symbols), ns(self.now))
 
     def quote(self, symbol: str = "ABC", bid: str = "9.90", ask: str = "9.95",
-              **extra: object) -> None:
+              received: datetime | None = None, **extra: object) -> None:
+        at = self.now if received is None else received
         row = {"ticker": symbol, "bid_price": float(bid), "ask_price": float(ask),
-               "bid_size": 100, "ask_size": 100, "sip_timestamp": ns(self.now), **extra}
-        self.market.ticks.add("quotes", [row], ns(self.now), "test")
+               "bid_size": 100, "ask_size": 100, "sip_timestamp": ns(at), **extra}
+        self.market.ticks.add("quotes", [row], ns(at), "test")
 
     def trade(self, price: str, at: datetime, symbol: str = "ABC",
               conditions: str = "") -> None:
@@ -120,15 +121,35 @@ def test_a_dropped_key_forgets_its_book_until_acknowledged_again(rig: Rig) -> No
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
 
 
-def test_a_quote_that_is_not_firm_leaves_the_book(rig: Rig) -> None:
+@pytest.mark.parametrize("extra", [{"indicators": "4"}, {"conditions": "20"}])
+def test_a_quote_that_is_not_firm_removes_the_book(rig: Rig, extra: dict[str, str]) -> None:
     rig.ack("ABC")
     rig.quote()
-    rig.quote(bid="1.00", indicators="4")
-    rig.quote(bid="1.00", conditions="20")
+    rig.quote(bid="1.00", **extra)
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.90")
-    assert rig.market.ticks.counts["quotes_not_firm"] == 2
+    assert seen is not None and seen.quote is None  # no firm book is the latest word
+    assert rig.market.ticks.counts["quotes_not_firm"] == 1
+
+
+def test_a_quote_of_the_dropped_connection_is_never_served_after_the_reconnect(
+        rig: Rig) -> None:
+    rig.ack("ABC")
+    rig.quote()
+    before = rig.now
+    rig.market.ticks.down(["ABC"], ns(before), "test", 0)
+    rig.quote(bid="9.95", received=before)  # still queued in the lane at the drop
+    rig.now = NOW + timedelta(seconds=31)
+    rig.quote(bid="9.96", received=before)  # handled only after the new acknowledgment
+    rig.ack("ABC")
+    rig.quote(bid="9.97", received=before)
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None
+    rig.quote(bid="9.80")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
 
 
 @pytest.mark.parametrize("age, alive", [(0, True), (LIVE, True), (LIVE + 1, False)])
@@ -216,6 +237,34 @@ def test_stream_down_serves_no_book_and_journals_once_per_streak(rig: Rig) -> No
     seen = rig.feed.quote("ABC")
     assert seen is not None and seen.quote is not None and not seen.stream_down
     assert rig.kinds() == [WATCH_STREAM_DOWN, WATCH_STREAM_UP]
+
+
+def test_the_reconnect_limit_holds_until_the_first_book_after_it(rig: Rig) -> None:
+    rig.ack("ABC")
+    rig.quote()
+    rig.market.connected = False
+    rig.market.ticks.down(["ABC"], ns(rig.now), "test", 0)
+    rig.feed.refresh(["ABC"])
+    rig.now = NOW + timedelta(seconds=31)
+    rig.market.connected = True
+    rig.ack("ABC")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down  # no quote yet
+    rig.now = NOW + timedelta(seconds=34)
+    rig.quote()
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and not seen.stream_down
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and not seen.stream_down
+
+
+def test_a_symbol_first_watched_while_up_has_the_normal_limit(rig: Rig) -> None:
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and not seen.stream_down
 
 
 def test_nothing_watched_journals_nothing(rig: Rig) -> None:

@@ -58,6 +58,7 @@ class Rig:
         self.ask_gap = D("0.01")
         self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
         self.stream_up = True  # the Massive market stream's connection
+        self.no_book_yet = False  # reconnected, the symbol's first quote not in yet
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
                                 now=self.now)
         self.engine = Engine(self.store, self.broker, replace(CFG, root=tmp_path), "watch001",
@@ -69,8 +70,8 @@ class Rig:
         return datetime.fromtimestamp(self.epoch, UTC)
 
     def quote(self, symbol: str) -> WatchQuote | None:
-        if not self.stream_up:  # as the Massive watch serves it: no book, the stream named
-            return WatchQuote(None, False, stream_down=True)
+        if not self.stream_up or self.no_book_yet:  # as the Massive watch serves a drop: no
+            return WatchQuote(None, False, stream_down=True)  # book, the stream named
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
@@ -960,3 +961,19 @@ def test_the_market_stream_down_fences_entries_and_waits_one_reconnect(
     rig.run(int(down_blind / POLL) + 2)
     verdicts = [v["verdict"] for v in rig.verdicts(t)]
     assert "blind" in verdicts
+
+
+def test_a_reconnect_after_the_release_pause_with_a_late_first_quote_holds(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream drops, logs in again after the 30 s release pause and the symbol's first
+    quote comes a few seconds later: one reconnect, no exit."""
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run(int(31 / POLL) + 1)
+    rig.stream_up, rig.no_book_yet = True, True
+    rig.run(int(4 / POLL) + 1)
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    rig.no_book_yet = False
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    assert "blind" not in [v["verdict"] for v in rig.verdicts(t)]

@@ -454,6 +454,14 @@ class SharedStream:
         with self._lock:
             return self._ws is not None
 
+    def ticks_failed(self) -> ModelRefused | None:
+        """The refusal that ended the router or a trades/quotes lane for the run, None while
+        they all run."""
+        for lane in (self.router, *(self.lanes[CHANNELS[kind]] for kind in KINDS)):
+            if lane.failed is not None:
+                return lane.failed
+        return None
+
     def _current(self, conn: int) -> bool:
         with self._lock:
             return self._live is not None and self._live[0] == conn
