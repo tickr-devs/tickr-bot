@@ -737,8 +737,8 @@ def test_an_extended_pass_ranks_and_reads_bars_of_its_own_session():
     capture = Sink()
     discover(md, settings(), Screen(), OPEN, lambda: NOW, capture,
              trading_session=ScreenerSession.POST)
-    assert capture.sessions and set(capture.sessions) <= {("screener", ScreenerSession.POST),
-                                                          ("bars", ScreenerSession.POST)}
+    assert set(capture.sessions) == {("screener", ScreenerSession.POST),
+                                     ("bars", ScreenerSession.POST)}
     regular = Sink()
     discover(md, settings(), Screen(), OPEN, lambda: NOW, regular)
     assert regular.sessions and {s for _, s in regular.sessions} == {None}

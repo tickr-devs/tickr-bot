@@ -28,7 +28,7 @@ from tickr.broker.base import BrokerError, RateLimited
 from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
-from tickr.data.capture import SCREENER_RECORDED_FILE, CaptureWriter
+from tickr.data.capture import CaptureWriter
 from tickr.data.discovery import SKIPPED_BUDGET
 from tickr.risk.timers import WindowKind, trading_windows, window_at
 
@@ -94,7 +94,6 @@ class ScreenerRecorder:
                     self.capture.screener_skipped(kinds[number:], cause, RECORDER_SOURCE, now)
                 return None
             if self.capture is not None:
-                self.capture.screener(got, self.source.provider, now,
-                                      file=SCREENER_RECORDED_FILE, session=session)
+                self.capture.screener(got, self.source.provider, now, session=session)
             rows.extend(got)
         return rows

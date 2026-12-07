@@ -39,7 +39,7 @@ from tickr.data.base import (
     StreamNotice,
     StreamTrade,
 )
-from tickr.data.capture import DISCOVERY_FILE, SCREENER_RECORDED_FILE, CaptureError, CaptureWriter
+from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
 from tickr.data.discovery import (
     Candidate,
     CheckedSymbols,
@@ -240,16 +240,12 @@ class _Tee:
 
     def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
                  *, session: ScreenerSession | None = None) -> None:
-        """Regular-session lists go to screener.jsonl and the ignition observer; an extended
-        pass's lists go to screener-recorded.jsonl with their session (data/capture.py)."""
-        if session is not None:
-            if self.capture is not None:
-                self.capture.screener(rows, provider, receipt_time,
-                                      file=SCREENER_RECORDED_FILE, session=session)
-            return
+        """Captured with their session (the writer picks the file); only regular-session lists
+        reach the ignition observer."""
         if self.capture is not None:
-            self.capture.screener(rows, provider, receipt_time)
-        self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
+            self.capture.screener(rows, provider, receipt_time, session=session)
+        if session is None:
+            self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
 
     def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
                          receipt_time: datetime) -> None:

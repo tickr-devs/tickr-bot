@@ -237,13 +237,17 @@ class CaptureWriter:
 
     # -- discovery CaptureSink
     def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
-                 *, file: str = SCREENER_FILE, session: ScreenerSession | None = None) -> None:
-        """Discovery's records (screener.jsonl, the exact keys api.flow reads), or with
-        `session` the recorder's, which also state the session the lists rank by."""
+                 *, session: ScreenerSession | None = None) -> None:
+        """Regular-session lists to screener.jsonl (the exact keys api.flow reads); with
+        `session` (PRE or POST, the recorder's or an extended discovery pass's) to
+        screener-recorded.jsonl, each record also stating the session the lists rank by. The
+        file follows the session, so no sessioned record reaches screener.jsonl."""
         day = _day(receipt_time)
         records = [screener_record(r, provider, receipt_time) for r in rows]
+        file = SCREENER_FILE
         if session is not None:
             records = [{**r, "session": session.value} for r in records]
+            file = SCREENER_RECORDED_FILE
         with self._lock:
             self._append(day, file, records)
 
