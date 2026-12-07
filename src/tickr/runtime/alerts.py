@@ -75,6 +75,10 @@ class AlertKind(StrEnum):
     FOREIGN_EXPOSURE = "foreign-exposure"
     BROKER_READS_FAILING = "broker-reads-failing"
     STREAM_LOST_WITH_POSITION = "stream-lost-with-position"
+    # The Massive market stream has had no live connection for [alerts]
+    # fence_alert_after_seconds: no new entries, and a bot-watched stop goes blind if it stays
+    # down for [session] extended_stream_down_blind_seconds.
+    MARKET_FEED_DOWN = "market-feed-down"
     DAILY_CEILING_REACHED = "daily-ceiling-reached"
     BOT_CRASHED = "bot-crashed"
     BOT_DID_NOT_START = "bot-did-not-start"

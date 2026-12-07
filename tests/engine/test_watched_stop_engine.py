@@ -57,16 +57,20 @@ class Rig:
         self.alive = True
         self.ask_gap = D("0.01")
         self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
+        self.stream_up = True  # the Massive market stream's connection
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
                                 now=self.now)
         self.engine = Engine(self.store, self.broker, replace(CFG, root=tmp_path), "watch001",
                              lambda: GateResult(True, "t"), clock=lambda: self.epoch,
-                             watch_quote=self.quote, monotonic=lambda: self.mono)
+                             watch_quote=self.quote, monotonic=lambda: self.mono,
+                             market_live=lambda: self.stream_up)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self.epoch, UTC)
 
     def quote(self, symbol: str) -> WatchQuote | None:
+        if not self.stream_up:  # as the Massive watch serves it: no book, the stream named
+            return WatchQuote(None, False, stream_down=True)
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
@@ -74,7 +78,8 @@ class Rig:
         if self.last is None:
             return WatchQuote(book, self.alive)
         price, age = self.last
-        return WatchQuote(book, self.alive, price, self.now() - timedelta(seconds=age))
+        print_ = (price, self.now() - timedelta(seconds=age))
+        return WatchQuote(book, self.alive, prints=(print_,), newest_print=print_)
 
     def run(self, steps: int = 1, every: float = POLL) -> None:
         for _ in range(steps):
@@ -936,3 +941,22 @@ def test_the_bot_does_not_claim_a_watch_it_cannot_act_on(
     rig.run()
     assert rig.engine.trade(t).state is TradeState.EXITING
     assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_market_stream_down_fences_entries_and_waits_one_reconnect(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN in rig.engine.fences()
+    down_blind = float(CFG.session.extended_stream_down_blind_seconds)
+    rig.run(int(BLIND / POLL) + 1)
+    assert rig.engine.trade(t).state is TradeState.OPEN  # past the 30 s limit, still waiting
+    rig.stream_up = True
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    rig.stream_up = False
+    rig.run(int(down_blind / POLL) + 2)
+    verdicts = [v["verdict"] for v in rig.verdicts(t)]
+    assert "blind" in verdicts

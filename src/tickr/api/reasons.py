@@ -117,6 +117,8 @@ _FENCE = {
         ("order_not_listed", r"last seen working but not in the broker's open orders: proves "
          r"nothing until its Detail is read")),
     "status-unknown": _shapes(("status_unmapped", r"unmapped status '(?P<status>[^']*)'")),
+    "market-feed-down": _shapes(
+        ("market_feed_down", r"Massive market stream not connected")),
     "watch-blind": _shapes(
         ("watch_blind", r"bot-watched stop of (?P<symbol>\S+) blind; exiting")),
     "extended-exit-slow": _shapes(

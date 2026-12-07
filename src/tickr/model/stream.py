@@ -145,6 +145,20 @@ class GapBarSink(Protocol):
     def refusal(self, cutoff: Any) -> str | None: ...
 
 
+class TickSink(Protocol):
+    """The trades/quotes side of the shared stream: `TickStore` for the model (every version,
+    snapshots), or the bot's own sink (runtime.massive_feed: the latest book and new prints of
+    the symbols it watches). Rows, a key's first acknowledgment, a drop and its end."""
+
+    def add(self, kind: str, rows: list[dict[str, Any]], recv_ns: int, source: str) -> int: ...
+
+    def subscribe(self, keys: list[str], at_ns: int) -> None: ...
+
+    def down(self, keys: list[str], down_ns: int, cause: str, mono_ns: int) -> None: ...
+
+    def up(self, up_ns: int, mono_ns: int, keys: list[str] | None = None) -> None: ...
+
+
 class Lane:
     """One FIFO of received items handed to one consumer on its own thread, with its depth and
     lag measured. Items enter in receipt order, so `caught_up(cutoff)` proves every item received
@@ -231,7 +245,7 @@ class SharedStream:
     receipt stamp of every message, gap end and acknowledgment; `mono` monotonic ns for
     durations; `offset` the clock offset in ns or None when unknown (module text)."""
 
-    def __init__(self, cfg: Config, bars: GapBarSink, ticks: TickStore,
+    def __init__(self, cfg: Config, bars: GapBarSink, ticks: TickSink,
                  connect: Callable[..., Any] | None = None,
                  clock: Callable[[], int] = time.time_ns,
                  mono: Callable[[], int] = time.monotonic_ns,
@@ -435,6 +449,11 @@ class SharedStream:
         elif status == "success" and text.startswith(ACK_PREFIX):
             self._acked(text[len(ACK_PREFIX):], recv_ns, recv_mono)
 
+    def connected(self) -> bool:
+        """Whether a connection is open and logged in now."""
+        with self._lock:
+            return self._ws is not None
+
     def _current(self, conn: int) -> bool:
         with self._lock:
             return self._live is not None and self._live[0] == conn
@@ -517,7 +536,10 @@ class SharedStream:
 
     def tick_snapshot(self, cutoff_ns: int) -> TickSnapshot:
         """The TickStore snapshot at `cutoff_ns`, taken only once every trade and quote received
-        by then was handed to the store; else refuses with the lanes' cause."""
+        by then was handed to the store; else refuses with the lanes' cause. Only a stream
+        built on a `TickStore` keeps snapshots."""
+        if not isinstance(self.ticks, TickStore):
+            raise ModelRefused("tick_snapshot", "this stream keeps no tick store")
         for kind in KINDS:
             cause = self._channel_refusal(CHANNELS[kind], cutoff_ns)
             if cause is not None:

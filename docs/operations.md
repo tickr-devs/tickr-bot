@@ -293,7 +293,7 @@ never touches the publisher's state file. On the server, like the test alert:
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
 deploy-server.md, "The API holds no Webull credential") and `remote-auth-blocked` (an address used up its
 failed-authentication budget on the remote port, docs/api.md; feed only), and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
@@ -518,6 +518,21 @@ liquidity). The alert repeats every `[alerts] dedupe_window_seconds` while it la
 3. If it cannot be closed today, it stays overnight without a broker-side stop: decide in the
    Webull app (sell in extended hours, or place your own stop for the next session). The bot
    does not resolve this on its own; review the journal before the next session.
+
+### `market-feed-down`
+
+The bot's Massive stocks stream (`runtime.massive_feed`: the NBBO and trades the bot-watched
+stop reads outside 09:30-16:00) is not connected. Entries are blocked at once (fence
+`market-feed-down`); the alert follows after `[alerts] fence_alert_after_seconds`. Outside the
+regular session a watched position waits `[session] extended_stream_down_blind_seconds` for the
+book to return (one reconnect) and is then sold from its last usable bid (`watch-blind`). In the
+regular session the broker stop protects. Causes, in order:
+
+1. `MASSIVE_API_KEY` missing or rejected: preflight names a missing variable; a rejected key ends
+   the stream for the run (the bot's log line `massive feed ended: <cause>`); fix it and restart.
+2. A second Massive stocks connection on the same account (for example a script on the Mac):
+   Massive allows one, and the newer one closes the bot's. Stop the other one.
+3. A network drop: the stream reconnects by itself and the fence clears.
 
 ### `exit-not-filled`
 

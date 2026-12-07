@@ -37,8 +37,9 @@ def _ready(config_path: Path) -> dict[str, str]:
     (cfg.root / cfg.run.data_dir / cfg.environment.token_dir).mkdir(parents=True, mode=0o700)
     env = cfg.environment
     return {env.app_key_variable: CANARY, env.app_secret_variable: CANARY,
-            env.account_variable: CANARY, cfg.alerts.bot_token_variable: CANARY,
-            cfg.alerts.chat_id_variable: CANARY, ENV_VARIABLE: SHA}
+            env.account_variable: CANARY, cfg.massive.api_key_variable: CANARY,
+            cfg.alerts.bot_token_variable: CANARY, cfg.alerts.chat_id_variable: CANARY,
+            ENV_VARIABLE: SHA}
 
 
 def _run(config_path: Path, environ: dict[str, str], now: datetime = MONDAY, free: int = PLENTY,
@@ -103,6 +104,15 @@ def test_missing_credentials_name_the_variables(config_path):
     assert result.cause is PreflightCause.CREDENTIALS_MISSING
     assert name in result.summary()
     assert "tickr-secrets.service" in result.summary()  # says where to add it
+
+
+def test_the_market_stream_key_is_a_credential(config_path):
+    environ = _ready(config_path)
+    name = config_module.load(config_path).massive.api_key_variable
+    del environ[name]
+    result = _run(config_path, environ)
+    assert result.cause is PreflightCause.CREDENTIALS_MISSING
+    assert name in result.summary()
 
 
 def test_no_alert_channel_refuses_with_its_own_cause(config_path):

@@ -342,16 +342,12 @@ next to the running bot (evidence `data/probes/2026-12-02/quote-sources-143005/s
   The Webull snapshot limit is shared by every process on the key. A probe at the open takes
   budget from the bot.
 
-How Tickr uses it: until its broker stop is verified, the watch of a trade handed to the regular
-session takes its trades from the ticks read, regular session only
-(`WebullMarketData.regular_trades`, `runtime/extended_watch.py`), never from `extend_hour_last_*` or
-`price`. UNPROVEN, to probe on Sandbox before the extended windows are enabled:
-- that `count` 1000 (the SDK's documented maximum) is accepted;
-- that `trading_sessions=RTH` alone returns only regular prints (the recorded bodies asked
-  `PRE,RTH,ATH`); a print of another session is refused, so if this is wrong every read fails;
-- the body before the first regular print of the day (an empty `result` or an error);
-- that a page shorter than `count` holds every regular print of the day (the watch takes such a
-  page as covering the gap since its previous read).
+How Tickr uses it: no longer for the watched stop. The Webull quote stream is a partial tape
+(Nasdaq Basic: in the regular session about 13% of SIP trades and 33% of volume, the minute's low
+missed in 5 of 9 two-minute windows compared with Massive on 2026-12-07), and the HTTP reads cost
+the per-key budget at the open. The bot-watched stop takes its NBBO and trades from the Massive
+stocks stream instead (`runtime/massive_feed.py`, `runtime/extended_watch.py`); the extended
+snapshot and ticks reads were removed from `WebullMarketData`.
 
 ## F8 — an entry with an attached stop (probed 2026-11-17, Sandbox, SOFI, RTH)
 

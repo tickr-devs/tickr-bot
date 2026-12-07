@@ -158,6 +158,10 @@ class Fence(StrEnum):
     # watch gap, or the first check after a start): Webull holds no stop for it, so its exit
     # was asked and no new entry goes out until it is closed (the fence clears then).
     WATCH_BLIND = "watch-blind"
+    # The Massive market stream (runtime.massive_feed) has no live connection: no book or trade
+    # can arrive for a bot-watched stop or an entry, so no new entry goes out. Clears itself
+    # when the stream is connected again.
+    MARKET_FEED_DOWN = "market-feed-down"
     # An extended-hours trade's exit is still not filled after `[session]
     # extended_exit_slow_after_attempts` attempts, or an attempt was refused or ended by the
     # broker (a halt, the session's end): it is offered again every slow spacing until flat.
@@ -467,6 +471,7 @@ class Engine:
                      lambda _symbols, _handed: None),
                  monotonic: Callable[[], float] = time.monotonic,
                  window_now: Callable[[], WindowKind | None] | None = None,
+                 market_live: Callable[[], bool] = lambda: True,
                  ) -> None:
         self.store = store
         self.broker = broker
@@ -486,8 +491,11 @@ class Engine:
         # Reads the books `watch_quote` serves for the given symbols; called at the start of
         # every step (the loop's and the drain's), for the extended trades' symbols, and for the
         # symbols of trades being handed to the regular session or still watched there, each
-        # with the time its hand-over began (their trades come from the ticks read).
+        # with the time its hand-over began (their prints are then the regular session's).
         self.watch_refresh = watch_refresh
+        # Whether the market stream is connected now (runtime.massive_feed); while it is not,
+        # the market-feed-down fence blocks new entries. The default is always connected.
+        self.market_live = market_live
         self._handed_since: dict[str, datetime] = {}  # trade id -> its hand-over to REGULAR began
         # The enabled trading window open now (risk.timers.current_window), None outside all
         # of them. Not given: no window guard (tests that do not model the day).
@@ -1577,6 +1585,16 @@ class Engine:
 
     # --- the loop body ---------------------------------------------------------------------
 
+    def _note_market_feed(self) -> None:
+        """Set the market-feed-down fence while the market stream is not connected, clear it
+        once it is again (one row each way, not one per pass)."""
+        down = self._has_fence(Fence.MARKET_FEED_DOWN)
+        if self.market_live():
+            if down:
+                self._clear_fence(Fence.MARKET_FEED_DOWN)
+        elif not down:
+            self._set_fence(Fence.MARKET_FEED_DOWN, "", "Massive market stream not connected")
+
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
         trades = self.trades()
@@ -1591,6 +1609,7 @@ class Engine:
                             or t.trade_id in self._watched_until_stop],
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
                             if t.trade_id in handing})
+        self._note_market_feed()
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -2152,12 +2171,10 @@ class Engine:
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
             feed_alive=seen is not None and seen.feed_alive,
-            last_trade=seen.last_price if seen is not None and seen.feed_alive else None,
-            last_trade_time=seen.last_trade_time if seen is not None and seen.feed_alive
-            else None,
-            # A ticks read's prints are trades seen, whatever their age: never gated on liveness.
+            # Prints are trades seen, whatever their age: never gated on liveness.
             prints=() if seen is None else seen.prints,
-            newest_print=None if seen is None else seen.newest_print)
+            newest_print=None if seen is None else seen.newest_print,
+            stream_down=seen is not None and seen.stream_down)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
@@ -2225,10 +2242,11 @@ class Engine:
         if seen is not None:
             lim = watched_stop.watch_limits(trade.trading_window, self.config)
             if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is None:
+                assert seen.quote is not None
                 self._last_usable[trade.trade_id] = (seen.quote.bid, seen.quote.provider_time)
                 return seen.quote.bid, "bid", seen.quote.provider_time
-            price, at = seen.last_price, seen.last_trade_time
-            if price is not None and at is not None and price > 0:
+            if seen.newest_print is not None:
+                price, at = seen.newest_print
                 age = Decimal(str((now - at).total_seconds()))
                 if (-age <= self.config.risk.max_clock_skew_seconds
                         and age <= self.config.session.extended_liveness_seconds):

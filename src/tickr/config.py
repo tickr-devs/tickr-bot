@@ -26,7 +26,6 @@ BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
-WEBULL_TICKS_MAX_COUNT = 1000  # protocol constant: most trades per ticks read (SDK get_tick)
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -145,8 +144,9 @@ class SessionConfig:
     extended_stop_trails: bool
     extended_watch_max_gap_seconds: Decimal
     extended_blind_seconds: Decimal
+    extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
-    handed_watch_ticks_count: int
+    watch_prints_max: int
     extended_alive_book_max_age_seconds: Decimal
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
@@ -863,9 +863,11 @@ def check_extended_sessions(session: SessionConfig) -> None:
                           "extended_exit_max_offset_percent < 100")
     if session.extended_liveness_seconds <= 0:
         raise ConfigError("[session] extended_liveness_seconds must be above 0")
-    if not 0 < session.handed_watch_ticks_count <= WEBULL_TICKS_MAX_COUNT:
-        raise ConfigError("[session] handed_watch_ticks_count must be 1.."
-                          f"{WEBULL_TICKS_MAX_COUNT} (the ticks read's maximum)")
+    if session.watch_prints_max < 1:
+        raise ConfigError("[session] watch_prints_max must be at least 1")
+    if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
+        raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
+                          "extended_blind_seconds")
     if session.extended_alive_book_max_age_seconds < max(
             session.premarket_max_quote_age_seconds, session.postmarket_max_quote_age_seconds):
         raise ConfigError("[session] extended_alive_book_max_age_seconds must be at least "

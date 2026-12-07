@@ -246,18 +246,20 @@ extended_watch_max_gap_seconds = 10
 # proven alive) and without a confirmed breach, after which the watch is blind. Not measured yet: revisit with recorded extended-hours data; read by
 # risk.watched_stop.
 extended_blind_seconds = 30
-# Bot-watched stop: a symbol whose own newest pre-market or post-market trade is at most this many seconds old is proven
-# live, so its unchanged book is a thin book, not a dead feed; without that proof the book must be fresh by its own
+# Bot-watched stop: the same limit while the Massive stream itself is down (a drop, then Massive's documented 10-30 s
+# release pause before it takes a new connection, then the reconnect): seconds without a usable book above the stop
+# after which the watch is blind and exits. 60 covers one reconnect; new entries are blocked from the drop on
+# (market-feed-down fence). Not measured yet: revisit with recorded drop and reconnect times; read by risk.watched_stop.
+extended_stream_down_blind_seconds = 60
+# Bot-watched stop: a symbol whose own newest trade of the trade's session (Massive) is at most this many seconds old is
+# proven live, so its unchanged book is a thin book, not a dead feed; without that proof the book must be fresh by its own
 # provider time (premarket_/postmarket_max_quote_age_seconds). Not measured yet: revisit with recorded
 # pre-market and post-market data; read by runtime.extended_watch.
 extended_liveness_seconds = 10
-# Bot-watched stop of a trade handed to the regular session, until its broker stop is verified: trades asked per ticks
-# read (one symbol per request; the SDK's maximum, 1000), count. After 09:30 the snapshot carries no regular trade price,
-# so the watch reads the ticks route, oldest-read symbol first, as often as that route's request budget allows; a
-# fuller page covers a longer gap between two reads of one symbol (a page that does not reach back to the previous read
-# is a coverage gap, journaled). The local budget is true only while the bot is the only reader on the key: Webull
-# counts the limit across processes. Read by runtime.extended_watch.
-handed_watch_ticks_count = 1000
+# Bot-watched stop: most Massive trades kept for one watched symbol between two loop passes, count; more are lost and
+# journaled (watch-prints-lost), and a lost print is never evidence. Not measured yet: revisit with the recorded
+# losses; read by runtime.massive_feed.
+watch_prints_max = 20000
 # Bot-watched stop: oldest book, seconds from its provider time, that still counts as usable while the symbol's own trades
 # prove the feed live; older, it is not usable (the watch goes blind in its time and exits), so a book that stopped
 # moving cannot hold a trade forever while the symbol trades. Not measured yet: revisit with a measure of how long

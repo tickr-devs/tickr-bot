@@ -59,6 +59,7 @@ from tickr.demo.world import (
     textured,
     weekdays_before,
 )
+from tickr.runtime.massive_feed import IdleFeed
 from tickr.store import DATABASE_FILE, MIGRATIONS, Store
 
 MARKER = ".tickr-demo"  # marks a folder this command built and may delete
@@ -262,17 +263,18 @@ class Session:
             world.stream_up = False
 
         saved = (cli.RUN_ADAPTERS, cli.NOW, cli.SLEEP, cli.MONOTONIC, cli.NOTIFIER,
-                 cli.DISCOVERY_SPAWN)
+                 cli.DISCOVERY_SPAWN, cli.MARKET_FEED)
         cli.RUN_ADAPTERS = lambda cfg, on_error, on_token: cli.RunAdapters(
             world.exchange, world.feed, stream_start, stream_stop)
         cli.NOW, cli.SLEEP, cli.MONOTONIC = world.clock, world.sleep, world.mono
         cli.NOTIFIER = lambda alerts: Notifier()
         cli.DISCOVERY_SPAWN = cli.run_in_place  # the fake clock: no discovery thread
+        cli.MARKET_FEED = IdleFeed  # the replay day has no Massive stream
         try:
             return cli.main(["--config", str(self.config_path), "run"])
         finally:
             (cli.RUN_ADAPTERS, cli.NOW, cli.SLEEP, cli.MONOTONIC, cli.NOTIFIER,
-             cli.DISCOVERY_SPAWN) = saved
+             cli.DISCOVERY_SPAWN, cli.MARKET_FEED) = saved
 
 
 def _stop_self() -> None:

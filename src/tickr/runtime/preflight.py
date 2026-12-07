@@ -302,7 +302,9 @@ ENV_FILE_HINT = ("add each missing name to the server's secrets, which tickr-sec
 
 def _check_credentials(cfg: config_module.Config, environ: Mapping[str, str]) -> Check:
     env = cfg.environment
-    names = (env.app_key_variable, env.app_secret_variable, env.account_variable)
+    # The bot's market data comes from Massive (runtime.massive_feed): its key is needed too.
+    names = (env.app_key_variable, env.app_secret_variable, env.account_variable,
+             cfg.massive.api_key_variable)
     # Presence only: the value is compared with "" and never stored, printed or returned.
     missing = [name for name in names if not environ.get(name)]
     if missing:
