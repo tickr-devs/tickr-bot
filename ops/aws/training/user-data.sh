@@ -41,7 +41,7 @@ echo "bucket=${bucket}" > /work/README
 # Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt, written
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
-# failure-limit.
+# job-stopped (the job wrote /work/STOP itself), failure-limit.
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
@@ -162,20 +162,22 @@ fail_run() {
 }
 timeout 120 aws s3 cp "s3://${bucket}/${job_script}" /work/job.sh || { fail_run "job script could not be fetched"; exit 1; }
 cd /work
-rm -f /work/STOP
+rm -f /work/STOP /work/SPOT
 setsid bash /work/job.sh &
 pid=$!
 # The Spot watch runs on its own, every 5 s, with only bounded metadata calls: a slow S3 check
-# in the loop below can never delay it past the 2-minute warning.
+# in the loop below can never delay it past the 2-minute warning. It marks its own stop with
+# /work/SPOT: /work/STOP is also written by the job itself (a lost lease, its money cutoff), and
+# that must never switch off the deadline checks below.
 ( while kill -0 "$pid" 2>/dev/null; do
     sleep 5
-    if spot_notice; then record_stop spot-notice "$notice"; stop_job; exit 0; fi
+    if spot_notice; then touch /work/SPOT; record_stop spot-notice "$notice"; stop_job; exit 0; fi
   done ) &
 watch=$!
 while kill -0 "$pid" 2>/dev/null; do
   sleep 60
   kill -0 "$pid" 2>/dev/null || break
-  [ -e /work/STOP ] && continue  # the Spot watch is stopping the job
+  [ -e /work/SPOT ] && continue  # the Spot watch is stopping the job
   if must_stop; then
     record_stop "$reason" "$detail"
     stop_job; stop_group; exit 0
@@ -183,7 +185,15 @@ while kill -0 "$pid" 2>/dev/null; do
 done
 wait "$pid"; rc=$?
 wait "$watch" 2>/dev/null
-if [ "$rc" -eq 0 ] && [ ! -e /work/STOP ]; then
+if [ -e /work/SPOT ]; then
+  echo "job stopped for a spot notice"
+  shutdown -h now
+elif [ -e /work/STOP ]; then
+  # the job stopped itself (/work/STOP: a lost lease, its money cutoff): recorded, and this
+  # machine ends; whether the job is finished is the job's own records' word, never assumed
+  record_stop job-stopped "exit $rc, the job wrote /work/STOP"
+  shutdown -h now
+elif [ "$rc" -eq 0 ]; then
   # Finished. The done marker is written and read back; when it cannot be made durable the stop
   # record says so, and a later run finds the finished result in S3 and does not train again.
   rec=no
@@ -194,8 +204,6 @@ if [ "$rc" -eq 0 ] && [ ! -e /work/STOP ]; then
   if [ "$rec" = yes ]; then record_stop job-finished "exit 0"
   else record_stop job-finished-unrecorded "exit 0, jobs/${job}/done could not be written"; fi
   stop_group
-elif [ -e /work/STOP ]; then
-  echo "job stopped for a spot notice"
 else
   fail_run "job exited $rc"
 fi

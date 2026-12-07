@@ -129,6 +129,7 @@ resource "aws_lambda_function" "reaper" {
       REAPER_FALLBACK_SECONDS  = tostring(var.reaper_fallback_seconds)
       REAPER_OBLIGATION_PREFIX = var.reaper_obligation_prefix
       REAPER_MAX_LIFE_SECONDS  = tostring(var.reaper_max_life_seconds)
+      REAPER_GAP_SECONDS       = tostring(var.reaper_gap_seconds)
     }
   }
   depends_on = [aws_iam_role_policy.reaper, aws_cloudwatch_log_group.reaper]

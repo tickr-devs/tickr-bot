@@ -184,6 +184,16 @@ variable "reaper_max_life_seconds" {
   }
 }
 
+variable "reaper_gap_seconds" {
+  description = "Seconds without a heartbeat after which the reaper's next pass records a gap (the schedule stopped, or every pass failed, for example a whole-store outage): a create-only object under reaper_obligation_prefix, listed in every later heartbeat, so a launcher treats a dispatch alive during the gap as unresolved until an exact-id read settles it. Three missed one-minute passes. Read by the reaper function."
+  type        = number
+  default     = 180
+  validation {
+    condition     = var.reaper_gap_seconds >= 120 && var.reaper_gap_seconds <= 600
+    error_message = "reaper_gap_seconds: between 120 and 600."
+  }
+}
+
 variable "reaper_timeout_seconds" {
   description = "Seconds one reaper run may take before Lambda stops it (it runs every minute, so under 60). Read by the reaper function."
   type        = number

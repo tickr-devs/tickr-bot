@@ -25,6 +25,7 @@ HB = "jobs/train/reaper-heartbeat"
 OB = "jobs/train/reaper-obligations/"
 FALLBACK = 3600
 MAX_LIFE = 86400
+GAP = 180
 
 
 class ClientError(Exception):
@@ -160,6 +161,7 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_FALLBACK_SECONDS", str(FALLBACK))
     monkeypatch.setenv("REAPER_OBLIGATION_PREFIX", OB)
     monkeypatch.setenv("REAPER_MAX_LIFE_SECONDS", str(MAX_LIFE))
+    monkeypatch.setenv("REAPER_GAP_SECONDS", str(GAP))
 
 
 def run(ec2, s3, now=NOW):
@@ -694,3 +696,98 @@ def test_the_heartbeat_names_its_contract_job_and_owner(env):
         MAX_LIFE,
     )
     assert isinstance(hb["vanished"], list) and isinstance(hb["held"], list)
+
+
+class DownS3(FakeS3):
+    """A store that can be down as a whole (every call fails)."""
+
+    down = False
+
+    def put_object(self, **k):
+        if self.down:
+            raise ClientError("ServiceUnavailable")
+        return super().put_object(**k)
+
+    def get_object(self, **k):
+        if self.down:
+            raise ClientError("ServiceUnavailable")
+        return super().get_object(**k)
+
+    def list_objects_v2(self, **k):
+        if self.down:
+            raise ClientError("ServiceUnavailable")
+        return super().list_objects_v2(**k)
+
+
+def clean(hb):
+    keys = ("pending", "errors", "failed", "vanished", "unbounded", "held")
+    return bool(hb.get("complete")) and not any(hb.get(k) for k in keys)
+
+
+def test_a_whole_store_outage_during_a_termination_is_a_stored_gap(env):
+    ec2, s3 = FakeEC2([]), DownS3()
+    run(ec2, s3)
+    ec2.instances = [inst("i-p", "running", run=RUN, token="tok", kill_at="1")]
+    s3.down = True
+    with pytest.raises(RuntimeError):  # the heartbeat cannot be read: none is written
+        run(ec2, s3, NOW + 60)
+    assert ec2.terminated == ["i-p"]  # termination does not wait for the store
+    s3.down = False
+    ec2.hidden.add("i-p")  # unlisted before the store is back: nothing was made durable
+    hb = run(ec2, s3, NOW + 7200)
+    assert not clean(hb) and hb["gaps"] == [[NOW, NOW + 7200]]
+    hb = run(ec2, s3, NOW + 7260)  # every later heartbeat still names the gap
+    assert hb["gaps"] == [[NOW, NOW + 7200]] and f"gap-{NOW}-{NOW + 7200}.json" in obligations(s3)
+
+
+def test_a_heartbeat_within_the_gap_bound_records_no_gap(env):
+    ec2, s3 = FakeEC2([]), FakeS3()
+    run(ec2, s3)
+    hb = run(ec2, s3, NOW + GAP)
+    assert hb["gaps"] == [] and hb["errors"] == []
+
+
+@pytest.mark.parametrize("tag", ["tickr:owner", "tickr:job", "tickr:dispatch", "tickr:kill-at"])
+def test_a_fading_tag_never_drops_a_pending_receipt(env, tag):
+    key = RUN + "/dispatch/tok.end"
+    m = inst(
+        "i-p",
+        "terminated",
+        run=RUN,
+        token="tok",
+        kill_at="1",
+        reason="User (2027-01-15 08:00:00 GMT)",
+    )
+    ec2, s3 = FakeEC2([m]), FakeS3(conflict_put={key})
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != tag]
+    s3.conflict_put = set()
+    hb = run(ec2, s3, NOW + 60)
+    assert s3.objects[key] == reaper.end_receipt("i-p", RUN, "tok", NOW) and hb["pending"] == {}
+
+
+@pytest.mark.parametrize("tag", ["tickr:owner", "tickr:job", "tickr:dispatch", "tickr:kill-at"])
+def test_a_watched_machine_that_ends_with_a_faded_tag_gets_its_receipt(env, tag):
+    m = inst("i-p", "running", run=RUN, token="tok", kill_at=str(NOW + 5000))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    assert run(ec2, s3)["watched"] == ["i-p"]
+    m["State"]["Name"], m["StateTransitionReason"] = "terminated", "Spot (2027-01-15 08:00:30 GMT)"
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != tag]
+    run(ec2, s3, NOW + 60)
+    assert s3.objects[RUN + "/dispatch/tok.end"] == reaper.end_receipt("i-p", RUN, "tok", NOW + 30)
+
+
+@pytest.mark.parametrize("tag", ["tickr:owner", "tickr:job", "tickr:kill-at"])
+def test_a_live_overdue_machine_with_a_faded_tag_is_still_ended(env, tag):
+    m = inst("i-p", "running", run=RUN, token="tok", kill_at=str(NOW + 30))
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["Tags"] = [t for t in m["Tags"] if t["Key"] != tag]
+    hb = run(ec2, s3, NOW + 60)
+    assert ec2.terminated == ["i-p"] and list(hb["pending"]) == ["i-p"]
+
+
+def test_a_never_seen_machine_without_the_owner_tag_stays_foreign(env):
+    ec2, s3 = FakeEC2([inst("i-q", "running", owner=None, kill_at="1")]), FakeS3()
+    hb = run(ec2, s3)
+    assert hb["foreign"] == ["i-q"] and ec2.terminated == [] and obligations(s3) == []

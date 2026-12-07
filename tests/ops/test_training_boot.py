@@ -311,3 +311,32 @@ def test_every_metadata_and_store_call_of_the_wrapper_is_bounded():
     assert curls and all("--max-time" in x for x in curls)
     reads = [x for x in body.split("\n") if re.search(r"\baws s3(api)? ", x)]
     assert all("timeout " in x for x in reads if "record_stop" not in x and "set-desired" not in x)
+
+
+def test_a_job_that_writes_stop_and_hangs_still_meets_the_deadline(tmp_path):
+    # the job writes /work/STOP itself (a lost lease, its money cutoff) and then hangs
+    work = tmp_path / "work"
+    job = f"touch {work}/STOP\n/bin/sleep 12\nexit 3\n"
+    t = time.time()
+    r, read = _run(tmp_path, job=job, until=int(time.time()) + 3)
+    assert "until-passed" in (read("cause") or "") and read("stopped") == "stop"
+    assert time.time() - t < 10
+
+
+@pytest.mark.parametrize("rc", [0, 3])
+def test_a_job_that_wrote_stop_and_exits_is_recorded_and_the_machine_ends(tmp_path, rc):
+    work = tmp_path / "work"
+    r, read = _run(tmp_path, job=f"touch {work}/STOP\nexit {rc}\n")
+    assert read("cause").split(" ", 1)[1] == f"job-stopped exit {rc}, the job wrote {work}/STOP"
+    assert read("shutdown") == "-h now" and read("done") is None and read("failures") is None
+
+
+def test_a_deadline_that_passes_while_the_job_runs_stops_it(tmp_path):
+    r, read = _run(tmp_path, job="/bin/sleep 12\nexit 3\n", until=int(time.time()) + 3)
+    assert "until-passed" in (read("cause") or "") and read("stopped") == "stop"
+
+
+@pytest.mark.parametrize("raw", ["'123\r'", "''", "0", "'0000000001'"])
+def test_odd_deadlines_stop_before_the_job(tmp_path, raw):
+    r, read = _run(tmp_path, job="exit 0\n", until=raw)
+    assert "s3 cp s3://b/scripts/job.sh" not in read("calls")

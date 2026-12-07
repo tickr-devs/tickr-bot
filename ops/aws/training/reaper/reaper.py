@@ -43,9 +43,15 @@ job, owner and max_life, which the launcher compares with its own before it trus
 previous heartbeat cannot be read, the pass still terminates what is due and stores the
 obligations it finds, but writes no heartbeat, so the old one stays and grows stale.
 
-Configuration comes from seven named environment variables set by reaper.tf: REAPER_BUCKET,
-REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS, REAPER_OBLIGATION_PREFIX
-and REAPER_MAX_LIFE_SECONDS. Nothing else of the environment is read.
+Ownership comes from a stored obligation first: a machine once seen as the pilot's stays the
+pilot's whatever its tags say later; only a machine never seen is judged by its owner tag. A pass
+that finds the previous heartbeat older than REAPER_GAP_SECONDS stores that gap as its own object;
+every later heartbeat lists every stored gap ("gaps"), so a launcher treats a dispatch alive
+during a gap as unresolved until an exact-id read settles it.
+
+Configuration comes from eight named environment variables set by reaper.tf: REAPER_BUCKET,
+REAPER_JOB, REAPER_OWNER, REAPER_HEARTBEAT_KEY, REAPER_FALLBACK_SECONDS, REAPER_OBLIGATION_PREFIX,
+REAPER_MAX_LIFE_SECONDS and REAPER_GAP_SECONDS. Nothing else of the environment is read.
 """
 
 from __future__ import annotations
@@ -174,6 +180,8 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     idents: dict = {}  # iid -> identity first seen (durable object, or this pass's fallback)
     terms: dict = {}  # iid -> termination time EC2 showed at some pass (durable object)
     done: set = set()  # ids whose obligation is settled (durable .done object)
+    gaps: list = []  # [from, to] of every stored gap
+    gap, prev_time = cfg["gap"], cfg.get("prev_time")
     ob_ok = True
 
     def get(key) -> bytes:
@@ -215,9 +223,12 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             iid, _, ext = name.rpartition(".")
             if ext == "done":
                 done.add(iid)
+            elif name.startswith("gap-") and ext == "json":
+                a_, b_ = name[len("gap-") : -len(".json")].split("-")
+                gaps.append([int(a_), int(b_)])
         for k in keys:
             iid, _, ext = k[len(ob) :].rpartition(".")
-            if iid in done or ext not in ("json", "term"):
+            if iid in done or ext not in ("json", "term") or iid.startswith("gap-"):
                 continue
             d = json.loads(get(k))
             if ext == "json":
@@ -242,6 +253,16 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
                 terms.setdefault(iid, p["terminated_at"])
     for iid in done:
         pending.pop(iid, None)
+
+    # A GAP: no heartbeat for longer than REAPER_GAP_SECONDS before this pass (the schedule
+    # stopped, or every pass failed, e.g. a whole-store outage). A machine may have been ended in
+    # it with nothing made durable. The gap is stored as its own create-only object and listed in
+    # every later heartbeat, so a launcher treats a dispatch alive during it as unresolved until
+    # an exact-id read of its machine settles it.
+    if prev_time is not None and now - prev_time > gap:
+        if create(f"{ob}gap-{prev_time}-{now}.json", doc({"from": prev_time, "to": now}), "gap"):
+            gaps.append([prev_time, now])
+        hb["errors"].append(f"gap: no heartbeat from {prev_time} to {now}")
 
     def remember(iid, tags, state, lt) -> dict:
         """The identity of a pilot machine: the stored one, else stored now (create-only)."""
@@ -351,11 +372,16 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         seen_ids.add(iid)
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
         hb["seen"].append({"id": iid, "state": state, "kill_at": tags.get("tickr:kill-at")})
-        if tags.get("tickr:owner") != owner:
-            hb["foreign"].append(iid)
-            continue
         if iid in done:
             continue
+        # Ownership comes from the stored obligation first: a machine this reaper has seen as the
+        # pilot's stays the pilot's whatever its tags say now (any tag can fade, the owner tag
+        # too). Only a machine never seen before is judged by its owner tag.
+        if iid not in idents and tags.get("tickr:owner") != owner:
+            hb["foreign"].append(iid)
+            continue
+        if tags.get("tickr:owner") != owner:
+            hb["errors"].append(f"{iid}: its owner tag is gone or changed; its obligation stands")
         lt = epoch(inst.get("LaunchTime"))
         ident = remember(iid, tags, state, lt)
         if state == "terminated":
@@ -396,6 +422,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             # listed no more under the job tag but alive: its first-seen bound still applies
             live(iid, {}, idents[iid], epoch(inst.get("LaunchTime")))
     hb["pending"] = pending
+    hb["gaps"] = sorted(gaps)
     hb["complete"] = insts is not None and prev_ok and ob_ok
     return hb
 
@@ -408,6 +435,7 @@ def handler(event, context, ec2=None, s3=None, now=None):
         "obligations": os.environ["REAPER_OBLIGATION_PREFIX"],
         "fallback": int(os.environ["REAPER_FALLBACK_SECONDS"]),
         "max_life": int(os.environ["REAPER_MAX_LIFE_SECONDS"]),
+        "gap": int(os.environ["REAPER_GAP_SECONDS"]),
     }
     hb_key = os.environ["REAPER_HEARTBEAT_KEY"]
     bucket = cfg["bucket"]
@@ -428,12 +456,14 @@ def handler(event, context, ec2=None, s3=None, now=None):
             prev_pending = prev.get("pending")
             if not isinstance(prev_pending, dict):
                 prev_pending, prev_ok = {}, False
+            if type(prev.get("time")) is int:
+                cfg["prev_time"] = prev["time"]
     except Exception:
         prev_ok = False
     t = int(now if now is not None else time.time())
     hb = sweep(ec2, s3, cfg, t, prev_pending, prev_ok)
     keys = ("time", "complete", "requested", "confirmed", "failed", "pending")
-    keys += ("unbounded", "vanished", "held", "errors")
+    keys += ("unbounded", "vanished", "held", "gaps", "errors")
     print(json.dumps({k: hb[k] for k in keys}, sort_keys=True))
     if not prev_ok:
         # The heartbeat cannot be replaced conditionally on a version this pass did not read.
