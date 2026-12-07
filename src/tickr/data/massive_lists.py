@@ -73,14 +73,11 @@ class SymbolDay:
 
 
 class DayTotals(Protocol):
-    """The running values of every symbol with a bar so far on the New York day `day`. `totals`
-    raises MarketDataError when the day's bars are not complete (a stream gap not yet
-    backfilled): no list is built on them."""
+    """`totals()`: the New York day and the running values of every symbol with a bar so far on
+    it, in one call (so the day cannot change between the two). Raises MarketDataError when the
+    day's bars are not complete (a stream gap not yet backfilled): no list is built on them."""
 
-    @property
-    def day(self) -> datetime.date: ...
-
-    def totals(self) -> Mapping[str, SymbolDay]: ...
+    def totals(self) -> tuple[datetime.date, Mapping[str, SymbolDay]]: ...
 
 
 class Listing(Protocol):
@@ -149,10 +146,9 @@ class MassiveScreeners:
         """The `lists_size` top rows of `kind` ranked for `session` (module text)."""
         if self.day is None:
             raise ListsRefused("lists_not_loaded", "universe and previous closes not read")
-        if self.totals.day != self.day:
-            raise ListsRefused("lists_day_mismatch",
-                               f"bars of {self.totals.day}, closes for {self.day}")
-        totals = self.totals.totals()
+        day, totals = self.totals.totals()
+        if day != self.day:
+            raise ListsRefused("lists_day_mismatch", f"bars of {day}, closes for {self.day}")
         ranked: list[tuple[float, str, Mapping[str, str]]] = []
         for symbol, now in totals.items():
             if symbol not in self._universe:

@@ -50,7 +50,7 @@ class Totals:
     def totals(self):
         if self.gap:
             raise MarketDataError("stream gap not backfilled")
-        return self.days
+        return self.day, self.days
 
 
 def screeners(days, tickers, closes, size=None, refuse=False):
