@@ -863,4 +863,10 @@ def test_the_pilot_template_exposes_its_instance_tags_to_the_boot_script():
     tf = (ROOT / "ops/aws/training/reaper.tf").read_text()
     pilot = tf.split('resource "aws_launch_template" "pilot"', 1)[1]
     meta = pilot.split("metadata_options {", 1)[1].split("}", 1)[0]
-    assert 'instance_metadata_tags = "enabled"' in meta and 'http_tokens            = "required"' in meta
+    assert 'instance_metadata_tags = "enabled"' in meta
+    assert 'http_tokens            = "required"' in meta
+    # EC2 refuses a launch with metadata tags on when an instance tag key holds a space or "/"
+    tags = [b.split("}", 1)[0] for b in pilot.split("tags = {")[1:]]
+    keys = [k for b in tags for k in re.findall(r'^\s*"?([^"=\n]+?)"?\s*=', b, re.M)]
+    assert {"tickr:role", "tickr:job", "tickr:owner", "Name"} <= set(keys), keys
+    assert keys and all(" " not in k and "/" not in k for k in keys), keys
