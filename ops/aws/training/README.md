@@ -259,8 +259,11 @@ wrapper and no job script:
   (`jobs/train/reaper-heartbeat`) says whether the listing of every page succeeded (`complete`).
   A pass that cannot read the last heartbeat writes none, so the tracked ids are never dropped
   and the heartbeat grows stale. The heartbeat is written conditionally on the version the pass
-  read (If-Match), and the function has a reserved concurrency of exactly 1 with no fallback: if
-  the account cannot reserve it, the apply stops;
+  read (If-Match), so of two overlapping passes the later writer writes nothing. Overlap is safe
+  without reserved concurrency (`reaper_reserved_concurrency`, default null; 1 reserves one run,
+  which an account with a concurrency limit of 10 cannot do): every other write is create-only and
+  adopts the stored bytes, and a throttled minute leaves a stale heartbeat or a stored gap, which
+  the launcher refuses;
 - `tickr-train-pilot` is the train template whose wrapper powers the machine off
   `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
   shutdown with the launch's cutoff. Its wrapper (`dispatch_boot = "required"`) never runs the

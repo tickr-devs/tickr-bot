@@ -35,8 +35,10 @@ sets both on the instance in the fleet request; the IAM policy allows terminatio
 An instance with the job tag but without the owner tag is listed as foreign and left alone.
 Every run ends with the heartbeat object, written conditionally on the version this pass read
 (If-Match its ETag, or If-None-Match when there was none), so an overlapping pass can never drop
-the pending ids another pass wrote: the later writer fails and writes nothing. The function runs
-with a reserved concurrency of 1 (reaper.tf); the apply stops when the account cannot reserve it.
+the pending ids another pass wrote: the later writer fails and writes nothing. Two passes may
+overlap (no reserved concurrency, a delivery twice, a retry): every other write is create-only and
+adopts the bytes already stored, terminating twice is harmless, and the heartbeat's time is taken
+after its read and before the EC2 listing, so a stored heartbeat never goes back in time.
 Its "complete" is true only when the listing of every page and of every obligation succeeded; a
 launcher must not rely on an incomplete pass. The heartbeat names its CONTRACT (layout version),
 job, owner and max_life, which the launcher compares with its own before it trusts it. When the

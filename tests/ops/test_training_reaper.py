@@ -483,7 +483,10 @@ def test_the_iam_policy_limits_the_reaper():
     ]
     assert "reserved_concurrent_executions = var.reaper_reserved_concurrency" in tf
     variables = (ROOT / "ops/aws/training/variables.tf").read_text()
-    assert "condition     = var.reaper_reserved_concurrency == 1" in variables
+    assert (
+        "condition     = var.reaper_reserved_concurrency == null ? true"
+        " : var.reaper_reserved_concurrency == 1" in variables
+    )
     assert "dropped_after" not in tf + variables
     term = policy.split('sid       = "EndOnlyThePilotsMachines"', 1)[1].split("statement {", 1)[0]
     assert 'variable = "ec2:ResourceTag/tickr:job"' in term
@@ -1069,3 +1072,153 @@ def test_one_machine_listed_by_its_tag_and_its_profile_is_judged_once(env):
     ec2, s3 = PolicyEC2([m]), FakeS3()
     hb = run(ec2, s3)
     assert ec2.terminated == ["i-demo"] and [x["id"] for x in hb["seen"]] == ["i-demo"]
+
+
+# Two passes that overlap (no reserved concurrency, an event delivered twice, a retry): pass B runs
+# whole at every write point of pass A (each S3 PUT and each termination, before and after it).
+
+
+class StampS3(FakeS3):
+    """FakeS3 that records the body time of every heartbeat it stores."""
+
+    def __init__(self):
+        super().__init__()
+        self.hb_times, self.stored = [], []
+
+    def put_object(self, Bucket, Key, Body, IfNoneMatch=None, IfMatch=None):
+        super().put_object(Bucket, Key, Body, IfNoneMatch=IfNoneMatch, IfMatch=IfMatch)
+        self.stored.append(Key)
+        if Key == HB:
+            self.hb_times.append(json.loads(Body)["time"])
+
+
+TOK = "xs1-e1-a1-fleet-r1"
+ENDED = "User initiated (2027-01-15 08:00:00 GMT)"
+
+
+def overlap_world(case, warm):
+    if case == "overdue":
+        m = inst("i-o", "running", kill_at=str(NOW - 1), run=RUN, token=TOK)
+    elif case == "ended":
+        m = inst("i-o", "terminated", kill_at=str(NOW + 60), run=RUN, token=TOK, reason=ENDED)
+    else:  # watched: its kill-at is still ahead
+        m = inst("i-o", "running", kill_at=str(NOW + 600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), StampS3()
+    if warm:
+        run(FakeEC2([]), s3, NOW - 60)  # an earlier heartbeat exists
+    return m, ec2, s3
+
+
+def calls_of_one_pass(case, warm):
+    _, ec2, s3 = overlap_world(case, warm)
+    n0, t0 = len(s3.puts), 0
+    run(ec2, s3)
+    return len(s3.puts) - n0 + len(ec2.terminated) - t0
+
+
+def interleave(ec2, s3, at, after, b_now):
+    """Run pass A at NOW; at its call number `at` run pass B whole (before or after that call)."""
+    state = {"n": 0, "nested": False, "b": None}
+
+    def hook(real):
+        def call(*a, **kw):
+            mine = not state["nested"] and state["n"] == at
+            if not state["nested"]:
+                state["n"] += 1
+            if mine and not after:
+                other()
+            r = real(*a, **kw)
+            if mine and after:
+                other()
+            return r
+
+        return call
+
+    def other():
+        state["nested"] = True
+        try:
+            state["b"] = run(ec2, s3, b_now)
+        except ClientError as e:
+            state["b"] = e  # the later heartbeat writer loses and writes nothing
+        finally:
+            state["nested"] = False
+
+    s3.put_object, ec2.terminate_instances = hook(s3.put_object), hook(ec2.terminate_instances)
+    try:
+        a = run(ec2, s3)
+    except ClientError as e:
+        a = e
+    return a, state["b"]
+
+
+@pytest.mark.parametrize("case", ["overdue", "ended", "watched"])
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("b_now", [NOW, NOW + 30])  # delivered twice in one minute; a late retry
+def test_two_overlapping_passes_keep_every_obligation_and_never_rewind_the_heartbeat(
+    env, case, warm, b_now
+):
+    points = calls_of_one_pass(case, warm)
+    assert points >= 2
+    for at in range(points):
+        for after in (False, True):
+            m, ec2, s3 = overlap_world(case, warm)
+            a, b = interleave(ec2, s3, at, after, b_now)
+            where = f"{case} warm={warm} B at call {at} {'after' if after else 'before'}"
+            assert b is not None, where  # pass B did run inside pass A
+            # of the two passes at least one stored its heartbeat; a loser raised and wrote none
+            assert not (isinstance(a, ClientError) and isinstance(b, ClientError)), where
+            for e in (a, b):
+                if isinstance(e, ClientError):
+                    assert e.response["Error"]["Code"] == "PreconditionFailed", where
+            assert s3.hb_times == sorted(s3.hb_times), where  # never back in time
+            # one first-seen identity, whichever pass stored it, bound to the tagged dispatch
+            ident = json.loads(s3.objects[OB + "i-o.json"])
+            assert (ident["run"], ident["token"]) == (RUN, TOK), where
+            assert ident["first_seen"] in (NOW, b_now), where
+            assert s3.stored.count(OB + "i-o.json") == 1, where  # stored once, never replaced
+            if case == "overdue":
+                assert "i-o" in ec2.terminated, where
+                assert m["State"]["Name"] == "shutting-down", where
+                m["State"]["Name"], m["StateTransitionReason"] = "terminated", ENDED
+            if case == "watched":
+                assert ec2.terminated == [], where
+            # the following clean passes settle what the overlap left
+            last = run(ec2, s3, max(NOW, b_now) + 60)
+            last = run(ec2, s3, max(NOW, b_now) + 120)
+            assert last["errors"] == [] and last["complete"] is True, where
+            assert s3.hb_times == sorted(s3.hb_times), where
+            if case == "watched":
+                assert last["pending"] == {} and last["watched"] == ["i-o"], where
+                continue
+            key = RUN + "/dispatch/" + TOK + ".end"
+            assert s3.objects[key] == reaper.end_receipt("i-o", RUN, TOK, NOW - 3600 + 3600), where
+            assert OB + "i-o.done" in s3.objects and last["pending"] == {}, where
+            assert s3.stored.count(key) == s3.stored.count(OB + "i-o.done") == 1, where
+            assert {k for k in s3.objects if k.startswith(OB + "i-o.")} <= {
+                OB + "i-o.json",
+                OB + "i-o.term",
+                OB + "i-o.done",
+            }, where
+
+
+def test_an_event_delivered_twice_in_one_minute_is_one_more_harmless_pass(env):
+    m = inst("i-o", "running", kill_at=str(NOW - 1), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), StampS3()
+    first = run(ec2, s3)
+    second = run(ec2, s3)  # the same minute again: reads the first one's heartbeat
+    assert ec2.terminated == ["i-o"]  # shutting-down: not sent again
+    assert s3.hb_times == [NOW, NOW] and second["gaps"] == [] and second["errors"] == []
+    assert first["pending"].keys() == second["pending"].keys() == {"i-o"}
+
+
+def test_throttled_minutes_leave_a_stored_gap_every_later_heartbeat_names(env):
+    m = inst("i-o", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), StampS3()
+    run(ec2, s3)
+    # no pass ran for longer than the gap bound (throttled, or not delivered): the launcher
+    # refuses a heartbeat that old (e2e start-reaper-heartbeat-stale and -old-sweep), and the
+    # next pass stores the gap, which every later heartbeat lists
+    hb = run(ec2, s3, NOW + GAP + 60)
+    assert hb["gaps"] == [[NOW, NOW + GAP + 60]]
+    assert OB + f"gap-{NOW}-{NOW + GAP + 60}.json" in s3.objects
+    assert run(ec2, s3, NOW + GAP + 120)["gaps"] == [[NOW, NOW + GAP + 60]]

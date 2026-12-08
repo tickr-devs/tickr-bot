@@ -219,12 +219,12 @@ variable "reaper_fallback_seconds" {
 }
 
 variable "reaper_reserved_concurrency" {
-  description = "Runs of the reaper that may execute at once: exactly 1 (one pass at a time). There is no fallback: if the account cannot reserve it (InvalidParameterValueException, unreserved concurrency below its minimum), the apply stops and the pilot does not start. Its heartbeat write is also conditional on the version read, so an overlap writes nothing rather than drop pending ids. Read by the Lambda function resource."
+  description = "Runs of the reaper reserved out of the account's Lambda concurrency: null (the default) reserves none, 1 reserves exactly one. An account whose concurrency limit is 10 cannot reserve any (Lambda keeps 10 unreserved), so null is the default. Two overlapping passes are safe without it: every write of a pass is conditional (the heartbeat If-Match on the version the pass read, obligations, gaps and end receipts create-only with the stored bytes adopted), so the later writer of a heartbeat writes nothing and no pending id is dropped; a throttled minute is a missed pass, which leaves a stale heartbeat or a stored gap and the launcher refuses. Read by the Lambda function resource."
   type        = number
-  default     = 1
+  default     = null
   validation {
-    condition     = var.reaper_reserved_concurrency == 1
-    error_message = "The reaper runs with a reserved concurrency of exactly 1."
+    condition     = var.reaper_reserved_concurrency == null ? true : var.reaper_reserved_concurrency == 1
+    error_message = "The reaper's reserved concurrency is null (none) or exactly 1."
   }
 }
 
