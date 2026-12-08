@@ -41,7 +41,7 @@ from typing import Any
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData
+from tickr.data.base import QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.session_probe import (
     EXIT_ANSWERED,
@@ -88,7 +88,7 @@ def page_answers(pages: list[dict[str, Any]], placed: list[str]) -> dict[str, An
     }
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out, session: str, session_end: datetime) -> int:
     """The two steps; returns the exit code. The caller holds the bot's lock. An order not
     proven over stops the run before any further order; the final broker read always runs and
@@ -184,7 +184,7 @@ def open_page_answers(pages: list[dict[str, Any]], placed: list[str]) -> dict[st
     }
 
 
-def run_open_orders(config: Config, broker: Broker, market: MarketData, symbol: str,
+def run_open_orders(config: Config, broker: Broker, market: QuoteSource, symbol: str,
                     folder: Path, *, now: Clock, sleep: Sleep, out: Out, session: str,
                     session_end: datetime) -> int:
     """Probe H2d: `[probe] open_orders_paging_orders` far BUY LIMIT orders placed one by one

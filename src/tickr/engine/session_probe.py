@@ -63,7 +63,7 @@ from typing import Any
 from tickr.broker.base import Broker, BrokerError, OrderNotFound, RateLimited, Refused
 from tickr.calendar import CalendarRefused, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError
+from tickr.data.base import MarketDataError, QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.replace_probe import read_quote, stale_cause
 from tickr.types import (
@@ -203,7 +203,7 @@ class Unresolved(Exception):
 class Probe:
     config: Config
     broker: Broker
-    market: MarketData
+    market: QuoteSource
     symbol: str
     evidence: Evidence
     now: Clock
@@ -543,7 +543,7 @@ def require_flat(broker: Broker) -> None:
                             f"{len(orders)} open order(s)")
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out, session: str, session_end: datetime) -> int:
     """The five steps; returns the exit code. The caller holds the bot's lock. An order not
     proven finished stops the run before any further order, the close included; the final

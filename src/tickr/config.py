@@ -20,8 +20,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, get_type_hints
 
-# The Webull bars route (protocol constant, `broker.webull.Route.BARS`).
-BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 # Minutes runtime.massive_bars keeps beyond the backfill settle: the settled minute itself, the
@@ -167,6 +165,7 @@ class SessionConfig:
 
 @dataclass(frozen=True)
 class OrdersConfig:
+    instrument_category: str
     client_order_id_prefix: str
     probe_client_order_id_prefix: str
     client_order_id_max_length: int
@@ -391,12 +390,7 @@ class MarketDataConfig:
     discovery_interval_seconds: Decimal
     allowed_exchanges: tuple[str, ...]
     allowed_currencies: tuple[str, ...]
-    screener_category: str
     allowed_security_types: tuple[str, ...]
-    gainers_losers_rank_type: str
-    premarket_gainers_losers_rank_type: str
-    postmarket_gainers_losers_rank_type: str
-    top_actives_rank_type: str
     discovery_first_book_wait_seconds: Decimal
     discovery_first_book_poll_seconds: Decimal
     symbols_per_pass: int
@@ -569,6 +563,7 @@ class MassiveConfig:
     lists_size: int
     lists_load_retry_seconds: Decimal
     snapshot_path: str
+    last_quote_path: str
     previous_closes_file: str
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal

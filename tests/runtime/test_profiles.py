@@ -23,7 +23,7 @@ REFRESH = timedelta(seconds=float(CFG.market_data.profile_refresh_seconds))
 
 def row(kind: ScreenerKind, symbol: str, price: str = "1.20", pre_close: str = "1.00",
         ) -> ScreenerRow:
-    return ScreenerRow(kind, 1, f"id-{symbol}", symbol, "NSQ", "USD", None,
+    return ScreenerRow(kind, 1, f"id-{symbol}", symbol, "XNAS", "USD", None,
                        {"price": price, "pre_close": pre_close})
 
 

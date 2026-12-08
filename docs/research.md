@@ -324,7 +324,7 @@ then replaces `slippage_percent` for every simulated fill (replay, backtest, wha
 observers). The fixed value stays the default. A missing or malformed file, a negative measured
 value, or fewer than `measured_slippage_min_trades` measured trades is refused, never replaced
 by the fixed value. Not measured yet: how far the price traded through the stop (trade prints,
-`ticks/list`), and entry slippage.
+Massive trades), and entry slippage.
 
 ## calibration: "70 means 70" (R29)
 

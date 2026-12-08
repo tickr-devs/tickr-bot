@@ -183,7 +183,7 @@ class IgnoresEnd(FakeMarketData):
 
 
 class IgnoresEndFiltered(FakeMarketData):
-    """What WebullMarketData does if Webull ignores end_time: the newest `count` bars, then the
+    """What a provider that ignores end_time gives: the newest `count` bars, then the
     adapter's own filter to bars before `end`."""
 
     def __init__(self) -> None:

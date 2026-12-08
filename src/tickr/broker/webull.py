@@ -34,7 +34,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -56,24 +56,17 @@ from tickr.broker.base import (
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.status import map_status
 from tickr.calendar import NEW_YORK, ny_date_of
-from tickr.config import BARS_ROUTE, Config, GateResult, trading_gate
+from tickr.config import Config, GateResult, trading_gate
 from tickr.data.base import (
-    DelayedData,
     InstrumentProfile,
-    ScreenerKind,
-    ScreenerRow,
-    ScreenerSession,
     SourceRead,
-    SymbolsRefused,
 )
 from tickr.types import (
-    Bar,
     ComboRole,
     OrderDetail,
     OrderRequest,
     OrderType,
     Position,
-    Quote,
     Side,
     Tradability,
 )
@@ -131,14 +124,7 @@ class Route(Enum):
     PLACE = ("POST", "/trading/orders/place", True)
     CANCEL = ("POST", "/trading/orders/cancel", True)
     REPLACE = ("POST", "/trading/orders/replace", True)
-    GAINERS_LOSERS = ("GET", "/market-data/screeners/gainers-losers/list", False)
-    TOP_ACTIVES = ("GET", "/market-data/screeners/top-actives/list", False)
-    SNAPSHOT = ("GET", "/market-data/stocks/snapshots/list", False)
-    BARS = ("POST", BARS_ROUTE, False)
     PROFILES = ("GET", "/trading/instruments/stocks/profiles/list", False)
-    # Read only by `quote_sources` (probe Q1): which read is fresh outside the regular session.
-    DEPTHS = ("GET", "/market-data/stocks/depths/list", False)
-    TICKS = ("GET", "/market-data/stocks/ticks/list", False)
     # One instrument's `trade_policy` and `forbid_reason` (SDK `get_trade_instrument_detail`,
     # query `instrument_id` only, no account id); read only (backlog T8). Its body is UNPROVEN.
     TRADE_INSTRUMENT = ("GET", "/trade/instrument", False)
@@ -157,14 +143,7 @@ class Route(Enum):
 
 
 # Routes that are not account-scoped: the transport never adds the account id to them.
-ACCOUNT_FREE_ROUTES = frozenset(
-    {Route.ACCOUNTS, Route.GAINERS_LOSERS, Route.TOP_ACTIVES, Route.SNAPSHOT, Route.BARS,
-     Route.PROFILES, Route.DEPTHS, Route.TICKS, Route.TRADE_INSTRUMENT}
-)
-# The only routes a market-data-only transport (the API's chart reads) may send.
-MARKET_DATA_ROUTES = frozenset(
-    {Route.GAINERS_LOSERS, Route.TOP_ACTIVES, Route.SNAPSHOT, Route.BARS, Route.PROFILES}
-)
+ACCOUNT_FREE_ROUTES = frozenset({Route.ACCOUNTS, Route.PROFILES, Route.TRADE_INSTRUMENT})
 
 
 # --------------------------------------------------------------------------------------------
@@ -833,8 +812,8 @@ class WebullBroker:
         self._client_order_id_max_length = client_order_id_max_length
         self._clock = clock
         self._wall = wall
-        # The instrument category of profile and snapshot reads (`[market_data]
-        # screener_category`); None = tradability cannot be read.
+        # The instrument category of the profile reads (`[orders] instrument_category`);
+        # None = tradability cannot be read.
         self._category = instrument_category
 
     # -- plumbing -------------------------------------------------------------------------
@@ -904,10 +883,10 @@ class WebullBroker:
         return all(self._budget.can_take(route.path) for route in TRADABILITY_ROUTES)
 
     def tradability_sources(self, symbols: Sequence[str]) -> list[tuple[str, SourceRead]]:
-        """Probe T8, read only: the snapshot and the instrument profiles of `symbols` (one
-        request each), then the trade instrument of every profile row's instrument id, each
-        sent once and kept as answered (a refusal is evidence too). Returns (label, read)
-        pairs, the label naming the symbols or the instrument. Never used to trade."""
+        """Probe T8, read only: the instrument profiles of `symbols` (one request), then the
+        trade instrument of every profile row's instrument id, each sent once and kept as
+        answered (a refusal is evidence too). Returns (label, read) pairs, the label naming
+        the symbols or the instrument. Never used to trade."""
         category = self._require_category()
         joined = ",".join(symbols)
         found: list[tuple[str, SourceRead]] = []
@@ -923,7 +902,6 @@ class WebullBroker:
                                             response.body, self._wall())))
             return response.body if response.ok else None
 
-        read(joined, SOURCE_SNAPSHOT, Route.SNAPSHOT, {"symbols": joined, "category": category})
         body = read(joined, SOURCE_PROFILES, Route.PROFILES,
                     {"symbols": joined, "category": category})
         try:
@@ -1223,68 +1201,12 @@ class WebullBroker:
 
 
 # --------------------------------------------------------------------------------------------
-# Market data over HTTP (tickr.data.base.MarketData). Shapes: tests/fixtures/webull/market_data.
+# Instrument reads (profiles and trade instrument): tradability only, never market data.
 # --------------------------------------------------------------------------------------------
 
-MARKET_DATA_PROVIDER = "webull"
-BARS_TIMESPAN_M1 = "M1"
-DIRECTION_GAINERS = "DESC"
-DIRECTION_LOSERS = "ASC"
-MILLISECONDS_PER_SECOND = 1000
 # Security type of an instrument profile row (probe M1, 2026-11-14): COMMON_STOCK, ETF, WARRANT;
 # ADRs are COMMON_STOCK. `category` is US_STOCK for all of them and is not the type.
 SECURITY_TYPE_KEY = "sub_category"
-# Bar `time` wire format (probe M2): "2026-11-13T20:59:00.000+0000", UTC, the bar's START.
-BAR_TIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%f%z"
-# Bars of the regular session are requested with `trading_sessions` omitted (RTH only, probe M4).
-# A pre-market or post-market read asks for every session (`PRE,RTH,ATH`, the other form M4
-# proved; a single extended label alone is not probed) and keeps only the bars labelled with
-# the session asked for.
-BAR_SESSION_REGULAR = "RTH"
-BAR_SESSION_LABELS = {ScreenerSession.REGULAR: BAR_SESSION_REGULAR, ScreenerSession.PRE: "PRE",
-                      ScreenerSession.POST: "ATH"}
-# Chart M1 bars ask for every session probe M4 proved (PRE 04:00-09:29, RTH, ATH 16:00-19:59 ET;
-# no overnight bars), sent comma-joined as the SDK does (`set_trading_sessions`).
-BAR_SESSIONS_ALL = ("PRE", BAR_SESSION_REGULAR, "ATH")
-
-
-def epoch_ms_to_utc(value: Any, where: str) -> datetime:
-    """Epoch milliseconds (JSON number or digit string) -> aware UTC datetime."""
-    millis = to_decimal(value, where)
-    if millis != millis.to_integral_value() or millis <= 0:
-        raise MalformedResponse(f"{where}: not a positive whole number of milliseconds")
-    return datetime.fromtimestamp(int(millis) / MILLISECONDS_PER_SECOND, tz=UTC)
-
-
-def _bar_time(value: Any, where: str) -> datetime:
-    """Bar `time` -> aware UTC bar start, exactly in the probed format; anything else refused."""
-    if not isinstance(value, str):
-        raise MalformedResponse(f"{where}: expected a string, got {type(value).__name__}")
-    try:
-        parsed = datetime.strptime(value.strip(), BAR_TIME_FORMAT)
-    except ValueError:
-        raise MalformedResponse(f"{where}: unsupported time {value!r}") from None
-    if parsed.second or parsed.microsecond:
-        raise MalformedResponse(f"{where}: not on a whole minute {value!r}")
-    return parsed.astimezone(UTC)
-
-
-def read_screener(body: Any, kind: ScreenerKind) -> list[ScreenerRow]:
-    """Screener body (bare array, recorded) -> rows in provider order, rank from 1."""
-    rows: list[ScreenerRow] = []
-    for index, item in enumerate(_unwrap_list(body, "screener"), start=1):
-        where = f"screener[{index}]"
-        rows.append(ScreenerRow(
-            kind=kind,
-            rank=index,
-            instrument_id=str(_require(item, "instrument_id", where)),
-            symbol=str(_require(item, "symbol", where)),
-            exchange_code=str(_require(item, "exchange_code", where)),
-            currency=str(_require(item, "currency", where)),
-            security_type=None,  # screener rows carry none; filled from the profile
-            fields={str(k): str(v) for k, v in item.items() if v is not None},
-        ))
-    return rows
 
 
 def _field_text(value: Any) -> str:
@@ -1349,285 +1271,9 @@ def read_trade_instrument(body: Any, instrument_id: str) -> tuple[str, str | Non
     return policy, reason
 
 
-def read_snapshot(body: Any, receipt_time: datetime) -> list[Quote]:
-    """Snapshot body (bare array, recorded) -> quotes.
-
-    A row without bid, ask, sizes or `quote_time` (for example a halted symbol) yields no quote;
-    the caller then records NO_QUOTE for it. A row that is not an object or has no symbol, or a
-    present but malformed value, raises MalformedResponse."""
-    quotes: list[Quote] = []
-    for index, item in enumerate(_unwrap_list(body, "snapshot")):
-        where = f"snapshot[{index}]"
-        symbol = str(_require(item, "symbol", where))
-        needed = ("bid", "ask", "bid_size", "ask_size", "quote_time")
-        absent = [k for k in needed if _optional(item, k) is None]
-        if absent:
-            log.warning("snapshot %s without %s: no quote", symbol, ",".join(absent))
-            continue
-        quotes.append(Quote(
-            symbol=symbol,
-            bid=_decimal_field(item, "bid", where),
-            ask=_decimal_field(item, "ask", where),
-            bid_size=_decimal_field(item, "bid_size", where),
-            ask_size=_decimal_field(item, "ask_size", where),
-            provider_time=epoch_ms_to_utc(item["quote_time"], f"{where}.quote_time"),
-            receipt_time=receipt_time,
-        ))
-    return quotes
-
-
-def read_bars(body: Any, session: str = BAR_SESSION_REGULAR,
-              asked: tuple[str, ...] = (BAR_SESSION_REGULAR,)) -> list[Bar]:
-    """Bars body `{result: [{delay_minutes, instrument_id, symbol, result: [bar...]}]}` -> the
-    bars labelled `session` (a wire label), oldest first per symbol (the wire order is newest
-    first, probe M2). Any series with delay_minutes != 0 raises DelayedData; a bar of a
-    `trading_session` not in `asked` (the labels the request sent) is refused, one of another
-    asked session is left out. The last regular bar (15:59 ET) includes the closing auction
-    volume."""
-    if not isinstance(body, Mapping):
-        raise MalformedResponse("bars: expected an object with 'result'")
-    series = body.get("result")
-    if not isinstance(series, list):
-        raise MalformedResponse("bars: missing list 'result'")
-    bars: list[Bar] = []
-    delayed: list[str] = []
-    delay = Decimal(0)
-    for index, entry in enumerate(series):
-        where = f"bars.result[{index}]"
-        symbol = str(_require(entry, "symbol", where))
-        minutes = to_decimal(_require_present(entry, "delay_minutes", where),
-                             f"{where}.delay_minutes")
-        if minutes != 0:
-            delayed.append(symbol)
-            delay = max(delay, minutes)
-            continue
-        rows = entry.get("result")
-        if not isinstance(rows, list):
-            raise MalformedResponse(f"{where}: missing list 'result'")
-        own = []
-        for number, row in enumerate(rows):
-            at = f"{where}.result[{number}]"
-            row_session = str(_require(row, "trading_session", at))
-            if row_session not in asked:
-                raise MalformedResponse(f"{at}: trading_session {row_session!r} not requested")
-            if row_session != session:
-                continue
-            own.append(Bar(
-                symbol=symbol,
-                start=_bar_time(_require(row, "time", at), f"{at}.time"),
-                open=_decimal_field(row, "open", at),
-                high=_decimal_field(row, "high", at),
-                low=_decimal_field(row, "low", at),
-                close=_decimal_field(row, "close", at),
-                volume=_decimal_field(row, "volume", at),
-            ))
-        bars.extend(sorted(own, key=lambda b: b.start))
-    if delayed:
-        raise DelayedData(delayed, delay)
-    return bars
-
-
-def _require_present(obj: Any, key: str, where: str) -> Any:
-    """Like _require, but 0 is a value (delay_minutes = 0 means real time)."""
-    if not isinstance(obj, Mapping) or key not in obj or obj[key] is None or obj[key] == "":
-        raise MalformedResponse(f"{where}: missing field {key!r}")
-    return obj[key]
-
-
-# Probe Q1 (`tickr probe-quote-sources`): names of the reads and their fixed parameters.
-SOURCE_SNAPSHOT = "snapshot"
+# Names of the tradability probe's reads (`tickr probe-tradability`).
 SOURCE_PROFILES = "profiles"
 SOURCE_TRADE_INSTRUMENT = "trade-instrument"
-SOURCE_SNAPSHOT_EXTENDED = "snapshot-extended"
-SOURCE_DEPTH = "depth"
-SOURCE_TICKS = "ticks"
-SNAPSHOT_EXTENDED_PARAM = "extend_hour_required"  # SDK get_snapshot: include PRE and ATH
-SNAPSHOT_EXTENDED_VALUE = "true"
-DEPTH_TOP_LEVEL = "1"  # SDK get_quotes: level 1 = the best bid and ask only
-TICKS_COUNT = "5"  # the newest trades
-TICKS_SESSIONS = "PRE,RTH,ATH"  # the bars' trading_session labels (probe M4)
-
-
-# Symbols per instrument-profile request of the probe commands' Webull market data (protocol
-# constant of the profile route; the run reads profiles from Massive).
-PROFILE_SYMBOLS_PER_REQUEST = 100
-
-
-class WebullMarketData:
-    """The REST market-data reads (screeners, profiles, bars, a snapshot for the manual probes)
-    over the HTTP routes. Takes request budget per route like the broker. No L1 stream: the
-    bot's quotes come from the Massive stream (runtime.massive_market).
-
-    Screener rows get their security type from the instrument profile (one lookup per new
-    symbol per New York day).
-    """
-
-    def __init__(
-        self,
-        transport: Transport,
-        budget: RequestBudget,
-        category: str,
-        gainers_losers_rank_type: str,
-        top_actives_rank_type: str,
-        utc_now: Callable[[], datetime],
-        clock: Callable[[], float] = time.monotonic,
-        extended_rank_types: Mapping[ScreenerSession, str] | None = None,
-    ) -> None:
-        # Gainers/losers rank_type per session; REGULAR is gainers_losers_rank_type.
-        self._rank_types = {**(extended_rank_types or {}),
-                            ScreenerSession.REGULAR: gainers_losers_rank_type}
-        self._types: dict[str, tuple[str, str]] = {}  # instrument_id -> (symbol, type)
-        self._types_day: date | None = None
-        self._transport = transport
-        self._budget = budget
-        self._category = category
-        self._top_actives_rank_type = top_actives_rank_type
-        self._utc_now = utc_now
-        self._clock = clock
-
-    @property
-    def provider(self) -> str:
-        return MARKET_DATA_PROVIDER
-
-    def _read(self, route: Route, params: Mapping[str, Any]) -> Any:
-        response = send_once(self._transport, self._budget, route, params, self._clock)
-        if not response.ok:
-            if response.error_code == CODE_INVALID_SYMBOL:
-                raise SymbolsRefused(route.name, response.status, response.error_code)
-            raise BrokerReadFailed(route.name, response.status, response.error_code)
-        return response.body
-
-    def screener(self, kind: ScreenerKind,
-                 session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
-        """One list. The gainers and losers rank by `session`'s change (its configured
-        rank_type; a session without one is refused); the top actives have one ranking."""
-        if kind is ScreenerKind.TOP_ACTIVES:
-            body = self._read(Route.TOP_ACTIVES, {
-                "category": self._category, "rank_type": self._top_actives_rank_type})
-        else:
-            direction = DIRECTION_GAINERS if kind is ScreenerKind.GAINERS else DIRECTION_LOSERS
-            body = self._read(Route.GAINERS_LOSERS, {
-                "category": self._category,
-                "rank_type": self._rank_type(session),
-                "direction": direction,
-            })
-        return self._with_types(read_screener(body, kind))
-
-    def _rank_type(self, session: ScreenerSession) -> str:
-        rank_type = self._rank_types.get(session)
-        if rank_type is None:
-            raise AdapterConfigError(f"no gainers/losers rank_type for the {session} session")
-        return rank_type
-
-    def _with_types(self, rows: list[ScreenerRow]) -> list[ScreenerRow]:
-        """Fill each row's security type from the instrument profile with the SAME instrument_id,
-        cached per New York day by instrument_id.
-
-        A budget refusal (RateLimited) propagates so the caller shows it. A row whose id the
-        profile did not return, whose profile names another symbol, or that states no type keeps
-        None (refused by discovery) and is asked again on the next pass."""
-        today = ny_date_of(self._utc_now())
-        if self._types_day != today:
-            self._types, self._types_day = {}, today
-        missing = list(dict.fromkeys(r.symbol for r in rows if r.instrument_id not in self._types))
-        for start in range(0, len(missing), PROFILE_SYMBOLS_PER_REQUEST):
-            chunk = missing[start:start + PROFILE_SYMBOLS_PER_REQUEST]
-            found = read_profiles(self._read(Route.PROFILES, {
-                "symbols": ",".join(chunk), "category": self._category}))
-            for profile in found.values():
-                if profile.security_type is not None and profile.symbol in chunk:
-                    self._types[profile.instrument_id] = (profile.symbol, profile.security_type)
-
-        def typed(row: ScreenerRow) -> ScreenerRow:
-            known = self._types.get(row.instrument_id)
-            same = known is not None and known[0] == row.symbol
-            return replace(row, security_type=known[1] if same else None)
-
-        return [typed(r) for r in rows]
-
-    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
-        """Every profile row of `symbols`, `PROFILE_SYMBOLS_PER_REQUEST` per request. Rows of
-        symbols not asked are dropped."""
-        found: list[InstrumentProfile] = []
-        for start in range(0, len(symbols), PROFILE_SYMBOLS_PER_REQUEST):
-            chunk = list(symbols[start:start + PROFILE_SYMBOLS_PER_REQUEST])
-            rows = read_profiles(self._read(Route.PROFILES, {
-                "symbols": ",".join(chunk), "category": self._category}))
-            found.extend(p for p in rows.values() if p.symbol in chunk)
-        return found
-
-    def snapshot(self, symbols: Sequence[str]) -> list[Quote]:
-        body = self._read(Route.SNAPSHOT, {
-            "symbols": ",".join(symbols), "category": self._category})
-        quotes = read_snapshot(body, self._utc_now())
-        stray = sorted({q.symbol for q in quotes} - set(symbols))
-        if stray:
-            raise MalformedResponse(f"snapshot: symbols not requested: {', '.join(stray)}")
-        return quotes
-
-    def quote_sources(self, symbol: str) -> list[SourceRead]:
-        """Probe Q1, read only: the four reads that could price an order outside the regular
-        session, each sent once and kept as answered (a refusal is evidence too): the snapshot
-        as the bot reads it, the snapshot with `extend_hour_required`, the top of the book
-        (depths, depth 1) and the last trades of every session (ticks). Never used to trade."""
-        reads = (
-            (SOURCE_SNAPSHOT, Route.SNAPSHOT, {"symbols": symbol, "category": self._category}),
-            (SOURCE_SNAPSHOT_EXTENDED, Route.SNAPSHOT,
-             {"symbols": symbol, "category": self._category,
-              SNAPSHOT_EXTENDED_PARAM: SNAPSHOT_EXTENDED_VALUE}),
-            (SOURCE_DEPTH, Route.DEPTHS,
-             {"symbol": symbol, "category": self._category, "depth": DEPTH_TOP_LEVEL}),
-            (SOURCE_TICKS, Route.TICKS,
-             {"symbol": symbol, "category": self._category, "count": TICKS_COUNT,
-              "trading_sessions": TICKS_SESSIONS}),
-        )
-        found: list[SourceRead] = []
-        for name, route, params in reads:
-            try:
-                response = send_once(self._transport, self._budget, route, params, self._clock)
-            except (RateLimited, BrokerReadFailed) as exc:
-                found.append(SourceRead(name, None, type(exc).__name__, None, self._utc_now()))
-                continue
-            found.append(SourceRead(name, response.status, response.error_code, response.body,
-                                    self._utc_now()))
-        return found
-
-    def bars(self, symbols: Sequence[str], count: int, *,
-             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
-        params: dict[str, Any] = {
-            "symbols": list(symbols),
-            "category": self._category,
-            "timespan": BARS_TIMESPAN_M1,
-            "count": str(count),
-        }
-        label = BAR_SESSION_LABELS[session]
-        asked: tuple[str, ...] = (BAR_SESSION_REGULAR,)  # omitted = regular only (probe M4)
-        if label != BAR_SESSION_REGULAR:
-            asked = BAR_SESSIONS_ALL
-            params["trading_sessions"] = ",".join(asked)
-        return read_bars(self._read(Route.BARS, params), label, asked)
-
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
-        """One history page for up to 20 symbols: `end_time` (epoch ms) with `count` per symbol
-        (probe M4: end_time is exclusive, the newest bar starts at end - 1 min; order newest
-        first; probe 2026-11-16: count is per symbol, 20 symbols at most). `start_time` is never
-        sent: it returns an extra bar at start - 1 min. The reply is still checked: a symbol not
-        asked is refused and a bar starting at or after `end` is dropped."""
-        if end.tzinfo is None or end.utcoffset() is None:
-            raise ValueError(f"naive end time {end!r}")
-        body = self._read(Route.BARS, {
-            "symbols": list(symbols),
-            "category": self._category,
-            "timespan": BARS_TIMESPAN_M1,
-            "count": str(count),
-            "end_time": int(end.timestamp() * MILLISECONDS_PER_SECOND),
-        })
-        bars = read_bars(body)
-        stray = sorted({b.symbol for b in bars} - set(symbols))
-        if stray:
-            raise MalformedResponse(f"bars: symbols not requested: {', '.join(stray)}")
-        return [b for b in bars if b.start < end]
-
 
 
 # --------------------------------------------------------------------------------------------
@@ -1637,6 +1283,7 @@ class WebullMarketData:
 # What SDK 3.0.3's TradeEventsClient subscribes to: ORDER_STATUS_CHANGED 1 | POSITION_STATUS_
 # CHANGED 2 | OPTION_STATUS_CHANGED 4 (webull/trade/events/types.py), as its request sends.
 TRADE_EVENTS_SUBSCRIBE_TYPE = 7
+MILLISECONDS_PER_SECOND = 1000  # the subscribe request's timestamp is in milliseconds
 # The gRPC status codes after which SDK 3.0.3's DefaultSubscribeRetryPolicy subscribes again
 # (RetryOnGrpcStatusCondition); a stream the server simply closes is subscribed again too.
 TRADE_EVENTS_RESUBSCRIBE_CODES = frozenset({"UNAVAILABLE", "INTERNAL", "UNKNOWN"})
@@ -1849,9 +1496,6 @@ class SdkTransport:
     """`Transport` over webull-openapi-python-sdk 3.0.3. `on_token_pending` runs at most once,
     during construction, when the token waits for the owner's confirmation in the Webull app.
 
-    `market_data_only` (the API's chart reads): the account id is never read and only
-    MARKET_DATA_ROUTES may be sent; any other route is refused before anything is sent.
-
     `send` is called from several threads at once (the trading loop, the discovery thread, the
     account display reads) and takes no lock, so no request ever waits behind another
     thread's. Thread safety read from SDK 3.0.3's source: every send builds its own
@@ -1864,17 +1508,14 @@ class SdkTransport:
     not here) is thread-local. The request budget has its own lock (broker/budget.py)."""
 
     def __init__(self, settings: WebullSettings,
-                 on_token_pending: Callable[[], None] = _no_token_hook,
-                 market_data_only: bool = False) -> None:
+                 on_token_pending: Callable[[], None] = _no_token_hook) -> None:
         if settings.trading_host not in settings.allowed_hosts:
             raise AdapterConfigError("trading_host is not on the host allowlist")
         self._host = settings.trading_host
         self._allowed = settings.allowed_hosts
-        self._routes = MARKET_DATA_ROUTES if market_data_only else frozenset(Route)
         app_key = _read_credential(settings.app_key_env)
         app_secret = _read_credential(settings.app_secret_env)
-        self._account_id = None if market_data_only else _read_credential(
-            settings.account_id_env)
+        self._account_id = _read_credential(settings.account_id_env)
 
         silence_sdk_loggers()  # SDK modules attach handlers at import time
         from webull.core.client import ApiClient
@@ -1925,16 +1566,14 @@ class SdkTransport:
             raise AdapterConfigError("SDK resolves to a host outside the allowlist")
 
     def is_own_account(self, account_id: str) -> bool:
-        return self._account_id is not None and account_id == self._account_id
+        return account_id == self._account_id
 
     def _scrub(self, text: str) -> str:
-        if not text or self._account_id is None:
+        if not text:
             return text
         return text.replace(self._account_id, "<account>")
 
     def send(self, route: Route, params: Mapping[str, Any]) -> WireResponse:
-        if route not in self._routes:  # checked before anything is built or sent
-            raise AdapterConfigError(f"route {route.name} is not allowed on this transport")
         from webull.core.exception.exceptions import ClientException, ServerException
         from webull.core.request import ApiRequest
 
@@ -2021,27 +1660,6 @@ def budget_from_config(
     return RequestBudget(default, limits, clock=clock)
 
 
-def market_data_from_config(
-    config: Config,
-    transport: Transport | None = None,
-    budget: RequestBudget | None = None,
-) -> WebullMarketData:
-    """Market data for the active environment. Pass the broker's transport (one token, one SDK
-    client) and, to share route accounting, its budget. REST reads only: the bot's quotes come
-    from the Massive stream."""
-    md = config.market_data
-    return WebullMarketData(
-        transport if transport is not None else SdkTransport(settings_from_config(config)),
-        budget if budget is not None else budget_from_config(config),
-        md.screener_category,
-        md.gainers_losers_rank_type,
-        md.top_actives_rank_type,
-        utc_now=lambda: datetime.now(UTC),
-        extended_rank_types={ScreenerSession.PRE: md.premarket_gainers_losers_rank_type,
-                             ScreenerSession.POST: md.postmarket_gainers_losers_rank_type},
-    )
-
-
 def check_token(config: Config, on_token_pending: Callable[[], None]) -> None:
     """Preflight: make the active environment's Webull token usable (may wait for the owner's
     confirmation in the app). Raises AdapterConfigError with the cause when it is not."""
@@ -2063,18 +1681,15 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         gate=lambda: trading_gate(config),
         history_max_pages=config.environment.history_max_pages,
         cash_activities_max_pages=config.environment.cash_activities_max_pages,
-        instrument_category=config.market_data.screener_category,
+        instrument_category=config.orders.instrument_category,
     )
 
 
-def probe_adapters(config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
-                   ) -> tuple[WebullBroker, WebullMarketData]:
-    """Broker and snapshot market data for the manual probe commands: one SDK transport (one
-    token) and one request budget."""
+def probe_broker(config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
+                 ) -> WebullBroker:
+    """The broker for the manual probe commands (their quotes come from Massive)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
-    budget = budget_from_config(config)
-    return (broker_from_config(config, transport, budget),
-            market_data_from_config(config, transport, budget))
+    return broker_from_config(config, transport, budget_from_config(config))
 
 
 def bot_adapters(

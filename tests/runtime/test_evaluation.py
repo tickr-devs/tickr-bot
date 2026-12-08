@@ -587,7 +587,7 @@ PRE = datetime(2026, 11, 16, 8, 59, 59, tzinfo=NEW_YORK)  # one second before th
 
 def screener(rig: Rig, symbols: list[str], kind: ScreenerKind = ScreenerKind.GAINERS,
              security: str = "COMMON_STOCK") -> None:
-    rig.source.set_screener(kind, [ScreenerRow(kind, n, f"id-{s}", s, "NSQ", "USD", security)
+    rig.source.set_screener(kind, [ScreenerRow(kind, n, f"id-{s}", s, "XNAS", "USD", security)
                                    for n, s in enumerate(symbols, start=1)])
 
 

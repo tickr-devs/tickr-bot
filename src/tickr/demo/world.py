@@ -61,7 +61,7 @@ CENT = Decimal("0.01")  # prices are quoted in cents
 SHARE = Decimal(1)  # volumes are whole shares
 SECONDS_PER_MINUTE = Decimal(60)
 # Screener row fields the fake feed fills in (protocol values of a US common stock row).
-SCREENER_EXCHANGE = "NSQ"
+SCREENER_EXCHANGE = "XNAS"
 SCREENER_CURRENCY = "USD"
 SCREENER_TYPE = "COMMON_STOCK"
 # Raw status a stop shows after the stop-unverified demo fault: one the adapter does not map.

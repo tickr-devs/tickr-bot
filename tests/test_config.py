@@ -690,11 +690,6 @@ def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
         config.load(_copy_in(tmp_path, "zero", zero))
 
 
-def test_bars_route_constant_is_the_adapter_route():
-    from tickr.broker.webull import Route
-    assert Route.BARS.path == config.BARS_ROUTE
-
-
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
     text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',

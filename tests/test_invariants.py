@@ -413,7 +413,7 @@ def test_no_credential_value_reaches_output_logs_files_or_the_database(
     # The supervised bot service, with a screener for capture and a broken observer (alert).
     market = FakeMarketData()
     market.set_screener(ScreenerKind.TOP_ACTIVES, [ScreenerRow(
-        ScreenerKind.TOP_ACTIVES, 1, "id-ABC", "ABC", "NSQ", "USD", "COMMON_STOCK",
+        ScreenerKind.TOP_ACTIVES, 1, "id-ABC", "ABC", "XNAS", "USD", "COMMON_STOCK",
         {"symbol": "ABC", "close": "10.00"})])
     monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda c, on_error, on_token: cli.RunAdapters(
         broker_from_config(c), market, lambda: None, lambda: None))

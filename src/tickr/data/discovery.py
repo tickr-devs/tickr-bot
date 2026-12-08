@@ -5,8 +5,8 @@ One pass (spec section 6):
    Rows of one instrument that disagree on symbol, exchange or currency, or one symbol under two
    instrument ids, are refused as conflicting, never resolved by picking one.
 2. Universe: exchange, currency and security type must be in the configured lists. A row without
-   a security type is refused (`SECURITY_TYPE_UNKNOWN`). Webull screener rows carry no type; the
-   provider fills it from its instrument profile (no symbol lists).
+   a security type is refused (`SECURITY_TYPE_UNKNOWN`). The provider fills the type from its
+   instrument profile (no symbol lists).
 3. Quote: one snapshot quote per symbol, fresh (provider time within `max_quote_age` and not
    ahead of our clock by more than `max_clock_skew`), bid and ask positive and not crossed.
    Then the active strategy's `quote_liquidity` rules (the spread).
@@ -583,9 +583,12 @@ def discover(
                  and b.start + BAR_LENGTH <= sent_at[b.symbol]]
     if capture is not None:
         capture.bars(completed, provider, clock(), session=extended)
+    by_symbol_bars: dict[str, list[Bar]] = {}
+    for bar in completed:  # grouped once: the pass stays linear in the bars read
+        by_symbol_bars.setdefault(bar.symbol, []).append(bar)
     for symbol in barred:
         instrument, quote = entries[symbol]
-        own = [b for b in completed if b.symbol == symbol]
+        own = by_symbol_bars.get(symbol, [])
         if not own:
             rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
                                         "0 bars", "at least one completed M1 bar",

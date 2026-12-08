@@ -8,9 +8,8 @@ to the regular open, and from the regular close to the extended close. It reads
 the three lists once every `[market_data] screener_record_seconds`, in the loop pass that is the
 first of a minute, and appends them to the capture's `screener-recorded.jsonl` with the session
 they rank by, so the lists the bot received are kept as they came, with their time, for
-research. The gainers and losers rank by the pre-market's or the
-post-market's change (`[market_data] premarket_/postmarket_gainers_losers_rank_type`), not by the
-regular session's.
+research. The lists are ranked as
+data.massive_lists ranks them for that session.
 
 A kind not read (the read failed) is written to `events.jsonl`
 as `screener-skipped` with its cause, together with the kinds after it, which are not asked

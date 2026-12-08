@@ -211,7 +211,7 @@ def test_a_pass_stopped_by_delayed_bars_keeps_the_candidates_it_did_not_reach(tm
 
     rig = Rig(tmp_path)
     rig.market.screen = PassAll()
-    rows = [ScreenerRow(ScreenerKind.GAINERS, n, f"id-{s}", s, "NSQ", "USD", "COMMON_STOCK", {})
+    rows = [ScreenerRow(ScreenerKind.GAINERS, n, f"id-{s}", s, "XNAS", "USD", "COMMON_STOCK", {})
             for n, s in enumerate(["ABC", "DEF"], start=1)]
     rig.source.set_screener(ScreenerKind.GAINERS, rows)
     for symbol in ("ABC", "DEF"):
@@ -243,7 +243,7 @@ def test_without_a_strategy_discovery_captures_but_keeps_no_candidate(tmp_path):
     rig = Rig(tmp_path)
     rig.market.screen = NoStrategy()  # the active strategy did not load: no entries
     rig.source.set_screener(ScreenerKind.GAINERS, [ScreenerRow(
-        ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "NSQ", "USD", "COMMON_STOCK", {})])
+        ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "XNAS", "USD", "COMMON_STOCK", {})])
     rig.source.set_quote(quote(rig.now))
     rig.market.tick()
     assert any(c[0] == "screener" for c in rig.source.calls)
@@ -336,6 +336,28 @@ def test_every_candidate_is_subscribed_while_the_transport_is_up(tmp_path):
     rig.market.discovery = DiscoveryState(rig.now, "x", ())
     rig.market.tick()
     assert rig.source.subscribed == {"WAT"}
+
+
+def test_stream_quotes_are_captured_only_for_the_symbols_the_bot_trades_on(tmp_path):
+    from tickr.data.capture import QUOTES_FILE
+    from tickr.runtime.market import DiscoveryState
+
+    capture = CaptureWriter(tmp_path / "capture", "fake")
+    rig = Rig(tmp_path, now=SATURDAY, capture=capture)
+    rig.market.discovery = DiscoveryState(rig.now, "x", candidates("AAA"))
+    rig.market.watch = {"WAT"}
+    rig.market.tick()
+    rig.source.transport(True, rig.now, "up")
+    rig.market.tick()
+    assert rig.source.subscribed == {"AAA", "WAT"}  # the candidate is followed
+    for symbol in ("AAA", "WAT"):
+        rig.source.push_quote(Quote(symbol, D("10.00"), D("10.01"), D(1), D(1), rig.now,
+                                    rig.now))
+    capture.close()
+    [day] = (tmp_path / "capture").iterdir()
+    written = [json.loads(line)["symbol"]
+               for line in (day / QUOTES_FILE).read_text().splitlines()]
+    assert written == ["WAT"]  # the candidate's book changes are not written
 
 
 def candidates(*symbols):
@@ -533,7 +555,7 @@ def test_a_recorder_capture_not_written_is_journaled_and_the_round_not_used(tmp_
     source = FakeMarketData()
     rig = Rig(tmp_path, source=source, capture=Broken(tmp_path / "capture", source.provider))
     source.set_screener(ScreenerKind.GAINERS, [
-        ScreenerRow(ScreenerKind.GAINERS, 1, "id-1", "AAA", "NSQ", "USD", None, {})])
+        ScreenerRow(ScreenerKind.GAINERS, 1, "id-1", "AAA", "XNAS", "USD", None, {})])
     day = CALENDAR.day(MONDAY_11.date())
     assert rig.market.record_screeners(day, day.regular_close) is None
     (row,) = rig.store.journal(CAPTURE_FAILED)
@@ -582,7 +604,7 @@ class Ignition:
 def screened(symbol="THN"):
     source = FakeMarketData()
     source.set_screener(ScreenerKind.GAINERS, [ScreenerRow(
-        ScreenerKind.GAINERS, 1, f"id-{symbol}", symbol, "NSQ", "USD", "COMMON_STOCK",
+        ScreenerKind.GAINERS, 1, f"id-{symbol}", symbol, "XNAS", "USD", "COMMON_STOCK",
         {"price": "1.25", "high": "1.25", "low": "1.00", "volume": "100"})])
     source.set_quote(Quote(symbol, D("1.24"), D("1.26"), D(1), D(1), MONDAY_11, MONDAY_11))
     return source
@@ -657,10 +679,10 @@ def test_a_discovery_pass_and_the_recorder_capture_the_listed_profiles(tmp_path)
         source.set_profile(InstrumentProfile(f"id-{symbol}", symbol, "COMMON_STOCK",
                                              {"shortable": "true"}))
     source.set_screener(ScreenerKind.GAINERS, [
-        ScreenerRow(ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "NSQ", "USD", "COMMON_STOCK", {})])
+        ScreenerRow(ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "XNAS", "USD", "COMMON_STOCK", {})])
     rig.market.tick()  # a discovery pass in the regular session
     source.set_screener(ScreenerKind.GAINERS, [
-        ScreenerRow(ScreenerKind.GAINERS, 1, "id-XYZ", "XYZ", "NSQ", "USD", None, {})])
+        ScreenerRow(ScreenerKind.GAINERS, 1, "id-XYZ", "XYZ", "XNAS", "USD", None, {})])
     day = CALENDAR.day(MONDAY_11.date())
     assert rig.market.record_screeners(day, day.regular_close) is not None
     path = writer.path(ny_date_of(MONDAY_11), PROFILES_FILE)
@@ -692,7 +714,7 @@ def test_a_slow_or_failing_profile_route_never_delays_or_changes_the_collected_p
     rig.market.screen = PassAll()
     source.set_profile(InstrumentProfile("id-ABC", "ABC", "COMMON_STOCK", {}))
     source.set_screener(ScreenerKind.GAINERS, [
-        ScreenerRow(ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "NSQ", "USD", "COMMON_STOCK", {})])
+        ScreenerRow(ScreenerKind.GAINERS, 1, "id-ABC", "ABC", "XNAS", "USD", "COMMON_STOCK", {})])
     source.set_quote(Quote("ABC", D("10.00"), D("10.01"), D(1), D(1), rig.now, rig.now))
     source.add_bars([Bar("ABC", rig.now - timedelta(minutes=2), D(10), D(10), D(10), D(10),
                          D(100))])

@@ -245,7 +245,7 @@ def test_candidates_are_evaluated_from_the_collected_pass_without_reading_bars_a
     rig = EvalRig(tmp_path)
     rig.symbol("CAN")
     rig.source.set_screener(ScreenerKind.GAINERS, [ScreenerRow(
-        ScreenerKind.GAINERS, 1, "id-CAN", "CAN", "NSQ", "USD", "COMMON_STOCK", {})])
+        ScreenerKind.GAINERS, 1, "id-CAN", "CAN", "XNAS", "USD", "COMMON_STOCK", {})])
     rig.source.set_quote(Quote("CAN", D("10.04"), D("10.05"), D(100), D(100), rig.now, rig.now))
     gate, threads = GateOver(rig.source), Threads()
     market = MarketRuntime(rig.engine, CFG, gate, health=StreamHealth.from_config(CFG),  # type: ignore[arg-type]

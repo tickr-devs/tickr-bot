@@ -308,9 +308,12 @@ class HistoryReader:
         stray = sorted({b.symbol for b in answer} - set(batch))
         if stray:
             raise MarketDataError(f"history read: bars of {', '.join(stray)} not requested")
+        grouped: dict[str, list[Bar]] = {}
+        for bar in answer:  # grouped once: linear in the bars read
+            grouped.setdefault(bar.symbol, []).append(bar)
         for symbol in [s for s in batch if s not in unknown]:
             try:
-                bars = self._received(symbol, [b for b in answer if b.symbol == symbol], end)
+                bars = self._received(symbol, grouped.get(symbol, []), end)
                 history = SessionHistory(symbol, tuple(d.ny_date for d in days),
                                          self._shared(self._window(symbol, days, bars)), 1)
             except HistoryUnavailable as exc:

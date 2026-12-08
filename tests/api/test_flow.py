@@ -339,7 +339,7 @@ def _row(kind, rank, symbol, *, security="COMMON_STOCK", price="11.00", pre_clos
     fields = {"symbol": symbol, "price": price}
     if pre_close is not None:
         fields["pre_close"] = pre_close
-    return ScreenerRow(kind, rank, f"id-{symbol}", symbol, "NSQ", "USD", security, fields)
+    return ScreenerRow(kind, rank, f"id-{symbol}", symbol, "XNAS", "USD", security, fields)
 
 
 def _capture(cfg):

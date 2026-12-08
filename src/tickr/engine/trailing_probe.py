@@ -77,7 +77,7 @@ from typing import Any
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError
+from tickr.data.base import MarketDataError, QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.replace_probe import read_quote, stale_cause
 from tickr.engine.session_probe import (
@@ -643,7 +643,7 @@ class TrailingProbe(Probe):
         return CLOSED if self.held() <= 0 else NOT_CLOSED
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out) -> int:
     """The four steps; returns the exit code. The caller holds the bot's lock. An order not
     proven finished stops the run before any further order, the close included; the final

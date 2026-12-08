@@ -44,7 +44,7 @@ from typing import Any
 
 from tickr.broker.base import Broker, BrokerError, RateLimited, Refused
 from tickr.config import Config
-from tickr.data.base import MarketData
+from tickr.data.base import QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.replace_probe import read_quote, stale_cause
 from tickr.engine.session_probe import (
@@ -316,7 +316,7 @@ class AttachedProbe(Probe):
         return result
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out) -> int:
     """The three steps; returns the exit code. The caller holds the bot's lock and checked the
     window. An order not proven finished stops the run before any further order, the close

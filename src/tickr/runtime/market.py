@@ -341,6 +341,37 @@ class DiscoveryWorker:
         return True
 
 
+class TradedQuotes:
+    """The capture's quote listener, limited to the symbols the bot trades on (a position, a
+    working entry, a WATCH symbol: `MarketRuntime._apply_subscriptions` sets `symbols`). Every
+    candidate and observer symbol is followed on the stream, and writing each of their book
+    changes would grow quotes.jsonl with the number followed; their quotes are captured by
+    discovery's snapshot read each pass instead. Everything else passes through."""
+
+    def __init__(self, capture: CaptureWriter) -> None:
+        self.capture = capture
+        self.symbols: frozenset[str] = frozenset()  # replaced whole, read on the stream thread
+
+    def on_quote(self, quote: Quote) -> None:
+        if quote.symbol in self.symbols:
+            self.capture.on_quote(quote)
+
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        self.capture.on_quote_withdrawn(symbol)
+
+    def on_notice(self, notice: StreamNotice) -> None:
+        self.capture.on_notice(notice)
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        self.capture.on_trade(trade)
+
+    def on_trade_refused(self, error: Exception) -> None:
+        self.capture.on_trade_refused(error)
+
+    def on_transport(self, up: bool, at: datetime, detail: str) -> None:
+        self.capture.on_transport(up, at, detail)
+
+
 class MarketRuntime:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  health: StreamHealth, inbox: StreamInbox, capture: CaptureWriter | None,
@@ -359,8 +390,10 @@ class MarketRuntime:
         self.monotonic = monotonic
         self.ignition = ignition
         listeners: list[QuoteListener] = [health, inbox]
-        if capture is not None:
-            listeners.append(capture)
+        self.captured_quotes: TradedQuotes | None = (
+            None if capture is None else TradedQuotes(capture))
+        if self.captured_quotes is not None:
+            listeners.append(self.captured_quotes)
         if ignition is not None:
             listeners.append(ignition)
         self.listener = FanOut(*listeners, on_error=inbox.on_listener_error)
@@ -546,6 +579,8 @@ class MarketRuntime:
         optional."""
         trading = self._position_symbols() | self._entry_symbols()
         essential = trading | self.watch
+        if self.captured_quotes is not None:
+            self.captured_quotes.symbols = frozenset(essential)
         candidates = self._candidate_symbols() - essential
         observed = self._observer_symbols(essential | candidates, bool(trading))
         desired = essential | candidates | observed

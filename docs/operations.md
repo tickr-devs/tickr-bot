@@ -452,9 +452,8 @@ From the pre-market open to the regular open, and from the regular close to the 
 (the calendar's hours), the bot reads the gainers, losers and top actives every `[market_data]
 screener_record_seconds`, on the first loop pass of a minute, and appends them as they came to
 `<capture>/<date>/screener-recorded.jsonl` (discovery's own reads, in every session it runs in, go
-to `screener.jsonl`, the file the app's flow splits into passes). There the gainers and losers rank by the pre-market's or the post-market's
-change (`[market_data] premarket_gainers_losers_rank_type`,
-`postmarket_gainers_losers_rank_type`), and each record says which in `session`. A list not
+to `screener.jsonl`, the file the app's flow splits into passes). The lists are the Massive lists (data/massive_lists.py), ranked as they are for that session,
+and each record names the session in `session`. A list not
 read, because the read failed, is written to `events.jsonl` in
 the same folder as one `screener-skipped` row per list: `kind`, `cause` (the error's type; older
 files may say `budget`) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`

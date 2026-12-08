@@ -15,7 +15,6 @@ import pytest
 
 from tickr import cli, config
 from tickr.calendar import SessionCalendar
-from tickr.data.base import FakeMarketData, ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.model import arrival, massive
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -33,10 +32,6 @@ def creds(monkeypatch):
 
 def ns(t: datetime.datetime) -> int:
     return int(t.timestamp()) * NS
-
-
-def row(kind, rank, symbol):
-    return ScreenerRow(kind, rank, f"id-{symbol}", symbol, "NAS", "USD", None)
 
 
 class Clock:
@@ -72,7 +67,7 @@ class Socket:
         raise TimeoutError
 
 
-def test_record_keeps_every_message_and_the_lists_at_the_bot_cadence(tmp_path, creds):
+def test_record_keeps_every_message_as_sent(tmp_path, creds):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     start = DAY.extended_close - datetime.timedelta(seconds=90)
     clock = Clock(ns(start))
@@ -80,17 +75,12 @@ def test_record_keeps_every_message_and_the_lists_at_the_bot_cadence(tmp_path, c
            "s": ns(start) // 10**6 - 60000}
     fix = dict(bar, c=1.15)  # a correction of the same symbol-minute
     sock = Socket([[{"ev": "status", "status": "auth_success"}], [bar], [fix]])
-    market = FakeMarketData()
-    for kind in ScreenerKind:
-        market.set_screener(kind, [row(kind, 1, "AAA"), row(kind, 2, "BBB")])
-    market.fail_after("screener", 4)  # the second round is cut short by a failed read
-
     def wait(seconds):
         sock.drained.wait(5)  # the stream's messages are in before the clock moves
         clock.now += int(seconds * NS)
 
     said = []
-    code = arrival.record(cfg, DAY, market, threading.Event(), said.append,
+    code = arrival.record(cfg, DAY, threading.Event(), said.append,
                           connect=lambda url, max_size: sock, wall_ns=clock.wall,
                           mono_ns=clock.mono, wait=wait)
     assert code == 0
@@ -99,25 +89,10 @@ def test_record_keeps_every_message_and_the_lists_at_the_bot_cadence(tmp_path, c
     kinds = [r["t"] for r in recs]
     assert kinds[0] == "start" and kinds[-1] == "stop" and recs[-1]["cause"] == "end"
     assert [r["msg"] for r in recs if r["t"] == "bar"] == [bar, fix]  # both, as sent
-    lists = [r for r in recs if r["t"] == "list"]
-    # the post-market's lists: one round at the first pass, the next one a minute later
-    assert [(r["kind"], r["session"]) for r in lists[:3]] == [
-        (k.value, "POST") for k in ScreenerKind]
-    assert lists[0]["rows"] == [[1, "AAA", "id-AAA"], [2, "BBB", "id-BBB"]]
-    assert all(r["w0"] <= r["w1"] for r in lists)
-    assert market.calls[0] == ("screener", ("GAINERS", "POST"))
-    [cut] = [r for r in recs if r["t"] == "list_skipped"]
-    assert cut["cause"] == "MarketDataError" and cut["kinds"] == ["LOSERS", "TOP_ACTIVES"]
+    assert set(kinds) <= {"start", "bar", "stop"}  # the stream only: no list reads
     # the run ends at the extended close plus the tail
     end = DAY.extended_close + datetime.timedelta(seconds=CFG.massive.arrival_tail_seconds)
     assert clock.now == ns(end)
-
-
-def test_lists_follow_the_session_and_the_minute(creds):
-    assert arrival.list_session(DAY, DAY.regular_open) is ScreenerSession.REGULAR
-    assert arrival.list_session(DAY, DAY.premarket_open) is ScreenerSession.PRE
-    assert arrival.list_session(DAY, DAY.regular_close) is ScreenerSession.POST
-    assert arrival.list_session(DAY, DAY.extended_close) is None
 
 
 def test_a_missing_key_refuses_by_name_before_any_broker_read(tmp_path, monkeypatch, capsys):
@@ -134,7 +109,7 @@ def test_a_refused_login_ends_the_run_with_its_cause(tmp_path, creds):
     clock = Clock(ns(DAY.regular_open))
     sock = Socket([[{"ev": "status", "status": "auth_failed"}]])
     said = []
-    code = arrival.record(cfg, DAY, FakeMarketData(), threading.Event(), said.append,
+    code = arrival.record(cfg, DAY, threading.Event(), said.append,
                           connect=lambda url, max_size: sock, wall_ns=clock.wall,
                           mono_ns=clock.mono, wait=lambda s: time.sleep(0.001))
     assert code == 3
@@ -158,7 +133,8 @@ def write_flat(frame, path: Path) -> Path:
 def scenario(tmp_path):
     """A capture of the synthetic day: every bar 1.5 s after its minute, except late ones
     (+7 s), never-streamed ones, a 5-minute connection gap at 11:00, one correction, one bar
-    the file does not hold, one bar of another day, and two list reads."""
+    the file does not hold, one bar of another day, and two list records of an older capture
+    format, which the report ignores."""
     day, frame = model_bars.market(1)[0]
     assert day == "2026-11-18"
     # prices as a day file prints them (pandas' default csv reader does not round-trip 17 digits)
@@ -243,11 +219,7 @@ def test_the_report_keeps_present_late_gap_and_never_apart(tmp_path):
     # the gap lasts until data flowed again: the first bar after the reconnect
     [(lo, hi, cause)] = result["outages"]
     assert cause == "ConnectionClosed" and (hi - lo) / NS == pytest.approx(301.5)
-    li = reg["lists"]
-    assert (li["reads"], li["skipped"], li["members"]) == (1, {"budget": 1}, 3)
-    assert (li["present"], li["late"], li["never"], li["untraded"], li["not_in_file"]) == (
-        1, 0, 0, 1, 1)
-    assert li["latency"]["max"] == pytest.approx(0.2)
+    assert "lists" not in reg  # an older capture's list records are not read
     for name in ("pre", "post"):
         s = result["sessions"][name]
         assert s["points"][1]["present"] == s["points"][1]["reference"] > 0

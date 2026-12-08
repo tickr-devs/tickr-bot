@@ -17,9 +17,7 @@ from tickr.broker.base import TradabilityReader
 from tickr.broker.budget import RouteLimit
 from tickr.broker.webull import (
     ACCOUNT_FREE_ROUTES,
-    MARKET_DATA_ROUTES,
     SOURCE_PROFILES,
-    SOURCE_SNAPSHOT,
     SOURCE_TRADE_INSTRUMENT,
     AdapterConfigError,
     MalformedResponse,
@@ -51,11 +49,10 @@ def with_category(*responses):
     return b, transport
 
 
-def test_route_is_read_only_account_free_and_not_on_the_chart_transport():
+def test_route_is_read_only_and_account_free():
     assert Route.TRADE_INSTRUMENT.method == "GET" and not Route.TRADE_INSTRUMENT.mutating
     assert Route.TRADE_INSTRUMENT.path == "/trade/instrument"
     assert Route.TRADE_INSTRUMENT in ACCOUNT_FREE_ROUTES
-    assert Route.TRADE_INSTRUMENT not in MARKET_DATA_ROUTES
 
 
 def test_tradability_reads_the_profile_then_the_instrument_once_each():
@@ -111,25 +108,24 @@ def test_read_trade_instrument_takes_an_empty_reason_as_none():
 
 def test_sources_record_every_answer_refusals_included():
     b, transport = with_category(
-        ok([{"symbol": "ABC", "trade_status": "SYNTHETIC"}]),
         ok({"data": [profile("ABC", "913"), profile("XYZ", "924", "NT")]}),
         ok({"trade_policy": "ALL"}),
         WireResponse(417, {"error_code": "SYNTHETIC_REFUSAL"}))
     reads = b.tradability_sources(["ABC", "XYZ"])
     assert [(label, r.name) for label, r in reads] == [
-        ("ABC,XYZ", SOURCE_SNAPSHOT), ("ABC,XYZ", SOURCE_PROFILES),
+        ("ABC,XYZ", SOURCE_PROFILES),
         ("ABC 913", SOURCE_TRADE_INSTRUMENT), ("XYZ 924", SOURCE_TRADE_INSTRUMENT)]
-    assert (reads[3][1].status, reads[3][1].error_code) == (417, "SYNTHETIC_REFUSAL")
-    assert [r for r, _ in transport.sent] == [Route.SNAPSHOT, Route.PROFILES,
-                                              Route.TRADE_INSTRUMENT, Route.TRADE_INSTRUMENT]
+    assert (reads[2][1].status, reads[2][1].error_code) == (417, "SYNTHETIC_REFUSAL")
+    assert [r for r, _ in transport.sent] == [Route.PROFILES, Route.TRADE_INSTRUMENT,
+                                              Route.TRADE_INSTRUMENT]
     assert not any(r.mutating for r, _ in transport.sent)
 
 
 def test_sources_stop_at_a_failed_profile_read():
-    b, transport = with_category(ok([]), WireResponse(500, {"error_code": "X"}))
+    b, transport = with_category(WireResponse(500, {"error_code": "X"}))
     reads = b.tradability_sources(["ABC"])
-    assert [r.name for _, r in reads] == [SOURCE_SNAPSHOT, SOURCE_PROFILES]
-    assert len(transport.sent) == 2
+    assert [r.name for _, r in reads] == [SOURCE_PROFILES]
+    assert len(transport.sent) == 1
 
 
 class Sources:
@@ -138,18 +134,16 @@ class Sources:
 
     def tradability_sources(self, symbols):
         self.asked.append(list(symbols))
-        return [("ABC", SourceRead("snapshot", 200, None,
-                                   [{"symbol": "ABC", "trade_status": "SYNTHETIC"}], NOW)),
-                ("ABC", SourceRead("profiles", 200, None, {"data": [profile("ABC", "913")]},
+        return [("ABC", SourceRead("profiles", 200, None, {"data": [profile("ABC", "913")]},
                                    NOW)),
                 ("ABC 913", SourceRead("trade-instrument", None, "BudgetExhausted", None, NOW))]
 
 
 def test_describe_shows_the_probed_fields_and_what_is_absent():
-    read = SourceRead("snapshot", 200, None, [{"symbol": "ABC", "trade_status": "S"}], NOW)
+    read = SourceRead("profiles", 200, None, {"data": [{"symbol": "ABC", "status": "OC"}]}, NOW)
     lines = describe("ABC", read)
-    assert lines[0] == "  snapshot ABC: HTTP 200"
-    assert lines[1].startswith("    symbol=ABC trade_status=S (absent: list_status")
+    assert lines[0] == "  profiles ABC: HTTP 200"
+    assert lines[1].startswith("    symbol=ABC status=OC (absent: instrument_id")
 
 
 def test_run_records_every_answer_and_says_when_one_was_missing(tmp_path: Path):
@@ -157,7 +151,7 @@ def test_run_records_every_answer_and_says_when_one_was_missing(tmp_path: Path):
     assert run(Sources(), ["ABC"], tmp_path, out.append) == 3
     rows = [json.loads(x) for x in (tmp_path / READS_FILE).read_text("utf-8").splitlines()]
     assert [(r["label"], r["read"]) for r in rows] == [
-        ("ABC", "snapshot"), ("ABC", "profiles"), ("ABC 913", "trade-instrument")]
+        ("ABC", "profiles"), ("ABC 913", "trade-instrument")]
     assert "  trade-instrument ABC 913: HTTP None BudgetExhausted" in out
 
 

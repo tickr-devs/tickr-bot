@@ -38,7 +38,7 @@ _SESSION_KEY = "session"
 _EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 _KIND_ORDER = {kind: index for index, kind in enumerate(ScreenerKind)}
 PERCENT = Decimal(100)
-PRICE, PRE_CLOSE = "price", "pre_close"  # Webull screener row keys (docs/webull-facts.md)
+PRICE, PRE_CLOSE = "price", "pre_close"  # list row keys (data/massive_lists.py)
 CONFLICTING = "CONFLICTING_ROWS: listed under an instrument with conflicting rows"
 PAST_DAY = "only the latest {} is kept; it is not recorded per day"
 

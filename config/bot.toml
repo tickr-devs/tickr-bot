@@ -211,8 +211,8 @@ postmarket_flatten_minutes_before_close = 30
 # the regular session); read by risk.timers.
 postmarket_size_fraction = 1.0
 # Pre-market: maximum quote age for an entry, seconds, from provider time; the regular session uses [risk]
-# max_quote_age_seconds. Equal to it: probe Q1 (docs/webull-facts.md) found every read carries the same book time, so
-# an old book is a quiet book, not a slow read, and an entry needs one this fresh; read by safety.
+# max_quote_age_seconds. Equal to it: an old book is a quiet book, not a slow read, and an entry needs one this fresh;
+# read by safety.
 premarket_max_quote_age_seconds = 5
 # Post-market: maximum quote age for an entry, seconds, from provider time; equal to the regular one, as above; read by
 # safety.
@@ -310,6 +310,9 @@ extended_exit_slow_after_attempts = 3
 extended_exit_slow_seconds = 60
 
 [orders]
+# Webull instrument `category` sent with the instrument-profile read of the tradability check (US_STOCK covers common
+# stocks and ADRs); read by broker.webull.
+instrument_category = "US_STOCK"
 # Prefix of bot client order ids; read by orders and reconciliation to recognise own orders.
 # Kept "ap-" after the rename to Tickr on purpose: changing it would orphan orders placed under the old prefix.
 client_order_id_prefix = "ap-"
@@ -448,9 +451,9 @@ evidence_dir = "probes"
 # max_exit_seconds) = 450, close 2 x extended_position_agree_seconds + 2 x max_exit_seconds = 90, final read
 # extended_position_agree_seconds = 15; read by the probe-extended command.
 extended_end_margin_minutes = 20
-# probe-extended (F7): oldest snapshot quote, in seconds, it prices its orders from. Not [risk] max_quote_age_seconds:
-# after hours even active stocks' quotes were 9-700 s old on 2026-11-16 (a quote that has not changed is still the
-# market); its orders are 1 share and limit-priced; read by the probe-extended command.
+# probe-extended (F7): oldest quote (Massive's last NBBO), in seconds, it prices its orders from. Not [risk]
+# max_quote_age_seconds: after hours even active stocks' quotes can be minutes old (a quote that has not changed is
+# still the market); its orders are 1 share and limit-priced; read by the probe-extended command.
 extended_max_quote_age_seconds = 300
 # probe-extended: acceptance-test stops sit this many percent beyond the price (BUY above the ask, the SELL stops under the bid), so none can trigger; read by the probe-extended command.
 extended_far_stop_percent = 20
@@ -950,30 +953,16 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
-# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE") and the listing exchanges' MICs the Massive lists carry (Nasdaq
-# XNAS, NYSE XNYS, NYSE American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security
-# type below, never by exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so
-# US-listed foreign companies (ADRs) pass; read by data.discovery.
-allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE", "XNAS", "XNYS", "XASE", "ARCX", "BATS"]
-# Currencies allowed in discovery (screener `currency`); read by data.discovery.
+# Listing exchanges allowed in discovery, as the Massive list rows name them (MIC: Nasdaq XNAS, NYSE XNYS, NYSE
+# American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security type below, never by
+# exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies
+# (ADRs) pass; read by data.discovery.
+allowed_exchanges = ["XNAS", "XNYS", "XASE", "ARCX", "BATS"]
+# Currencies allowed in discovery (list row `currency`); read by data.discovery.
 allowed_currencies = ["USD"]
-# Webull `category` sent with every screener, snapshot, bars and instrument-profile request; read by broker.webull market data.
-screener_category = "US_STOCK"
-# Security types allowed, as named by Webull's instrument profile (no ETFs, no warrants; ADRs on US
-# exchanges are fine). Probe M1 proved the profile field `sub_category` (COMMON_STOCK, ETF, WARRANT; ADRs are
-# COMMON_STOCK); a row whose type is unknown is refused. Read by data.discovery.
+# Security types allowed in discovery (no ETFs, no warrants; ADRs on US exchanges are fine). The Massive profiles
+# name common stocks and ADRs COMMON_STOCK; a row whose type is unknown is refused. Read by data.discovery.
 allowed_security_types = ["COMMON_STOCK"]
-# Webull gainers/losers `rank_type` during the regular session (DAY_1 = today's change); read by broker.webull market data.
-gainers_losers_rank_type = "DAY_1"
-# Webull gainers/losers `rank_type` the screener recorder reads in the pre-market (PRE_MARKET = the pre-market's change,
-# 200 rows in tests/fixtures/webull/market_data/screener_gainers_losers_keys.json); read by broker.webull market data.
-premarket_gainers_losers_rank_type = "PRE_MARKET"
-# Webull gainers/losers `rank_type` the screener recorder reads in the post-market (AFTER_MARKET = the post-market's
-# change, 200 rows in the same probe); read by broker.webull market data.
-postmarket_gainers_losers_rank_type = "AFTER_MARKET"
-# Webull top-actives `rank_type` (RELATIVE_VOLUME_10D, as in the 2026-11-10 probe); read by broker.webull market data.
-top_actives_rank_type = "RELATIVE_VOLUME_10D"
 # Seconds a discovery quote read waits for the first Massive book of symbols it has just followed on the stream (a
 # symbol without one by then has no quote in that pass and is read again on the next); read by
 # runtime.massive_market. A chosen setting, not measured.
@@ -1077,9 +1066,9 @@ forget_symbol_seconds = 600
 # count; read by observers.runner.
 history_sends_per_pass = 30
 # Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,
-# exit on the L1 stream's observer tier and the discovery snapshots; records in <decisions_dir>/<environment>/<NY
-# date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (it spent Webull request
-# budget on paper trades nobody uses after the re-scope to trading the model; the code stays until R28).
+# exit on the stream's quotes of the symbols it follows and the discovery snapshots; records in
+# <decisions_dir>/<environment>/<NY date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (paper
+# trades nobody uses after the re-scope to trading the model; the code stays until R28).
 ignition = ""
 
 [advisor]
@@ -1206,7 +1195,7 @@ max_worse_atr = 0.5
 
 [massive]
 # Market data vendor of the model's inputs (the model's features come live from Massive, the same
-# source as its training; Webull stays for orders, positions and the bot's lists). Read by tickr.model.massive only.
+# source as its training; the bot's lists, bars and quotes come from it too; Webull stays for orders and positions). Read by tickr.model.massive only.
 # REST host of Massive's reference data (splits, ticker types); read by tickr.model.massive.
 api_host = "api.massive.com"
 # WebSocket host of the real-time stocks stream (full-market minute aggregates, channel AM.*); read by
@@ -1346,15 +1335,14 @@ news_probe_earnings_lookback_days = 7
 # tickr.model.newsprobe.
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
-# York date, one gzip JSONL file per run): every Massive minute bar and the Webull lists with their receipt times, for
-# measurement only; read by tickr.model.arrival.
+# York date, one gzip JSONL file per run): every Massive minute bar with its receipt time, for measurement only; read
+# by tickr.model.arrival.
 arrival_dir = "massive/arrival"
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
 # recorder, no decision depends on it; read by tickr.model.arrival.
 arrival_flush_seconds = 5
-# Seconds of the recorder's main loop between two checks for a due Webull list round and for the end of the day; a
-# convenience pace, the rounds keep the bot's own cadence ([market_data] discovery_interval_seconds in the regular
-# session, screener_record_seconds outside it); read by tickr.model.arrival.
+# Seconds of the recorder's main loop between two checks for the end of the day; a convenience pace; read by
+# tickr.model.arrival.
 arrival_loop_seconds = 1
 # Seconds the recorder keeps listening after the calendar's extended close, for the last minute's bars and their
 # corrections, before it ends by itself; a convenience span of the measurement, not a measured value; read by
@@ -1401,6 +1389,9 @@ lists_load_retry_seconds = 60
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.
 snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
+# REST path of Massive's last NBBO quote of one ticker (the ticker is appended); the manual probe commands read their
+# one quote here (the bot itself takes every quote from the stream); read by tickr.data.massive_quote.
+last_quote_path = "/v2/last/nbbo/"
 # File under the data directory holding the model's previous closes for one trading day (per ticker its close and
 # session, carried over the 20 earlier sessions, before that day's splits); written by tickr.data.previous_closes.update
 # (job `python -m tickr.runtime previous-closes`), read by tickr.data.previous_closes.read for the lists.

@@ -385,8 +385,12 @@ class Evaluator:
         except (MarketDataError, BrokerError) as exc:  # DelayedData included
             return exc
         self.today_bars.put(session_open, missing, bars, sent)
+        grouped: dict[str, list[Bar]] = {s: [] for s in missing}
+        for bar in bars:
+            if bar.symbol in grouped:
+                grouped[bar.symbol].append(bar)
         for symbol in missing:
-            found[symbol] = tuple(b for b in bars if b.symbol == symbol)
+            found[symbol] = tuple(grouped[symbol])
         return found
 
     def _stopped(self, late: dict[str, Quote | None] | None, body: dict[str, object],

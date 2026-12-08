@@ -1,0 +1,88 @@
+"""One-off quotes from Massive REST for the manual probe commands (`tickr probe-*`,
+`tickr check-quote`): the last NBBO of each symbol asked, one request per symbol
+(`[massive] last_quote_path`). The bot itself takes every quote from the Massive stream
+(runtime.massive_market); nothing here runs in `tickr run`.
+
+A quote without a positive bid and ask, a size or a time is refused (`MarketDataError`), never
+filled in. Sizes are kept as Massive gives them. The API key goes in the request header only.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from tickr.config import Config
+from tickr.data.base import MarketDataError
+from tickr.model import massive
+from tickr.model.errors import ModelRefused
+from tickr.types import Quote
+
+PROVIDER = "massive"
+NANOSECONDS_PER_SECOND = 1_000_000_000
+
+
+class MassiveLastQuote:
+    """`snapshot(symbols)`: the last NBBO quote of each symbol, in their order."""
+
+    def __init__(self, cfg: Config, opener: massive.Opener | None = None,
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+        self._m = cfg.massive
+        self._opener = opener or massive._open
+        self._now = now
+
+    @property
+    def provider(self) -> str:
+        return PROVIDER
+
+    def snapshot(self, symbols: Sequence[str]) -> list[Quote]:
+        return [self._one(symbol) for symbol in dict.fromkeys(symbols)]
+
+    def _one(self, symbol: str) -> Quote:
+        m = self._m
+        url = (f"https://{m.api_host}{m.last_quote_path}"
+               f"{urllib.parse.quote(symbol, safe='')}")
+        headers = {"Authorization": "Bearer " + massive.credential(m.api_key_variable)}
+        try:
+            body = massive._get(self._opener, url, headers, m.http_timeout_seconds)
+        except ModelRefused as exc:
+            raise MarketDataError(f"last quote of {symbol}: {exc.cause}") from exc
+        received = self._now()
+        try:
+            page = json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise MarketDataError(f"last quote of {symbol}: not JSON") from exc
+        row = page.get("results") if isinstance(page, dict) else None
+        if not isinstance(row, dict):
+            raise MarketDataError(f"last quote of {symbol}: no results")
+        return quote_of(symbol, row, received)
+
+
+def quote_of(symbol: str, row: Mapping[str, Any], received: datetime) -> Quote:
+    """The `Quote` of one last-NBBO row (`p`/`P` bid/ask, `s`/`S` sizes, `t` SIP time in ns)."""
+    bid, ask = _number(symbol, row, "p"), _number(symbol, row, "P")
+    if bid <= 0 or ask <= 0:
+        raise MarketDataError(f"last quote of {symbol}: no two-sided book")
+    stamp = row.get("t")
+    if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
+        raise MarketDataError(f"last quote of {symbol}: no time")
+    at = datetime.fromtimestamp(stamp / NANOSECONDS_PER_SECOND, UTC)
+    return Quote(symbol, bid, ask, _number(symbol, row, "s"), _number(symbol, row, "S"), at,
+                 received)
+
+
+def _number(symbol: str, row: Mapping[str, Any], key: str) -> Decimal:
+    value = row.get(key)
+    if isinstance(value, bool) or not isinstance(value, int | float | str):
+        raise MarketDataError(f"last quote of {symbol}: no {key}")
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise MarketDataError(f"last quote of {symbol}: {key} not a number") from exc
+    if not number.is_finite() or number < 0:
+        raise MarketDataError(f"last quote of {symbol}: {key} not a number")
+    return number

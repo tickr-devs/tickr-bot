@@ -69,7 +69,7 @@ def run(md: FakeMarketData, sink=None, screen=None, **overrides):
 def test_settings_from_bot_config():
     cfg = config.load(ROOT / "config" / "bot.toml")
     s = DiscoverySettings.from_config(cfg)
-    assert "NSQ" in s.allowed_exchanges and s.max_quote_age == timedelta(seconds=5)
+    assert "XNAS" in s.allowed_exchanges and s.max_quote_age == timedelta(seconds=5)
     assert s.max_clock_skew == timedelta(seconds=float(cfg.risk.max_clock_skew_seconds))
     assert s.bars_per_symbol == cfg.market_data.bars_per_symbol
 

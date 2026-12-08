@@ -31,7 +31,7 @@ def at(hh: int, mm: int, ss: int = 0) -> datetime:
 def rig(tmp_path: Path) -> tuple[FakeMarketData, CaptureWriter, ScreenerRecorder]:
     source = FakeMarketData()
     for kind in ScreenerKind:
-        source.set_screener(kind, [ScreenerRow(kind, 1, f"id-{kind}", f"S{len(kind)}", "NSQ",
+        source.set_screener(kind, [ScreenerRow(kind, 1, f"id-{kind}", f"S{len(kind)}", "XNAS",
                                                "USD", None, {"price": "2.5"})])
     capture = CaptureWriter(tmp_path, source.provider)
     return source, capture, ScreenerRecorder(CFG, source, capture)

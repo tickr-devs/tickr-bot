@@ -1,10 +1,8 @@
-"""Market-data interface. Every provider (fake, Webull) satisfies `MarketData`.
-
-Only `broker/webull.py` may import the Webull SDK (CLAUDE.md rule 9), so the Webull
-implementation of this protocol lives there; everything in `tickr.data` depends only on this
+"""Market-data interface. Every provider (the fake, the Massive one in
+runtime.massive_market) satisfies `MarketData`; everything in `tickr.data` depends only on this
 module. Providers return typed values (Decimal prices, aware datetimes) and raise typed errors:
 
-- `DelayedData` when the provider says the data is delayed (Webull bars `delay_minutes`);
+- `DelayedData` when the provider says the data is delayed;
 - any other `MarketDataError` (or the adapter's `BrokerError`) for a failed or malformed read.
 
 They never return raw provider payloads, except `ScreenerRow.fields`, which keeps the complete
@@ -83,7 +81,7 @@ class ScreenerRow:
 
 
 class BarSpan(StrEnum):
-    """Bar sizes read for charts (`MarketData.history_bars`), as Webull names its timespans.
+    """Bar sizes read for charts (`MarketData.history_bars`).
     Every other chart interval is aggregated from these by `tickr.api.chart`."""
 
     M1 = "M1"  # one minute, unadjusted (SDK docstring); pre-, regular and post-market
@@ -154,8 +152,8 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
 
 @dataclass(frozen=True)
 class StreamNotice:
-    """A stream status notice (Webull type 1001): the provider's counters as received. Their
-    meaning and units are unproven (docs/webull-facts.md M3); kept for research only."""
+    """A stream status notice: the provider's counters as received. Their meaning and units
+    are unproven; kept for research only."""
 
     receipt_time: datetime
     drop: int
@@ -216,6 +214,15 @@ class QuoteListener(Protocol):
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         """Transport went up (connected and subscribed) or down (`detail` says why)."""
         ...
+
+
+class QuoteSource(Protocol):
+    """A one-off quote read (the manual probe commands: data.massive_quote)."""
+
+    @property
+    def provider(self) -> str: ...
+
+    def snapshot(self, symbols: Sequence[str]) -> list[Quote]: ...
 
 
 class MarketData(Protocol):
