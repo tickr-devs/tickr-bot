@@ -1625,6 +1625,14 @@ reading the file, since no publisher runs to update or end it. On
   and again when the regular session opens or closes, so the app shows it as sent. Added after
   version 1 shipped. An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
   alarm with "Other reason".
+  `pushed_at` (unix seconds this content was pushed: a start, an update or a keep-alive) and
+  `refresh_at` (when the next push is due at the latest: `pushed_at` plus `[live_activity]
+  keepalive_seconds`; the keep-alive is sent up to one `[api] poll_seconds` before it, never
+  after, delivery time aside), so the card counts "Refresh m:ss" down to the next push and starts over
+  on each one; `refresh_at` is null when no push is due (keep-alives off, the silent alarm, the
+  end), both are null in the off-server alarm and in a state file written before them. Routine
+  pushes (a price refresh, at least `pnl_refresh_seconds` after the last push, and the
+  keep-alive) go at `[live_activity] routine_priority`. Added after version 1 shipped.
 
 ### GET /journal (read-only)
 

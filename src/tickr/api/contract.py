@@ -2377,6 +2377,12 @@ class LiveActivityContentV1:
     # the watchdog when it pushes (again when the regular session opens or closes); null
     # otherwise. Added after version 1 shipped.
     silent_stops: SilentStops | None = _added_later(None)
+    # Unix seconds this content was pushed (start, update or keep-alive), and when the next push
+    # is due at the latest (pushed_at + [live_activity] keepalive_seconds), so the app can count
+    # down to it; null when no push is due (keep-alives off, the silent alarm, the end) and in
+    # content no push has carried yet. Added after version 1 shipped.
+    pushed_at: int | None = _added_later(None)
+    refresh_at: int | None = _added_later(None)
 
     def jsonable(self) -> dict[str, Any]:
         return to_jsonable(self)

@@ -316,8 +316,10 @@ def test_backup_retry_delay_must_be_positive(tmp_path, value):
 
 
 @pytest.mark.parametrize(("key", "value", "cause"), [
-    ("stale_after_seconds", "60", "stale_after_seconds must be above"),
-    ("keepalive_seconds", "-1", "keepalive_seconds must be 0")])
+    ("stale_after_seconds", "15", "stale_after_seconds must be above"),
+    ("keepalive_seconds", "-1", "keepalive_seconds must be 0"),
+    ("keepalive_seconds", "3", r"keepalive_seconds must be above \[api\] poll_seconds"),
+    ("routine_priority", "7", "routine_priority must be 5 or 10")])
 def test_the_stale_date_must_outlast_the_keep_alive(tmp_path, key, value, cause):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match=cause):

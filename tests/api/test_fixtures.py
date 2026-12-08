@@ -716,7 +716,7 @@ def documents() -> dict[str, object]:
         "live-activity-v1": contract.LiveActivityV1(True, contract.LiveActivityContentV1(
             contract.LiveActivityState.OPEN, 4439, (contract.LiveActivityPositionV1(
                 "SMMT", Decimal("12.34"), Decimal("11.90"), None, -50, True),),
-            1764604800, None, None, 1764604801)),
+            1764604800, None, None, 1764604801, None, 1764604802, 1764604817)),
         # The silent bot's card at 07:10 New York: a pre-market position under the stop the bot
         # watches, so nothing protects it while the bot is silent.
         "live-activity-v1.silent-watched": contract.LiveActivityV1(

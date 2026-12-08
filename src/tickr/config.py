@@ -642,6 +642,11 @@ class AlertsConfig:
     apns_token_lifetime_seconds: int
 
 
+# The two APNs priorities a Live Activity push may carry (Apple: 10 = at once, 5 = when the
+# device's budget allows); protocol constants.
+APNS_PRIORITIES = (5, 10)
+
+
 @dataclass(frozen=True)
 class LiveActivityConfig:
     enabled: bool
@@ -649,6 +654,7 @@ class LiveActivityConfig:
     attributes_type: str
     pnl_refresh_seconds: int
     keepalive_seconds: int
+    routine_priority: int
     stale_after_seconds: int
     end_linger_seconds: int
     restart_after_seconds: int
@@ -1280,6 +1286,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not alerts_cfg.push_tokens_file.strip():
         raise ConfigError("[alerts] push_tokens_file must name a file")
     check_live_activity(built["live_activity"], alerts_cfg)
+    if (built["live_activity"].keepalive_seconds > 0
+            and built["live_activity"].keepalive_seconds <= built["api"].poll_seconds):
+        # The keep-alive goes one look early so the next push meets refresh_at.
+        raise ConfigError("[live_activity] keepalive_seconds must be above [api] poll_seconds")
     check_offsite_alarm(built["offsite_alarm"])
     strategy: StrategySelection = built["strategy"]
     if strategy.active in strategy.observers:
@@ -1336,6 +1346,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
+    if live.routine_priority not in APNS_PRIORITIES:
+        raise ConfigError("[live_activity] routine_priority must be 5 or 10 (APNs priorities)")
     if live.keepalive_seconds > 0 and live.stale_after_seconds <= live.keepalive_seconds:
         # A stale date the next keep-alive cannot beat would mark every calm activity stale.
         raise ConfigError("[live_activity] stale_after_seconds must be above keepalive_seconds")
