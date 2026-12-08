@@ -9,7 +9,10 @@ decision never waits behind discovery or the candidates; then, unless a decision
 loop, discovery starts on its own thread (`MarketRuntime.discover`, when due) and the loop goes on
 with its broker work. The latest discovery candidates are evaluated on the first
 loop pass of that same minute where no discovery pass is in flight (at once when none was started),
-from the candidate list the loop last collected; a minute that ends before that gets no candidate
+from the candidate list the loop last collected, at most `[market_data] max_candidates_per_minute`
+of them, best first (more are journaled `candidates-capped` with the count and not evaluated: the
+whole minute runs inside one loop pass, and every candidate costs a bars read and a prior-session
+history in memory); a minute that ends before that gets no candidate
 evaluation (journaled `evaluation-stopped`, stage `candidates-late`): the next minute is evaluated
 on its own bar, never the old one. Today's completed M1 bars of that session (from its window's
 open) come from `TodayBars`
@@ -74,6 +77,7 @@ HISTORY_REFUSED = "history-refused"
 HISTORY_RELOADED = "history-reloaded"
 PROTECT_FIRST = "protect-first"
 CANDIDATES_LATE = "candidates-late"
+CANDIDATES_CAPPED = "candidates-capped"
 REMAINDER = "evaluation-remainder"
 Remainder = tuple[datetime, dict[str, Quote | None], Decimal | None]
 
@@ -237,8 +241,9 @@ class Evaluator:
             self._budget = self._loss_budget(now)
             first = list(dict.fromkeys([*sorted(positions), *sorted(self.watch)]))
             stopped = self._run(first, bar_start, session_open, positions, late=None,
-                                rest=lambda: [s for s in market.candidates()
-                                              if s not in first])
+                                rest=lambda: self._capped(
+                                    bar_start, [s for s in market.candidates()
+                                                if s not in first]))
             self._last_bar = bar_start  # only once the positions' minute is done
             if stopped:
                 return
@@ -254,8 +259,19 @@ class Evaluator:
             return  # the loop's broker work goes on; a later pass of this minute evaluates
         first = self._waiting[1]
         self._waiting = None
-        later = [s for s in market.candidates() if s not in first]
+        later = self._capped(bar_start, [s for s in market.candidates() if s not in first])
         self._run(later, bar_start, session_open, self._positions(), late=None)
+
+    def _capped(self, bar_start: datetime, candidates: list[str]) -> list[str]:
+        """The first `max_candidates_per_minute` of a minute's candidates, best first, the
+        cut journaled: the candidates' phase evaluates them, and a remainder put aside in the
+        positions' phase takes them too (it is evaluated in one loop pass as well)."""
+        cap = self.config.market_data.max_candidates_per_minute
+        if len(candidates) <= cap:
+            return candidates
+        self._journal(CANDIDATES_CAPPED, {"bar_start": bar_start.isoformat(),
+                                          "candidates": len(candidates), "evaluated": cap})
+        return candidates[:cap]
 
     def _late(self) -> None:
         """The candidates of the waiting minute were never evaluated: its minute is over

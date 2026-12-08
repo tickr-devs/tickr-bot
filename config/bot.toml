@@ -964,6 +964,14 @@ discovery_first_book_poll_seconds = 0.05
 # for at most this many symbols' reads instead of the whole minute's; count; read by runtime.evaluation and
 # runtime.preload. A chosen setting, not a provider limit.
 symbols_per_pass = 20
+# Most discovery candidates the strategy evaluates in one minute, best first (discovery's order); the rest of that
+# minute's candidates are not evaluated and the minute is journaled as candidates-capped with the count. Each candidate
+# costs a today's-bars read and a prior-session history (about 2 MB in memory), and the whole minute runs inside one
+# loop pass. Measured 2026-12-08 on the server: minutes with up to 60 candidates finished inside the evaluation budget
+# once histories were cached, while 175-419 candidates took 20-78 s per minute, missed every later minute and grew the
+# bot's memory until the kernel killed it; count, at most history_memory_symbols (config check); read by
+# runtime.evaluation.
+max_candidates_per_minute = 50
 # M1 bars requested per symbol in discovery (one regular session = 390 minutes); read by data.discovery.
 bars_per_symbol = 390
 # Most calendar days walked back to find the requested prior sessions (weekends and holidays are skipped); read by
@@ -974,11 +982,11 @@ history_max_lookback_days = 14
 # read by runtime.evaluation.
 history_sessions = 5
 # Most symbols' prior-session histories the bot keeps in memory, the most recently asked; the others are read again
-# from their cache file under history_dir, with no request (one 5-session history is about 2 MB; 2026-11-16 the bot
-# evaluated at most 251 symbols in any 10 minutes, while the pre-open preload reads several hundred); a minute that
-# reads histories back from disk is journaled as history-reloaded (raise this when those rows appear every minute);
-# count; read by data.history.
-history_memory_symbols = 300
+# from their cache file under history_dir, with no request (one 5-session history is about 2 MB, so 150 hold about
+# 300 MB of the 2 GB server; three minutes of max_candidates_per_minute plus positions and WATCH symbols; the pre-open
+# preload reads several hundred, which wait on disk); a minute that reads histories back from disk is journaled as
+# history-reloaded (raise this when those rows appear every minute); count; read by data.history.
+history_memory_symbols = 150
 # Prior-session bar cache folder relative to [run] data_dir; files go to <history_dir>/<environment>/<NY date asked
 # on>/<symbol>-<sessions>.jsonl (replay bar format); read by data.history.
 history_dir = "history"
