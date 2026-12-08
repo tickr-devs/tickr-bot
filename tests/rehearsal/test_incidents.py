@@ -80,12 +80,9 @@ def test_the_stream_is_lost_with_a_position(tmp_path, monkeypatch):
     r.at("10:00", down)
     r.at("10:10", up)
     assert r.run_until("10:20") == 0
-    (trade,) = r.trades()
-    assert trade["close_cause"] == "stream-lost"
-    lost = float(r.config.market_data.stream_lost_exit_seconds)
-    assert trade["closed_at"] < f"2026-11-16T15:00:{int(lost) + 15}"
-    assert [k for _, _, k, _, _ in r.fills("AAA")] == ["LIMIT", "MARKET"]
-    assert alert_kinds(r) == ["stream-lost-with-position"]
+    (trade,) = r.trades()  # a lost stream never closes the position: the broker stop holds
+    assert trade["close_cause"] != "stream-lost"
+    assert "stream-lost-with-position" not in alert_kinds(r)
 
 
 def test_broker_reads_fail_for_twenty_minutes(tmp_path, monkeypatch):

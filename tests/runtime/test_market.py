@@ -32,7 +32,6 @@ from tickr.runtime.market import (
     DISCOVERY_FAILED,
     REFUSED_SYMBOLS_UNREAD,
     STREAM_ERROR,
-    STREAM_LOST_EXIT,
     STREAM_SUBSCRIPTIONS,
     STREAM_TICKS,
     STREAM_TRANSPORT,
@@ -50,7 +49,8 @@ CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
 MONDAY_11 = datetime(2026, 11, 16, 11, 0, tzinfo=NEW_YORK)
 SATURDAY = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
 INTERVAL = float(CFG.market_data.discovery_interval_seconds)
-LOST_AFTER = timedelta(seconds=float(CFG.market_data.stream_lost_exit_seconds))
+# Loop passes (seconds) of a drop far longer than any reconnect.
+LONG_DROP_PASSES = 600
 # Connect and authenticate after Massive's release pause: a generous stand-in for one login.
 LOGIN_ALLOWANCE_SECONDS = 5.0
 
@@ -132,30 +132,18 @@ def test_stream_events_are_journaled_on_the_loop_thread(tmp_path):
     assert len(rig.store.journal(STREAM_TRANSPORT)) == 1
 
 
-def test_stream_lost_with_a_position_exits_after_the_grace(tmp_path):
+def test_stream_lost_with_a_position_never_exits(tmp_path):
+    """A lost stream never closes a position: the broker stop protects it in the regular
+    session and the engine's market-feed-down fence blocks entries."""
     rig = Rig(tmp_path)
     t = rig.position()
     rig.market.tick()  # subscribes; transport never came up
-    assert not rig.engine.trade(t).exit_requested
     rig.source.transport(True, rig.now, "up")
-    rig.advance(LOST_AFTER.total_seconds() * 2)
     rig.market.tick()
-    assert not rig.engine.trade(t).exit_requested  # up: nothing happens
     rig.source.transport(False, rig.now, "down")
-    rig.advance(LOST_AFTER.total_seconds() - 1)
-    rig.market.tick()
-    assert not rig.engine.trade(t).exit_requested
-    rig.advance(1)
-    rig.market.tick()
-    assert rig.engine.trade(t).exit_requested == STREAM_LOST_EXIT
-
-
-def test_stream_loss_outside_the_session_does_not_exit(tmp_path):
-    rig = Rig(tmp_path, now=SATURDAY)
-    t = rig.position()
-    rig.market.tick()
-    rig.advance(LOST_AFTER.total_seconds() * 10)
-    rig.market.tick()
+    for _ in range(LONG_DROP_PASSES):
+        rig.advance(1)
+        rig.market.tick()
     assert not rig.engine.trade(t).exit_requested
 
 
@@ -990,11 +978,10 @@ class _MassiveFeed(IdleFeed):
 
 
 @pytest.mark.parametrize("phase", [0.1, 0.5, 0.9])
-def test_one_massive_drop_keeps_the_position_and_a_long_one_exits(tmp_path, phase):
-    """A Massive drop lasts at least `[massive] stream_release_pause_seconds` before the next
-    login; `stream_lost_exit_seconds` sits above that pause plus a login, so one ordinary drop
-    never closes a position, and a drop past it does. Real MarketRuntime + MassiveMarket; the
-    loop passes once a second, `phase` is where in a pass the drop falls."""
+def test_massive_drops_never_exit_a_position(tmp_path, phase):
+    """One ordinary Massive drop (the release pause plus a login) and a long one leave the
+    position alone. Real MarketRuntime + MassiveMarket; the loop passes once a second, `phase`
+    is where in a pass the drop falls."""
     feed, holder = _MassiveFeed(), {}
     rest = FakeMarketData()
     market = MassiveMarket(CFG, rest, rest, rest, feed, now=lambda: holder["rig"].now,
@@ -1003,15 +990,12 @@ def test_one_massive_drop_keeps_the_position_and_a_long_one_exits(tmp_path, phas
     t = rig.position()
     rig.market.tick()
     pause = float(CFG.massive.stream_release_pause_seconds)
-    login = LOGIN_ALLOWANCE_SECONDS
-    lost_after = LOST_AFTER.total_seconds()
-    for down_for, exits in ((pause + login, False), (lost_after + 2, True)):
-        step, elapsed, start = 0.1, 0.0, rig.clock
+    for down_for in (pause + LOGIN_ALLOWANCE_SECONDS, float(LONG_DROP_PASSES)):
+        step, elapsed = 0.1, 0.0
         while elapsed < down_for + 2:
             elapsed = round(elapsed + step, 3)
             rig.advance(step)
             feed.connected = not (phase <= elapsed < phase + down_for)
             if abs(elapsed - round(elapsed)) < 1e-9:
                 rig.market.tick()
-        assert rig.clock > start
-        assert (rig.engine.trade(t).exit_requested == STREAM_LOST_EXIT) is exits
+        assert not rig.engine.trade(t).exit_requested

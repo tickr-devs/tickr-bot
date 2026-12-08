@@ -214,6 +214,11 @@ class QuoteListener(Protocol):
 
     def on_notice(self, notice: StreamNotice) -> None: ...
 
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """The provider's book of `symbol` is no longer firm (a quote marked not firm): its
+        last quote must not be served as current."""
+        ...
+
     def on_trade(self, trade: StreamTrade) -> None:
         """A TICK message of a symbol subscribed for trades (`MarketData.set_ticks`)."""
         ...

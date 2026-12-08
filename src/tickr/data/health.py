@@ -72,6 +72,9 @@ class StreamHealth:
             return self._transport
 
     # -- QuoteListener
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """Freshness counts quotes that arrived; a withdrawn book changes none of it."""
+
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
             if quote.symbol not in self._tracked or not self._transport.up:
@@ -137,6 +140,9 @@ class FanOut:
 
     def on_quote(self, quote: Quote) -> None:
         self._each("quote", lambda listener: listener.on_quote(quote))
+
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        self._each("quote", lambda listener: listener.on_quote_withdrawn(symbol))
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         self._each("transport", lambda listener: listener.on_transport(up, at, detail))

@@ -91,6 +91,8 @@ class TickListener(Protocol):
 
     def quote(self, quote: Quote) -> None: ...
 
+    def withdrawn(self, symbol: str) -> None: ...
+
     def trade(self, symbol: str, price: Decimal, size: Decimal, provider_time: datetime,
               receipt_time: datetime) -> None: ...
 
@@ -115,7 +117,7 @@ class BotTicks:
     # --- the stream side (model.stream.TickSink) --------------------------------------------
 
     def add(self, kind: str, rows: list[dict[str, Any]], recv_ns: int, source: str) -> int:
-        taken: list[Quote] = []
+        taken: list[Quote | str] = []  # a quote, or the symbol of a book withdrawn
         with self._lock:
             for row in rows:
                 if kind == "quotes":
@@ -127,7 +129,10 @@ class BotTicks:
         listener = self.listener
         if listener is not None:
             for quote in taken:
-                listener.quote(quote)
+                if isinstance(quote, str):
+                    listener.withdrawn(quote)
+                else:
+                    listener.quote(quote)
             if kind != "quotes":
                 for row in rows:
                     listener.trade(row["ticker"], _price(row["price"]),
@@ -143,7 +148,9 @@ class BotTicks:
         own, market = self._acked.get(symbol), self._acked.get(MARKET)
         return own if own is not None else market
 
-    def _quote(self, row: Mapping[str, Any], recv_ns: int) -> Quote | None:
+    def _quote(self, row: Mapping[str, Any], recv_ns: int) -> Quote | str | None:
+        """The quote taken from `row`; the symbol when its book was withdrawn (not firm);
+        None when the row is not on a live subscription."""
         symbol = row["ticker"]
         acked = self._acked_ns(symbol)
         if acked is None or recv_ns < acked:
@@ -153,7 +160,7 @@ class BotTicks:
                 or QUOTE_BAD_CONDITION in _codes(row.get("conditions"))):
             self.counts["quotes_not_firm"] += 1
             self._books.pop(symbol, None)
-            return None
+            return str(symbol)
         bid, ask = row.get("bid_price"), row.get("ask_price")
         quote = Quote(
             symbol=symbol, bid=_price(bid or 0), ask=_price(ask or 0),

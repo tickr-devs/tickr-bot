@@ -157,6 +157,13 @@ class SessionConfig:
     extended_exit_reprice_seconds: Decimal
     extended_exit_slow_after_attempts: int
     extended_exit_slow_seconds: Decimal
+    regular_stop_trails: bool
+    regular_trail_min_step_percent: Decimal
+    regular_trail_min_interval_seconds: Decimal
+    regular_trail_replaces_per_minute: int
+    regular_trail_confirm_seconds: Decimal
+    regular_trail_escalate_seconds: Decimal
+    regular_trail_max_spread_ratio: Decimal
 
 
 @dataclass(frozen=True)
@@ -374,7 +381,6 @@ class ApiConfig:
 @dataclass(frozen=True)
 class MarketDataConfig:
     discovery_interval_seconds: Decimal
-    stream_lost_exit_seconds: Decimal
     allowed_exchanges: tuple[str, ...]
     allowed_currencies: tuple[str, ...]
     screener_category: str
@@ -878,6 +884,19 @@ def check_extended_sessions(session: SessionConfig) -> None:
         raise ConfigError("[session] extended_liveness_seconds must be above 0")
     if session.watch_prints_max < 1:
         raise ConfigError("[session] watch_prints_max must be at least 1")
+    if session.regular_trail_min_step_percent <= 0:
+        raise ConfigError("[session] regular_trail_min_step_percent must be above 0")
+    if session.regular_trail_min_interval_seconds <= 0:
+        raise ConfigError("[session] regular_trail_min_interval_seconds must be above 0")
+    if session.regular_trail_replaces_per_minute < 1:
+        raise ConfigError("[session] regular_trail_replaces_per_minute must be at least 1")
+    if session.regular_trail_confirm_seconds <= 0:
+        raise ConfigError("[session] regular_trail_confirm_seconds must be above 0")
+    if session.regular_trail_escalate_seconds <= session.regular_trail_confirm_seconds:
+        raise ConfigError("[session] regular_trail_escalate_seconds must be above "
+                          "regular_trail_confirm_seconds")
+    if not 0 < session.regular_trail_max_spread_ratio < 1:
+        raise ConfigError("[session] regular_trail_max_spread_ratio must be above 0 and below 1")
     if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
                           "extended_blind_seconds")
@@ -974,11 +993,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
                           "stream_ticks_retry_seconds above 0")
-    if md.stream_lost_exit_seconds <= built["massive"].stream_release_pause_seconds:
-        # every Massive drop lasts the release pause plus a login: an exit at or under it
-        # closes every regular-session position on one ordinary drop
-        raise ConfigError("[market_data] stream_lost_exit_seconds must be above [massive] "
-                          "stream_release_pause_seconds")
     if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
         raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
                           "and discovery_first_book_poll_seconds above 0")

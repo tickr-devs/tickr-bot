@@ -235,6 +235,34 @@ extended_stop_confirm_checks = 2
 # and the raised stop is the one the 09:30 hand-over gives the broker. false = the stop stays at the entry's. Read by
 # Engine._trail (engine/core.py).
 extended_stop_trails = true
+# Regular-session trailing (true/false): the same rule as extended_stop_trails, applied to the broker STOP_LOSS of a
+# trade held in the regular session. On a pass whose Massive book is usable and has its bid above the stop, the target is
+# that bid less the trade's own risk distance; it never moves down. The working stop is replaced in place (probe F5: same
+# order, new stop price), one request per decision, never resent; Detail of the stop then shows the new price. false = the
+# broker stop stays where it was placed. Read by Engine._trail_broker (engine/core.py).
+regular_stop_trails = true
+# Regular-session trailing: smallest raise worth a replace, percent of the current stop price; a smaller target waits for
+# the next pass. A chosen setting, not measured; read by Engine._trail_broker.
+regular_trail_min_step_percent = 0.5
+# Regular-session trailing: least seconds between two replaces of one trade's stop (from the earlier request). A chosen
+# setting, not measured; read by Engine._trail_broker.
+regular_trail_min_interval_seconds = 30
+# Regular-session trailing: most stop replaces sent in any 60 s by all trades together, count. Under the Sandbox limit of
+# 30 requests per 60 s per route (docs/webull-facts.md, Rate limits), so other order requests keep room; read by
+# Engine._trail_broker.
+regular_trail_replaces_per_minute = 10
+# Regular-session trailing: seconds after a replace request within which a Detail read may show the stop working at the
+# new price. A Detail read past it that shows the same order working, unfilled, at its old price ends the replace as not
+# taken (the old stop keeps protecting; no fence, the trail may ask again). A chosen setting, not measured; read by
+# Engine._settle_trail.
+regular_trail_confirm_seconds = 30
+# Regular-session trailing: seconds after a replace request with no Detail read showing the stop at either price, past
+# which the replace-unresolved operator fence is set (entries blocked, alert) and nothing is resent. Above
+# regular_trail_confirm_seconds. A chosen setting, not measured; read by Engine._escalate_trails.
+regular_trail_escalate_seconds = 90
+# Regular-session trailing: widest Massive book, (ask - bid) / mid, whose bid may raise the stop; a wider book raises
+# nothing. A chosen setting, not measured; read by Engine._trail_broker.
+regular_trail_max_spread_ratio = 0.02
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
 # a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
 extended_watch_max_gap_seconds = 10
@@ -898,11 +926,6 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Seconds the Massive stream may stay down with a position open, in the regular session, before the position is
-# closed through the normal exit path (spec 6: stream loss with a position = market exit; the broker stop protects
-# meanwhile); read by runtime.market. Above [massive] stream_release_pause_seconds (every drop lasts that pause plus a
-# login), so one ordinary drop never closes a position: 30 s pause + a login + a margin, a chosen value.
-stream_lost_exit_seconds = 90
 # Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
 # Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
 # so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;
