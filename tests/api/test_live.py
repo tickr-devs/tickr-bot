@@ -21,8 +21,8 @@ from websockets.sync.client import connect
 from tickr import config
 from tickr.api import contract, live
 from tickr.api.server import (
-    Handler,
     TOKEN_ROUTE_KIND,
+    Handler,
     make_remote_server,
     make_server,
     revoke_device,
