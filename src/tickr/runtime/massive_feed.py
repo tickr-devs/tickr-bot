@@ -36,7 +36,7 @@ from typing import Any, Protocol
 from tickr.config import Config
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import credential
-from tickr.model.stream import SharedStream
+from tickr.model.stream import GapBarSink, SharedStream
 from tickr.model.ticks import MARKET
 from tickr.types import Quote
 
@@ -244,12 +244,12 @@ class MassiveFeed:
     """The connection and its sink, run on a daemon thread until `stop`. `run_failed` is the
     refusal that ended the stream (an auth failure, a second connection), None while it runs."""
 
-    def __init__(self, cfg: Config,
-                 make_stream: Callable[[Config, NoBars, BotTicks], SharedStream] = (
+    def __init__(self, cfg: Config, bars: GapBarSink | None = None,
+                 make_stream: Callable[[Config, GapBarSink, BotTicks], SharedStream] = (
                      lambda cfg, bars, ticks: SharedStream(cfg, bars, ticks))) -> None:
         credential(cfg.massive.api_key_variable)  # refuses at start when the key is missing
         self.ticks = BotTicks()
-        self.stream = make_stream(cfg, NoBars(), self.ticks)
+        self.stream = make_stream(cfg, bars if bars is not None else NoBars(), self.ticks)
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self.run_failed: ModelRefused | None = None
@@ -276,6 +276,13 @@ class MassiveFeed:
         for symbol in sorted(symbols):
             self.stream.add(symbol)
 
+    def bars_refusal(self, cutoff_ns: int) -> str | None:
+        """Why the minute bars received by `cutoff_ns` cannot be read (one cause), or None:
+        the stream's bar lane, its acknowledgment and its sink's holes."""
+        if self.run_failed is not None:
+            return "stream_ended"
+        return self.stream.bars_refusal(cutoff_ns)
+
     def up(self) -> bool:
         """Whether the stream runs, has a live connection and every consumer of its trades and
         quotes still runs (one unreadable row ends its lane for the run: the feed is then half a
@@ -293,7 +300,7 @@ class IdleFeed(MassiveFeed):
     """A connected feed that never delivers anything: for the demo replay and tests that run the
     bot without Massive. Never wired by `tickr run`."""
 
-    def __init__(self, cfg: Config | None = None) -> None:
+    def __init__(self, cfg: Config | None = None, bars: GapBarSink | None = None) -> None:
         self.ticks = BotTicks()
         self.run_failed = None
         self.followed: set[str] = set()
@@ -309,3 +316,6 @@ class IdleFeed(MassiveFeed):
 
     def up(self) -> bool:
         return True
+
+    def bars_refusal(self, cutoff_ns: int) -> str | None:
+        return None

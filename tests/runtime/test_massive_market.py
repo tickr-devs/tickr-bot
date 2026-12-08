@@ -10,8 +10,10 @@ import pytest
 
 from tickr import config
 from tickr.data.base import BarSpan, SourceRefused, StreamNotice, StreamTrade
+from tickr.data.massive_profiles import ProfilesUnavailable, UnknownSymbols
+from tickr.runtime.massive_bars import BarsRefused
 from tickr.runtime.massive_feed import IdleFeed
-from tickr.runtime.massive_market import MassiveMarket
+from tickr.runtime.massive_market import MassiveMarket, known_by
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -80,7 +82,7 @@ def rig(on_sleep=None):
         if on_sleep is not None:
             on_sleep(feed)
 
-    market = MassiveMarket(cfg, None, feed, now=lambda: AT,  # type: ignore[arg-type]
+    market = MassiveMarket(cfg, None, None, None, feed, now=lambda: AT,  # type: ignore[arg-type]
                            on_error=lambda where, exc: errors.append((where, exc)),
                            sleep=sleep, monotonic=clock.monotonic)
     return cfg, feed, clock, errors, market
@@ -165,3 +167,55 @@ def test_chart_bars_are_refused():
     _, _, _, _, market = rig()
     with pytest.raises(SourceRefused):
         market.history_bars("A", BarSpan.D, AT, 1)
+
+
+class Bars:
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    def bars(self, symbols, count, *, budget_reserve=0, session=None):
+        self.asked.append(list(symbols))
+        return []
+
+    def bars_before(self, symbols, end, count, *, budget_reserve=0):
+        self.asked.append(list(symbols))
+        return []
+
+
+def test_bars_refuse_while_the_stream_cannot_vouch_for_them():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cutoffs: list[int] = []
+
+    class Refusing(Feed):
+        cause: str | None = "bars_gap"
+
+        def bars_refusal(self, cutoff_ns: int) -> str | None:
+            cutoffs.append(cutoff_ns)
+            return self.cause
+
+    feed, bars = Refusing(), Bars()
+    market = MassiveMarket(cfg, None, None, bars, feed, now=lambda: AT,  # type: ignore[arg-type]
+                           on_error=lambda where, exc: None, clock_ns=lambda: 10**18)
+    with pytest.raises(BarsRefused) as refused:
+        market.bars(["A"], 5)
+    assert refused.value.cause == "bars_gap" and bars.asked == []
+    settle = int(cfg.massive.bars_backfill_settle_seconds * 10**9)
+    assert cutoffs == [10**18 - settle]
+    feed.cause = None
+    market.bars(["A"], 5)
+    assert bars.asked == [["A"]]
+
+
+def test_known_by_is_false_only_for_an_unknown_symbol():
+    class Profiles:
+        def profiles(self, symbols, *, budget_reserve=0):
+            if symbols == ["X"]:
+                raise UnknownSymbols(["X"])
+            if symbols == ["DOWN"]:
+                raise ProfilesUnavailable("download_failed", "test")
+            return []
+
+    known = known_by(Profiles())  # type: ignore[arg-type]
+    assert known("A") and not known("X")
+    with pytest.raises(ProfilesUnavailable):
+        known("DOWN")
