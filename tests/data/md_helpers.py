@@ -60,6 +60,7 @@ def settings(**overrides: object) -> DiscoverySettings:
         max_quote_age=timedelta(seconds=5),
         max_clock_skew=timedelta(seconds=1),
         bars_per_symbol=390,
+        max_bar_symbols=200,
         refused_symbol_recheck=timedelta(seconds=900),
     )
     values.update(overrides)

@@ -392,6 +392,7 @@ class MarketDataConfig:
     discovery_first_book_poll_seconds: Decimal
     symbols_per_pass: int
     max_candidates_per_minute: int
+    max_bar_symbols_per_pass: int
     bars_per_symbol: int
     history_max_lookback_days: int
     history_sessions: int
@@ -1066,6 +1067,12 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "previous_closes_workers at least 1, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
                           "stream_lag_down_seconds and unfollow_after_seconds above 0")
+    if not (md.max_candidates_per_minute <= md.max_bar_symbols_per_pass
+            and md.max_bar_symbols_per_pass + built["risk"].max_open_positions
+            <= massive.bars_kept_symbols):
+        raise ConfigError("[market_data] max_bar_symbols_per_pass must be at least "
+                          "max_candidates_per_minute, and with [risk] max_open_positions at "
+                          "most [massive] bars_kept_symbols (open positions keep their bars)")
     if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
         raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
                           "history_max_lookback_days: one history read covers the whole window")

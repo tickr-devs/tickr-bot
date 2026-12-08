@@ -204,6 +204,7 @@ class DiscoverySettings:
     max_quote_age: timedelta
     max_clock_skew: timedelta
     bars_per_symbol: int
+    max_bar_symbols: int  # most symbols one pass reads bars for, best first
     refused_symbol_recheck: timedelta  # a symbol refused as unknown is asked again after this
 
     @classmethod
@@ -216,6 +217,7 @@ class DiscoverySettings:
             max_quote_age=timedelta(seconds=float(config.risk.max_quote_age_seconds)),
             max_clock_skew=timedelta(seconds=float(config.risk.max_clock_skew_seconds)),
             bars_per_symbol=md.bars_per_symbol,
+            max_bar_symbols=md.max_bar_symbols_per_pass,
             refused_symbol_recheck=timedelta(seconds=float(md.refused_symbol_recheck_seconds)),
         )
 
@@ -458,7 +460,9 @@ def discover(
     is also kept in `today_bars` (with the time it was sent) for the strategy's evaluation.
     `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
-    least recently decided first, and keeps its candidates in screener order. `trading_session`
+    least recently decided first, and keeps its candidates in screener order. Bars are read for
+    at most `settings.max_bar_symbols` of the symbols whose quote passed, best first (screener
+    order); the others are not reached this pass. `trading_session`
     is the trading session discovered in (from `session_open`): the gainers and losers rank by its
     change, and the bars read is of that session.
 
@@ -569,7 +573,12 @@ def discover(
         sent_at.update(dict.fromkeys(symbols, at))
         return got
 
-    barred = [i.symbol for i, _ in quote_ok]
+    # Best first (screener order), at most max_bar_symbols: the bar source keeps the whole day
+    # of every symbol one read asks for, so an unbounded read keeps every listed symbol's day.
+    # The rest are not reached this pass.
+    rank = {i.symbol: n for n, i in enumerate(universe)}
+    barred = sorted((i.symbol for i, _ in quote_ok), key=rank.__getitem__)
+    barred = barred[:settings.max_bar_symbols]
     try:
         bars = (read_without_refused(read_bars, barred, refused_by(Stage.BARS, unknown))
                 if barred else [])
