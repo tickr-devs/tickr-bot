@@ -13,9 +13,10 @@ rows here. Due are:
   screener row) is at least `profile_refresh_gainer_move_percent`: the stocks whose borrow
   terms may change during the day.
 
-A read that fails ends the round with a `profiles-skipped` event in `events.jsonl`: the
-request's `symbols`, its `cause` and how many more were `waiting`. Everything not read stays due
-for the next round. The reads run on a thread of their own (`submit`): neither a discovery
+A round is one read of every due symbol. A read that fails ends the round with a
+`profiles-skipped` event in `events.jsonl`: the read's `symbols` and its `cause` (`waiting` is
+always 0: nothing is left behind the one read). Everything not read stays due for the next
+round. The reads run on a thread of their own (`submit`): neither a discovery
 pass nor the loop ever waits for them. A row whose price or
 previous close is missing or not a number is never a "big gainer" (no guess), but is still
 captured when first listed.
@@ -30,12 +31,11 @@ from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import BrokerError
 from tickr.calendar import ny_date_of
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow
 from tickr.data.capture import PROFILES_SKIPPED, CaptureWriter
-from tickr.data.discovery import SKIPPED_BUDGET
 
 PERCENT = Decimal(100)
 PRICE_FIELD = "price"  # screener row: last price, string (docs/webull-facts.md)
@@ -72,14 +72,13 @@ class ProfileRecorder:
     discovery pass, its candidates or the loop. One round runs at a time; rows submitted
     meanwhile replace any earlier ones still waiting (the newest lists are what is due). The
     thread never touches the store: a failure is kept for `take_errors`, which the loop
-    journals. `stop` ends the round in flight before its next request."""
+    journals. `stop` keeps a round from starting its read."""
 
     def __init__(self, config: Config, source: MarketData, capture: CaptureWriter | None,
                  now: Callable[[], datetime], spawn: Spawn = profile_thread) -> None:
         md = config.market_data
         self.refresh = timedelta(seconds=float(md.profile_refresh_seconds))
         self.gainer_move = Decimal(md.profile_refresh_gainer_move_percent)
-        self.chunk = md.profile_symbols_per_request
         self.source = source
         self.capture = capture
         self.now = now
@@ -167,29 +166,24 @@ class ProfileRecorder:
         today = ny_date_of(now)
         if self._day != today:
             self._day, self._asked = today, {}
-        symbols = self.due(rows, now)
-        asked = symbols
+        asked = self.due(rows, now)
+        if not asked or self.stopping.is_set():
+            return  # nothing due, or the run is ending: no read is started now
         wanted = {r.instrument_id: r.symbol for r in rows}
-        for start in range(0, len(asked), self.chunk):
-            chunk = asked[start:start + self.chunk]
-            if self.stopping.is_set():
-                return  # the run is ending: no request is started now
-            try:
-                got = self.source.profiles(chunk)
-            except (RateLimited, MarketDataError, BrokerError) as exc:
-                cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
-                waiting = len(asked) - start - len(chunk)
-                self._skipped(chunk, waiting, cause, now)
-                return
-            # Only the listed instruments: a stale second row of a symbol is not theirs.
-            kept = [p for p in got if wanted.get(p.instrument_id) == p.symbol]
-            self.capture.profiles(kept, self.source.provider, now)
-            for instrument_id, symbol in wanted.items():
-                if symbol in chunk:
-                    self._asked[instrument_id] = now
+        try:
+            got = self.source.profiles(asked)
+        except (MarketDataError, BrokerError) as exc:
+            self._skipped(asked, type(exc).__name__, now)
+            return
+        # Only the listed instruments: a stale second row of a symbol is not theirs.
+        kept = [p for p in got if wanted.get(p.instrument_id) == p.symbol]
+        self.capture.profiles(kept, self.source.provider, now)
+        for instrument_id, symbol in wanted.items():
+            if symbol in asked:
+                self._asked[instrument_id] = now
 
-    def _skipped(self, symbols: Sequence[str], waiting: int, cause: str,
+    def _skipped(self, symbols: Sequence[str], cause: str,
                  now: datetime) -> None:
         if self.capture is not None:
             self.capture.event(PROFILES_SKIPPED, now, symbols=SYMBOL_SEPARATOR.join(symbols),
-                               waiting=str(waiting), cause=cause)
+                               waiting="0", cause=cause)

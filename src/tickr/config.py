@@ -392,24 +392,17 @@ class MarketDataConfig:
     allowed_currencies: tuple[str, ...]
     screener_category: str
     allowed_security_types: tuple[str, ...]
-    profile_symbols_per_request: int
     gainers_losers_rank_type: str
     premarket_gainers_losers_rank_type: str
     postmarket_gainers_losers_rank_type: str
     top_actives_rank_type: str
-    snapshot_symbols_per_request: int
     discovery_first_book_wait_seconds: Decimal
     discovery_first_book_poll_seconds: Decimal
-    bars_symbols_per_request: int
+    symbols_per_pass: int
     bars_per_symbol: int
-    history_bars_per_request: int
-    history_max_pages_per_symbol: int
     history_max_lookback_days: int
     history_sessions: int
     history_memory_symbols: int
-    candidate_subscriptions: int
-    observer_subscriptions: int
-    observer_resync_seconds: Decimal
     candidate_retry_seconds: Decimal
     refused_symbol_recheck_seconds: Decimal
     failure_detail_max_chars: int
@@ -1082,6 +1075,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "previous_closes_workers at least 1, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds and "
                           "stream_lag_down_seconds above 0")
+    if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
+        raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
+                          "history_max_lookback_days: one history read covers the whole window")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")

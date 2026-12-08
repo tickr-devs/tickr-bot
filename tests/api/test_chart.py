@@ -27,6 +27,7 @@ from tickr.api.chart import (
 )
 from tickr.api.contract import ChartInterval, ChartPendingV1, ChartRange
 from tickr.api.server import make_server, settings_from_config
+from tickr.broker.base import RateLimited
 from tickr.broker.budget import BudgetExhausted
 from tickr.broker.webull import Route, WireResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
@@ -246,7 +247,7 @@ def test_the_after_hours_count_never_spends_the_answer(tmp_path):
     fake = FakeMarketData("fake")
     fake.add_history_bars(BarSpan.M1, [m1(MONDAY, "09:30", "RTH")])
     chart = Chart(settings(tmp_path), fake)
-    fake.limit("history_bars", 1)  # the second read (Friday) is refused by the budget
+    fake.fail_after("history_bars", 1, RateLimited("fake budget"))  # 2nd read (Friday) refused
     answer = chart.answer("ABCD", IV.M5, R.D1, ny(MONDAY, "10:00"))
     assert len(answer.bars) == 1 and answer.pending is None
     assert answer.previous_after_candles is None
@@ -398,7 +399,7 @@ def test_two_daily_bars_on_one_date_are_refused(tmp_path):
 
 def test_budget_refusal_is_rate_limited_and_nothing_is_cached(tmp_path):
     fake, chart = a_day(tmp_path)
-    fake.limit("history_bars", 0)
+    fake.fail_after("history_bars", 0, RateLimited("fake budget"))
     with pytest.raises(ChartRefused) as refused:
         chart.answer("ABCD", IV.M1, R.D1, ny(MONDAY, "21:00"))
     assert refused.value.error == "rate_limited"
@@ -504,7 +505,7 @@ def test_a_partial_five_days_without_a_retry_after_is_rate_limited(tmp_path):
     """A refusal that cannot say when the budget refills stays 429 (the apps could not know
     when to ask again); the sessions read before it are still cached."""
     fake = five_days(FakeMarketData("fake"))
-    fake.limit("history_bars", 4)
+    fake.fail_after("history_bars", 4, RateLimited("fake budget"))
     chart = Chart(settings(tmp_path), fake)
     now = ny(MONDAY, "21:00")
     with pytest.raises(ChartRefused) as refused:
@@ -601,7 +602,7 @@ def test_http_chart_matches_the_schema(served, tmp_path):
 
 def test_http_budget_refusal_without_a_wait_is_429(served, tmp_path):
     fake, _ = a_day(tmp_path)
-    fake.limit("history_bars", 0)
+    fake.fail_after("history_bars", 0, RateLimited("fake budget"))
     served.chart.use(fake)
     resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=1m&range=1d")
     assert resp.status == 429 and doc(payload)["error"] == "rate_limited"

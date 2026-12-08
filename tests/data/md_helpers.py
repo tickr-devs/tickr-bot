@@ -59,8 +59,6 @@ def settings(**overrides: object) -> DiscoverySettings:
         allowed_security_types=frozenset({"COMMON_STOCK"}),
         max_quote_age=timedelta(seconds=5),
         max_clock_skew=timedelta(seconds=1),
-        snapshot_symbols_per_request=100,
-        bars_symbols_per_request=20,
         bars_per_symbol=390,
         refused_symbol_recheck=timedelta(seconds=900),
     )

@@ -206,7 +206,7 @@ class PassAll:
         return ()
 
 
-def test_a_pass_stopped_by_the_bars_budget_keeps_the_candidates_it_did_not_reach(tmp_path):
+def test_a_pass_stopped_by_delayed_bars_keeps_the_candidates_it_did_not_reach(tmp_path):
     from tickr.types import Bar
 
     rig = Rig(tmp_path)
@@ -220,7 +220,7 @@ def test_a_pass_stopped_by_the_bars_budget_keeps_the_candidates_it_did_not_reach
                                  D(10), D(100))])
     rig.market.tick()
     assert rig.market.candidates() == ["ABC", "DEF"]
-    rig.source.limit("bars", 1)  # the next pass is refused its bars read
+    rig.source.delay_bars(D(15))  # the next pass gets delayed bars
     rig.advance(INTERVAL)
     for symbol in ("ABC", "DEF"):
         rig.source.set_quote(Quote(symbol, D("10.00"), D("10.01"), D(1), D(1), rig.now, rig.now))
@@ -228,9 +228,10 @@ def test_a_pass_stopped_by_the_bars_budget_keeps_the_candidates_it_did_not_reach
     assert rig.market.candidates() == ["ABC", "DEF"]  # not reached: kept, not dropped
     row = rig.store.journal(DISCOVERY)[-1]
     assert row.body["kept"] == ["ABC", "DEF"] and row.body["candidates"] == ["ABC", "DEF"]
-    assert "bars budget" in row.body["summary"] and "kept 2 earlier" in row.body["summary"]
+    assert "bars delayed data" in row.body["summary"]
+    assert "kept 2 earlier" in row.body["summary"]
     rig.source.set_screener(ScreenerKind.GAINERS, rows[:1])  # DEF left the screener
-    rig.source.limit("bars", 100)
+    rig.source._bars_delay = None  # real-time bars again
     rig.advance(INTERVAL)
     for symbol in ("ABC", "DEF"):
         rig.source.set_quote(Quote(symbol, D("10.00"), D("10.01"), D(1), D(1), rig.now, rig.now))
@@ -317,16 +318,12 @@ def test_discovery_failure_detail_is_capped(tmp_path):
     assert failed.body["detail_length"] == len("screener: ") + 5000
 
 
-def test_best_candidates_are_subscribed_up_to_the_configured_count(tmp_path):
-    from dataclasses import replace
+def test_every_candidate_is_subscribed_while_the_transport_is_up(tmp_path):
     from types import SimpleNamespace
 
     from tickr.runtime.market import DiscoveryState
 
     rig = Rig(tmp_path, now=SATURDAY)
-    limit = 2
-    rig.market.config = replace(CFG, market_data=replace(CFG.market_data,
-                                                         candidate_subscriptions=limit))
     best_first = [SimpleNamespace(instrument=SimpleNamespace(symbol=s))
                   for s in ("AAA", "BBB", "CCC")]
     rig.market.discovery = DiscoveryState(rig.now, "x", tuple(best_first))  # type: ignore[arg-type]
@@ -335,13 +332,10 @@ def test_best_candidates_are_subscribed_up_to_the_configured_count(tmp_path):
     assert rig.source.subscribed == {"WAT"}  # transport not up: no candidates
     rig.source.transport(True, rig.now, "up")
     rig.market.tick()
-    assert rig.source.subscribed == {"AAA", "BBB", "WAT"}
+    assert rig.source.subscribed == {"AAA", "BBB", "CCC", "WAT"}
     rig.market.discovery = DiscoveryState(rig.now, "x", ())
     rig.market.tick()
     assert rig.source.subscribed == {"WAT"}
-
-
-RESYNC = float(CFG.market_data.observer_resync_seconds)
 
 
 def candidates(*symbols):
@@ -350,51 +344,41 @@ def candidates(*symbols):
     return tuple(SimpleNamespace(instrument=SimpleNamespace(symbol=s)) for s in symbols)
 
 
-def tiered(tmp_path, source=None, **market_data):
-    from dataclasses import replace
-
+def tiered(tmp_path, source=None):
     from tickr.runtime.market import DiscoveryState
 
     rig = Rig(tmp_path, source=source) if source is not None else Rig(tmp_path, now=SATURDAY)
-    rig.market.config = replace(CFG, market_data=replace(CFG.market_data, **market_data))
     rig.market.discovery = DiscoveryState(rig.now, "x", candidates("AAA"))  # type: ignore[arg-type]
     return rig
 
 
 def test_observer_symbols_are_a_lowest_tier_of_the_stream(tmp_path):
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2)
+    rig = tiered(tmp_path)
     rig.market.watch = {"WAT"}
     rig.market.observer_watch = {"WAT", "AAA", "OB1", "OB2", "OB3"}
     rig.market.tick()
     assert rig.source.subscribed == {"WAT"}  # transport not up: no candidates, no observers
     rig.source.transport(True, rig.now, "up")
-    rig.advance(RESYNC)
     rig.market.tick()
-    # the active strategy's symbols are not counted against the observer slots
-    assert rig.source.subscribed == {"WAT", "AAA", "OB1", "OB2"}
-    rig.market.observer_watch = {"OB0", "OB2", "OB3"}
-    rig.market.tick()  # the observer tier changes at most once per observer_resync_seconds
-    assert rig.source.subscribed == {"WAT", "AAA", "OB1", "OB2"}
-    rig.advance(RESYNC)
-    rig.market.tick()  # an already subscribed symbol keeps its slot (no churn)
+    assert rig.source.subscribed == {"WAT", "AAA", "OB1", "OB2", "OB3"}
+    assert rig.market._optional == {"AAA", "OB1", "OB2", "OB3"}
+    rig.market.observer_watch = {"OB0", "OB2"}
+    rig.market.tick()  # the tier follows the observers on the next pass
     assert rig.source.subscribed == {"WAT", "AAA", "OB0", "OB2"}
     rig.market.observer_watch = set()
-    rig.advance(RESYNC)
     rig.market.tick()
     assert rig.source.subscribed == {"WAT", "AAA"}
 
 
 def test_the_observer_tier_is_frozen_while_a_position_is_open(tmp_path):
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2)
+    rig = tiered(tmp_path)
     rig.market.bind()
     rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"OB1"}
-    rig.advance(RESYNC)
     rig.market.tick(discover=False)
     assert "OB1" in rig.source.subscribed
     rig.position()
     rig.market.observer_watch = {"OB2"}
-    rig.advance(RESYNC)
     rig.market.tick(discover=False)
     assert "OB1" in rig.source.subscribed and "OB2" not in rig.source.subscribed
 
@@ -402,21 +386,19 @@ def test_the_observer_tier_is_frozen_while_a_position_is_open(tmp_path):
 def test_a_dropped_candidate_an_observer_watches_stays_on_the_optional_path(tmp_path):
     from tickr.runtime.market import DiscoveryState
 
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2)
+    rig = tiered(tmp_path)
     rig.market.bind()
     rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"AAA"}
-    rig.advance(RESYNC)
     rig.market.tick()
     assert rig.source.subscribed == {"AAA"} and rig.market._optional == {"AAA"}  # candidate
     rig.market.discovery = DiscoveryState(rig.now, "x", ())  # type: ignore[arg-type]
-    rig.advance(RESYNC)
     rig.market.tick()  # no longer a candidate: the observer tier keeps it, no churn
     assert rig.source.subscribed == {"AAA"} and rig.market._optional == {"AAA"}
 
 
 def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_path):
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2)
+    rig = tiered(tmp_path)
     rig.market.bind()
     rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"OB1"}
@@ -430,7 +412,6 @@ def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_
         original(symbols, listener)
 
     rig.source.subscribe = failing_once  # type: ignore[method-assign]
-    rig.advance(RESYNC)
     rig.market.tick(discover=False)  # resync chose OB1, but the pass stopped at candidates
     assert "OB1" not in rig.source.subscribed
     rig.position()
@@ -439,7 +420,7 @@ def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_
 
 
 def test_every_change_of_the_subscribed_set_is_journaled_once(tmp_path):
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=1)
+    rig = tiered(tmp_path)
     rig.market.watch = {"WAT"}
     rig.market.observer_watch = {"OB1"}
     rig.market.tick()
@@ -449,7 +430,6 @@ def test_every_change_of_the_subscribed_set_is_journaled_once(tmp_path):
                           "optional": []}
     assert first.run_id == rig.engine.run_id
     rig.source.transport(True, rig.now, "up")
-    rig.advance(RESYNC)
     rig.market.tick()
     assert rig.store.journal(STREAM_SUBSCRIPTIONS)[-1].body == {
         "added": ["AAA", "OB1"], "removed": [], "subscribed": ["AAA", "OB1", "WAT"],
@@ -629,40 +609,38 @@ def test_a_failing_screener_observer_is_journaled_and_discovery_goes_on(tmp_path
     assert len(rig.store.journal(DISCOVERY)) == 1 and rig.store.journal(DISCOVERY_FAILED) == []
 
 
-def test_lists_skipped_for_budget_still_reach_capture_with_the_screener_observer_on(tmp_path):
-    from tickr.broker.base import RateLimited
+def test_lists_not_read_still_reach_capture_with_the_screener_observer_on(tmp_path):
     from tickr.calendar import ny_date_of
+    from tickr.data.base import MarketDataError
     from tickr.data.capture import EVENTS_FILE, SCREENER_SKIPPED
 
-    class Spent(FakeMarketData):
+    class Failing(FakeMarketData):
         def screener(self, kind, *args, **kwargs):
-            raise RateLimited("budget spent")
+            raise MarketDataError("lists unavailable")
 
-    source = Spent()
+    source = Failing()
     writer = CaptureWriter(tmp_path / "capture", source.provider)
     rig = Rig(tmp_path, source=source, capture=writer, ignition=Ignition())
     rig.market.tick()
     lines = writer.path(ny_date_of(MONDAY_11), EVENTS_FILE).read_text("utf-8").splitlines()
     skipped = [json.loads(x) for x in lines if SCREENER_SKIPPED in x]
     assert {e["kind"] for e in skipped} == {k.value for k in ScreenerKind}
-    assert rig.store.journal(DISCOVERY_FAILED) == []
+    [failed] = rig.store.journal(DISCOVERY_FAILED)
+    assert failed.body["error"] == "MarketDataError"
 
 
-def test_open_paper_trades_come_first_in_the_observer_tier_and_get_stream_quotes(tmp_path):
+def test_open_paper_trades_join_the_observer_tier_and_get_stream_quotes(tmp_path):
     from tickr.runtime.market import DiscoveryState
 
     observer = Ignition(paper={"PPR"})
     rig = Rig(tmp_path, now=SATURDAY, ignition=observer)
-    rig.market.config = replace(CFG, market_data=replace(
-        CFG.market_data, candidate_subscriptions=1, observer_subscriptions=2))
     rig.market.discovery = DiscoveryState(rig.now, "x", candidates("AAA"))  # type: ignore[arg-type]
     rig.market.watch = {"WAT"}
     rig.market.observer_watch = {"OB1", "OB2"}
     rig.market.tick()
     rig.source.transport(True, rig.now, "up")
-    rig.advance(RESYNC)
     rig.market.tick()
-    assert rig.source.subscribed == {"WAT", "AAA", "PPR", "OB1"}
+    assert rig.source.subscribed == {"WAT", "AAA", "PPR", "OB1", "OB2"}
     rig.source.push_quote(Quote("PPR", D(1), D("1.01"), D(1), D(1), rig.now, rig.now))
     assert [q.symbol for q in observer.ticks] == ["PPR"]
 

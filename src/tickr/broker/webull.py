@@ -1448,6 +1448,11 @@ TICKS_COUNT = "5"  # the newest trades
 TICKS_SESSIONS = "PRE,RTH,ATH"  # the bars' trading_session labels (probe M4)
 
 
+# Symbols per instrument-profile request of the probe commands' Webull market data (protocol
+# constant of the profile route; the run reads profiles from Massive).
+PROFILE_SYMBOLS_PER_REQUEST = 100
+
+
 class WebullMarketData:
     """The REST market-data reads (screeners, profiles, bars, a snapshot for the manual probes)
     over the HTTP routes. Takes request budget per route like the broker. No L1 stream: the
@@ -1464,7 +1469,6 @@ class WebullMarketData:
         category: str,
         gainers_losers_rank_type: str,
         top_actives_rank_type: str,
-        profile_symbols_per_request: int,
         utc_now: Callable[[], datetime],
         clock: Callable[[], float] = time.monotonic,
         extended_rank_types: Mapping[ScreenerSession, str] | None = None,
@@ -1472,9 +1476,6 @@ class WebullMarketData:
         # Gainers/losers rank_type per session; REGULAR is gainers_losers_rank_type.
         self._rank_types = {**(extended_rank_types or {}),
                             ScreenerSession.REGULAR: gainers_losers_rank_type}
-        if profile_symbols_per_request < 1:
-            raise AdapterConfigError("profile_symbols_per_request must be at least 1")
-        self._profile_chunk = profile_symbols_per_request
         self._types: dict[str, tuple[str, str]] = {}  # instrument_id -> (symbol, type)
         self._types_day: date | None = None
         self._transport = transport
@@ -1529,8 +1530,8 @@ class WebullMarketData:
         if self._types_day != today:
             self._types, self._types_day = {}, today
         missing = list(dict.fromkeys(r.symbol for r in rows if r.instrument_id not in self._types))
-        for start in range(0, len(missing), self._profile_chunk):
-            chunk = missing[start:start + self._profile_chunk]
+        for start in range(0, len(missing), PROFILE_SYMBOLS_PER_REQUEST):
+            chunk = missing[start:start + PROFILE_SYMBOLS_PER_REQUEST]
             found = read_profiles(self._read(Route.PROFILES, {
                 "symbols": ",".join(chunk), "category": self._category}))
             for profile in found.values():
@@ -1545,11 +1546,11 @@ class WebullMarketData:
         return [typed(r) for r in rows]
 
     def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
-        """Every profile row of `symbols`, `profile_symbols_per_request` per request. Rows of
+        """Every profile row of `symbols`, `PROFILE_SYMBOLS_PER_REQUEST` per request. Rows of
         symbols not asked are dropped."""
         found: list[InstrumentProfile] = []
-        for start in range(0, len(symbols), self._profile_chunk):
-            chunk = list(symbols[start:start + self._profile_chunk])
+        for start in range(0, len(symbols), PROFILE_SYMBOLS_PER_REQUEST):
+            chunk = list(symbols[start:start + PROFILE_SYMBOLS_PER_REQUEST])
             rows = read_profiles(self._read(Route.PROFILES, {
                 "symbols": ",".join(chunk), "category": self._category}))
             found.extend(p for p in rows.values() if p.symbol in chunk)
@@ -2035,7 +2036,6 @@ def market_data_from_config(
         md.screener_category,
         md.gainers_losers_rank_type,
         md.top_actives_rank_type,
-        md.profile_symbols_per_request,
         utc_now=lambda: datetime.now(UTC),
         extended_rank_types={ScreenerSession.PRE: md.premarket_gainers_losers_rank_type,
                              ScreenerSession.POST: md.postmarket_gainers_losers_rank_type},

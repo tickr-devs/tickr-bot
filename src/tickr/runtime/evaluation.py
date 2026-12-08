@@ -7,7 +7,7 @@ its bar fixed once: first the open positions' symbols
 and the WATCH symbols, with their own today's-bars read and their own history call, so a position's
 decision never waits behind discovery or the candidates; then, unless a decision now needs the
 loop, discovery starts on its own thread (`MarketRuntime.discover`, when due) and the loop goes on
-with its broker work. The latest discovery candidates, 20 at a time, are evaluated on the first
+with its broker work. The latest discovery candidates are evaluated on the first
 loop pass of that same minute where no discovery pass is in flight (at once when none was started),
 from the candidate list the loop last collected; a minute that ends before that gets no candidate
 evaluation (journaled `evaluation-stopped`, stage `candidates-late`): the next minute is evaluated
@@ -16,17 +16,18 @@ open) come from `TodayBars`
 when a read was sent after the minute was over by our clock (discovery's, data/todaybars.py), else
 from `MarketData.bars` (only the symbols missing). As with any read, completeness trusts the local
 clock: a bar the provider publishes late is absent, and the strategy decides on the previous bar.
-The prior sessions come from `HistoryReader`, one call per group of 20 (the symbols already known
-for the day cost nothing, the new ones go 20 per request), then cached. Before the open,
-`HistoryPreload` (runtime/preload.py) loads the screeners' symbols' history. A history refusal is
-not an error here: the strategy gets no prior sessions and refuses with its own cause, and the
-decision is recorded like any other. A budget refusal, delayed data or a failed read (bars or
-history) stops the rest of the minute (journaled); a strategy exception is journaled and that
-symbol skipped. An unexpected exception before the positions' symbols are done leaves the minute to
-the next pass. As soon as a decision leaves an order needing the loop (an entry sent, an exit
-asked; runtime/protection.py), the rest of the minute (candidates included) waits (journaled with
-the symbols left and their quotes at that moment), so the fill and its stop are not kept waiting
-behind more reads. On the first pass the service runs the strategy again, that remainder is
+The symbols go in groups of `[market_data] symbols_per_pass` (positions first), each group's reads
+before its decisions, so a position never waits for every symbol's reads. The prior sessions come
+from `HistoryReader`, one call per group (the symbols already known for the day cost nothing),
+then cached. Before the open, `HistoryPreload` (runtime/preload.py) loads the screeners'
+symbols' history. A history refusal is not an error here: the strategy gets no prior sessions and
+refuses with its own cause, and the decision is recorded like any other. Delayed data or a failed
+read (bars or history) stops the rest of the minute (journaled); a strategy exception is journaled
+and that symbol skipped. An unexpected exception before the positions' symbols are done leaves
+the minute to the next pass. As soon as a decision leaves an order needing the loop (an entry sent,
+an exit asked; runtime/protection.py), the rest of the minute (candidates included) waits (journaled
+with the symbols left and their quotes at that moment), so the fill and its stop are not kept
+waiting behind more reads. On the first pass the service runs the strategy again, that remainder is
 evaluated on the same bar (bars cut at it), the saved quotes and the daily loss budget of that
 minute (never the room left at replay time), for the record only: an ENTER is recorded
 `not_evaluated`, nothing is sent or asked, the WATCH set is untouched. A `evaluation-remainder` row
@@ -292,21 +293,21 @@ class Evaluator:
     def _run(self, ordered: list[str], bar_start: datetime, session_open: datetime,
              positions: dict[str, PositionView], late: dict[str, Quote | None] | None,
              rest: Callable[[], list[str]] = list) -> bool:
-        """Evaluate `ordered` on the bar starting at `bar_start`, 20 symbols at a time (their
-        today's bars, then their prior sessions in one history call). `late`: a remainder, for
-        the record only, with the quotes saved when it was put aside. `rest()`: symbols after
-        `ordered` that a stop or a put-aside also concerns. True when the minute stopped (a
-        failed read, or a decision that needs the loop)."""
+        """Evaluate `ordered` on the bar starting at `bar_start`, `symbols_per_pass` at a time
+        (their today's bars, then their prior sessions in one history call). `late`: a remainder,
+        for the record only, with the quotes saved when it was put aside. `rest()`: symbols after
+        `ordered` that a stop or a put-aside also concerns. True when the minute stopped (a failed
+        read, or a decision that needs the loop)."""
         today = bar_start.astimezone(NEW_YORK).date()
         md = self.config.market_data
         self._reloaded(bar_start, 0)
         stage = "remainder-" if late is not None else ""
-        size = md.bars_symbols_per_request
+        size = md.symbols_per_pass
         for n, chunk in enumerate(_chunks(ordered, size)):
             left = list(ordered[n * size:])
             now = self.now()
             read = self._today_bars(list(chunk), bar_start, session_open)
-            if isinstance(read, Exception):  # RateLimited, DelayedData, a failed read
+            if isinstance(read, Exception):  # DelayedData, a failed read
                 self._stopped(late, {"bar_start": bar_start.isoformat(),
                                      "stage": stage + "bars", "error": type(read).__name__},
                               left + rest())
@@ -381,7 +382,7 @@ class Evaluator:
         sent = self.now()  # before the request (see TodayBars)
         try:
             bars = self.source.bars(missing, md.bars_per_symbol, session=self._session)
-        except (MarketDataError, BrokerError) as exc:  # RateLimited, DelayedData included
+        except (MarketDataError, BrokerError) as exc:  # DelayedData included
             return exc
         self.today_bars.put(session_open, missing, bars, sent)
         for symbol in missing:
@@ -409,7 +410,7 @@ class Evaluator:
     def _history(self, read: HistoryRead, symbol: str,
                  today: date) -> tuple[str | None, SessionHistory | None]:
         """(error type, prior sessions) of `symbol` in this minute's history read. History
-        None when refused (recorded once a day); an error (budget, delayed data, a failed or
+        None when refused (recorded once a day); an error (delayed data, a failed or
         malformed read) that left it unknown stops this minute: the next minute tries again."""
         found = read.found.get(symbol)
         if found is not None:

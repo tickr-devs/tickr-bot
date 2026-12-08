@@ -19,17 +19,17 @@ other liquidity rule are the strategy's, refused here as `STRATEGY_LIQUIDITY` wi
 strategy's failed check, so fewer bar reads, history reads and stream slots go to symbols the
 strategy would refuse anyway.
 
-Every refusal has one cause and the measured value. When the source refuses a call
-(`RateLimited`) or reports delayed data, the pass stops at that point and the result
-says so ("evaluated 140 of 200: bars budget"); nothing is cut silently.
+Every refusal has one cause and the measured value. When the source reports delayed data, the
+pass stops at that point and the result says so ("evaluated 140 of 200: bars delayed data");
+nothing is cut silently.
 
 When a snapshot or bars read is refused whole because one requested symbol is unknown to the
-route (`SymbolsRefused`; Webull names it only in free text), the chunk is split in halves until
+route (`SymbolsRefused`), the read is split in halves until
 each refused symbol is alone; those are refused as `SYMBOL_REFUSED` and the rest is read as
 usual. A refused symbol is remembered (`RefusedSymbols`) and refused again without a request
 for `[market_data] refused_symbol_recheck_seconds`, then asked again (a symbol the provider
 did not know yet, such as a new listing, comes back); the memory is also cleared when the next
-session starts. So the split costs requests once per symbol per recheck period, not every pass.
+session starts. So the split runs once per symbol per recheck period, not every pass.
 
 Every screener row, snapshot quote and completed bar read is handed to the capture sink with the
 receipt time taken right after the call returned.
@@ -54,7 +54,6 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from tickr.broker.base import RateLimited
 from tickr.config import Config
 from tickr.data.base import (
     DelayedData,
@@ -96,7 +95,6 @@ class Stage(StrEnum):
 
 
 class StopCause(StrEnum):
-    BUDGET = "budget"
     DELAYED_DATA = "delayed data"
 
 
@@ -180,7 +178,7 @@ class DiscoveryResult:
             1 for r in self.rejections if r.cause not in _UNIVERSE_CAUSES)
 
     def summary(self) -> str:
-        """One line for the status screen, e.g. "evaluated 140 of 200: bars budget"."""
+        """One line for the status screen, e.g. "evaluated 140 of 200: bars delayed data"."""
         text = f"evaluated {self.evaluated} of {self.in_universe}"
         if len(self.screeners_read) < len(ScreenerKind):
             text += f" (screeners {len(self.screeners_read)} of {len(ScreenerKind)})"
@@ -205,8 +203,6 @@ class DiscoverySettings:
     allowed_security_types: frozenset[str]
     max_quote_age: timedelta
     max_clock_skew: timedelta
-    snapshot_symbols_per_request: int
-    bars_symbols_per_request: int
     bars_per_symbol: int
     refused_symbol_recheck: timedelta  # a symbol refused as unknown is asked again after this
 
@@ -219,8 +215,6 @@ class DiscoverySettings:
             allowed_security_types=frozenset(md.allowed_security_types),
             max_quote_age=timedelta(seconds=float(config.risk.max_quote_age_seconds)),
             max_clock_skew=timedelta(seconds=float(config.risk.max_clock_skew_seconds)),
-            snapshot_symbols_per_request=md.snapshot_symbols_per_request,
-            bars_symbols_per_request=md.bars_symbols_per_request,
             bars_per_symbol=md.bars_per_symbol,
             refused_symbol_recheck=timedelta(seconds=float(md.refused_symbol_recheck_seconds)),
         )
@@ -245,11 +239,6 @@ class CaptureSink(Protocol):
 
 SNAPSHOT_SOURCE = "snapshot"
 DISCOVERY_SOURCE = "discovery"  # the `source` of a screener-skipped event written by discovery
-SKIPPED_BUDGET = "budget"  # its `cause` when the source refused the read (RateLimited)
-
-
-def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
-    return [items[i:i + size] for i in range(0, len(items), size)]
 
 
 @dataclass(frozen=True)
@@ -268,8 +257,8 @@ class RefusedSymbols:
 
     Every pass record (`pass_record`, the day's discovery.jsonl) carries the session open and
     the refusals still remembered at its end, so a restarted bot seeds this memory from the
-    day's latest record (`seed`) instead of splitting the same chunks again on its first pass
-    (2026-11-16: the first pass after each restart stopped on the snapshot budget)."""
+    day's latest record (`seed`) instead of splitting the same reads again on its first
+    pass."""
 
     def __init__(self) -> None:
         self._session: datetime | None = None
@@ -312,11 +301,10 @@ class CheckedSymbols:
     """The time each symbol was last decided this regular session (keyed by its open).
 
     A pass reads the symbols least recently decided first (never decided first, in screener
-    order, then the oldest check), so when the request budget stops passes early again and
-    again the next pass continues where the last one stopped and the tail of the list is not
-    starved (review 2026-11-24, backlog T16). Every pass record carries these times
-    (`checked_symbols`), so a restarted bot seeds the memory from the day's latest record and
-    the screen can show the age of each symbol's last check."""
+    order, then the oldest check), so when passes stop early again and again the next pass
+    continues where the last one stopped and the tail of the list is not starved. Every pass
+    record carries these times (`checked_symbols`), so a restarted bot seeds the memory from
+    the day's latest record and the screen can show the age of each symbol's last check."""
 
     def __init__(self) -> None:
         self._session: datetime | None = None
@@ -468,7 +456,7 @@ def discover(
     `clock` returns the aware current time. `refused_symbols` carries the symbols refused as
     unknown from pass to pass within the session (a fresh memory when None). Every bars read
     is also kept in `today_bars` (with the time it was sent) for the strategy's evaluation.
-    A read the source refuses (`RateLimited`) stops the pass there. `checked_symbols`
+    `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
     least recently decided first, and keeps its candidates in screener order. `trading_session`
     is the trading session discovered in (from `session_open`): the gainers and losers rank by its
@@ -492,7 +480,6 @@ def discover(
     provider = source.provider
     rows: list[ScreenerRow] = []
     read: list[ScreenerKind] = []
-    stopped: Stopped | None = None
 
     kinds = list(ScreenerKind)
     # Captures name an extended session; regular-session reads keep their files and shape.
@@ -500,12 +487,6 @@ def discover(
     for number, kind in enumerate(kinds):
         try:
             got = source.screener(kind, trading_session)
-        except RateLimited as exc:
-            if capture is not None:
-                capture.screener_skipped(kinds[number:], SKIPPED_BUDGET, DISCOVERY_SOURCE,
-                                         clock())
-            stopped = Stopped(Stage.SCREENER, StopCause.BUDGET, str(exc))
-            break
         except Exception as exc:
             if capture is not None:  # the pass fails; the lists it did not get are marked
                 capture.screener_skipped(kinds[number:], type(exc).__name__,
@@ -541,9 +522,6 @@ def discover(
                                session_open, memory.remembered(), tuple(rows),
                                checks.remembered())
 
-    if stopped is not None:
-        return result([], stopped)
-
     # Quote validity and the strategy's quote rules, from snapshot quotes.
     by_symbol = {i.symbol: i for i in universe}
     asked: list[str] = []
@@ -552,91 +530,84 @@ def discover(
             rejections.append(refuse(instrument, refused[instrument.symbol], earlier=True))
         else:
             asked.append(instrument.symbol)
-    asked = checks.order(asked)  # a pass the budget stops early continues here next time
+    asked = checks.order(asked)  # a pass stopped early continues here next time
     quote_ok: list[tuple[Instrument, Quote]] = []
     def refused_by(stage: Stage, unknown: list[str]) -> Callable[[str], None]:
-        def found(symbol: str) -> None:  # remembered at once: survives a budget stop
+        def found(symbol: str) -> None:  # remembered at once: survives a stop of the pass
             memory.remember(symbol, stage, clock())
             unknown.append(symbol)
             rejections.append(refuse(by_symbol[symbol], stage, earlier=False))
         return found
 
-    for chunk in _chunks(asked, settings.snapshot_symbols_per_request):
-        unknown: list[str] = []
-        try:
-            quotes = read_without_refused(source.snapshot, chunk,
-                                           refused_by(Stage.SNAPSHOT, unknown))
-        except RateLimited as exc:
-            return result([], Stopped(Stage.SNAPSHOT, StopCause.BUDGET, str(exc)))
-        chunk = [s for s in chunk if s not in unknown]
-        quotes = [q for q in quotes if q.symbol in by_symbol]
-        if capture is not None:
-            capture.quotes(quotes, provider, SNAPSHOT_SOURCE)
-        latest = {q.symbol: q for q in quotes}
-        now = clock()
-        for symbol in chunk:
-            instrument = by_symbol[symbol]
-            refusal = quote_check(instrument, latest.get(symbol), now, settings, screen)
-            if refusal is None:
-                quote_ok.append((instrument, latest[symbol]))
-            else:
-                rejections.append(refusal)
+    unknown: list[str] = []
+    quotes = (read_without_refused(source.snapshot, asked, refused_by(Stage.SNAPSHOT, unknown))
+              if asked else [])
+    asked = [s for s in asked if s not in unknown]
+    quotes = [q for q in quotes if q.symbol in by_symbol]
+    if capture is not None:
+        capture.quotes(quotes, provider, SNAPSHOT_SOURCE)
+    latest = {q.symbol: q for q in quotes}
+    now = clock()
+    for symbol in asked:
+        instrument = by_symbol[symbol]
+        refusal = quote_check(instrument, latest.get(symbol), now, settings, screen)
+        if refusal is None:
+            quote_ok.append((instrument, latest[symbol]))
+        else:
+            rejections.append(refusal)
 
     # The strategy's session rules, from M1 bars.
     candidates: list[Candidate] = []
     entries = {i.symbol: (i, q) for i, q in quote_ok}
-    for chunk in _chunks([i.symbol for i, _ in quote_ok], settings.bars_symbols_per_request):
-        unknown = []
-        # Each symbol's own request: its send time (a split read sends several).
-        sent_at: dict[str, datetime] = {}
+    unknown = []
+    # Each symbol's own read: its send time (a split read sends several).
+    sent_at: dict[str, datetime] = {}
 
-        def read_bars(symbols: Sequence[str],
-                      sent_at: dict[str, datetime] = sent_at) -> list[Bar]:
-            at = clock()  # right before the send
-            got = source.bars(symbols, settings.bars_per_symbol, session=trading_session)
-            sent_at.update(dict.fromkeys(symbols, at))
-            return got
+    def read_bars(symbols: Sequence[str]) -> list[Bar]:
+        at = clock()  # right before the read
+        got = source.bars(symbols, settings.bars_per_symbol, session=trading_session)
+        sent_at.update(dict.fromkeys(symbols, at))
+        return got
 
-        try:
-            bars = read_without_refused(read_bars, chunk,
-                                        refused_by(Stage.BARS, unknown))
-        except RateLimited as exc:
-            return result(candidates, Stopped(Stage.BARS, StopCause.BUDGET, str(exc)))
-        except DelayedData as exc:
-            return result(candidates, Stopped(Stage.BARS, StopCause.DELAYED_DATA, str(exc)))
-        chunk = [s for s in chunk if s not in unknown]
-        if today_bars is not None:
-            for at in sorted(set(sent_at[s] for s in chunk)):
-                today_bars.put(session_open, [s for s in chunk if sent_at[s] == at], bars, at)
-        completed = [b for b in bars if b.symbol in entries and b.symbol in sent_at
-                     and b.start + BAR_LENGTH <= sent_at[b.symbol]]
-        if capture is not None:
-            capture.bars(completed, provider, clock(), session=extended)
-        for symbol in chunk:
-            instrument, quote = entries[symbol]
-            own = [b for b in completed if b.symbol == symbol]
-            if not own:
-                rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
-                                            "0 bars", "at least one completed M1 bar",
-                                            Stage.BARS))
-                continue
-            session = completed_session_bars(own, session_open, sent_at[symbol])
-            if not session:
-                rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
-                                            "0 session bars",
-                                            "at least one completed bar of this session",
-                                            Stage.BARS))
-                continue
-            if isinstance(screen, FastMovers):
-                mover = screen.fast_mover(symbol, session)
-                if mover is not None:
-                    movers.append(mover)
-            refusal = strategy_refusal(instrument, screen.session_liquidity(session), screen,
-                                       Stage.BARS)
-            if refusal is not None:
-                rejections.append(refusal)
-                continue
-            candidates.append(Candidate(instrument, quote, session))
+    barred = [i.symbol for i, _ in quote_ok]
+    try:
+        bars = (read_without_refused(read_bars, barred, refused_by(Stage.BARS, unknown))
+                if barred else [])
+    except DelayedData as exc:
+        return result(candidates, Stopped(Stage.BARS, StopCause.DELAYED_DATA, str(exc)))
+    barred = [s for s in barred if s not in unknown]
+    if today_bars is not None:
+        for at in sorted(set(sent_at[s] for s in barred)):
+            today_bars.put(session_open, [s for s in barred if sent_at[s] == at], bars, at)
+    completed = [b for b in bars if b.symbol in entries and b.symbol in sent_at
+                 and b.start + BAR_LENGTH <= sent_at[b.symbol]]
+    if capture is not None:
+        capture.bars(completed, provider, clock(), session=extended)
+    for symbol in barred:
+        instrument, quote = entries[symbol]
+        own = [b for b in completed if b.symbol == symbol]
+        if not own:
+            rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
+                                        "0 bars", "at least one completed M1 bar",
+                                        Stage.BARS))
+            continue
+        session = completed_session_bars(own, session_open, sent_at[symbol])
+        if not session:
+            rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
+                                        "0 session bars",
+                                        "at least one completed bar of this session",
+                                        Stage.BARS))
+            continue
+        if isinstance(screen, FastMovers):
+            mover = screen.fast_mover(symbol, session)
+            if mover is not None:
+                movers.append(mover)
+        refusal = strategy_refusal(instrument, screen.session_liquidity(session), screen,
+                                   Stage.BARS)
+        if refusal is not None:
+            rejections.append(refusal)
+            continue
+        candidates.append(Candidate(instrument, quote, session))
 
     return result(candidates, None)
 

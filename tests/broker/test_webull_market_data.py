@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from tickr import config
+from tickr.broker import webull
 from tickr.broker.base import RateLimited
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.webull import (
@@ -108,10 +109,10 @@ def ok(body: Any) -> WireResponse:
     return WireResponse(200, body)
 
 
-def adapter(*responses: WireResponse, limit: int = 30, now=lambda: NOW, chunk: int = 100):
+def adapter(*responses: WireResponse, limit: int = 30, now=lambda: NOW):
     transport = Scripted(*responses)
     budget = RequestBudget(RouteLimit(limit, 60, 60), clock=lambda: 0.0)
-    md = WebullMarketData(transport, budget, "US_STOCK", "DAY_1", "RELATIVE_VOLUME_10D", chunk,
+    md = WebullMarketData(transport, budget, "US_STOCK", "DAY_1", "RELATIVE_VOLUME_10D",
                           utc_now=now)
     md.budget = budget  # type: ignore[attr-defined]  # test access
     return md, transport
@@ -174,7 +175,7 @@ def test_screener_routes_params_and_profile_types():
 def test_gainers_and_losers_rank_by_the_session_asked():
     transport = Scripted(ok([]), ok([]), ok([]))
     budget = RequestBudget(RouteLimit(30, 60, 60), clock=lambda: 0.0)
-    md = WebullMarketData(transport, budget, "US_STOCK", "DAY_1", "RELATIVE_VOLUME_10D", 100,
+    md = WebullMarketData(transport, budget, "US_STOCK", "DAY_1", "RELATIVE_VOLUME_10D",
                           utc_now=lambda: NOW,
                           extended_rank_types={ScreenerSession.PRE: "PRE_MARKET",
                                                ScreenerSession.POST: "AFTER_MARKET"})
@@ -192,7 +193,8 @@ def test_a_session_without_a_rank_type_is_refused_before_any_request():
     assert transport.sent == []
 
 
-def test_profile_cache_resets_on_a_new_new_york_day_and_chunks():
+def test_profile_cache_resets_on_a_new_new_york_day_and_chunks(monkeypatch):
+    monkeypatch.setattr(webull, "PROFILE_SYMBOLS_PER_REQUEST", 2)
     clock = {"now": NOW}
     md, transport = adapter(
         ok([screener_row("A"), screener_row("B"), screener_row("C")]),
@@ -200,7 +202,7 @@ def test_profile_cache_resets_on_a_new_new_york_day_and_chunks():
         ok({"data": [profile("C")]}),
         ok([screener_row("A")]),
         ok({"data": [profile("A", "WARRANT")]}),
-        now=lambda: clock["now"], chunk=2,
+        now=lambda: clock["now"],
     )
     md.screener(ScreenerKind.GAINERS)
     clock["now"] = NOW + timedelta(days=1)
@@ -455,11 +457,12 @@ def test_profiles_keep_the_short_and_margin_fields_of_the_recorded_rows():
     assert grabw.fields["shortable"] == "false"
 
 
-def test_profile_reads_chunk_and_drop_symbols_not_asked():
+def test_profile_reads_chunk_and_drop_symbols_not_asked(monkeypatch):
+    monkeypatch.setattr(webull, "PROFILE_SYMBOLS_PER_REQUEST", 2)
     md, transport = adapter(
         ok({"data": [profile("A"), profile("B")]}),
         ok({"data": [profile("C"), profile("ZZZ")]}),
-        limit=3, chunk=2)
+        limit=3)
     got = md.profiles(["A", "B", "C"])
     assert [p.symbol for p in got] == ["A", "B", "C"]
     assert [p for _, p in transport.sent] == [

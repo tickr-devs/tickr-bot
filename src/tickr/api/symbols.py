@@ -98,9 +98,12 @@ def _detail(measured: Any, threshold: Any) -> str:
     return f"{_readable(str(measured))} (needs {_readable(str(threshold))})"
 
 
+# The stop cause discovery recorded when the Webull request budget stopped a pass; passes no
+# longer stop for it, but the day's records written before may still carry it.
+_RECORDED_BUDGET = "budget"
 # Why a pass stopped before deciding a symbol (`data.discovery.StopCause`), as the code a row's
 # `cause` carries; the stage is the row's own.
-_STOP_CAUSES = {StopCause.BUDGET.value: api.NotReachedCause.REQUEST_BUDGET,
+_STOP_CAUSES = {_RECORDED_BUDGET: api.NotReachedCause.REQUEST_BUDGET,
                 StopCause.DELAYED_DATA.value: api.NotReachedCause.DELAYED_DATA}
 
 

@@ -4,7 +4,6 @@ Only `broker/webull.py` may import the Webull SDK (CLAUDE.md rule 9), so the Web
 implementation of this protocol lives there; everything in `tickr.data` depends only on this
 module. Providers return typed values (Decimal prices, aware datetimes) and raise typed errors:
 
-- `tickr.broker.base.RateLimited` when the source refuses a call before sending it;
 - `DelayedData` when the provider says the data is delayed (Webull bars `delay_minutes`);
 - any other `MarketDataError` (or the adapter's `BrokerError`) for a failed or malformed read.
 
@@ -21,7 +20,6 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from tickr.broker.base import RateLimited
 from tickr.types import Bar, Quote
 
 
@@ -140,9 +138,9 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
                            found: Callable[[str], None]) -> list[T]:
     """`read(symbols)`; when the route refuses the request for an unknown symbol
     (`SymbolsRefused`), the symbols are split in halves until each refused symbol is alone, and
-    `found(symbol)` is called for it at once, so a split the budget interrupts still keeps what
-    it isolated. Returns the rows read. Every split is a new request; RateLimited and
-    DelayedData propagate. Used by discovery (snapshot, bars) and history (bars pages)."""
+    `found(symbol)` is called for it at once, so a split a failed read interrupts still keeps
+    what it isolated. Returns the rows read. Every split is a new request; DelayedData and
+    every other error propagate. Used by discovery (snapshot, bars) and history."""
     try:
         return read(symbols)
     except SymbolsRefused:
@@ -298,10 +296,11 @@ class MarketData(Protocol):
 
 
 class FakeMarketData:
-    """In-memory `MarketData` for tests: scripted rows, bars and quotes; a call budget per method.
+    """In-memory `MarketData` for tests: scripted rows, bars and quotes.
 
-    `limit(method, calls)` makes the (calls + 1)-th call of that method raise `RateLimited`,
-    like the request budget. `delay_bars(minutes)` makes `bars` raise `DelayedData`.
+    `fail_after(method, calls)` makes every call of that method after the first `calls` raise
+    `error` (a failed read, `MarketDataError`, unless another is given). `delay_bars(minutes)`
+    makes `bars` raise `DelayedData`.
     """
 
     def __init__(self, provider: str = "fake") -> None:
@@ -314,7 +313,7 @@ class FakeMarketData:
         self.ticks_refused = False
         self.ticks_maybe: set[str] = set()  # tests: what a failed TICK subscribe may leave
         self._profiles: dict[str, list[InstrumentProfile]] = {}
-        self._limits: dict[str, int] = {}
+        self._failures: dict[str, tuple[int, Exception | None]] = {}
         self._bars_delay: Decimal | None = None
         self.calls: list[tuple[str, tuple[str, ...]]] = []
         self.subscribed: set[str] = set()
@@ -342,8 +341,8 @@ class FakeMarketData:
     def set_quote(self, quote: Quote) -> None:
         self._quotes[quote.symbol] = quote
 
-    def limit(self, method: str, calls: int) -> None:
-        self._limits[method] = calls
+    def fail_after(self, method: str, calls: int, error: Exception | None = None) -> None:
+        self._failures[method] = (calls, error)
 
     def delay_bars(self, minutes: Decimal) -> None:
         self._bars_delay = minutes
@@ -359,8 +358,9 @@ class FakeMarketData:
     # -- MarketData
     def _call(self, method: str, args: Iterable[str]) -> None:
         used = sum(1 for name, _ in self.calls if name == method)
-        if method in self._limits and used >= self._limits[method]:
-            raise RateLimited(f"fake {method} budget")
+        failing = self._failures.get(method)
+        if failing is not None and used >= failing[0]:
+            raise failing[1] or MarketDataError(f"fake {method} read failed")
         self.calls.append((method, tuple(args)))
 
     def screener(self, kind: ScreenerKind,

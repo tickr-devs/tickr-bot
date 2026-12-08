@@ -144,7 +144,7 @@ Fixtures:
 Route: `POST /market-data/stocks/bars/list` (M1, `end_time` given, no `start_time`).
 - **At most 20 symbols per request:** 21 or more are refused whole with HTTP `417`, `ILLEGAL_PARAMETER`, "symbols size must be between 1 and 20".
 - **`count` is per symbol:** a request of 20 symbols with count 1200 and `end_time` returned 1200 M1 bars for each of the 20 symbols in one response.
-- **Served maximum 1200 M1 bars per symbol:** asked 1650 (the docs' M1 maximum), got 1200. Tickr asks at most 1200 (`[market_data] history_bars_per_request`).
+- **Served maximum 1200 M1 bars per symbol:** asked 1650 (the docs' M1 maximum), got 1200. Tickr reads no Webull bars any more (history comes from Massive).
 - `end_time` exclusive as in M4.
 - Rate limits: Sandbox 30 requests per 60 s per route (our config); docs say Production market data 60/min (Display) or 300/min (Non-Display), unverified. Quotas stay config values per environment (`requests_per_route_per_minute`, `route_limits`), never code.
 - **How Tickr uses it:** `data.history` reads the prior sessions of up to 20 symbols per request and pages each batch back together (`MarketData.bars_before(symbols, end, count)`).

@@ -63,12 +63,12 @@ def test_records_every_list_once_a_minute_in_the_pre_and_post_market(tmp_path: P
 
 def test_a_kind_not_read_is_marked_with_the_ones_after_it(tmp_path: Path) -> None:
     source, capture, recorder = rig(tmp_path)
-    source.limit("screener", 1)
+    source.fail_after("screener", 1)
     assert recorder.tick(DAY, at(17, 0)) is None
     events = lines(capture, EVENTS_FILE)
     assert [(e["event"], e["kind"], e["cause"], e["source"]) for e in events] == [
-        ("screener-skipped", "LOSERS", "budget", "recorder"),
-        ("screener-skipped", "TOP_ACTIVES", "budget", "recorder")]
+        ("screener-skipped", "LOSERS", "MarketDataError", "recorder"),
+        ("screener-skipped", "TOP_ACTIVES", "MarketDataError", "recorder")]
     assert len(lines(capture, SCREENER_RECORDED_FILE)) == 1  # the one list it got is kept
 
 

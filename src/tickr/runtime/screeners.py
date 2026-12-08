@@ -12,7 +12,7 @@ research. The gainers and losers rank by the pre-market's or the
 post-market's change (`[market_data] premarket_/postmarket_gainers_losers_rank_type`), not by the
 regular session's.
 
-A kind not read (our request budget spent, or the read failed) is written to `events.jsonl`
+A kind not read (the read failed) is written to `events.jsonl`
 as `screener-skipped` with its cause, together with the kinds after it, which are not asked
 this round. The pre-open history preload (runtime.preload) takes its symbols from the rows
 this returns, so the bot reads the screeners once per round, never twice.
@@ -24,12 +24,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import BrokerError
 from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.data.capture import CaptureWriter
-from tickr.data.discovery import SKIPPED_BUDGET
 from tickr.risk.timers import WindowKind, trading_windows, window_at
 
 RECORDER_SOURCE = "recorder"  # the `source` of the recorder's screener-skipped events
@@ -88,8 +87,8 @@ class ScreenerRecorder:
         for number, kind in enumerate(kinds):
             try:
                 got = self.source.screener(kind, session)
-            except (RateLimited, MarketDataError, BrokerError) as exc:
-                cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
+            except (MarketDataError, BrokerError) as exc:
+                cause = type(exc).__name__
                 if self.capture is not None:
                     self.capture.screener_skipped(kinds[number:], cause, RECORDER_SOURCE, now)
                 return None

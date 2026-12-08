@@ -83,7 +83,7 @@ def test_record_keeps_every_message_and_the_lists_at_the_bot_cadence(tmp_path, c
     market = FakeMarketData()
     for kind in ScreenerKind:
         market.set_screener(kind, [row(kind, 1, "AAA"), row(kind, 2, "BBB")])
-    market.limit("screener", 4)  # the second round is cut short by the budget
+    market.fail_after("screener", 4)  # the second round is cut short by a failed read
 
     def wait(seconds):
         sock.drained.wait(5)  # the stream's messages are in before the clock moves
@@ -107,7 +107,7 @@ def test_record_keeps_every_message_and_the_lists_at_the_bot_cadence(tmp_path, c
     assert all(r["w0"] <= r["w1"] for r in lists)
     assert market.calls[0] == ("screener", ("GAINERS", "POST"))
     [cut] = [r for r in recs if r["t"] == "list_skipped"]
-    assert cut["cause"] == "budget" and cut["kinds"] == ["LOSERS", "TOP_ACTIVES"]
+    assert cut["cause"] == "MarketDataError" and cut["kinds"] == ["LOSERS", "TOP_ACTIVES"]
     # the run ends at the extended close plus the tail
     end = DAY.extended_close + datetime.timedelta(seconds=CFG.massive.arrival_tail_seconds)
     assert clock.now == ns(end)

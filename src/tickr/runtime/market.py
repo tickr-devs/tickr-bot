@@ -377,7 +377,6 @@ class MarketRuntime:
         self.screen: Liquidity = NoStrategy()
         self._candidates_retry_at = monotonic()  # candidates off until then after a refusal
         self._observers_retry_at = monotonic()  # observer symbols off until then after one
-        self._observers_next_sync = monotonic()  # observer tier changes at most once until then
         self._observers_applied: set[str] = set()  # the observer tier as last chosen
         self._optional: set[str] = set()  # subscribed through subscribe_optional
         self.ticked: set[str] = set()  # held for trades (TICK), as acknowledged
@@ -490,43 +489,26 @@ class MarketRuntime:
         if (self.discovery is None or not self.health.transport.up
                 or self.monotonic() < self._candidates_retry_at):
             return set()
-        best = self.discovery.candidates[:self.config.market_data.candidate_subscriptions]
-        return {c.instrument.symbol for c in best}
-
-    def _trim(self, symbols: set[str], room: int,
-              first: frozenset[str] | set[str] = frozenset()) -> set[str]:
-        """At most `room` of `symbols`: those in `first`, then those already subscribed, then
-        by name."""
-        ordered = sorted(symbols, key=lambda s: (s not in first, s not in self.subscribed, s))
-        return set(ordered[:max(room, 0)])
+        return {c.instrument.symbol for c in self.discovery.candidates}
 
     def _observer_symbols(self, taken: set[str], trading: bool) -> set[str]:
-        """The observer tier: symbols the observers watch that the higher tiers (`taken`) do
-        not, at most `observer_subscriptions`. It changes at most once per
-        `observer_resync_seconds`, so it costs at most one subscribe and one unsubscribe request
-        per period; symbols already subscribed keep their slot. While `trading` (a position or
-        a working entry) it is not changed except to give slots back: any failed (un)subscribe
-        reconnects the whole stream, which must not happen to a position's quotes for an
-        observer. Same live-transport rule as candidates. The screener-signal observer's open
-        paper trades come first."""
-        now = self.monotonic()
+        """The observer tier: symbols the observers watch (the screener-signal observer's open
+        paper trades included) that the higher tiers (`taken`) do not. While `trading` (a
+        position or a working entry) or in a retry pause after a refused subscribe it takes no
+        new symbol, only keeps what is live: a stream change must not touch a position's
+        quotes for an observer. Same live-transport rule as candidates."""
         if not self.health.transport.up:
             self._observers_applied = set()
             return set()
-        md = self.config.market_data
-        cap = md.observer_subscriptions
         live = self._observers_applied & self.subscribed  # what this tier really holds
-        if now >= self._observers_next_sync and not trading and now >= self._observers_retry_at:
-            self._observers_next_sync = now + float(md.observer_resync_seconds)
+        if not trading and self.monotonic() >= self._observers_retry_at:
             # A symbol a higher tier subscribed and is dropping leaves by that tier's path;
-            # the observer tier may take it again on a later resync, optionally.
+            # the observer tier may take it again on a later pass, optionally.
             paper = set() if self.ignition is None else self.ignition.watching()
             wanted = (self.observer_watch | paper) - taken - (self.subscribed - self._optional)
-            self._observers_applied = self._trim(wanted, cap, paper)
+            self._observers_applied = wanted
         else:
-            # No new symbol while trading, in a retry pause or between resyncs: only what is
-            # live stays, trimmed to the room left.
-            self._observers_applied = self._trim(live - taken, cap)
+            self._observers_applied = live - taken
         return set(self._observers_applied)
 
     def _sync_subscriptions(self) -> None:
@@ -551,7 +533,7 @@ class MarketRuntime:
                         run_id=self.engine.run_id)
 
     def _apply_subscriptions(self) -> None:
-        """L1 for the open position and the strategy's WATCH symbols (spec 6), then the best
+        """L1 for the open position and the strategy's WATCH symbols (spec 6), then the
         discovery candidates, so a quote is there the first minute the strategy says ENTER,
         then the observers' WATCH symbols so their results are not limited to the active
         strategy's symbols. Candidates and observer symbols are kept only while the transport
@@ -569,9 +551,8 @@ class MarketRuntime:
         desired = essential | candidates | observed
         removed = self.subscribed - desired
         if self._ticks_connection() and removed & self.source.tick_slots():
-            # TICK goes first: a symbol still held for trades keeps its slot at the provider,
-            # and a required subscribe in this same pass could then pass the cap (a 417 and a
-            # reconnect).
+            # TICK goes first: a removed symbol is never left holding trades it no longer
+            # has quotes for.
             self._hold_ticks(self.ticked - removed)
         if removed:
             # Every removal goes the optional way, whatever tier subscribed the symbol: no

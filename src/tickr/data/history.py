@@ -1,47 +1,32 @@
-"""Prior-session M1 history, many symbols per request: paged reads, refusals with one cause per
+"""Prior-session M1 history, many symbols per call: one read, refusals with one cause per
 symbol, a per-day cache.
 
 `HistoryReader.prior_sessions(symbols, before, sessions)` establishes, for each symbol, the
 regular-session M1 bars of the `sessions` open trading days strictly before the New York date
 `before`, oldest first. Today's bars are not included: they come from `MarketData.bars`.
 
-How it reads: the symbols not yet known go in batches of `[market_data]
-bars_symbols_per_request` (Webull: at most 20). One page is ONE request
-`MarketData.bars_before(batch, end, per_request)`; `count` applies per symbol (probe
-2026-11-16), so a page brings up to `per_request` bars of every symbol in it. Each symbol keeps
-its own next end (the oldest bar it received; first the regular close of the last wanted day).
-A page asks every unfinished symbol of the batch at the LATEST of their next ends: the symbols
-whose own end that is get their next page, the others (thinner symbols that reached further
-back) are carried along and receive bars they partly have, which is harmless (identical bars
-merge, different ones are a CONFLICT). A symbol is finished when a bar at or before the first
-wanted day's open arrives, and drops out of later pages. The latest end falls with every page,
-so the paging ends; `max_pages` counts a symbol's own pages only, as a single-symbol read would.
-When a page refuses the batch for an unknown symbol (`SymbolsRefused`), the batch
-is split until that symbol is alone (`read_without_refused`, like discovery) and it alone is
-refused (SYMBOL_REFUSED).
+How it reads: the symbols not yet known are read in ONE call
+`MarketData.bars_before(symbols, end, count)`, `end` the regular close of the last wanted day
+and `count` the regular-session minutes of the wanted days, so one answer holds each symbol's
+whole window (the source applies its own request limits). When the call is refused for an
+unknown symbol (`SymbolsRefused`), it is split until that symbol is alone
+(`read_without_refused`, like discovery) and it alone is refused (SYMBOL_REFUSED).
 
 The answer is a `HistoryRead`: the histories found, the refusals (per symbol: one symbol's
-refusal never fails another), and the error that stopped the rest, if any: `RateLimited`,
-`DelayedData` or a failed read stop the call; symbols finished before it are kept (memory and
-disk), the others are simply not in the answer and are asked again next time.
+refusal never fails another), and the error that stopped the rest, if any: `DelayedData` or a
+failed read stop the call; symbols settled before it are kept (memory and disk), the others are
+simply not in the answer and are asked again next time.
 
 Refusals (`HistoryUnavailable`, one `HistoryCause`), never a silent partial answer:
 - CALENDAR: the calendar cannot say which days were sessions (out of coverage, invalid);
 - LOOKBACK: fewer than `sessions` open days within `max_lookback_days` before `before`;
-- NO_PROGRESS: a page returned a bar of the symbol at or after its end (end time not applied);
-- INCOMPLETE: a page brought no bar of the symbol before a bar at or before the first wanted
-  session's open arrived (no older history, or an adapter that drops bars at or after the end it
-  ignored);
-- PAGE_LIMIT: `max_pages` own pages did not reach the first wanted session's open;
+- NO_PROGRESS: the answer held a bar of the symbol at or after the end (end time not applied);
+- INCOMPLETE: the answer held no bar of the symbol;
 - EMPTY_SESSION: a wanted session has no bar at all (not listed yet, halted all day);
 - OUTSIDE_SESSION: a bar inside the window starts outside every wanted regular session;
 - CONFLICT: two different bars for the same symbol and minute;
 - SYMBOL_REFUSED: the bars route refused the symbol as unknown;
 - CACHE, INVALID_REQUEST: see below and the argument checks.
-
-Webull behaviour (probe M4, docs/webull-facts.md): end_time is exclusive and count pages back
-without duplicates from end_time = oldest bar start; three months back were served. The
-NO_PROGRESS and INCOMPLETE refusals stay as guards, not as expected outcomes.
 
 A minute with no bar inside a session is not a refusal: thin symbols do not trade every minute.
 
@@ -53,10 +38,10 @@ all day). A history pushed out of memory is read again from its file, with no re
 counted in `HistoryRead.reloads` (the evaluation journals them per minute: a cap below what one
 minute asks reads files all day instead of growing). A reader without a directory never pushes
 a history out (it would be fetched again). A cache file deleted mid-day is fetched again on the
-next ask of a history no longer in memory (the budget is spent once more). A cache file that
+next ask of a history no longer in memory (read from the source once more). A cache file that
 does not parse, or a failed write, is refused as CACHE; a bad file is never silently
 re-fetched over. A fetched history whose write failed stays in memory all day (it has no file),
-so the budget is not spent twice. Refusals are kept all day (they hold no bars).
+so it is not read twice. Refusals are kept all day (they hold no bars).
 """
 
 from __future__ import annotations
@@ -66,8 +51,8 @@ import os
 import re
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -82,11 +67,13 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, SymbolsRefused, read_without_refused
+from tickr.data.base import MarketData, MarketDataError, read_without_refused
 from tickr.data.capture import bar_record
 from tickr.replay.bars import parse_bar
 from tickr.replay.errors import BarFileError
 from tickr.types import Bar
+
+MINUTE = timedelta(minutes=1)  # one M1 bar (unit factor)
 
 # Symbols are used in cache file names; anything else is refused rather than escaped.
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9.\-]*$")
@@ -98,7 +85,6 @@ class HistoryCause(StrEnum):
     LOOKBACK = "LOOKBACK"
     NO_PROGRESS = "NO_PROGRESS"
     INCOMPLETE = "INCOMPLETE"
-    PAGE_LIMIT = "PAGE_LIMIT"
     EMPTY_SESSION = "EMPTY_SESSION"
     OUTSIDE_SESSION = "OUTSIDE_SESSION"
     CONFLICT = "CONFLICT"
@@ -122,7 +108,7 @@ class SessionHistory:
     symbol: str
     sessions: tuple[date, ...]  # New York dates, oldest first
     bars: tuple[Bar, ...]  # regular-session bars of those dates, oldest first
-    pages: int  # provider requests made (0 when served from cache)
+    pages: int  # provider reads made (0 when served from cache, 1 when read)
 
     def bars_of(self, day: date) -> tuple[Bar, ...]:
         """Bars of one of the sessions (by New York date of the session). Grouped once per
@@ -144,18 +130,13 @@ class SessionHistory:
 
 @dataclass(frozen=True)
 class HistorySettings:
-    bars_per_request: int  # per symbol
-    max_pages: int  # own pages per symbol
     max_lookback_days: int
-    symbols_per_request: int
     memory_symbols: int  # most histories kept in memory (the rest are read from disk)
 
     @classmethod
     def from_config(cls, config: Config) -> HistorySettings:
         md = config.market_data
-        return cls(md.history_bars_per_request, md.history_max_pages_per_symbol,
-                   md.history_max_lookback_days, md.bars_symbols_per_request,
-                   md.history_memory_symbols)
+        return cls(md.history_max_lookback_days, md.history_memory_symbols)
 
 
 @dataclass(frozen=True)
@@ -165,28 +146,17 @@ class HistoryRead:
 
     found: dict[str, SessionHistory]
     refused: dict[str, HistoryUnavailable]
-    error: MarketDataError | BrokerError | None  # RateLimited, DelayedData, a failed read
-    requests: int  # requests the provider answered in this call (budget refusals not counted)
+    error: MarketDataError | BrokerError | None  # DelayedData, a failed read
+    requests: int  # source reads answered in this call
     reloads: int = 0  # histories read again from their file after being pushed out of memory
 
 
-@dataclass
-class _Pending:
-    """One symbol being paged: its own next end, the bars so far, its own and all pages."""
-
-    symbol: str
-    end: datetime
-    received: dict[datetime, Bar] = field(default_factory=dict)
-    own_pages: int = 0
-    pages: int = 0
-
-
 class HistoryReader:
-    """Thread safe. One lock: a call holds it across its pages, so calls wait for each other
+    """Thread safe. One lock: a call holds it across its read, so calls wait for each other
     (the bot loop is the only caller: pre-open preload and the strategy's evaluation).
 
     A refusal is remembered in memory for the (symbol, day, sessions) and answered again without
-    requests; budget refusals (RateLimited) and DelayedData are not refusals and are not kept.
+    reads; DelayedData and a failed read are not refusals and are not kept.
     A failed disk write keeps the history in memory but is not remembered as a refusal.
     INVALID_REQUEST is not remembered either (no request was made)."""
 
@@ -215,8 +185,8 @@ class HistoryReader:
         return cls(source, calendar, HistorySettings.from_config(config), directory)
 
     def prior_sessions(self, symbols: Sequence[str], before: date, sessions: int) -> HistoryRead:
-        """Prior sessions of every symbol in `symbols` (in that order of priority: batches are
-        formed and read in it). See the module docstring."""
+        """Prior sessions of every symbol in `symbols` (the ones not known yet are read in one
+        call, in this order). See the module docstring."""
         found: dict[str, SessionHistory] = {}
         refused: dict[str, HistoryUnavailable] = {}
         counter = [0]
@@ -268,14 +238,10 @@ class HistoryReader:
                     found[symbol] = history
             if missing:
                 assert days is not None  # the same days for every symbol of one call
-                size = self._settings.symbols_per_request
-                for start in range(0, len(missing), size):
-                    try:
-                        self._fetch(missing[start:start + size], days, before, sessions,
-                                    found, refused, counter)
-                    except (MarketDataError, BrokerError) as exc:  # RateLimited, DelayedData
-                        error = exc
-                        break
+                try:
+                    self._fetch(missing, days, before, sessions, found, refused, counter)
+                except (MarketDataError, BrokerError) as exc:  # DelayedData, a failed read
+                    error = exc
         return HistoryRead(found, refused, error, counter[0], reloads)
 
     def _remember(self, key: tuple[str, date, int], history: SessionHistory) -> None:
@@ -322,102 +288,63 @@ class HistoryReader:
     def _fetch(self, batch: list[str], days: list[MarketDay], before: date, sessions: int,
                found: dict[str, SessionHistory],
                refused: dict[str, HistoryUnavailable], counter: list[int]) -> None:
-        """Page `batch` back until each symbol reached the first wanted open or was refused.
-        A symbol is settled (memory, disk, `found` or `refused`) the moment it finishes, so a
-        budget stop on a later page keeps it."""
-        first_open = days[0].regular_open
-        pending = {s: _Pending(s, days[-1].regular_close) for s in batch}
+        """Read the whole window of every symbol of `batch` in one call and settle each one
+        (memory, disk, `found` or `refused`)."""
+        end = days[-1].regular_close
+        count = sum(int((d.regular_close - d.regular_open) / MINUTE) for d in days)
+        unknown: set[str] = set()
 
-        def settle(item: _Pending) -> None:
-            del pending[item.symbol]
+        def read(symbols: Sequence[str]) -> list[Bar]:
+            counter[0] += 1  # answered, also when refused whole for an unknown symbol
+            return self._source.bars_before(symbols, end, count)
+
+        def refuse_unknown(symbol: str) -> None:
+            unknown.add(symbol)
+            self._refuse(refused, before, sessions, HistoryUnavailable(
+                symbol, HistoryCause.SYMBOL_REFUSED,
+                "the bars route refused the symbol as unknown"))
+
+        answer = read_without_refused(read, batch, refuse_unknown)
+        stray = sorted({b.symbol for b in answer} - set(batch))
+        if stray:
+            raise MarketDataError(f"history read: bars of {', '.join(stray)} not requested")
+        for symbol in [s for s in batch if s not in unknown]:
             try:
-                history = SessionHistory(item.symbol, tuple(d.ny_date for d in days),
-                                         self._shared(self._window(item.symbol, days,
-                                                                   item.received.values())),
-                                         item.pages)
+                bars = self._received(symbol, [b for b in answer if b.symbol == symbol], end)
+                history = SessionHistory(symbol, tuple(d.ny_date for d in days),
+                                         self._shared(self._window(symbol, days, bars)), 1)
             except HistoryUnavailable as exc:
                 self._refuse(refused, before, sessions, exc)
-                return
-            key = (item.symbol, before, sessions)
+                continue
+            key = (symbol, before, sessions)
             try:
                 self._store(before, sessions, history)
             except HistoryUnavailable as exc:
                 self._unstored.add(key)  # no file: memory serves it all day
                 self._remember(key, history)
-                refused[item.symbol] = exc  # CACHE: not remembered, memory serves next time
-                return
-            self._remember(key, history)
-            found[item.symbol] = history
-
-        def fail(item: _Pending, cause: HistoryCause, detail: str) -> None:
-            del pending[item.symbol]
-            self._refuse(refused, before, sessions, HistoryUnavailable(item.symbol, cause, detail))
-
-        while pending:
-            end = max(p.end for p in pending.values())
-            limited = [p for p in pending.values()
-                       if p.end == end and p.own_pages == self._settings.max_pages]
-            for item in limited:
-                fail(item, HistoryCause.PAGE_LIMIT,
-                     f"{item.own_pages} pages did not reach {first_open.isoformat()}")
-            if limited:
+                refused[symbol] = exc  # CACHE: not remembered, memory serves next time
                 continue
-            asked = list(pending)
-
-            def read(symbols: Sequence[str], end: datetime = end) -> list[Bar]:
-                try:
-                    page = self._source.bars_before(symbols, end,
-                                                    self._settings.bars_per_request)
-                except SymbolsRefused:
-                    counter[0] += 1  # answered (refused whole), unlike a budget refusal
-                    raise
-                counter[0] += 1
-                return page
-
-            def unknown(symbol: str) -> None:  # at once: survives a budget stop of the split
-                fail(pending[symbol], HistoryCause.SYMBOL_REFUSED,
-                     "the bars route refused the symbol as unknown")
-
-            page = read_without_refused(read, asked, unknown)
-            stray = sorted({b.symbol for b in page} - set(asked))
-            if stray:
-                raise MarketDataError(f"history page: bars of {', '.join(stray)} not requested")
-            for symbol in [s for s in asked if s in pending]:
-                self._accept(pending[symbol], [b for b in page if b.symbol == symbol], end,
-                             first_open, settle, fail)
+            self._remember(key, history)
+            found[symbol] = history
 
     @staticmethod
-    def _accept(item: _Pending, page: list[Bar], end: datetime, first_open: datetime,
-                settle: Callable[[_Pending], None],
-                fail: Callable[[_Pending, HistoryCause, str], None]) -> None:
-        """One page's bars of one symbol, asked at `end`."""
-        own = item.end == end  # its own next page, not carried along at a later end
-        item.pages += 1
-        item.own_pages += own
-        if not page:
-            # Nothing older before the first wanted open arrived: either the provider has no
-            # more history or it ignored the end time. Either way the window is incomplete.
-            oldest = min(item.received) if item.received else None
-            fail(item, HistoryCause.INCOMPLETE,
-                 f"nothing before {end.isoformat()}; oldest bar received "
-                 f"{oldest.isoformat() if oldest else 'none'}, first wanted open "
-                 f"{first_open.isoformat()}")
-            return
-        for bar in page:
+    def _received(symbol: str, bars: list[Bar], end: datetime) -> list[Bar]:
+        """One symbol's bars of the answer, checked: some, all before `end`, one per minute."""
+        if not bars:
+            raise HistoryUnavailable(symbol, HistoryCause.INCOMPLETE,
+                                     f"no bar before {end.isoformat()}")
+        kept: dict[datetime, Bar] = {}
+        for bar in bars:
             if bar.start >= end:
-                fail(item, HistoryCause.NO_PROGRESS,
-                     f"page bar {bar.symbol} {bar.start.isoformat()} not before {end.isoformat()}")
-                return
-            known = item.received.get(bar.start)
+                raise HistoryUnavailable(
+                    symbol, HistoryCause.NO_PROGRESS,
+                    f"bar {bar.start.isoformat()} not before {end.isoformat()}")
+            known = kept.get(bar.start)
             if known is not None and known != bar:
-                fail(item, HistoryCause.CONFLICT, f"two different bars at {bar.start.isoformat()}")
-                return
-            item.received[bar.start] = bar
-        oldest = min(b.start for b in page)
-        if oldest <= first_open:
-            settle(item)
-        elif oldest < item.end:
-            item.end = oldest
+                raise HistoryUnavailable(symbol, HistoryCause.CONFLICT,
+                                         f"two different bars at {bar.start.isoformat()}")
+            kept[bar.start] = bar
+        return list(kept.values())
 
     @staticmethod
     def _window(symbol: str, days: list[MarketDay], bars: Iterable[Bar]) -> tuple[Bar, ...]:

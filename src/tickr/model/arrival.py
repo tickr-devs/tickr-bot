@@ -17,7 +17,7 @@ clock (`w`, ns since the epoch) and the monotonic clock (`m`, ns) of its receipt
   monotonic ns, with what ended it. Bars sent while it was down are lost.
 - `list`: one screener read: `kind`, `session`, request start (`w0`, `m0`), response receipt
   (`w1`, `m1`) and the members `[rank, symbol, instrument_id]`; `list_skipped`: kinds not read
-  this round (`budget` or the error type), as the bot's own recorder marks them.
+  this round (the error type), as the bot's own recorder marks them.
 
 `report` reads the captures of a day with the day's flat file (the later reference) and answers,
 per session, for each report point (`[massive] arrival_report_points_seconds` after a minute's
@@ -40,11 +40,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import BrokerError
 from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerSession
-from tickr.data.discovery import SKIPPED_BUDGET
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import NEW_YORK, MinuteStream, credential
 from tickr.runtime.screeners import extended_session
@@ -148,8 +147,8 @@ class ListPoller:
             w0, m0 = self.capture.wall_ns(), self.capture.mono_ns()
             try:
                 rows = self.market.screener(kind, session)
-            except (RateLimited, MarketDataError, BrokerError) as exc:
-                cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
+            except (MarketDataError, BrokerError) as exc:
+                cause = type(exc).__name__
                 self.capture.write("list_skipped", {
                     "kinds": [k.value for k in kinds[number:]], "session": session.value,
                     "cause": cause, "w0": w0, "m0": m0})

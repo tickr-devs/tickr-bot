@@ -435,17 +435,16 @@ next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
 loads the prior-session history of the screener recorder's symbols (below), one batch of up to
-20 symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
+`[market_data] symbols_per_pass` symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read writes one with
-`error` and the preload pauses `history_preload_retry_seconds` (a budget refusal pauses
-silently). History refusals of the strategy's symbols are `history-refused` rows, once a
+`error` and the preload pauses `history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
 symbol a day.
 
 The evaluation keeps at most `[market_data] history_memory_symbols` prior-session histories in
 memory; one pushed out is read again from its cache file. A minute that read any back writes one
 `history-reloaded` row (`bar_start`, `reloads`) once the next minute is evaluated. Such rows every
 minute mean the limit is below what a minute asks: raise it. A cache file deleted during the day
-is fetched again (request budget) the next time its history is not in memory.
+is fetched again the next time its history is not in memory.
 
 ### Screener lists outside the regular session
 
@@ -456,9 +455,9 @@ screener_record_seconds`, on the first loop pass of a minute, and appends them a
 to `screener.jsonl`, the file the app's flow splits into passes). There the gainers and losers rank by the pre-market's or the post-market's
 change (`[market_data] premarket_gainers_losers_rank_type`,
 `postmarket_gainers_losers_rank_type`), and each record says which in `session`. A list not
-read, because the request budget was spent or the read failed, is written to `events.jsonl` in
-the same folder as one `screener-skipped` row per list: `kind`, `cause` (`budget` or the error's
-type) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
+read, because the read failed, is written to `events.jsonl` in
+the same folder as one `screener-skipped` row per list: `kind`, `cause` (the error's type; older
+files may say `budget`) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
 row for each run (`run_id`, `code_version`, the stop's `cause`), so a gap in the lists can be
 told apart from a bot that was not running.
 

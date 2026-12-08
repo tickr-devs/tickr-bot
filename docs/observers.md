@@ -121,10 +121,9 @@ Notes for both candidates (from the trading-core review of `strategy/simple.py`)
   close.
 - Observers' WATCH and ENTER symbols (for `[observers] watching_seconds` after the bar they
   were decided on) get L1 quotes as the lowest stream tier (`ObserverSet.watching`, `runtime/market._sync_subscriptions`): after the position, the
-  active strategy's WATCH symbols and the discovery candidates, up to
-  `[market_data] observer_subscriptions`. It changes at
-  most once per `observer_resync_seconds` and not at all while a position or a working entry
-  exists, except to give slots back. Its requests go through `subscribe_optional` /
+  active strategy's WATCH symbols and the discovery candidates, with no count cap. It takes
+  no new symbol while a position or a working entry exists, or for `candidate_retry_seconds`
+  after a refused subscribe; it only drops symbols then. Its requests go through `subscribe_optional` /
   `unsubscribe_optional` (runtime/massive_market.py): each symbol is followed once for the run on
   the shared Massive stream, with no request budget, so it never cuts the position's quotes. The quote arrives after the signal bar, so the first
   ENTER usually comes a minute or more after it, inside `signal_valid_minutes`. A symbol left

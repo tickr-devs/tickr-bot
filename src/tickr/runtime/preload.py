@@ -7,7 +7,7 @@ symbols that pass the universe checks (exchange,
 currency, security type: the same rules as discovery, no quote or liquidity check before the
 open) and queues those not seen yet today, in screener order. Each later loop pass loads the
 prior-session history of ONE batch of queued symbols (`HistoryReader.prior_sessions`, at most
-`bars_symbols_per_request` symbols, a few pages), so the work per pass stays bounded. The
+`[market_data] symbols_per_pass` symbols), so the work per pass stays bounded. The
 history goes to the reader's memory and disk cache, where the strategy's evaluation finds it
 from the first minute on.
 
@@ -70,7 +70,7 @@ class HistoryPreload:
         md = self.config.market_data
         if not self._queue:
             return
-        batch = self._queue[:md.bars_symbols_per_request]
+        batch = self._queue[:md.symbols_per_pass]
         read = self.history.prior_sessions(batch, day.ny_date, md.history_sessions)
         settled = set(read.found) | set(read.refused)
         self._queue = [s for s in self._queue if s not in settled]

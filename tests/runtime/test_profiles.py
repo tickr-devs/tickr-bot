@@ -71,25 +71,24 @@ def test_first_listed_once_then_losers_and_big_gainers_again(tmp_path: Path) -> 
     assert captured[0]["instrument_id"] == "id-BIG" and captured[0]["provider"] == "fake"
 
 
-def test_a_budget_refusal_is_marked_and_the_symbols_stay_due(tmp_path: Path) -> None:
+def test_a_failed_read_is_marked_and_the_symbols_stay_due(tmp_path: Path) -> None:
     rows = [row(ScreenerKind.LOSERS, "AAA"), row(ScreenerKind.LOSERS, "BBB")]
     source, capture, recorder = rig(tmp_path, ["AAA", "BBB"])
-    source.limit("profiles", 0)
+    source.fail_after("profiles", 0)
     recorder.record(rows, T0)
     (event,) = lines(capture, EVENTS_FILE)
     assert (event["event"], event["symbols"], event["waiting"], event["cause"]) == (
-        "profiles-skipped", "AAA,BBB", "0", "budget")
-    source.limit("profiles", 1)
+        "profiles-skipped", "AAA,BBB", "0", "MarketDataError")
+    source.fail_after("profiles", 1)
     recorder.record(rows, T0 + timedelta(seconds=1))
     assert [c["symbol"] for c in lines(capture, PROFILES_FILE)] == ["AAA", "BBB"]
 
 
 def test_every_due_symbol_is_read_in_one_round(tmp_path: Path) -> None:
-    chunk = CFG.market_data.profile_symbols_per_request
-    symbols = [f"S{n}" for n in range(chunk * 4 + 2)]
+    symbols = [f"S{n}" for n in range(402)]
     source, capture, recorder = rig(tmp_path, symbols)
     recorder.record([row(ScreenerKind.TOP_ACTIVES, s) for s in symbols], T0)
-    assert len(asked(source)) == 5
+    assert asked(source) == [tuple(symbols)]
     assert lines(capture, EVENTS_FILE) == []
 
 
