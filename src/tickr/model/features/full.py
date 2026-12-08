@@ -552,6 +552,7 @@ class LiveContext:
         self.market_day = market_day
         self.session_policy = session_policy
         self.held = HeldFiles()
+        self.refs = HeldReference()
 
     @property
     def names(self) -> list[str]:
@@ -637,7 +638,7 @@ class LiveContext:
                 with _training_refusals(), contextlib.redirect_stdout(io.StringIO()):
                     out, _ = code.feat.assemble(t, prev, day, cut[0], cut[2], cut[1],
                                                 str(held.fl_facts), code.settings, work,
-                                                code.w, code.ref, code.tk)
+                                                code.w, self.refs.module(code.ref), code.tk)
             finally:
                 shutil.rmtree(work, ignore_errors=True)
         return out[cols].reset_index(drop=True)
@@ -744,6 +745,57 @@ class HeldFiles:
             old[2].unlink(missing_ok=True)
         self._entries[name] = (stat, last, copy, recorded, source)
         return copy, recorded
+
+
+class HeldReference:
+    """The company reference parsed once per set of files, kept across the closes of one
+    context. The pinned `Ref.__init__` reads two disjoint file sets: the plain files (splits,
+    shares-outstanding and short-interest shards, unchanged during the session) fill
+    `sp`/`so`/`si`, and the news months fill `nw`; `Ref.add` only reads them. Each set is
+    parsed by the pinned `__init__` itself, on a folder holding that set alone, and kept while
+    its files (resolved path, size, modification time) and the sealed window stay the same;
+    the `Ref` given to the training's `assemble` is built from the two parts. A changed set is
+    parsed again (the news month cut at each mark changes every minute, the plain set does
+    not)."""
+
+    PLAIN = ("splits.jsonl", "shares-outstanding-asof*.jsonl", "short-interest*.jsonl")
+    NEWS = ("news-*.jsonl",)
+
+    def __init__(self) -> None:
+        self._parts: dict[tuple[str, ...], tuple[Any, Any]] = {}
+
+    @staticmethod
+    def _files(folder: str, patterns: tuple[str, ...]) -> list[Path]:
+        return sorted(p for pattern in patterns for p in Path(folder).glob(pattern))
+
+    def _part(self, pinned: ModuleType, folder: str, closed: Any,
+              patterns: tuple[str, ...]) -> Any:
+        files = self._files(folder, patterns)
+        key = (tuple(closed), tuple(HeldFiles._key(p) for p in files))
+        held = self._parts.get(patterns)
+        if held is not None and held[0] == key:
+            return held[1]
+        alone = tempfile.mkdtemp(prefix="tickr-ref-part-")
+        try:
+            for p in files:
+                os.symlink(p.resolve(), os.path.join(alone, p.name))
+            part = pinned.Ref(alone, closed)
+        finally:
+            shutil.rmtree(alone, ignore_errors=True)
+        self._parts[patterns] = (key, part)
+        return part
+
+    def module(self, pinned: ModuleType) -> SimpleNamespace:
+        """`pinned` (the pinned wm2ref16) with `Ref` built from the held parts."""
+        def ref(folder: str, closed: Any) -> Any:
+            plain = self._part(pinned, folder, closed, self.PLAIN)
+            news = self._part(pinned, folder, closed, self.NEWS)
+            out = pinned.Ref.__new__(pinned.Ref)
+            out.closed, out.stats = plain.closed, None
+            out.sp, out.so, out.si, out.nw = plain.sp, plain.so, plain.si, news.nw
+            return out
+
+        return SimpleNamespace(**{**vars(pinned), "Ref": ref})
 
 
 def _held_lines(lines: Any, limit: int, source: str) -> tuple[list[str], bool, int]:

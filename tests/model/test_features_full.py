@@ -14,6 +14,8 @@ import json
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import model_bars as synthetic
 import model_inputs as inputs
@@ -685,6 +687,55 @@ def test_a_file_held_whole_is_reused_only_by_cutoffs_that_hold_its_last_receipt(
                                             omit=lambda src, r: src == source and match(r)),
                              mark + CUTOFF_LAG)
     assert _same(first, again) and _same(early, absent) and not _same(first, early)
+
+
+def _ref_state(r):
+    """Every attribute the pinned `Ref.__init__` sets, arrays as lists, for equality."""
+    def plain(v):
+        if isinstance(v, dict):
+            return {k: plain(x) for k, x in v.items()}
+        if isinstance(v, tuple):
+            return tuple(plain(x) for x in v)
+        return v.tolist() if isinstance(v, np.ndarray) else v
+    return {k: plain(getattr(r, k)) for k in ("closed", "stats", "sp", "so", "si", "nw")}
+
+
+def test_the_held_reference_is_the_pinned_ref_and_parses_a_set_again_only_when_it_changes(
+        setup, tmp_path):
+    _, _, _, given = setup
+    pinned = full.live_context(inputs.market_day(setup[0])).code.ref
+    folder = tmp_path / "ref"
+    shutil.copytree(given.reference, folder)
+    closed = (pinned._day("2020-01-01"), pinned._day("2020-06-30"))
+    calls = []
+
+    class Counting(pinned.Ref):
+        def __init__(self, f, c):
+            calls.append(sorted(p.name for p in Path(f).iterdir()))
+            super().__init__(f, c)
+
+    counted = SimpleNamespace(**{**vars(pinned), "Ref": Counting})
+    held = full.HeldReference()
+    with contextlib.redirect_stdout(io.StringIO()):
+        first = held.module(counted).Ref(str(folder), closed)
+        whole = pinned.Ref(str(folder), closed)
+    assert _ref_state(first) == _ref_state(whole) and whole.nw and whole.so
+    assert len(calls) == 2 and not set(calls[0]) & set(calls[1])
+    with contextlib.redirect_stdout(io.StringIO()):
+        again = held.module(counted).Ref(str(folder), closed)
+    assert len(calls) == 2 and again.so is first.so and again.nw is first.nw
+    news = next(p for p in sorted(folder.glob("news-*.jsonl")) if p.read_text())
+    text = news.read_text()
+    news.write_text(text + text.splitlines(True)[0].replace('"id": "', '"id": "x'))
+    with contextlib.redirect_stdout(io.StringIO()):
+        moved = held.module(counted).Ref(str(folder), closed)
+        whole = pinned.Ref(str(folder), closed)
+    assert len(calls) == 3 and moved.so is first.so
+    assert _ref_state(moved) == _ref_state(whole)
+    later = (closed[0], closed[1] + 1)
+    with contextlib.redirect_stdout(io.StringIO()):
+        sealed = held.module(counted).Ref(str(folder), later)
+    assert len(calls) == 5 and sealed.closed == later
 
 
 def test_receipts_are_required_and_the_cutoff_is_not_before_the_mark(live, tmp_path):
