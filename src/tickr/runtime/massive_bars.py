@@ -292,7 +292,9 @@ class StreamBars:
                 with self._lock:
                     if self._day != day:
                         raise BarsRefused("bars_gap", "the day turned during the read")
-                    kept = self._kept.setdefault(symbol, {})
+                    kept = self._kept.get(symbol)
+                    if kept is None:  # forgotten during the REST read: the next read is a first
+                        raise BarsRefused("bars_gap", f"{symbol}: forgotten while read")
                     for bar in fetched:  # a delivered bar REST lacks stays
                         kept[int(bar.start.timestamp() * 1000)] = bar
                     self._repaired.setdefault(symbol, set()).add(index)

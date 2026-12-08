@@ -296,3 +296,31 @@ def test_a_symbol_in_its_first_read_is_never_evicted() -> None:
     rest.listing = slow  # type: ignore[method-assign]
     bars.bars(["XXX"], 1, session=ScreenerSession.PRE)
     assert "XXX" in bars._ready
+
+
+def test_a_symbol_forgotten_during_its_repair_is_refused_then_read_afresh() -> None:
+    t0 = PRE_OPEN + timedelta(hours=1)
+    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=1))
+    rest, clock = Rest(), Clock(t0)
+    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
+    both(bars, rest, "AAA", t0, 1.0, ns(t0) + NS)
+    clock.at = t0 + timedelta(minutes=2)
+    bars.bars(["AAA"], 5, session=ScreenerSession.PRE)
+    down = ns(clock.at)
+    bars.down(down, "closed")
+    bars.gap(down, down + NS, "closed")
+    both(bars, rest, "AAA", t0 + timedelta(minutes=3), 2.0, down + 2 * NS)
+    clock.at = t0 + timedelta(minutes=5)
+    listing = rest.listing
+
+    def racing(path: str, query: dict[str, str]) -> list[dict[str, Any]]:
+        if "/AAA/" in path and "BBB" not in bars._kept:  # another read forgets AAA meanwhile
+            bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
+        return listing(path, query)
+
+    rest.listing = racing  # type: ignore[method-assign]
+    with pytest.raises(BarsRefused):
+        bars.bars(["AAA"], 5, session=ScreenerSession.PRE)
+    rest.listing = listing  # type: ignore[method-assign]
+    got = bars.bars(["AAA"], 5, session=ScreenerSession.PRE)  # a fresh first read
+    assert [b.close for b in got] == [D("1.0"), D("2.0")]
