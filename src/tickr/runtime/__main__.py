@@ -640,7 +640,8 @@ def _previous_closes(config_path: Path) -> int:
         _emit(PREVIOUS_CLOSES, {"written": False, "cause": exc.cause, "detail": exc.detail})
         _alert(config_path, cfg.environment_name, AlertKind.PREFLIGHT_FAILED,
                f"previous closes not written ({exc.cause}: {exc.detail}); the Massive lists "
-               "stay refused for that day until a later run succeeds")
+               "stay refused for that day until a later run succeeds (the next timer, or the "
+               "previous-closes job run by hand, also inside the day)")
         return int(ExitCode.FAILED)
     _emit(PREVIOUS_CLOSES, {"written": True, "day": day.isoformat()})
     return int(ExitCode.READY)

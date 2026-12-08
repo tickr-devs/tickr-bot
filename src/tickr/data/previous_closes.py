@@ -14,12 +14,19 @@ loads it, so a split executing that morning is never missed.
 
 Incremental. The file keeps per ticker its close and the session it is from. `update` carries
 the file forward one session at a time from the day it was made for (or builds the 20 sessions
-from nothing when there is no usable file): per session, Massive's grouped daily bars
+from nothing when there is no usable file: missing, unreadable, another format, or a day
+outside the 20): per session, Massive's grouped daily bars
 (unadjusted) name the tickers of the universe (`[massive] stock_types`, active) that traded,
 and one minute-aggregates read per such ticker (`sort=desc`, unadjusted, the regular minutes;
 the whole 04:00-19:59 day only when it had no regular bar) gives its close. About one request
 per traded ticker and session, `[massive] previous_closes_workers` at a time. Any failed read
 refuses the whole update; the file is replaced only by a complete one.
+
+A carried file differs from one built from nothing only for a ticker that joined the universe
+(type or active flag changed) between runs and has not traded in the sessions read since: the
+carried file lacks it until it trades again. Such a ticker has no change to rank until then.
+The 20:00 file is not refreshed by the 03:30 run (already for that day), so a minute bar
+corrected after 20:00 is not picked up.
 
 `read(cfg, day)` returns the closes for `day` or refuses by name: `previous_closes_missing`,
 `previous_closes_stale` (a file for another day), `previous_closes_unreadable`. Neither reads
@@ -143,7 +150,10 @@ def update(cfg: Config, calendar: SessionCalendar, day: datetime.date,
         sessions = massive.previous_sessions(calendar, day, features.TABLE_DEFAULTS["NDAYS"],
                                              cfg.massive.calendar_lookback_days)
         reads = reads or massive.Reference(cfg)
-        body = _load(cfg)
+        try:
+            body = _load(cfg)
+        except PreviousClosesRefused:  # unusable for `read`, so rebuilt from nothing here
+            body = None
         if body is not None and body["day"] == day.isoformat():
             return path(cfg)
         if body is not None and body["day"] in sessions:
@@ -188,9 +198,10 @@ def read(cfg: Config, day: datetime.date) -> dict[str, float]:
 
 def target_day(calendar: SessionCalendar, now: datetime.datetime,
                lookahead_days: int) -> datetime.date:
-    """The day the file is made for at `now`: today's session before its 04:00, the next
-    session after today's 20:00 (or on a day without a session). Inside a trading day the
-    session is not complete yet: refused (`previous_closes_inside_day`)."""
+    """The day the file is made for at `now`: today's session until its 20:00 (the file for
+    today needs only the sessions before it, all complete, so a run inside the day repairs a
+    missing file and is a no-op when it is there), the next session after today's 20:00 or on
+    a day without a session."""
     today = now.astimezone(NEW_YORK).date()
     for offset in range(lookahead_days):
         day = today + datetime.timedelta(days=offset)
@@ -202,8 +213,6 @@ def target_day(calendar: SessionCalendar, now: datetime.datetime,
             raise PreviousClosesRefused("calendar", exc.detail) from exc
         if day == today and now >= hours.extended_close:
             continue
-        if day == today and now >= hours.premarket_open:
-            raise PreviousClosesRefused("previous_closes_inside_day", day.isoformat())
         return day
     raise PreviousClosesRefused("calendar", f"no session within {lookahead_days} days")
 

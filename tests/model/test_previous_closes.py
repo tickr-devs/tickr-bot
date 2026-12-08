@@ -5,6 +5,7 @@ applied as `MassiveScreeners.load` does), from nothing and carried forward one s
 from __future__ import annotations
 
 import datetime
+import json
 from pathlib import Path
 
 import model_market as synthetic
@@ -123,6 +124,28 @@ def test_read_refuses_by_name(tmp_path):
         previous_closes.read(cfg, TODAY)
 
 
+@pytest.mark.parametrize("text", ["", "{", '{"format": 1, "day": "x", "closes": {}}',
+                                  None])
+def test_update_rebuilds_an_unusable_file_from_nothing(tmp_path, text):
+    cfg = _cfg(tmp_path)
+    days, market, names, splits = _world()
+    reads = Reads(market, splits, set(names))
+    previous_closes.update(cfg, CALENDAR, TODAY, reads)
+    good = previous_closes.read(cfg, TODAY)
+    target = previous_closes.path(cfg)
+    if text is None:  # one bad entry in an otherwise valid file
+        body = json.loads(target.read_text("utf-8"))
+        body["closes"][next(iter(body["closes"]))] = ["x", "y"]
+        text = json.dumps(body)
+    target.write_text(text, "utf-8")
+    with pytest.raises(previous_closes.PreviousClosesRefused, match="previous_closes_unreadable"):
+        previous_closes.read(cfg, TODAY)
+    reads.grouped.clear()
+    previous_closes.update(cfg, CALENDAR, TODAY, reads)
+    assert len(reads.grouped) == len(_sessions(TODAY))  # all 20 sessions read again
+    assert previous_closes.read(cfg, TODAY) == good
+
+
 def test_a_failed_read_keeps_the_old_file(tmp_path):
     cfg = _cfg(tmp_path)
     days, market, names, splits = _world()
@@ -147,8 +170,8 @@ def test_the_day_the_file_is_made_for():
     assert previous_closes.target_day(CALENDAR, _et(monday, 3, 30), 10) == monday
     assert previous_closes.target_day(CALENDAR, _et(friday, 20, 0), 10) == monday
     assert previous_closes.target_day(CALENDAR, _et(datetime.date(2026, 12, 5), 12), 10) == monday
-    with pytest.raises(previous_closes.PreviousClosesRefused, match="inside_day"):
-        previous_closes.target_day(CALENDAR, _et(monday, 10), 10)
+    assert previous_closes.target_day(CALENDAR, _et(monday, 4), 10) == monday  # inside the day
+    assert previous_closes.target_day(CALENDAR, _et(monday, 19, 59), 10) == monday
 
 
 def test_the_job_alerts_a_refusal_through_an_existing_kind(monkeypatch, tmp_path):
