@@ -44,13 +44,12 @@ No container writes a core dump (`ulimits: core: 0` for every service), so a cra
 credentials or the token on disk.
 
 GET /chart's bars come from the compose service `chart-feed` (`tickr-chart-feed.service`,
-`python -m tickr.chartfeed`, always on): the one process with the chart's Webull client. It
+`python -m tickr.chartfeed`, always on): the one process with the chart's Massive client. It
 listens on no port; the API writes one request file per bars read under `[chart] feed_dir` and
 waits up to `[chart] feed_answer_timeout_seconds` for the answer, and keeps the chart's
 aggregation and cache. From the env file its entrypoint exports only the names in
-`TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the active environment's app key and secret
-when `[chart] webull_enabled`, none otherwise, never the account id (the same names as its Mac
-job). `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
+`TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the Massive API key when `[chart]
+massive_enabled`, none otherwise, never a Webull credential. `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
 secrets fetch leaves the API serving and GET /chart answering 503.
 
 The feed sets the time of its `state.json` after every request and every pass; a `ready` state

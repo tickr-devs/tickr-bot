@@ -18,7 +18,9 @@
     "reason_code": "bot_silent",
     "alarm_symbol": null,
     "status_at": 1764590400,
-    "silent_stops": "none"
+    "silent_stops": "none",
+    "pushed_at": null,
+    "refresh_at": null
   },
   "api_version": 1
 }

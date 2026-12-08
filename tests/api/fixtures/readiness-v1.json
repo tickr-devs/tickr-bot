@@ -80,13 +80,6 @@
       "cause": "this process holds none of them"
     },
     {
-      "code": "data_probe",
-      "environment": "production",
-      "state": "fail",
-      "value": null,
-      "cause": "chart probe C1 is not recorded for production"
-    },
-    {
       "code": "trading_enabled",
       "environment": "production",
       "state": "fail",

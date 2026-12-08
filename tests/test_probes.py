@@ -1,4 +1,4 @@
-"""`python -m tickr.probes`: the chart probes C1 and C2 against fakes. No Webull, no SDK."""
+"""`python -m tickr.probes`: the history probes against fakes. No Webull, no SDK."""
 
 from __future__ import annotations
 
@@ -13,11 +13,7 @@ import pytest
 
 from tickr import config, probes
 from tickr.api import contract as api
-from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted, RequestBudget
-from tickr.broker.webull import BrokerReadFailed
 from tickr.cli import data_paths
-from tickr.data.base import FakeMarketData
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -41,11 +37,11 @@ class Clock:
         self.at += timedelta(seconds=seconds)
 
 
-def cfg_in(tmp_path: Path, *, chart_on: bool = False) -> config.Config:
+def cfg_in(tmp_path: Path) -> config.Config:
     calendar = Path(CFG.session.calendar_file).parent
     if not (tmp_path / calendar).exists():
         shutil.copytree(ROOT / calendar, tmp_path / calendar)
-    return replace(CFG, root=tmp_path, chart=replace(CFG.chart, webull_enabled=chart_on))
+    return replace(CFG, root=tmp_path)
 
 
 def live_bot(cfg: config.Config) -> Path:
@@ -56,48 +52,7 @@ def live_bot(cfg: config.Config) -> Path:
     return lock
 
 
-def config_file(tmp_path: Path, *, after: Path | None = None) -> Path:
-    path = tmp_path / "bot.toml"
-    path.write_text("")
-    if after is not None:
-        later = after.stat().st_mtime_ns + 10**9
-        os.utime(path, ns=(later, later))
-    return path
-
-
-class Raises(FakeMarketData):
-    def __init__(self, error: Exception) -> None:
-        super().__init__()
-        self.error = error
-
-    def history_bars(self, symbol, span, end, count):  # noqa: ANN001, ANN201
-        raise self.error
-
-
-@pytest.mark.parametrize("error, expected", [
-    (BudgetExhausted("bars", RequestBudget.CAUSE_WINDOW_FULL, 1.0),
-     {"outcome": probes.NOT_SENT, "cause": RequestBudget.CAUSE_WINDOW_FULL}),
-    (RateLimited("BARS: HTTP 429"), {"outcome": probes.HTTP_429}),
-    (BrokerReadFailed("BARS", 500, "INTERNAL"),
-     {"outcome": probes.READ_FAILED, "http_status": 500, "code": "INTERNAL"}),
-])
-def test_read_once_names_what_came_back_and_never_raises(error, expected):
-    assert probes.read_once(Raises(error), "ABC", T0) == expected
-
-
-def test_read_once_tells_our_own_budget_from_a_429():
-    """Only a 429 from Webull answers C2; a request our budget refused was never sent."""
-    assert probes.read_once(FakeMarketData(), "ABC", T0) == {"outcome": probes.OK, "bars": 0}
-    assert issubclass(BudgetExhausted, RateLimited)
-
-
-def test_a_symbol_that_is_not_a_ticker_is_refused(tmp_path):
-    with pytest.raises(probes.ProbeRefused, match="not a ticker"):
-        probes.chart_client(cfg_in(tmp_path), config_file(tmp_path), "abc; rm",
-                            now=Clock().now, sleep=Clock().sleep)
-
-
-# --- chart-client ------------------------------------------------------------------------------
+# --- a bot next to the probes ------------------------------------------------------------------
 
 
 class Bot:
@@ -132,228 +87,6 @@ class Bot:
         api.write_status(self.path, replace(
             shown.get(self.exposed, flat), written_at=at, fences=fences,
             freshness=replace(self.example.freshness, last_broker_read_at=read_at)))
-
-
-class Watched(FakeMarketData):
-    def __init__(self, bot: Bot) -> None:
-        super().__init__()
-        self.bot = bot
-
-    def history_bars(self, symbol, span, end, count):  # noqa: ANN001, ANN201
-        self.bot.write()
-        return super().history_bars(symbol, span, end, count)
-
-
-def client_run(tmp_path: Path, **bot_options) -> tuple[str, dict, list[dict], Watched]:
-    cfg, clock = cfg_in(tmp_path, chart_on=True), Clock()
-    path = config_file(tmp_path)
-    live_bot(cfg)
-    market = Watched(Bot(cfg, clock, **bot_options))
-    market.bot.write()
-    verdict, folder = probes.chart_client(cfg, path, "ABC", now=clock.now, sleep=clock.sleep,
-                                          market=lambda _: market)
-    summary = json.loads((folder / probes.SUMMARY_FILE).read_text())
-    reads = [json.loads(line) for line in (folder / "reads.jsonl").read_text().splitlines()]
-    assert clock.slept == [CFG.probe.chart_client_interval_seconds] * (len(reads) - 1)
-    return verdict, summary, reads, market
-
-
-def test_chart_client_passes_when_the_bot_keeps_reading(tmp_path):
-    verdict, summary, reads, market = client_run(tmp_path)
-    assert verdict == probes.PASSED and summary["problems"] == []
-    assert len(reads) == len(market.calls) == CFG.probe.chart_client_reads
-    assert summary["outcomes"] == {probes.OK: CFG.probe.chart_client_reads}
-    assert reads[0]["bot"] == {"readable": True, "status_age_seconds": 0,
-                               "last_broker_read_at": T0.isoformat(),
-                               "broker_read_failed": False}
-
-
-def summary_file(cfg: config.Config, day: str, run: str, **fields) -> Path:
-    folder = cfg.root / cfg.run.data_dir / cfg.probe.evidence_dir / day / run
-    folder.mkdir(parents=True)
-    path = folder / probes.SUMMARY_FILE
-    path.write_text(json.dumps({"environment": cfg.environment_name, **fields}))
-    return path
-
-
-def test_the_chart_gate_opens_only_on_a_newest_run_that_passed(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    assert "is not recorded for sandbox" in probes.chart_client_gate(cfg)
-    summary_file(cfg, "2026-11-16", "chart-client-150000", verdict=probes.PASSED,
-                 started_at="2026-11-16T15:00:00+00:00")
-    assert probes.chart_client_gate(cfg) is None
-    # Another probe's summary and another environment's run say nothing about this one.
-    summary_file(cfg, "2026-11-16", "chart-limit-160000", verdict="shared",
-                 started_at="2026-11-16T16:00:00+00:00")
-    other = summary_file(cfg, "2026-11-17", "chart-client-150000", verdict=probes.FAILED,
-                         started_at="2026-11-17T15:00:00+00:00")
-    other.write_text(other.read_text().replace(cfg.environment_name, "production"))
-    assert probes.chart_client_gate(cfg) is None
-    assert "last ended 'failed' for production" in probes.chart_client_gate(
-        replace(cfg, run=replace(cfg.run, environment="production")))
-    # A later run that failed closes it again, wherever its folder sorts.
-    summary_file(cfg, "2026-11-16", "chart-client-140000", verdict=probes.FAILED,
-                 started_at="2026-11-16T19:00:00+00:00")
-    assert "last ended 'failed' for sandbox" in probes.chart_client_gate(cfg)
-
-
-def test_the_chart_gate_shuts_on_a_newer_run_that_left_no_summary(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    passed_at = datetime(2026, 11, 16, 15, 0, tzinfo=UTC)
-    summary_file(cfg, "2026-11-16", "chart-client-150000", verdict=probes.PASSED,
-                 started_at=passed_at.isoformat())
-    crashed = summary_file(cfg, "2026-11-16", "chart-client-140000").parent
-    (crashed / probes.SUMMARY_FILE).unlink()
-    reads = crashed / "reads.jsonl"
-    reads.write_text("{}\n")
-
-    def touch(at: datetime) -> None:
-        for path in (reads, crashed):
-            os.utime(path, (at.timestamp(), at.timestamp()))
-
-    touch(passed_at - timedelta(hours=1))  # it crashed before the run that passed
-    assert probes.chart_client_gate(cfg) is None
-    touch(passed_at + timedelta(hours=1))  # it crashed after it, or is still running
-    assert "last ended 'unfinished' for sandbox" in probes.chart_client_gate(cfg)
-    summary_file(cfg, "2026-11-16", "chart-client-170000", verdict=probes.PASSED,
-                 started_at=(passed_at + timedelta(hours=2)).isoformat())
-    assert probes.chart_client_gate(cfg) is None
-
-
-@pytest.mark.parametrize("text", ["{", "[]", '{"environment": "sandbox"}',
-                                  '{"environment": "sandbox", "verdict": "passed", '
-                                  '"started_at": "2026-11-16T15:00:00"}'])
-def test_the_chart_gate_stays_shut_on_a_summary_it_cannot_read(tmp_path, text):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    summary_file(cfg, "2026-11-16", "chart-client-150000", verdict=probes.PASSED,
-                 started_at="2026-11-16T15:00:00+00:00")
-    summary_file(cfg, "2026-11-17", "chart-client-150000").write_text(text)
-    cause = probes.chart_client_gate(cfg)
-    assert "summary.json cannot be read" in cause and "remove that run's folder" in cause
-
-
-def test_a_passed_chart_client_run_opens_the_chart_gate(tmp_path):
-    verdict, _, _, _ = client_run(tmp_path)
-    assert verdict == probes.PASSED
-    assert probes.chart_client_gate(cfg_in(tmp_path, chart_on=True)) is None
-
-
-def test_chart_client_fails_when_the_bot_stops_reading_the_broker(tmp_path):
-    verdict, summary, _, _ = client_run(tmp_path, reads_broker=False)
-    assert verdict == probes.FAILED
-    assert summary["problems"] == ["the bot's last broker read did not move during the run"]
-
-
-def test_chart_client_fails_on_a_broker_read_fence(tmp_path):
-    verdict, summary, _, _ = client_run(tmp_path, fence="broker-read-failed:open-orders")
-    assert verdict == probes.FAILED
-    assert "read 0: the bot reports failing broker reads" in summary["problems"]
-
-
-def test_chart_client_problems_name_refused_reads_and_a_changed_token():
-    bot = {"readable": True, "status_age_seconds": 1, "broker_read_failed": False}
-    sample = [{"seq": 0, "outcome": probes.OK,
-               "bot": {**bot, "last_broker_read_at": T0.isoformat()}},
-              {"seq": 1, "outcome": probes.HTTP_429,
-               "bot": {**bot, "status_age_seconds": 40,
-                       "last_broker_read_at": (T0 + timedelta(seconds=30)).isoformat()}},
-              {"seq": 2, "outcome": probes.OK, "bot": {"readable": False, "type": "OSError"}}]
-    assert probes.client_problems(sample, True, CFG.api.status_stale_seconds) == [
-        "probe reads not answered: [1]",
-        "the token folder changed during the run",
-        "read 1: the bot's status was 40 s old",
-        "read 2: the bot's status file was unreadable",
-        "the bot's last broker read did not move during the run"]
-
-
-def test_the_token_fingerprint_sees_a_rewrite_and_never_a_name(tmp_path):
-    folder = tmp_path / "token"
-    assert probes.token_fingerprint(folder) == []
-    folder.mkdir()
-    (folder / "secret-name.txt").write_text("abc")
-    before = probes.token_fingerprint(folder)
-    assert before == [(3, (folder / "secret-name.txt").stat().st_mtime_ns)]
-    (folder / "secret-name.txt").write_text("abcd")
-    assert probes.token_fingerprint(folder) != before
-
-
-def refused_client(tmp_path: Path, cfg: config.Config, path: Path) -> str:
-    built: list[object] = []
-    with pytest.raises(probes.ProbeRefused) as refused:
-        probes.chart_client(cfg, path, "ABC", now=Clock().now, sleep=lambda seconds: None,
-                            market=lambda _: built.append(1) or FakeMarketData())
-    assert built == []  # no client was built, so nothing was sent
-    return str(refused.value)
-
-
-def test_chart_client_refuses_without_a_running_bot(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    assert "no bot process" in refused_client(tmp_path, cfg, config_file(tmp_path))
-
-
-def test_chart_client_refuses_outside_the_chart_slice(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=False)
-    path = config_file(tmp_path)
-    live_bot(cfg)
-    assert "would not be inside any budget" in refused_client(tmp_path, cfg, path)
-
-
-def test_chart_client_refuses_a_config_changed_after_the_bot_started(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    lock = live_bot(cfg)
-    path = config_file(tmp_path, after=lock)
-    assert "changed after the bot started" in refused_client(tmp_path, cfg, path)
-
-
-@pytest.mark.parametrize("exposed", ["position", "first-position", "working-order",
-                                     "broker-position", "broker-order"])
-def test_chart_client_refuses_while_the_bot_has_a_trade_open(tmp_path, exposed):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    path = config_file(tmp_path)
-    live_bot(cfg)
-    Bot(cfg, Clock(), exposed=exposed).write()
-    assert "run this probe while it is flat" in refused_client(tmp_path, cfg, path)
-
-
-def test_chart_client_runs_next_to_an_order_that_is_not_the_bots(tmp_path):
-    verdict, _, _, _ = client_run(tmp_path, exposed="foreign-order")
-    assert verdict == probes.PASSED
-
-
-def test_chart_client_refuses_when_the_bots_last_broker_read_cannot_say(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    path = config_file(tmp_path)
-    live_bot(cfg)
-    bot = Bot(cfg, Clock())
-    bot.write()
-    account = bot.path.parent / cfg.api.account_file
-    api.write_account(account, replace(bot.account, positions=(), orders=(), read_at=T0 - timedelta(
-        seconds=float(CFG.api.account_stale_seconds) + 1)))
-    assert "last broker read is 31 s old" in refused_client(tmp_path, cfg, path)
-    account.unlink()
-    assert "account file cannot be read" in refused_client(tmp_path, cfg, path)
-
-
-def test_chart_client_refuses_when_the_bots_status_cannot_say(tmp_path):
-    cfg = cfg_in(tmp_path, chart_on=True)
-    path = config_file(tmp_path)
-    live_bot(cfg)
-    assert "cannot be read" in refused_client(tmp_path, cfg, path)
-    earlier = Clock()
-    earlier.at = T0 - timedelta(seconds=float(CFG.api.status_stale_seconds) + 1)
-    Bot(cfg, earlier).write()
-    assert "it is unknown whether a trade is open" in refused_client(tmp_path, cfg, path)
-
-
-# --- command line ------------------------------------------------------------------------------
-
-
-def test_main_refuses_with_exit_3_and_sends_nothing(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr(probes.config_module, "load", lambda path: cfg_in(tmp_path))
-    monkeypatch.setattr(probes, "CLIENT_MARKET", lambda cfg: pytest.fail("built a client"))
-    assert probes.main(["--config", str(config_file(tmp_path)), "chart-client", "ABC"]) \
-        == probes.EXIT_REFUSED
-    assert "refused: no bot process" in capsys.readouterr().err
 
 
 # --- history (H2) -------------------------------------------------------------------------

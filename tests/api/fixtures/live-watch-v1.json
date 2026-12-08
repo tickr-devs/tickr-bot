@@ -1,0 +1,19 @@
+{
+  "id": "w-7",
+  "watches": [
+    {
+      "watch": "status",
+      "path": "/status",
+      "have": null
+    },
+    {
+      "watch": "flow",
+      "path": "/flow?date=2026-11-16",
+      "have": {
+        "epoch": "5f0c2a9e71d4b836",
+        "sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+      }
+    }
+  ],
+  "type": "watch"
+}

@@ -145,7 +145,7 @@ def test_an_unreadable_state_is_unavailable_and_reads_nothing(tmp_path):
 
 def _cfg(tmp_path: Path, charts: bool) -> config.Config:
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=charts))
+    return replace(cfg, chart=replace(cfg.chart, massive_enabled=charts))
 
 
 def _run(cfg: config.Config, **kwargs: object) -> tuple[int, dict]:
@@ -161,43 +161,23 @@ def never(cfg: config.Config) -> FakeMarketData:
 
 
 def test_charts_off_build_no_client(tmp_path):
-    code, state = _run(_cfg(tmp_path, False), build=never, gate=lambda cfg: None)
+    code, state = _run(_cfg(tmp_path, False), build=never)
     assert code == 0 and state["state"] == "off"
-    assert state["detail"] == "chart market data is off ([chart] webull_enabled = false)"
+    assert state["detail"] == "chart market data is off ([chart] massive_enabled = false)"
 
 
-def test_no_client_is_built_until_probe_c1_has_passed(tmp_path):
-    code, state = _run(_cfg(tmp_path, True), build=never)  # the real gate, empty data folder
-    assert code == 0 and state["state"] == "off"
-    assert "chart probe C1 is not recorded for sandbox" in state["detail"]
-
-
-def test_a_gate_that_raises_is_a_gate_not_passed(tmp_path):
-    def broken(cfg: config.Config) -> str | None:
-        raise RecursionError("secret-ish")
-
-    code, state = _run(_cfg(tmp_path, True), build=never, gate=broken)
-    assert state["detail"] == ("chart market data is off: the chart probe C1 gate failed "
-                               "(RecursionError)")
-
-
-@pytest.mark.parametrize("error, shown, hidden", [
-    (BrokerError("token not confirmed in time"), "BrokerError: token not confirmed in time", None),
-    (RuntimeError("secret-ish"), "client build failed (RuntimeError)", "secret-ish"),
-])
-def test_a_failed_client_build_is_stated_without_sdk_text(tmp_path, error, shown, hidden):
+def test_a_failed_client_build_is_stated_without_its_text(tmp_path):
     def failing(cfg: config.Config) -> FakeMarketData:
-        raise error
+        raise RuntimeError("secret-ish")
 
-    code, state = _run(_cfg(tmp_path, True), build=failing, gate=lambda cfg: None)
-    assert code == 1 and state["state"] == "off" and shown in state["detail"]
-    if hidden is not None:
-        assert hidden not in json.dumps(state)
+    code, state = _run(_cfg(tmp_path, True), build=failing)
+    assert code == 1 and state["state"] == "off"
+    assert "client build failed (RuntimeError)" in state["detail"]
+    assert "secret-ish" not in json.dumps(state)
 
 
 def test_a_stopped_feed_leaves_no_state(tmp_path):
-    code, state = _run(_cfg(tmp_path, True), build=lambda cfg: FakeMarketData("fake"),
-                       gate=lambda cfg: None)
+    code, state = _run(_cfg(tmp_path, True), build=lambda cfg: FakeMarketData("fake"))
     assert code == 0 and state == {}
 
 
@@ -262,7 +242,7 @@ def test_a_linked_feed_folder_is_refused_before_any_client_is_built(tmp_path):
     elsewhere.mkdir()
     paths.root.parent.mkdir(parents=True, exist_ok=True)
     paths.root.symlink_to(elsewhere)
-    code, _ = _run(cfg, build=never, gate=lambda cfg: None)
+    code, _ = _run(cfg, build=never)
     assert code == 0 and not list(elsewhere.iterdir())  # nothing written through the link
 
 

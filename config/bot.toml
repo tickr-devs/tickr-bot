@@ -238,6 +238,34 @@ extended_stop_confirm_checks = 2
 # and the raised stop is the one the 09:30 hand-over gives the broker. false = the stop stays at the entry's. Read by
 # Engine._trail (engine/core.py).
 extended_stop_trails = true
+# Regular-session trailing (true/false): the same rule as extended_stop_trails, applied to the broker STOP_LOSS of a
+# trade held in the regular session. On a pass whose Massive book is usable and has its bid above the stop, the target is
+# that bid less the trade's own risk distance; it never moves down. The working stop is replaced in place (probe F5: same
+# order, new stop price), one request per decision, never resent; Detail of the stop then shows the new price. false = the
+# broker stop stays where it was placed. Read by Engine._trail_broker (engine/core.py).
+regular_stop_trails = true
+# Regular-session trailing: smallest raise worth a replace, percent of the current stop price; a smaller target waits for
+# the next pass. A chosen setting, not measured; read by Engine._trail_broker.
+regular_trail_min_step_percent = 0.5
+# Regular-session trailing: least seconds between two replaces of one trade's stop (from the earlier request). A chosen
+# setting, not measured; read by Engine._trail_broker.
+regular_trail_min_interval_seconds = 30
+# Regular-session trailing: most stop replaces sent in any 60 s by all trades together, count. Under the Sandbox limit of
+# 30 requests per 60 s per route (docs/webull-facts.md, Rate limits), so other order requests keep room; read by
+# Engine._trail_broker.
+regular_trail_replaces_per_minute = 10
+# Regular-session trailing: seconds after a replace request within which a Detail read may show the stop working at the
+# new price. A Detail read past it that shows the same order working, unfilled, at its old price ends the replace as not
+# taken (the old stop keeps protecting; no fence, the trail may ask again). A chosen setting, not measured; read by
+# Engine._settle_trail.
+regular_trail_confirm_seconds = 30
+# Regular-session trailing: seconds after a replace request with no Detail read showing the stop at either price, past
+# which the replace-unresolved operator fence is set (entries blocked, alert) and nothing is resent. Above
+# regular_trail_confirm_seconds. A chosen setting, not measured; read by Engine._escalate_trails.
+regular_trail_escalate_seconds = 90
+# Regular-session trailing: widest Massive book, (ask - bid) / mid, whose bid may raise the stop; a wider book raises
+# nothing. A chosen setting, not measured; read by Engine._trail_broker.
+regular_trail_max_spread_ratio = 0.02
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
 # a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
 extended_watch_max_gap_seconds = 10
@@ -378,6 +406,20 @@ balance_read_seconds = 60
 # loss is unknown and entries are refused. Above balance_read_seconds, so the history read
 # (every balance_read_seconds) gets its turn first; read by runtime.watch.
 fees_unknown_alert_seconds = 180
+# Whether the bot subscribes to the account's gRPC trade events (docs/webull-facts.md, M3 trade events) and lets an
+# event naming one of its orders move that order's Detail read ahead of its turn on the next pass. A hint only: nothing
+# is sent on an event and Detail stays the truth; false = polling alone. Read by runtime.trade_events and the CLI.
+trade_event_wakes = true
+# Seconds one trade-events subscription is held before it is ended and opened again (its gRPC deadline); above 0;
+# read by runtime.trade_events.
+event_wake_connect_seconds = 3600
+# Seconds after a trade-events subscription ended (any cause) before the next one is opened; above 0, so a
+# subscription refused at once is never reopened in a tight loop; read by runtime.trade_events.
+event_wake_reconnect_seconds = 5
+# Head start in seconds a woken order's Detail read gets within its rank: it is ordered as if last read this much
+# earlier, so it goes ahead of orders read more recently than that, and an order named before every pass delays the
+# others' reads by at most this (never starves them). Above 0; read by the engine.
+event_wake_head_start_seconds = 30
 
 [probe]
 # Shares per probe order; read by the probe command.
@@ -402,10 +444,6 @@ replace_max_move_usd = 0.50
 replace_observe_seconds = 15
 # Folder for the evidence of `python -m tickr.probes` (one sub-folder per New York date and run), relative to [run] data_dir; read by the probes.
 evidence_dir = "probes"
-# Bars reads `probes chart-client` makes next to the running bot, count; with chart_client_interval_seconds this is how long the bot is watched (20 x 30 s = 10 minutes, docs/webull-facts.md C1); read by the probes.
-chart_client_reads = 20
-# Seconds between two chart-client reads; keep 60 / this at or below half of [chart] requests_per_minute, so the API's own charts still fit in the chart's slice; read by the probes.
-chart_client_interval_seconds = 30
 # probe-extended (F7): least minutes left in the pre-market or post-market when it starts, so all five steps (the close
 # being the fifth) fit before the session ends. Worst case from the code's waits, 978 s = 16.3 minutes before request
 # times: acceptance 3 x (extended_observe_seconds + [orders] max_exit_seconds) = 117, entry entry_wait_seconds +
@@ -768,6 +806,36 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
+# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
+# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+live_max_sockets = 8
+# Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
+# is never locked out by its own dead socket.
+live_max_sockets_per_device = 2
+# Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
+live_beat_seconds = 5
+# Seconds a socket may stay without any frame from the app (a pong counts) before it is closed (4408); above
+# live_beat_seconds, so an app that answers every ping is never cut.
+live_silent_seconds = 30
+# Seconds between two checks of a socket's device (token, revocation, sign-in, app floor) while it only reads; every
+# command is checked at once. A revoked device keeps reading at most this long.
+live_auth_recheck_seconds = 5
+# Threads per socket that run its reads (watch builds and GET requests), so a long read never holds back a command.
+live_read_workers = 2
+# Largest frame an app may send, bytes; a larger one closes the socket (1009).
+live_max_frame_bytes = 65536
+# Most GET routes one socket may watch at once; a larger watch frame is refused.
+live_max_watches = 40
+# Most request and watch frames one socket may send per minute; one more closes it (4429).
+live_frames_per_minute = 600
+# Seconds a write to a socket may block (the app not reading); past it the socket is closed.
+live_send_timeout_seconds = 10
+# Watched routes rebuilt every live_fast_watch_seconds; every other watched route every live_watch_seconds.
+live_fast_watch_paths = ["/status", "/quotes"]
+# Seconds between two builds of a watched route of live_fast_watch_paths; only a changed answer is sent.
+live_fast_watch_seconds = 1
+# Seconds between two builds of every other watched route; only a changed answer is sent.
+live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
 # A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
@@ -1252,6 +1320,23 @@ stream_release_pause_seconds = 30
 # every send-to-acknowledgment wait on the monotonic clock (SharedStream.ack_waits) so this can be set from a
 # measurement; read by tickr.model.stream.
 stream_ack_timeout_seconds = 0
+# Seconds after a minute ends before Massive's REST aggregate of that minute is taken as complete: the bot's bars
+# (runtime.massive_bars) fill a stream hole and a symbol's day so far from REST only up to the latest minute that ended
+# this long ago, and refuse the bars (bars_gap) until a hole's last minute has. EXPERIMENTAL, UNMEASURED: late trade
+# reports can still change a just-ended minute; compare REST aggregates read at several delays with the next day's
+# flat file to set it; read by tickr.runtime.massive_bars.
+bars_backfill_settle_seconds = 15
+# Minutes of every symbol's stream bars the bot keeps (runtime.massive_bars); a symbol's whole day is kept only from the
+# first read that asks for it, which takes the minutes after the settled one from here. Must cover
+# bars_backfill_settle_seconds plus 3 minutes (config check); read by tickr.runtime.massive_bars.
+bars_recent_minutes = 5
+# Calendar days before the end of a prior-session history page that one REST aggregates read of a symbol covers
+# (runtime.massive_bars bars_before; data.history pages further back on its own); read by tickr.runtime.massive_bars.
+bars_before_lookback_days = 10
+# Most symbols whose whole day of stream bars the bot keeps (runtime.massive_bars); beyond it the least recently read
+# symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
+# full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
+bars_kept_symbols = 200
 # Calendar days searched back from today for the history sessions (20 sessions span about 28 calendar days with weekends
 # and holidays; a search that finds fewer refuses); read by tickr.model.massive.
 calendar_lookback_days = 60
@@ -1330,6 +1415,20 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Folder, relative to [run] data_dir, of the instrument profiles cache (tickr.data.massive_profiles): every active
+# stocks ticker of Massive's /v3/reference/tickers, downloaded once per New York day into <folder>/YYYY-MM-DD.json; a
+# file of an earlier day is deleted when today's is written; read by tickr.data.massive_profiles.
+profile_cache_dir = "massive/tickers"
+# Massive ticker type -> the security type an instrument profile carries, in the words [market_data]
+# allowed_security_types names (common stocks CS and ADR common shares ADRC count as COMMON_STOCK, as the
+# training's types file holds both); a type not listed is carried as Massive names it (ETF, WARRANT ...), so the
+# universe filter refuses it; read by tickr.data.massive_profiles.
+profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
+# Seconds between two downloads of the ticker table caused by a symbol the table does not hold (a ticker listed after
+# the day's download, often on its first day among the top gainers); within it such a symbol is refused as unknown
+# without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
+# tickr.data.massive_profiles.
+profile_unknown_refresh_seconds = 300
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
@@ -1544,16 +1643,23 @@ app_bundle_id = "bot.tickr.ios"
 # Name of the iOS app's ActivityAttributes type, sent as aps.attributes-type on start so the system knows which
 # activity to start; must match the app's widget extension; read by runtime.live_activity.
 attributes_type = "TickrActivityAttributes"
-# Seconds between pushes that only refresh prices and unrealized P&L while a position is open (sent only when they
-# changed, at priority 5, which Apple does not count against the priority 10 budget); 0 = events only (start, fill,
-# stop confirmed, pause, alarm, close, end), which leaves the card's P&L as of the last event. The same as
-# keepalive_seconds, so a refresh takes the keep-alive's place rather than adding pushes; read by runtime.live_activity.
-pnl_refresh_seconds = 60
-# Seconds without any push after which the watchdog pushes the unchanged content again, at priority 5, so the
-# activity's stale date (below) moves on while everything is calm; 0 = no keep-alive and no stale date. The same as
-# [runtime] watchdog_status_stale_seconds. Priority 5 rather than 10: it is not counted against Apple's priority 10
-# budget, which the alarm and the end need; read by runtime.live_activity.
-keepalive_seconds = 60
+# Least seconds since the last push before a push that only refreshes prices and P&L (sent only when they changed, at
+# routine_priority); 0 = events only (start, fill, stop confirmed, pause, alarm, close, end), which leaves the card's
+# P&L as of the last event. A third of keepalive_seconds: at most three routine pushes per device per keep-alive span,
+# so a moving price shows within 5 s while the iOS push budget is spent at a bounded rate; read by
+# runtime.live_activity.
+pnl_refresh_seconds = 5
+# Most seconds between two pushes: the watchdog pushes the unchanged content again, at routine_priority, at the first
+# look at least this minus [api] poll_seconds after the last push (one look early, so it is sent by the content's
+# refresh_at = push time plus this, which the app's "Refresh" countdown counts to), and the stale date (below) moves
+# on; must be above [api] poll_seconds; 0 = no keep-alive, no countdown and no stale date; read by
+# runtime.live_activity.
+keepalive_seconds = 15
+# APNs priority of the routine pushes (price refreshes and keep-alives): 10 = delivered at once, counted against the
+# app's priority 10 budget (raised by the app's NSSupportsLiveActivitiesFrequentUpdates); 5 = when the device's
+# budget allows (measured below: 16-55 s late, 4 of 10 coalesced away, so a 15 s countdown would not hold). Events
+# (start, a new state, the alarm, the end) are always 10; read by runtime.live_activity.
+routine_priority = 10
 # Seconds after each start or update push at which iOS marks the activity stale (aps.stale-date) unless another push
 # came: the app then shows the last content in grey ("No update since"); a server that is down gets the red "Bot
 # silent" from [offsite_alarm] instead. Measured with
@@ -1624,45 +1730,35 @@ push_body = "No heartbeat from the bot server: the bot can neither act nor repor
 telegram_text = "Tickr.bot server silent: no heartbeat from the bot server. Check it in AWS."
 
 [chart]
-# Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Webull market data. true makes the chart
-# feed process (python -m tickr.chartfeed, no port; the internet-facing API holds no Webull credential) build its own
-# Webull client (it then needs the app key and secret, never the account id, and uses the environment's token folder
-# next to the bot; until it is built GET /chart answers 503), and only once the newest `python -m tickr.probes
-# chart-client` run recorded for the environment has passed (C1). Gate, per
-# docs/webull-facts.md section C: C1 and C2 must pass first, and C1 in the environment being enabled (a Sandbox pass
-# does not prove Production); C3 must pass before daily ranges (1m/3m/1y) are trusted, C4 before the newest minute and
-# half days are; C5 is optional. false = GET /chart answers 503 unavailable (the demo serves its simulated world
-# instead); read by the chart feed, the api server and the request budget.
-webull_enabled = true
-# Webull bars requests the chart feed may send per 60 s for charts, count: the chart's own request budget, never the bot's;
-# exhausted = GET /chart answers 429 rate_limited, nothing is queued or retried. With webull_enabled the bot's budget for
-# the bars route is lowered by this many, so the two processes together stay within one route limit (in case Webull
-# counts per App Key); with webull_enabled it must be below the bars route limit of every environment, which must be
-# counted per 60 s (checked when the config is loaded); read by the chart feed's request budget.
-requests_per_minute = 4
-# Webull bars requests the chart feed may send per 60 s for charts while no session runs (from a minute after the extended close
-# to a minute before the next pre-market open, and all of weekends and holidays, by the session calendar), count: the
-# chart's larger slice then, so a cold chart rarely waits. The bot-side processes (the bot, the
-# nightly fetch) lose this many bars requests per 60 s from the moment the session ends to the moment the next one
-# starts, so together they stay within one route limit (C2: Webull counts it per App Key); at least requests_per_minute
-# and below the bars route limit of every environment; read by the chart feed's request budget.
-quiet_requests_per_minute = 12
-# Most bars asked per chart bars request, count (SDK maximum 1200; one day with pre- and post-market is at most 960
-# minutes, so one request covers a day); read by the api server and the chart feed.
+# Serve GET /chart (the apps' chart: any US stock, M1 to monthly candles) from Massive's REST aggregates
+# (tickr.data.massive_history: unadjusted M1 of every session, split-adjusted D). true makes the chart feed process
+# (python -m tickr.chartfeed, no port) read them with the Massive API key ([massive] api_key_variable, the only
+# credential it is given; the internet-facing API holds none). It never opens a WebSocket (Massive allows one stocks
+# socket per account, and the bot holds it) and sends no Webull request. false = GET /chart answers 503 unavailable
+# (the demo serves its simulated world instead); read by the chart feed, the api server and the chart feed's job
+# (runtime.jobtimes).
+massive_enabled = true
+# Seconds one Massive aggregates request of the chart feed may take before it fails (its own, shorter than [massive]
+# http_timeout_seconds, which sizes the model's large downloads), so a hung read ends before the API stops waiting
+# (feed_answer_timeout_seconds); read by the chart feed (tickr.data.massive_history).
+read_timeout_seconds = 15
+# Most bars asked per chart bars request, count (one day with pre- and post-market is at most 960 minutes, so one
+# request covers a day; a year of daily bars is at most 366 calendar days); read by the api server and the chart feed.
 bars_per_request = 1200
 # Seconds the M1 bars of a day still in progress, and the daily series while a session day is not over, are served from
-# memory before Webull is read again; closed days are kept on disk; read by the api server.
+# memory before Massive is read again; closed days are kept on disk; read by the api server.
 live_ttl_seconds = 30
 # Seconds after a session's extended close (20:00 ET, 17:00 on half days) before its M1 bars count as final and are
-# written to the disk cache; until then they are served from memory and read again after live_ttl_seconds (Webull
-# returns only finalized minutes, so a read just after the close can miss the last one); a day without bars is never
-# written; read by the api server.
+# written to the disk cache; until then they are served from memory and read again after live_ttl_seconds (a read
+# just after the close can miss the last minute); a day without bars is never written; read by the api server.
 closed_day_settle_seconds = 300
 # Chart cache folder relative to [run] data_dir; settled days' M1 bars go to <cache_dir>/<environment>/<symbol>/<NY
-# date>.json (minute bars are unadjusted, so a settled day never changes); read by the api server and maintain.
-cache_dir = "chart"
+# date>.json (minute bars are unadjusted, so a settled day never changes). Named after the source, so no day cached
+# from an earlier source is served as Massive's (a folder of an earlier source is no longer read or pruned); read by
+# the api server and maintain.
+cache_dir = "chart-massive"
 # Days, counted back from today's New York date, a settled day's file stays in the chart cache; `tickr maintain`
-# deletes older ones (a later chart of that day reads it from Webull again). At least session_lookback_days; read by
+# deletes older ones (a later chart of that day reads it from Massive again). At least session_lookback_days; read by
 # maintain.
 cache_max_age_days = 30
 # Most calendar days walked back to find the sessions of a 1d or 5d chart range (weekends and holidays are skipped);
@@ -1670,18 +1766,18 @@ cache_max_age_days = 30
 session_lookback_days = 14
 # Folder of the chart feed's handoff, relative to [run] data_dir (one plain folder name): the API writes one request
 # file per bars read under <feed_dir>/requests, the chart feed (python -m tickr.chartfeed, the one process with the
-# chart's Webull client; the internet-facing API holds no Webull credential or token) answers under <feed_dir>/answers
-# and states whether it serves in <feed_dir>/state.json; read by the api server and the chart feed.
+# chart's Massive client; the internet-facing API holds no market-data credential or token) answers under
+# <feed_dir>/answers and states whether it serves in <feed_dir>/state.json; read by the api server and the chart feed.
 feed_dir = "chart-feed"
 # Seconds between two looks for a new request (the chart feed) or for its answer (the api server): the most a chart
-# read waits for the handoff itself, on top of the Webull read; a look is one folder listing or one file open; read by
+# read waits for the handoff itself, on top of the Massive read; a look is one folder listing or one file open; read by
 # the chart feed and the api server.
 feed_poll_seconds = 0.25
 # Seconds the api server waits for the chart feed's answer to one bars read before that read fails as unavailable
 # (GET /chart 503, nothing retried); also the age past which the chart feed drops a request unread and deletes an
-# answer nobody fetched. Must be above one Webull read of every environment (http_connect_timeout_seconds +
-# http_read_timeout_seconds = 15 s) plus feed_poll_seconds, checked when the config is loaded; read by the api server
-# and the chart feed.
+# answer nobody fetched. Must be above one Massive read (read_timeout_seconds; one request, as bars_per_request is
+# asked as its page size) plus feed_poll_seconds, checked when the config is loaded; read by the api server and the
+# chart feed.
 feed_answer_timeout_seconds = 20
 
 [parity]

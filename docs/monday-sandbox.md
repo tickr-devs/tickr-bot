@@ -162,29 +162,6 @@ limit of 30 requests per 60 s per route that the bot uses.
   The bot journals each change of its subscribed set (a `stream-subscriptions` event with
   `added`, `removed` and the whole `subscribed` set), so a symbol missing from the report
   can be checked against what was subscribed and when.
-- **Chart C1** (a second Webull client next to the running bot): needs
-  `[chart] webull_enabled = true` in `config/bot.toml` from before the bot started, so the
-  bot has left the chart its slice of the bars limit. If you want C1 on Monday, set it on
-  Sunday evening and do not touch the config after the bot starts. The API does
-  not become a second Webull client by that setting: it builds no chart client until this
-  probe is recorded as passed (GET /chart answers 503 and says so). With the chart on, the
-  launchd API job is given the active environment's app key and app secret only (never the
-  account id; docs/operations.md, "The API job and the Webull keys"), and only after its plist
-  is rendered and reinstalled with the chart on. If that 503 names an unfinished run or a summary it
-  cannot read, run the probe again; for an unreadable one, first delete that run's folder
-  under `data/probes/`. Then, any time the bot
-  runs: `python -m tickr.probes chart-client SYM`. It reads one bar every 30 s for 10
-  minutes, watches that the bot keeps reading the broker and that the token folder does not
-  change, and prints `passed` or `failed`. Do not open charts in the apps while it runs: they
-  share the same four requests a minute. It refuses without a running bot, with the chart off,
-  when the config changed after the bot started, and while the bot has a position or a working
-  order (run it while the bot is flat: if the second client breaks the bot's broker access,
-  nothing is then open). That check is made once, at the start, so the best time is outside
-  the entry window. On Monday the bot starts after the manual probes, so: after the last
-  entry at 15:40.
-- Both write their evidence to `data/probes/<date>/`: paste `summary.json` into the project
-  chat. Until both are recorded for an environment, `[chart] webull_enabled` goes back to
-  `false` there after the probe.
 - **Order probes F1 to F6** (two 1-share trades, replace of a stop): manual-trade.md, "Probe
   day". Not while the bot runs.
 

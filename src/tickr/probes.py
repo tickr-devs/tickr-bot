@@ -1,16 +1,7 @@
-"""Read-only Webull probes for the owner's Mac: `python -m tickr.probes <command> SYMBOL`.
+"""Read-only Webull probes for the owner's Mac: `python -m tickr.probes <command> ...`.
 
-They answer open facts of docs/webull-facts.md (no order is sent). Section C, with chart bars
-reads (no account route, the account id is never read):
-
-- `chart-client` (C1): can a second Webull client read next to the running bot? It reads bars
-  from its own market-data-only client while the bot runs, and after each read notes whether the
-  bot still reads the broker and whether the token folder changed. It runs only inside the
-  chart's own slice of the bars limit: `[chart] webull_enabled` must be true, and the config
-  file must not have changed since the bot started (the bot gave up that slice when it started).
-  If the experiment fails the bot may lose its broker reads, so it REFUSES to start while the
-  bot's status or its last broker read shows a position or a working order of its own, or
-  either cannot be read or is stale.
+They answer open facts of docs/webull-facts.md (no order; only the history probes read the
+account, and the account id is never read by them).
 
 Section H, account read only (the adapter reads the account id itself; it is never printed):
 
@@ -22,8 +13,7 @@ Section H, account read only (the adapter reads the account id itself; it is nev
 
 Every request is sent once and never repeated. Evidence goes to
 `<data_dir>/<[probe] evidence_dir>/<NY date>/<probe>-<UTC time>/`: one JSON line per request and
-a `summary.json`. Nothing in it names the account or a credential; the token folder is described
-by file count, sizes and modification times only.
+a `summary.json`. Nothing in it names the account or a credential.
 """
 
 from __future__ import annotations
@@ -31,23 +21,17 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 from tickr import config as config_module
 from tickr.api import contract as api
-from tickr.api.chart import CHART_SYMBOL
-from tickr.broker.base import BrokerError, RateLimited
-from tickr.broker.budget import BudgetExhausted
+from tickr.broker.base import BrokerError
 from tickr.broker.webull import (
-    BrokerReadFailed,
     broker_from_config,
-    chart_market_data_from_config,
 )
 from tickr.calendar import (
     NEW_YORK,
@@ -55,23 +39,12 @@ from tickr.calendar import (
 )
 from tickr.cli import data_paths
 from tickr.config import Config, ConfigError
-from tickr.data.base import BarSpan, MarketData, MarketDataError, SymbolsRefused
-from tickr.engine.core import Fence
 from tickr.lock import recorded_holder
 
 MICROSECONDS_PER_MILLISECOND = 1000  # unit factor: the history window's milliseconds
-# One bar is enough: the probes count requests and answers, never prices.
-BARS_PER_READ = 1
-
-OK = "ok"
-NOT_SENT = "not-sent"
-HTTP_429 = "http-429"
-READ_FAILED = "read-failed"
-ERROR = "error"
 
 PASSED = "passed"
 UNFINISHED = "unfinished"
-FAILED = "failed"
 
 SUMMARY_FILE = "summary.json"
 EXIT_ANSWERED = 0
@@ -80,32 +53,10 @@ EXIT_REFUSED = 3
 EXIT_NO_ANSWER = 4
 
 Clock = Callable[[], datetime]
-Sleep = Callable[[float], None]
 
 
 class ProbeRefused(Exception):
     """The probe may not run now; nothing was sent. The message is the single cause."""
-
-
-def read_once(market: MarketData, symbol: str, now: datetime) -> dict[str, Any]:
-    """One bars request and what came back, as evidence. Never raises for a broker answer."""
-    try:
-        bars = market.history_bars(symbol, BarSpan.M1, now, BARS_PER_READ)
-    except BudgetExhausted as exc:  # our own budget refused: nothing was sent
-        return {"outcome": NOT_SENT, "cause": exc.cause}
-    except RateLimited:
-        return {"outcome": HTTP_429}
-    except (BrokerReadFailed, SymbolsRefused) as exc:
-        return {"outcome": READ_FAILED, "http_status": exc.http_status, "code": exc.code}
-    except (BrokerError, MarketDataError) as exc:
-        return {"outcome": ERROR, "type": type(exc).__name__}
-    return {"outcome": OK, "bars": len(bars)}
-
-
-def _wait_until(due: datetime, now: Clock, sleep: Sleep) -> None:
-    delay = (due - now()).total_seconds()
-    if delay > 0:
-        sleep(delay)
 
 
 def _append(path: Path, row: dict[str, Any]) -> None:
@@ -126,46 +77,9 @@ def evidence_folder(cfg: Config, probe: str, at: datetime) -> Path:
     return folder
 
 
-def _require_symbol(symbol: str) -> None:
-    if not CHART_SYMBOL.match(symbol):
-        raise ProbeRefused(f"{symbol!r} is not a ticker")
-
-
-def _counts(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for row in rows:
-        counts[row["outcome"]] = counts.get(row["outcome"], 0) + 1
-    return counts
-
-
 # --------------------------------------------------------------------------------------------
-# chart-client (C1)
+# next to a running bot
 # --------------------------------------------------------------------------------------------
-
-
-def token_fingerprint(folder: Path) -> list[tuple[int, int]]:
-    """Size and modification time of every file in the token folder. Never a name or content."""
-    if not folder.is_dir():
-        return []
-    stats = [path.stat() for path in folder.rglob("*") if path.is_file()]
-    return sorted((stat.st_size, stat.st_mtime_ns) for stat in stats)
-
-
-def bot_health(cfg: Config, at: datetime) -> dict[str, Any]:
-    """What the bot's own status file says about its broker reads right now."""
-    path = cfg.root / cfg.run.data_dir / cfg.api.status_file
-    try:
-        status = api.read_status(path)
-    except (OSError, api.ContractError) as exc:
-        return {"readable": False, "type": type(exc).__name__}
-    last_read = status.freshness.last_broker_read_at
-    return {
-        "readable": True,
-        "status_age_seconds": round((at - status.written_at).total_seconds()),
-        "last_broker_read_at": None if last_read is None else last_read.isoformat(),
-        "broker_read_failed": any(fence.kind.split(":", 1)[0] == Fence.BROKER_READ
-                                  for fence in status.fences),
-    }
 
 
 def _refuse_while_exposed(cfg: Config, at: datetime) -> None:
@@ -200,123 +114,6 @@ def _refuse_while_exposed(cfg: Config, at: datetime) -> None:
     if account.positions or any(order.ours for order in account.orders):
         raise ProbeRefused("the broker shows a position or a working order of the bot's; run "
                            "this probe while it is flat")
-
-
-def client_problems(rows: Sequence[dict[str, Any]], token_changed: bool,
-                    status_stale_seconds: Decimal) -> list[str]:
-    """Every reason the run does not show a second client living next to the bot."""
-    problems = []
-    refused = [row["seq"] for row in rows if row["outcome"] != OK]
-    if refused:
-        problems.append(f"probe reads not answered: {refused}")
-    if token_changed:
-        problems.append("the token folder changed during the run")
-    for row in rows:
-        bot = row["bot"]
-        if not bot["readable"]:
-            problems.append(f"read {row['seq']}: the bot's status file was unreadable")
-        elif bot["status_age_seconds"] > status_stale_seconds:
-            problems.append(f"read {row['seq']}: the bot's status was "
-                            f"{bot['status_age_seconds']} s old")
-        elif bot["broker_read_failed"]:
-            problems.append(f"read {row['seq']}: the bot reports failing broker reads")
-    reads = [row["bot"].get("last_broker_read_at") for row in rows]
-    if reads and (reads[0] is None or reads[-1] is None or
-                  datetime.fromisoformat(reads[-1]) <= datetime.fromisoformat(reads[0])):
-        problems.append("the bot's last broker read did not move during the run")
-    return problems
-
-
-def chart_client(cfg: Config, config_path: Path, symbol: str, *, now: Clock, sleep: Sleep,
-                 market: Callable[[Config], MarketData] = chart_market_data_from_config,
-                 ) -> tuple[str, Path]:
-    _require_symbol(symbol)
-    _, lock_path = data_paths(cfg)
-    if recorded_holder(lock_path) is None:
-        raise ProbeRefused("no bot process is recorded in the lock; this probe is about a "
-                           "second client next to the running bot")
-    if not cfg.chart.webull_enabled:
-        raise ProbeRefused("[chart] webull_enabled is false: the bot keeps the whole bars "
-                           "limit, so these reads would not be inside any budget")
-    if config_path.stat().st_mtime_ns > lock_path.stat().st_mtime_ns:
-        raise ProbeRefused(f"{config_path} changed after the bot started; the running bot may "
-                           "not have given up the chart's slice of the bars limit")
-    _refuse_while_exposed(cfg, now())
-    probe = cfg.probe
-    if probe.chart_client_reads <= 1:
-        raise ProbeRefused("[probe] chart_client_reads must be above 1")
-    source = market(cfg)  # its own market-data-only client and the chart's own budget
-    token_folder = cfg.root / cfg.run.data_dir / cfg.environment.token_dir
-    token_before = token_fingerprint(token_folder)
-    started = now()
-    folder = evidence_folder(cfg, "chart-client", started)
-    out = folder / "reads.jsonl"
-    for seq in range(probe.chart_client_reads):
-        _wait_until(started + timedelta(seconds=seq * probe.chart_client_interval_seconds),
-                    now, sleep)
-        sent_at = now()
-        answer = read_once(source, symbol, sent_at)
-        _append(out, {"seq": seq, "sent_at": sent_at.isoformat(), **answer,
-                      "bot": bot_health(cfg, now())})
-    rows = _rows(out)
-    token_after = token_fingerprint(token_folder)
-    problems = client_problems(rows, token_after != token_before,
-                               cfg.api.status_stale_seconds)
-    verdict = FAILED if problems else PASSED
-    (folder / SUMMARY_FILE).write_text(json.dumps({
-        "probe": "chart-client", "environment": cfg.environment_name, "symbol": symbol,
-        "started_at": started.isoformat(), "finished_at": now().isoformat(),
-        "outcomes": _counts(rows),
-        "token_files": {"before": len(token_before), "after": len(token_after),
-                        "changed": token_after != token_before},
-        "problems": problems, "verdict": verdict,
-    }, indent=1, sort_keys=True) + "\n", "utf-8")
-    return verdict, folder
-
-
-def chart_client_gate(cfg: Config) -> str | None:
-    """Why the API may not build its own Webull chart client yet, or None once it may: the
-    newest `chart-client` run recorded for this environment must have passed. With
-    `[chart] webull_enabled` the API process is itself a second Webull client next to the bot
-    (C1), so it waits for the probe, which runs that experiment with the bot flat and watched.
-    A summary that cannot be read counts as a run that did not pass. A run folder without a
-    summary (the probe crashed or is still running) is a run of unknown environment that did
-    not pass, as new as the newest file in it."""
-    how = ("run `python -m tickr.probes chart-client SYMBOL` next to the running bot, then "
-           "start the API again")
-    remove = "remove that run's folder, then "
-    root = cfg.root / cfg.run.data_dir / cfg.probe.evidence_dir
-    newest: tuple[datetime, str] | None = None
-    for folder in sorted(root.glob("*/chart-client-*")):
-        path = folder / SUMMARY_FILE
-        if not path.exists():
-            try:
-                changed = max(item.stat().st_mtime for item in (folder, *folder.iterdir()))
-            except OSError as exc:
-                return (f"chart probe C1: {folder.name} cannot be read "
-                        f"({type(exc).__name__}); {remove}{how}")
-            run = (datetime.fromtimestamp(changed, UTC), UNFINISHED)
-            if newest is None or run[0] > newest[0]:
-                newest = run
-            continue
-        try:
-            summary = json.loads(path.read_text("utf-8"))
-            if summary["environment"] != cfg.environment_name:
-                continue
-            run = (datetime.fromisoformat(summary["started_at"]), str(summary["verdict"]))
-            if run[0].tzinfo is None:
-                raise ValueError("started_at has no time zone")
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            return (f"chart probe C1: {path.parent.name}/{SUMMARY_FILE} cannot be read "
-                    f"({type(exc).__name__}); {remove}{how}")
-        if newest is None or run[0] > newest[0]:
-            newest = run
-    if newest is None:
-        return f"chart probe C1 is not recorded for {cfg.environment_name}; {how}"
-    if newest[1] != PASSED:
-        return (f"chart probe C1 last ended {newest[1]!r} for {cfg.environment_name} "
-                f"({newest[0].isoformat()}); {how}")
-    return None
 
 
 # --------------------------------------------------------------------------------------------
@@ -452,8 +249,6 @@ def history_since(cfg: Config, *, now: Clock, broker: Callable[[Config], Any],
 
 # Replaced in tests with fakes.
 NOW: Clock = lambda: datetime.now(UTC)  # noqa: E731
-SLEEP: Sleep = time.sleep
-CLIENT_MARKET: Callable[[Config], MarketData] = chart_market_data_from_config
 HISTORY_BROKER: Callable[[Config], Any] = broker_from_config
 
 
@@ -462,8 +257,6 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("chart-client", help="C1: a second client next to the running bot"
-                   ).add_argument("symbol")
     sub.add_parser("history", help="H2: order-history page size and row order (read only; "
                    "next to a running bot only while it is flat)")
     sub.add_parser("history-since", help="H2b: does the order history take start_time, "
@@ -480,16 +273,13 @@ def main(argv: list[str] | None = None) -> int:
             verdict, folder = history_since(cfg, now=NOW, broker=HISTORY_BROKER)
             print(f"history-since: {verdict}; evidence in {folder}")
             return EXIT_ANSWERED if verdict == PASSED else EXIT_NO_ANSWER
-        verdict, folder = chart_client(cfg, args.config, args.symbol, now=NOW, sleep=SLEEP,
-                                       market=CLIENT_MARKET)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
     except (ProbeRefused, BrokerError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
-    print(f"{args.command}: {verdict}; evidence in {folder}")
-    return EXIT_ANSWERED if verdict == PASSED else EXIT_NO_ANSWER
+    raise AssertionError(f"unhandled command {args.command}")  # argparse allows no other
 
 
 if __name__ == "__main__":  # pragma: no cover

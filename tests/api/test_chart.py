@@ -27,8 +27,8 @@ from tickr.api.chart import (
 )
 from tickr.api.contract import ChartInterval, ChartPendingV1, ChartRange
 from tickr.api.server import make_server, settings_from_config
-from tickr.broker.budget import BudgetExhausted, RequestBudget, RouteLimit
-from tickr.broker.webull import Route, WebullMarketData, WireResponse
+from tickr.broker.budget import BudgetExhausted
+from tickr.broker.webull import Route, WireResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.base import BarSpan, FakeMarketData, SessionBar
 from tickr.demo.world import World, day_bars, flat_bars
@@ -77,7 +77,7 @@ def daily(day: date, o: str, h: str, lo: str, c: str, v: str = "1000") -> Sessio
 
 
 def settings(tmp_path: Path, **overrides) -> ChartSettings:
-    base = ChartSettings(webull_enabled=False, bars_per_request=1200, live_ttl=TTL,
+    base = ChartSettings(enabled=False, bars_per_request=1200, live_ttl=TTL,
                          closed_day_settle=SETTLE,
                          cache_dir=tmp_path / "chart", calendar_dir=CALENDAR_DIR,
                          session_lookback_days=14)
@@ -515,7 +515,7 @@ def test_a_partial_five_days_without_a_retry_after_is_rate_limited(tmp_path):
 
 
 def test_no_source_is_unavailable_with_the_cause(tmp_path):
-    with pytest.raises(ChartRefused, match=r"webull_enabled = false") as refused:
+    with pytest.raises(ChartRefused, match=r"massive_enabled = false") as refused:
         Chart(settings(tmp_path)).answer("ABCD", IV.M1, R.D1, ny(MONDAY, "12:00"))
     assert refused.value.error == "unavailable"
 
@@ -558,7 +558,7 @@ def test_good_queries_parse():
 def served(tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     api = settings_from_config(cfg)
-    assert api.chart.cache_dir == tmp_path / "data" / "chart" / "sandbox"
+    assert api.chart.cache_dir == tmp_path / "data" / "chart-massive" / "sandbox"
     api = replace(api, port=0, chart=replace(api.chart, calendar_dir=CALENDAR_DIR))
     server = make_server(api, lambda: ny(MONDAY, "21:00"))
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
@@ -571,7 +571,7 @@ def served(tmp_path):
 def test_http_chart_is_off_by_default(served):
     resp, payload = request(served, "GET", "/chart?symbol=AAPL&interval=1m&range=1d")
     assert resp.status == 503 and doc(payload)["error"] == "unavailable"
-    assert "webull_enabled" in doc(payload)["cause"]
+    assert "massive_enabled" in doc(payload)["cause"]
 
 
 @pytest.mark.parametrize("query", [
@@ -599,26 +599,6 @@ def test_http_chart_matches_the_schema(served, tmp_path):
     assert resp.status == 405
 
 
-def test_http_spent_budget_is_200_with_pending(served):
-    """The real Webull adapter over a recorded transport with a one-request chart budget: the
-    second chart is answered with nothing yet and the budget's own wait, never a 429."""
-    budget = RequestBudget(RouteLimit(1, 60, 60), clock=lambda: 0.0)
-    transport = Scripted(WireResponse(200, {"result": [{"symbol": "ABCD", "delay_minutes": "0",
-                                                         "result": []}]}))
-    served.chart.use(WebullMarketData(transport, budget, "US_STOCK", "DAY_1",
-                                      "RELATIVE_VOLUME_10D", 100,
-                                      utc_now=lambda: ny(MONDAY, "21:00")))
-    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=1d&range=1m")
-    assert resp.status == 200 and doc(payload)["bars"] == []
-    assert doc(payload)["pending"] is None
-    resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=1m&range=1d")
-    body = doc(payload)
-    assert resp.status == 200 and errors(schema("chart-v1"), body) == []
-    assert body["bars"] == [] and body["cause"] is None
-    assert body["pending"] == {"read": 0, "total": 1, "retry_after_seconds": "60.000"}
-    assert len(transport.sent) == 1  # nothing queued, nothing retried
-
-
 def test_http_budget_refusal_without_a_wait_is_429(served, tmp_path):
     fake, _ = a_day(tmp_path)
     fake.limit("history_bars", 0)
@@ -630,7 +610,7 @@ def test_http_budget_refusal_without_a_wait_is_429(served, tmp_path):
 
 def chart_on(tmp_path: Path) -> config.Config:
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=True))
+    return replace(cfg, chart=replace(cfg.chart, massive_enabled=True))
 
 
 def _feed(cfg: config.Config) -> chartfeed.FeedPaths:
@@ -709,8 +689,10 @@ def test_a_feed_that_does_not_answer_is_503_and_its_request_is_withdrawn(served,
 
 def test_chart_off_attaches_nothing(served, tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    cfg = replace(cfg, chart=replace(cfg.chart, webull_enabled=False))
+    cfg = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
     assert attach_chart_source(served, cfg) is None
+    on = replace(cfg, chart=replace(cfg.chart, massive_enabled=True))
+    assert attach_chart_source(served, on) is not None
 
 
 # ---------------------------------------------------------------- demo

@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:live-watch-v1",
+  "title": "LiveWatchV1",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "watches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "watch": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "have": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "epoch": {
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "epoch",
+                  "sha256"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "watch",
+          "path",
+          "have"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "type": {
+      "type": "string",
+      "const": "watch"
+    }
+  },
+  "required": [
+    "id",
+    "watches",
+    "type"
+  ],
+  "additionalProperties": false
+}

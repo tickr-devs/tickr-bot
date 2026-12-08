@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:live-hello-v1",
+  "title": "LiveHelloV1",
+  "type": "object",
+  "properties": {
+    "protocol": {
+      "type": "integer"
+    },
+    "epoch": {
+      "type": "string"
+    },
+    "server_now": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "access_expires_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "beat_seconds": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+    },
+    "silent_seconds": {
+      "type": "string",
+      "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+    },
+    "type": {
+      "type": "string",
+      "const": "hello"
+    }
+  },
+  "required": [
+    "protocol",
+    "epoch",
+    "server_now",
+    "access_expires_at",
+    "beat_seconds",
+    "silent_seconds",
+    "type"
+  ],
+  "additionalProperties": false
+}

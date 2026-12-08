@@ -296,6 +296,60 @@ forwarded: one carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or Tailscale's
 headers came through `tailscale serve`, whose caller chose its `Host`, and gets `403
 forbidden_host`. So a copy of the Simulator's file opens nothing from the tailnet.
 
+## Live socket
+
+The apps hold one WebSocket to the remote port while they are in the foreground: `GET /live`
+with `Upgrade: websocket` (api/live.py). It carries the API's own routes: no document is defined
+for the socket alone.
+
+**Opening.** Only on the remote port (the local port answers 404), never with an `Origin` header
+(403: an app sends none, a browser always does), and only with what any request there needs:
+the device's bearer token and the `Tickr-App` header, checked by the same code and counted by the
+same failed-token limit. A refusal is the usual JSON error before any upgrade (401, 403, 409,
+429 with `Retry-After`, 503). A plain `GET /live` without the upgrade is 400. Over
+`[api] live_max_sockets` open sockets the upgrade is 503; a device's upgrade over
+`live_max_sockets_per_device` closes that device's oldest socket (4409).
+
+**Frames.** Text frames, one JSON object each, schemas `live-*-v1`.
+
+| Frame | Direction | What it is |
+|---|---|---|
+| `hello` | bot -> app | first frame: protocol, epoch (a new one per API process: every `rev` restarts), server clock, when the socket's access token expires, beat and silence limits |
+| `request` | app -> bot | one route: `method` (GET, POST, PUT), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
+| `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
+| `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
+| `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
+| `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
+
+Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
+`/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/advisor/decision`,
+`/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
+Sign-in, refresh, sign-out, pairing and push tokens stay HTTP. Another route is a 404 reply; a
+frame with an unknown `type` or out-of-shape fields is a 400 reply; a frame without an `id` or
+not a JSON object closes the socket (1008), as does a binary frame (1003) and more than
+`live_frames_per_minute` frames (4429).
+
+A request runs through the same handler code as over HTTP, with the socket's device: same
+validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
+the first answer; the other writes have no remembered answer and are never re-sent on their own).
+Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read.
+
+**Watches.** Each watched route is built again every `live_fast_watch_seconds` (the routes of
+`live_fast_watch_paths`) or `live_watch_seconds`, whatever its files say, so an answer that depends
+on the clock (a stale status) changes on time. Only a changed answer (status and body) is sent; a
+failed build is sent with its error status. A `beat` names every watch's last build, so an app
+can tell a route that is no longer built from one that did not change.
+
+**Closing.** The device is checked again (same device entry and sign-in, revocation floor,
+access expiry, sign-in authority, app floor) before every write and every
+`live_auth_recheck_seconds`; these checks present no new credential and count nothing against the
+failed-token limit. Close codes: 4401 the access token expired or was renewed (`POST
+/session/refresh` closes the device's sockets at once; the app opens a new one with the new
+token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
+the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
+4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
+
 ## Wire rules
 
 - Money, prices and quantities are decimal strings (`"12.34"`), never JSON numbers.
@@ -548,10 +602,8 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `universe_conflicting_rows`, `universe_exchange`, `universe_currency`,
   `universe_type_unknown`, `universe_type` (each {measured});
 - latest size: `binding_not_proven`; chart: `no_chart_bars` {interval, source, symbol, range};
-- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] webull_enabled = false`),
-  `chart_check_not_run` {environment}, `chart_check_not_passed` {verdict, environment},
-  `chart_check_unreadable` {folder, error}, `chart_check_error` {error} (the chart probe C1
-  gate), `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
+- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] massive_enabled = false`),
+  `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
   a read's `chart_read_budget` {detail} (429), `chart_data_delayed` {minutes, symbols, or
   detail}, `chart_symbol_unknown` {detail}, `chart_read_failed` {error, detail}, a calendar's
   `calendar_error` {detail}; the query's `chart_symbol_invalid` {symbol},
@@ -1345,8 +1397,6 @@ name, `tests/test_config.py`.)
     a host without machine services (`[api] system_services = "none"`).
   Then, for each environment that requires owner authorization:
   - `keys`: `keys_present` (`unknown` when null).
-  - `data_probe`: chart probe C1 recorded as passed for that environment (the hard gate of
-    `docs/webull-facts.md` section C; `probes.chart_client_gate`). C2 is not a gate there.
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 
@@ -1575,6 +1625,14 @@ reading the file, since no publisher runs to update or end it. On
   and again when the regular session opens or closes, so the app shows it as sent. Added after
   version 1 shipped. An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
   alarm with "Other reason".
+  `pushed_at` (unix seconds this content was pushed: a start, an update or a keep-alive) and
+  `refresh_at` (when the next push is due at the latest: `pushed_at` plus `[live_activity]
+  keepalive_seconds`; the keep-alive is sent up to one `[api] poll_seconds` before it, never
+  after, delivery time aside), so the card counts "Refresh m:ss" down to the next push and starts over
+  on each one; `refresh_at` is null when no push is due (keep-alives off, the silent alarm, the
+  end), both are null in the off-server alarm and in a state file written before them. Routine
+  pushes (a price refresh, at least `pnl_refresh_seconds` after the last push, and the
+  keep-alive) go at `[live_activity] routine_priority`. Added after version 1 shipped.
 
 ### GET /journal (read-only)
 
@@ -1736,7 +1794,7 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Daily candles: one D bar per New York date; `1w` (from Monday) and `1mo` (from the 1st) are
   merged from them; their `start` is 00:00 New York time of the candle's first calendar day and
   `extended` is false. The range start is moved back to the start of its week or month, so the
-  first candle is whole. Daily bars are forward-adjusted, minute bars are not (SDK docstring).
+  first candle is whole. Daily bars are split-adjusted, minute bars are not.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact decimals.
 - Cache: a session's M1 bars are kept on disk under `<data_dir>/<[chart] cache_dir>/
@@ -1747,31 +1805,17 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   session the daily series is kept until the next pre-market opens.
 - Pruning: the disk cache grows by one file per symbol and settled day charted (about 100 KB each
   at most); `tickr maintain --apply` deletes day files older than `[chart] cache_max_age_days`
-  (docs/operations.md). A pruned day is read from Webull again when charted.
-- Budget: the chart has its own request budget, `[chart] requests_per_minute` per 60 s, never the
-  bot's; while no session runs (from a minute after the extended close to a minute before the next
-  pre-market, weekends and holidays) it is `[chart] quiet_requests_per_minute`, and the bot side
-  gives that much up meanwhile, so the two together stay within one bars route limit. A 1d/5d range costs at most one request per uncached session, a daily range one, so a
-  cold 5d can need more than one window. When the budget refuses a read, reading stops: the answer
-  is `200` with what was read so far and `pending` (above); for 1d/5d that is the newest sessions
-  up to the refused one, one contiguous run (an older session behind it is not added even when it
-  is cached). Every session read is cached as usual, so the next ask after the wait reads only
-  what is missing. Only a refusal that cannot say when the budget refills is `429 rate_limited`;
-  nothing is queued or retried.
-  With the chart on, the bot's own budget for the bars route is lowered by the same number, so the
-  two processes together never pass one route limit (docs/webull-facts.md, section C).
-- Off by default: `[chart] webull_enabled = false` answers every chart `503 unavailable` with that
-  cause. Turned on, the API first looks for the chart probe C1: until the newest
-  `python -m tickr.probes chart-client` run recorded for the environment (`summary.json`
-  under `<data_dir>/<[probe] evidence_dir>/`) says `passed`, it builds no Webull client and every
-  chart is `503 unavailable` with that cause; it looks once, when it starts. After that,
-  `python -m tickr.api` builds its own Webull market-data client in a
-  background thread once it serves (status and commands never wait for it, even while the token
-  awaits confirmation): it needs the app key and secret in its environment (the launchd job and
-  the container do not load them for the API today) and uses the environment's token folder; it
-  never reads the account id and refuses any non-market-data route. Until the client is ready
-  `/chart` answers `503` "starting"; if it cannot be built, `503` with the cause. The gate for
-  turning it on is in docs/webull-facts.md, section C (C1 and C2, C1 in that environment). `tickr demo` serves its simulated world here (regular session only).
+  (docs/operations.md). A pruned day is read from Massive again when charted.
+- Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
+  (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
+  per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
+  daily bars. A source that refuses for its own request limit stops reading: the answer is `200`
+  with what was read so far and `pending` (above); for 1d/5d that is the newest sessions up to
+  the refused one, one contiguous run. Only a refusal that cannot say when to ask again is
+  `429 rate_limited`; nothing is queued or retried.
+- Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
+  Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
+  `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
 - Delayed data (`delay_minutes` not 0), a failed read or a calendar refusal is `503 unavailable`
   with the cause.
 

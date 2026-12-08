@@ -282,7 +282,15 @@ def test_a_book_only_symbol_is_followed_and_its_prints_are_not_kept(rig: Rig) ->
     rig.ack("REG")
     rig.quote(symbol="REG")
     assert rig.market.ticks.book("REG") is not None  # the book is on the stream
-    assert rig.feed.quote("REG") is None  # not watched: nothing served to the engine
+    rig.feed.refresh([], books=["REG"])
+    seen = rig.feed.quote("REG")  # the book alone, for the regular stop trail
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.90")
+    assert seen.prints == () and seen.newest_print is None and not seen.feed_alive
+    rig.market.connected = False
+    rig.feed.refresh([], books=["REG"])
+    seen = rig.feed.quote("REG")
+    assert seen is not None and seen.quote is None and seen.stream_down
+    rig.market.connected = True
     rig.feed.refresh(["REG"])  # 16:00: now watched, with the book already there
     seen = rig.feed.quote("REG")
     assert seen is not None and seen.quote is not None and seen.prints == ()
