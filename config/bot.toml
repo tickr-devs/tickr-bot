@@ -1312,6 +1312,23 @@ stream_release_pause_seconds = 30
 # every send-to-acknowledgment wait on the monotonic clock (SharedStream.ack_waits) so this can be set from a
 # measurement; read by tickr.model.stream.
 stream_ack_timeout_seconds = 0
+# Seconds after a minute ends before Massive's REST aggregate of that minute is taken as complete: the bot's bars
+# (runtime.massive_bars) fill a stream hole and a symbol's day so far from REST only up to the latest minute that ended
+# this long ago, and refuse the bars (bars_gap) until a hole's last minute has. EXPERIMENTAL, UNMEASURED: late trade
+# reports can still change a just-ended minute; compare REST aggregates read at several delays with the next day's
+# flat file to set it; read by tickr.runtime.massive_bars.
+bars_backfill_settle_seconds = 15
+# Minutes of every symbol's stream bars the bot keeps (runtime.massive_bars); a symbol's whole day is kept only from the
+# first read that asks for it, which takes the minutes after the settled one from here. Must cover
+# bars_backfill_settle_seconds plus 3 minutes (config check); read by tickr.runtime.massive_bars.
+bars_recent_minutes = 5
+# Calendar days before the end of a prior-session history page that one REST aggregates read of a symbol covers
+# (runtime.massive_bars bars_before; data.history pages further back on its own); read by tickr.runtime.massive_bars.
+bars_before_lookback_days = 10
+# Most symbols whose whole day of stream bars the bot keeps (runtime.massive_bars); beyond it the least recently read
+# symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
+# full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
+bars_kept_symbols = 200
 # Calendar days searched back from today for the history sessions (20 sessions span about 28 calendar days with weekends
 # and holidays; a search that finds fewer refuses); read by tickr.model.massive.
 calendar_lookback_days = 60
