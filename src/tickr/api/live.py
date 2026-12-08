@@ -44,6 +44,7 @@ from decimal import Decimal
 from typing import Any
 
 from websockets.datastructures import Headers
+from websockets.extensions.permessage_deflate import ServerPerMessageDeflateFactory
 from websockets.frames import Opcode
 from websockets.http11 import Request
 from websockets.protocol import State
@@ -513,14 +514,20 @@ def handshake(path: str, headers: list[tuple[str, str]],
     HTTP handler) and the protocol object that frames the socket from then on; None when the
     request is not a valid upgrade (RFC 6455). One protocol object checks the request and writes
     the 101 (its parser expects an HTTP request); a second, open from the start, frames the
-    socket."""
-    checker = ServerProtocol()
+    socket with the extensions the first agreed.
+
+    permessage-deflate (RFC 7692) is agreed when the app offers it (Apple's URLSession
+    WebSocket does): a whole day's documents are JSON of a few MB that deflates about tenfold,
+    and sent raw over a slow link one took longer than `send_timeout_seconds`, so the socket
+    closed under the app's reads."""
+    checker = ServerProtocol(extensions=[ServerPerMessageDeflateFactory()])
     response = checker.accept(Request(path, Headers(headers)))
     if response.status_code != SWITCHING_PROTOCOLS:
         return None
     checker.send_response(response)
-    return (b"".join(checker.data_to_send()),
-            ServerProtocol(state=State.OPEN, max_size=max_frame_bytes))
+    framer = ServerProtocol(state=State.OPEN, max_size=max_frame_bytes)
+    framer.extensions = checker.extensions
+    return b"".join(checker.data_to_send()), framer
 
 
 def new_epoch() -> str:
