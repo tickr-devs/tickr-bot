@@ -430,6 +430,7 @@ class MarketRuntime:
         minute = self.now().replace(second=0, microsecond=0)
         self._first_pass = minute != self._pass_minute
         self._pass_minute = minute
+        self.source.poll()  # a transport change reaches the listener on the loop's thread
         self._journal_stream_events()
         self.collect()
         self._sync_subscriptions()  # new candidates: on the next pass, a second later

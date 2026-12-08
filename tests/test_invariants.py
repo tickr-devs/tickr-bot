@@ -323,14 +323,13 @@ def test_no_host_name_is_written_in_source():
 def test_every_adapter_request_goes_to_an_allowlisted_host(tmp_path, monkeypatch, environment):
     """The whole adapter stack, built from config as `tickr run` builds it, in every
     environment: token setup, account reads, market data and (where the gate allows) orders."""
-    from tickr.broker.webull import bot_adapters, stream_settings_from_config
+    from tickr.broker.webull import bot_adapters
 
     cfg = config.load(repo_copy(tmp_path, environment))
     canaries = plant_canaries(monkeypatch, cfg)
     wire = install_fake_webull(monkeypatch, canaries[cfg.environment.account_variable])
     monkeypatch.chdir(tmp_path)
-    broker, market, stream = bot_adapters(cfg, lambda kind, exc: None)
-    assert stream_settings_from_config(cfg).mqtt_host in cfg.environment.hosts  # not started
+    broker, market = bot_adapters(cfg)
     broker.account()
     broker.positions()
     broker.open_orders()

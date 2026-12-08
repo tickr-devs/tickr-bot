@@ -1,0 +1,205 @@
+"""The bot's market data with the L1 side on Massive: `MassiveMarket` keeps the `MarketData`
+interface the loop, discovery and evaluation read, takes screeners, profiles and bars from the
+REST source it wraps, and takes every quote and stream trade from the Massive stream
+(`runtime.massive_feed.MassiveFeed`). There is no other quote source and no fallback: the Webull
+L1 socket and Webull snapshot reads are not used by the bot.
+
+- `subscribe*` follow the symbols on the stream (Massive keeps no per-connection symbol cap, and a
+  followed symbol stays on the connection for the run); the listener hears quotes and trades
+  only of the symbols subscribed now, so the loop's subscription set keeps its meaning.
+- `set_ticks` names the symbols whose trades the listener hears (`StreamTrade`, with no side or
+  session: Massive's trade carries neither).
+- `snapshot` is discovery's quote read: it follows the symbols, waits at most
+  `[market_data] discovery_first_book_wait_seconds` for the first book of those it has just
+  followed, and returns the books there are (a symbol without one has no quote in that pass).
+- `poll` tells the listener of a transport change (`MassiveFeed.up`), once per change; the loop
+  calls it every pass.
+
+The listener is called on the stream's lane thread; a listener failure is caught here and
+handed to `on_error`, so it never ends the lane."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Iterable, Sequence
+from datetime import datetime
+from decimal import Decimal
+from typing import Protocol
+
+from tickr.config import Config
+from tickr.data.base import (
+    BarSpan,
+    InstrumentProfile,
+    QuoteListener,
+    ScreenerKind,
+    ScreenerRow,
+    ScreenerSession,
+    SessionBar,
+    SourceRefused,
+    StreamTrade,
+)
+from tickr.runtime.massive_feed import MassiveFeed
+from tickr.types import Bar, Quote
+
+NO_SIDE = ""  # Massive's trade carries no aggressor side
+NO_SESSION = ""  # nor a session label; the capture keeps the provider time
+NO_CLOCK = ""
+
+
+class RestMarketData(Protocol):
+    """The REST half of `MarketData` that `MassiveMarket` takes from its source."""
+
+    @property
+    def provider(self) -> str: ...
+
+    def screener(self, kind: ScreenerKind,
+                 session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]: ...
+
+    def profiles(self, symbols: Sequence[str], *,
+                 budget_reserve: int = 0) -> list[InstrumentProfile]: ...
+
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]: ...
+
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
+                    budget_reserve: int = 0) -> list[Bar]: ...
+
+
+class MassiveMarket:
+    def __init__(self, config: Config, rest: RestMarketData, feed: MassiveFeed, *,
+                 now: Callable[[], datetime],
+                 on_error: Callable[[str, Exception], None],
+                 sleep: Callable[[float], None] = time.sleep,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        self.rest = rest
+        self.feed = feed
+        self._now = now
+        self._on_error = on_error
+        self._sleep = sleep
+        self._monotonic = monotonic
+        self._wait = float(config.market_data.discovery_first_book_wait_seconds)
+        self._poll = float(config.market_data.discovery_first_book_poll_seconds)
+        self._lock = threading.Lock()
+        self._listener: QuoteListener | None = None
+        self._subscribed: frozenset[str] = frozenset()
+        self._ticked: frozenset[str] = frozenset()
+        self._followed: set[str] = set()
+        self._up: bool | None = None  # the transport as last told; None before the first poll
+        feed.ticks.listener = self
+
+    # --- REST reads, unchanged -------------------------------------------------------------
+
+    @property
+    def provider(self) -> str:
+        return self.rest.provider
+
+    def screener(self, kind: ScreenerKind,
+                 session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
+        return self.rest.screener(kind, session)
+
+    def profiles(self, symbols: Sequence[str], *,
+                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+        return self.rest.profiles(symbols, budget_reserve=budget_reserve)
+
+    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
+        return self.rest.bars(symbols, count, budget_reserve=budget_reserve, session=session)
+
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
+                    budget_reserve: int = 0) -> list[Bar]:
+        return self.rest.bars_before(symbols, end, count, budget_reserve=budget_reserve)
+
+    def history_bars(self, symbol: str, span: BarSpan, end: datetime,
+                     count: int) -> list[SessionBar]:
+        # Chart bars belong to the chart feed's own client and budget, never the trading loop.
+        raise SourceRefused("history_bars is not served by the trading loop's market data")
+
+    # --- quotes from the stream ------------------------------------------------------------
+
+    def _follow(self, symbols: Iterable[str]) -> set[str]:
+        """Follow `symbols` on the stream; the ones not followed before."""
+        new = set(symbols) - self._followed
+        if new:
+            self.feed.follow(frozenset(new))
+            self._followed |= new
+        return new
+
+    def snapshot(self, symbols: Sequence[str]) -> list[Quote]:
+        new = self._follow(symbols)
+        deadline = self._monotonic() + self._wait
+        while new and self._monotonic() < deadline:
+            if all(self.feed.ticks.book(s) is not None for s in new):
+                break
+            self._sleep(min(self._poll, deadline - self._monotonic()))
+        books = [self.feed.ticks.book(s) for s in symbols]
+        return [q for q in books if q is not None]
+
+    def subscribe(self, symbols: Iterable[str], listener: QuoteListener) -> None:
+        wanted = set(symbols)
+        self._follow(wanted)
+        with self._lock:
+            self._listener = listener
+            self._subscribed = self._subscribed | wanted
+
+    def unsubscribe(self, symbols: Iterable[str]) -> None:
+        gone = set(symbols)
+        with self._lock:
+            self._subscribed = self._subscribed - gone
+            self._ticked = self._ticked - gone
+
+    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener,
+                           budget_reserve: int) -> None:
+        self.subscribe(symbols, listener)
+
+    def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
+        self.unsubscribe(symbols)
+
+    def set_ticks(self, symbols: Iterable[str],
+                  budget_reserve: int) -> tuple[list[str], list[str]]:
+        with self._lock:
+            wanted = frozenset(symbols) & self._subscribed
+            added, removed = sorted(wanted - self._ticked), sorted(self._ticked - wanted)
+            self._ticked = wanted
+        return added, removed
+
+    def held_ticks(self) -> frozenset[str]:
+        with self._lock:
+            return self._ticked
+
+    def tick_slots(self) -> frozenset[str]:
+        return self.held_ticks()
+
+    def poll(self) -> None:
+        """Tell the listener when the stream went up or down since the last poll."""
+        up = self.feed.up()
+        with self._lock:
+            listener, changed = self._listener, up != self._up
+            if listener is None or not changed:
+                return
+            self._up = up
+        detail = "massive stream up" if up else "massive stream not connected"
+        self._call("transport", lambda: listener.on_transport(up, self._now(), detail))
+
+    # --- the stream's lane thread (runtime.massive_feed.TickListener) ---------------------
+
+    def _call(self, where: str, call: Callable[[], None]) -> None:
+        try:
+            call()
+        except Exception as exc:  # noqa: BLE001 - never ends the stream's lane
+            self._on_error(where, exc)
+
+    def quote(self, quote: Quote) -> None:
+        with self._lock:
+            listener = self._listener if quote.symbol in self._subscribed else None
+        if listener is not None:
+            self._call("quote", lambda: listener.on_quote(quote))
+
+    def trade(self, symbol: str, price: Decimal, size: Decimal, provider_time: datetime,
+              receipt_time: datetime) -> None:
+        with self._lock:
+            listener = self._listener if symbol in self._ticked else None
+        if listener is not None:
+            trade = StreamTrade(symbol, price, size, NO_SIDE, NO_SESSION, provider_time,
+                                NO_CLOCK, receipt_time)
+            self._call("trade", lambda: listener.on_trade(trade))

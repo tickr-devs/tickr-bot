@@ -308,6 +308,11 @@ class MarketData(Protocol):
         provider: never delivered, but taking a slot until a `set_ticks` releases them."""
         ...
 
+    def poll(self) -> None:
+        """Called by the loop every pass: a source that learns of transport changes by asking
+        tells the listener here (runtime.massive_market); a pushing source does nothing."""
+        ...
+
 
 class FakeMarketData:
     """In-memory `MarketData` for tests: scripted rows, bars and quotes; a call budget per method.
@@ -448,3 +453,6 @@ class FakeMarketData:
 
     def tick_slots(self) -> frozenset[str]:
         return frozenset(self.ticked | self.ticks_maybe)
+
+    def poll(self) -> None:
+        """The fake pushes its transport changes (`transport`)."""
