@@ -193,6 +193,22 @@ def test_quotes_and_bars_are_read_in_one_call_each():
     assert [len(a) for m, a in md.calls if m == "bars"] == [45]
 
 
+def test_bars_are_read_for_at_most_the_capped_symbols_best_first():
+    md = FakeMarketData()
+    symbols = [f"S{i:02d}" for i in range(12)]
+    md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
+    for s in symbols:
+        liquid(md, s)
+    checks = CheckedSymbols()  # the tail was decided least recently: still the best are read
+    checks.start(OPEN)
+    checks.mark(symbols[:4], NOW - timedelta(minutes=1))
+    result = discover(md, settings(max_bar_symbols=4), Screen(), OPEN, lambda: NOW,
+                      checked_symbols=checks)
+    assert [list(a) for m, a in md.calls if m == "bars"] == [symbols[:4]]
+    assert [c.instrument.symbol for c in result.candidates] == symbols[:4]
+    assert result.not_reached == tuple(symbols[4:])
+
+
 def test_a_failed_quote_read_fails_the_pass():
     md = FakeMarketData()
     md.set_screener(G, [row(G, 1, "A1"), row(G, 2, "A2")])

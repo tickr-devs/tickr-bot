@@ -234,6 +234,14 @@ def test_unknown_key_refused(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize("value", ["49", "201"])
+def test_bar_symbols_cap_outside_the_candidates_and_the_kept_bars_refused(tmp_path, value):
+    text = re.sub(r"(?m)^max_bar_symbols_per_pass = .*$", f"max_bar_symbols_per_pass = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="max_bar_symbols_per_pass"):
+        config.load(_copy(tmp_path, text))
+
+
 def test_candidate_cap_above_the_histories_kept_in_memory_refused(tmp_path):
     text = re.sub(r"(?m)^max_candidates_per_minute = .*$", "max_candidates_per_minute = 151",
                   BOT.read_text("utf-8"))
