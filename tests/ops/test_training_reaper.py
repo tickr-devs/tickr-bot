@@ -27,6 +27,7 @@ OB = "jobs/train/reaper-obligations/"
 FALLBACK = 3600
 MAX_LIFE = 86400
 GAP = 180
+PASS = 50
 
 
 class ClientError(Exception):
@@ -167,6 +168,7 @@ def env(monkeypatch):
     monkeypatch.setenv("REAPER_OBLIGATION_PREFIX", OB)
     monkeypatch.setenv("REAPER_MAX_LIFE_SECONDS", str(MAX_LIFE))
     monkeypatch.setenv("REAPER_GAP_SECONDS", str(GAP))
+    monkeypatch.setenv("REAPER_PASS_SECONDS", str(PASS))
 
 
 def run(ec2, s3, now=NOW):
@@ -201,6 +203,7 @@ def test_a_requested_termination_is_tracked_until_ec2_shows_it_terminated(env):
     hb = run(ec2, s3, NOW + 120)
     assert hb["pending"] == {} and hb["confirmed"] == ["i-old"]
     assert json.loads(s3.objects[RUN + "/dispatch/t1.end"]) == {
+        "basis": "ec2",
         "instance": "i-old",
         "run": RUN,
         "terminated_at": NOW + 60,
@@ -709,7 +712,7 @@ def test_obligations_are_read_across_listing_pages(env):
 def test_the_heartbeat_names_its_contract_job_and_owner(env):
     hb = run(FakeEC2([]), FakeS3())
     assert (hb["contract"], hb["job"], hb["owner"], hb["max_life"]) == (
-        3,
+        4,
         "train",
         "pilot",
         MAX_LIFE,
@@ -1198,7 +1201,9 @@ def test_two_overlapping_passes_keep_every_obligation_and_never_rewind_the_heart
                 OB + "i-o.json",
                 OB + "i-o.term",
                 OB + "i-o.done",
+                OB + "i-o.seen-end",
             }, where
+            assert s3.stored.count(OB + "i-o.seen-end") <= 1, where
 
 
 def test_an_event_delivered_twice_in_one_minute_is_one_more_harmless_pass(env):
@@ -1222,3 +1227,145 @@ def test_throttled_minutes_leave_a_stored_gap_every_later_heartbeat_names(env):
     assert hb["gaps"] == [[NOW, NOW + GAP + 60]]
     assert OB + f"gap-{NOW}-{NOW + GAP + 60}.json" in s3.objects
     assert run(ec2, s3, NOW + GAP + 120)["gaps"] == [[NOW, NOW + GAP + 60]]
+
+
+# The normal end of a pilot machine: it shuts itself down (the job's stop, its money cutoff, the
+# watchdog). EC2 then shows "terminated" with StateTransitionReason "User initiated" and NO date
+# (StateReason Client.InstanceInitiatedShutdown), so it names no termination time.
+
+
+def guest_end(m):
+    m["State"]["Name"] = "terminated"
+    m["StateTransitionReason"] = "User initiated"
+    m["StateReason"] = {
+        "Code": "Client.InstanceInitiatedShutdown",
+        "Message": "Client.InstanceInitiatedShutdown: Instance initiated shutdown",
+    }
+
+
+def receipt(s3, tok=TOK):
+    return json.loads(s3.objects[RUN + "/dispatch/" + tok + ".end"])
+
+
+def test_a_machine_that_shut_itself_down_gets_an_upper_bound_receipt(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    assert run(ec2, s3)["watched"] == ["i-g"]  # seen live: its identity is stored
+    guest_end(m)
+    hb = run(ec2, s3, NOW + 60)  # the first pass that reads it gone
+    assert receipt(s3) == {
+        "basis": "first_observed",
+        "instance": "i-g",
+        "run": RUN,
+        "terminated_at": NOW + 60 + PASS,  # the read lies inside that pass: its start + PASS
+        "token": TOK,
+    }
+    assert hb["pending"] == {} and hb["held"] == [] and hb["errors"] == []
+    assert hb["confirmed"] == ["i-g"] and ec2.terminated == []
+    assert json.loads(s3.objects[OB + "i-g.seen-end"])["seen_at"] == NOW + 60 + PASS
+    later = run(ec2, s3, NOW + 120)  # settled: nothing more
+    assert later["pending"] == {} and later["errors"] == []
+
+
+def test_the_first_terminated_reading_bounds_the_end_not_shutting_down(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["State"]["Name"], m["StateTransitionReason"] = "shutting-down", "User initiated"
+    assert "i-g" in run(ec2, s3, NOW + 60)["pending"]
+    guest_end(m)
+    run(ec2, s3, NOW + 120)  # shutting-down is not the end: the first TERMINATED reading bounds it
+    assert receipt(s3)["terminated_at"] == NOW + 120 + PASS
+    assert receipt(s3)["basis"] == "first_observed"
+
+
+def test_a_machine_first_seen_already_gone_without_a_time_stays_held(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    guest_end(m)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    hb = run(ec2, s3)  # never seen live: no bound from this reaper
+    assert hb["held"] == ["i-g"] and "i-g" in hb["pending"]
+    assert RUN + "/dispatch/" + TOK + ".end" not in s3.objects
+    assert run(ec2, s3, NOW + 60)["held"] == ["i-g"]
+
+
+def test_a_time_ec2_names_wins_over_the_bound_until_a_receipt_is_stored(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    m["State"]["Name"], m["StateTransitionReason"] = "shutting-down", "User initiated"
+    run(ec2, s3, NOW + 60)  # bound stored, no receipt yet (not terminated)
+    m["State"]["Name"] = "terminated"
+    m["StateTransitionReason"] = "User initiated (2027-01-15 08:01:10 GMT)"
+    run(ec2, s3, NOW + 120)
+    assert receipt(s3) == json.loads(reaper.end_receipt("i-g", RUN, TOK, NOW + 70))
+
+
+def test_a_stored_bound_receipt_is_never_replaced_by_a_later_named_time(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    run(ec2, s3, NOW + 60)
+    first = s3.objects[RUN + "/dispatch/" + TOK + ".end"]
+    m["StateTransitionReason"] = "User initiated (2027-01-15 08:00:30 GMT)"
+    hb = run(ec2, s3, NOW + 120)
+    assert s3.objects[RUN + "/dispatch/" + TOK + ".end"] == first and hb["errors"] == []
+
+
+@pytest.mark.parametrize("field", ["since", "ack"])
+def test_a_machine_held_by_the_earlier_reaper_is_settled_from_its_stored_reading(env, field):
+    # "ack" (a shutting-down reading) is no bound: that pass's own reading of it terminated is
+    # the state an earlier reaper left: identity stored while live, then a pass read it terminated
+    # with no time and kept it pending ("terminated without a termination time") in its heartbeat
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3, NOW - 300)
+    guest_end(m)
+    hb = json.loads(s3.objects[HB])
+    hb["time"] = NOW - 60
+    hb["pending"] = {
+        "i-g": {
+            "why": "terminated without a termination time",
+            "since": NOW - 240,
+            "run": RUN,
+            "token": TOK,
+            "kill_at": str(NOW + 3600),
+            "launch": NOW - 3600,
+        }
+    }
+    if field == "ack":
+        hb["pending"]["i-g"].update(why="kill-at 1 passed", since=NOW - 900, ack=NOW - 200)
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    out = run(ec2, s3)
+    bound = (NOW - 240 if field == "since" else NOW) + PASS
+    assert receipt(s3) == json.loads(
+        reaper.end_receipt("i-g", RUN, TOK, bound, "first_observed")
+    )
+    assert out["pending"] == {} and out["confirmed"] == ["i-g"] and out["held"] == []
+
+
+def test_a_first_tracking_reason_that_is_not_a_reading_of_it_gone_is_no_bound(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3, NOW - 300)
+    guest_end(m)
+    hb = json.loads(s3.objects[HB])
+    hb["time"] = NOW - 60
+    why = {"why": "identity not stored", "since": NOW - 900, "run": RUN, "token": TOK}
+    hb["pending"] = {"i-g": why}
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    run(ec2, s3)
+    assert receipt(s3)["terminated_at"] == NOW + PASS  # this pass's own reading, not since
+
+
+def test_a_stored_bound_still_settles_after_ec2_forgets_the_machine(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3(conflict_put=(RUN + "/dispatch/" + TOK + ".end",))
+    run(ec2, s3)
+    guest_end(m)
+    assert "i-g" in run(ec2, s3, NOW + 60)["pending"]  # bound stored; the receipt write was lost
+    ec2.hidden.add("i-g")
+    s3.conflict_put.clear()
+    hb = run(ec2, s3, NOW + 120)
+    assert receipt(s3)["terminated_at"] == NOW + 60 + PASS and hb["ended_unseen"] == ["i-g"]
