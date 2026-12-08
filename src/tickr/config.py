@@ -589,6 +589,11 @@ class MassiveConfig:
     lists_load_retry_seconds: Decimal
     snapshot_path: str
     previous_closes_file: str
+    discovery_follow_max_lag_seconds: Decimal
+    stream_stats_log_seconds: Decimal
+    stream_lag_down_seconds: Decimal
+    grouped_daily_path: str
+    previous_closes_workers: int
 
 
 @dataclass(frozen=True)
@@ -1087,7 +1092,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
-            or massive.lists_size < 1 or massive.lists_load_retry_seconds <= 0):
+            or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.lists_load_retry_seconds <= 0
+            or massive.discovery_follow_max_lag_seconds <= 0
+            or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
@@ -1097,8 +1105,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "and bars_kept_symbols at least 1, bars_lane_lag_seconds not below 0, "
                           "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
-                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size at least 1, "
-                          "lists_load_retry_seconds above 0")
+                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
+                          "previous_closes_workers at least 1, lists_load_retry_seconds, "
+                          "discovery_follow_max_lag_seconds, stream_stats_log_seconds and "
+                          "stream_lag_down_seconds above 0")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")

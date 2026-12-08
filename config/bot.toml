@@ -1362,7 +1362,8 @@ bars_lane_lag_seconds = 2
 # of a full day, its first and last half hours and a half day); read by tickr.runtime.massive_market.
 bars_stale_seconds = 180
 # Calendar days searched back from today for the history sessions (20 sessions span about 28 calendar days with weekends
-# and holidays; a search that finds fewer refuses); read by tickr.model.massive.
+# and holidays; a search that finds fewer refuses); read by tickr.model.massive, and by tickr.data.previous_closes both
+# back (its 20 sessions) and ahead (the next session the nightly file is made for).
 calendar_lookback_days = 60
 # Whether `tickr poll-revisions` may run: it polls Massive's Benzinga earnings (by last_updated) and news (by published
 # window) and keeps every version it receives (with coverage) for the live er_surp and bz features; false = the command
@@ -1466,10 +1467,31 @@ lists_load_retry_seconds = 60
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.
 snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
-# File under the data directory holding the model's previous closes for one trading day (computed the evening before
-# from the 20 earlier sessions' minute-bar files, before that day's splits); written by tickr.data.previous_closes.write,
-# read by tickr.data.previous_closes.read for the lists.
+# File under the data directory holding the model's previous closes for one trading day (per ticker its close and
+# session, carried over the 20 earlier sessions, before that day's splits); written by tickr.data.previous_closes.update
+# (job `python -m tickr.runtime previous-closes`), read by tickr.data.previous_closes.read for the lists.
 previous_closes_file = "massive/previous-closes.json"
+# Seconds the oldest message waiting in the stream's router or trades/quotes lanes may have waited for discovery to
+# follow new symbols on the stream; above it a discovery pass follows none and reads only the books of symbols already
+# followed, so the stops of open trades keep reading a stream that catches up. A chosen bound, not measured (the lanes'
+# lag at the open is what stream_stats_log_seconds measures); read by tickr.runtime.massive_market.
+discovery_follow_max_lag_seconds = 5
+# Seconds between two log lines of the stream's lanes (depth, max depth, waited, max lag, handed per lane, and the
+# number of followed symbols), written by the bot loop's poll; read by tickr.runtime.massive_market.
+stream_stats_log_seconds = 60
+# Seconds a message may wait in the stream's router or trades/quotes lanes before the feed counts as down: the books are
+# then old without looking old, so the bot treats the lag as a drop (market-feed-down fence and its alert; a bot-watched
+# stop takes the drop's blind limit, [session] extended_stream_down_blind_seconds). Above
+# discovery_follow_max_lag_seconds, so discovery stops adding symbols first; below [session] extended_blind_seconds, so a
+# lag is never read as a quiet symbol. A chosen
+# bound, not measured; read by tickr.runtime.massive_feed.
+stream_lag_down_seconds = 10
+# REST path of Massive's grouped daily bars (the session's date is appended): which tickers traded that session; read by
+# tickr.data.previous_closes.
+grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"
+# Minute-aggregates reads made at once by the previous-closes job (about one per traded ticker and session); a pace for
+# one short nightly job on Massive's unmetered REST plan, not a measured limit; read by tickr.data.previous_closes.
+previous_closes_workers = 16
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

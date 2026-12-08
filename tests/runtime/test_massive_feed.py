@@ -103,6 +103,12 @@ class FakeStream:
     def ticks_failed(self) -> ModelRefused | None:
         return self.failed
 
+    def clock(self) -> int:
+        return 0
+
+    def stats(self) -> dict[str, dict[str, object]]:
+        return {"router": {"oldest_waiting_ns": None}}  # nothing waits
+
 
 def test_the_key_is_required_at_construction(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(CFG.massive.api_key_variable, raising=False)

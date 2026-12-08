@@ -36,7 +36,7 @@ from typing import Any, Protocol
 from tickr.config import Config
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import credential
-from tickr.model.stream import GapBarSink, SharedStream
+from tickr.model.stream import BARS, GapBarSink, SharedStream
 from tickr.model.ticks import MARKET
 from tickr.types import Quote
 
@@ -261,6 +261,8 @@ class MassiveFeed:
         self._thread: threading.Thread | None = None
         self.run_failed: ModelRefused | None = None
         self._failure_logged = False
+        self._lag_down = float(cfg.massive.stream_lag_down_seconds)
+        self._lagging = False
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="massive-feed", daemon=True)
@@ -283,6 +285,19 @@ class MassiveFeed:
         for symbol in sorted(symbols):
             self.stream.add(symbol)
 
+    def stats(self) -> dict[str, dict[str, Any]]:
+        """Per lane of the stream (router, AM, T, Q): depth, lag and the oldest waiting
+        message's receipt (`SharedStream.stats`)."""
+        return self.stream.stats()
+
+    def tick_lag_seconds(self, now_ns: int) -> float:
+        """How long the oldest message waiting in the router or a trades/quotes lane has
+        waited, in seconds; 0 when none waits. The bar lane is left out: its lag refuses the
+        bars on its own (`bars_refusal`)."""
+        waiting = [lane["oldest_waiting_ns"] for name, lane in self.stats().items()
+                   if name != BARS and lane["oldest_waiting_ns"] is not None]
+        return max(0, now_ns - min(waiting)) / NS_PER_SECOND if waiting else 0.0
+
     def bars_refusal(self, cutoff_ns: int) -> str | None:
         """Why the minute bars received by `cutoff_ns` cannot be read (one cause), or None:
         the stream's bar lane, its acknowledgment and its sink's holes."""
@@ -293,14 +308,29 @@ class MassiveFeed:
     def up(self) -> bool:
         """Whether the stream runs, has a live connection and every consumer of its trades and
         quotes still runs (one unreadable row ends its lane for the run: the feed is then half a
-        feed, and the bot treats it as down rather than read a frozen book or lose prints)."""
+        feed, and the bot treats it as down rather than read a frozen book or lose prints), and
+        its trades and quotes are not behind: while a message has waited in the router or a
+        trades/quotes lane longer than `[massive] stream_lag_down_seconds`, the books are old
+        without looking old, so the feed is down until the lanes catch up: the market-feed-down
+        fence and its alert, and a bot-watched stop takes the lag as a drop (its blind limit is
+        `[session] extended_stream_down_blind_seconds`, not the quiet-symbol one)."""
         if self.run_failed is not None or not self.stream.connected():
             return False
         failed = self.stream.ticks_failed()
         if failed is not None and not self._failure_logged:
             self._failure_logged = True
             log.error("massive feed: a trades/quotes consumer failed: %s", failed)
-        return failed is None
+        if failed is not None:
+            return False
+        lag = self.tick_lag_seconds(self.stream.clock())
+        lagging = lag > self._lag_down
+        if lagging != self._lagging:
+            self._lagging = lagging
+            if lagging:
+                log.error("massive feed: trades/quotes %.1f s behind, treated as down", lag)
+            else:
+                log.warning("massive feed: trades/quotes caught up")
+        return not lagging
 
 
 class IdleFeed(MassiveFeed):
@@ -320,6 +350,9 @@ class IdleFeed(MassiveFeed):
 
     def follow(self, symbols: frozenset[str]) -> None:
         self.followed |= symbols
+
+    def stats(self) -> dict[str, dict[str, Any]]:
+        return {}
 
     def up(self) -> bool:
         return True

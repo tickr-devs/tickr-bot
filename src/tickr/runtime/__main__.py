@@ -49,7 +49,7 @@ from typing import Any
 from tickr import config as config_module
 from tickr.api import contract
 from tickr.broker.base import Broker, BrokerError
-from tickr.calendar import CalendarRefused
+from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
@@ -621,6 +621,32 @@ def _migrate_database(config_path: Path) -> int:
     return 0
 
 
+PREVIOUS_CLOSES = "previous-closes"
+
+
+def _previous_closes(config_path: Path) -> int:
+    """Bring the lists' previous-closes file to the day it is due for (tickr.data.
+    previous_closes); a refusal is journaled and alerted (the lists stay refused that day
+    until a later run succeeds)."""
+    from tickr.data import previous_closes  # the job's own import: no other command needs it
+
+    cfg = config_module.load(config_path)
+    calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
+    now = datetime.now(UTC)
+    try:
+        day = previous_closes.target_day(calendar, now, cfg.massive.calendar_lookback_days)
+        previous_closes.update(cfg, calendar, day)
+    except previous_closes.PreviousClosesRefused as exc:
+        _emit(PREVIOUS_CLOSES, {"written": False, "cause": exc.cause, "detail": exc.detail})
+        _alert(config_path, cfg.environment_name, AlertKind.PREFLIGHT_FAILED,
+               f"previous closes not written ({exc.cause}: {exc.detail}); the Massive lists "
+               "stay refused for that day until a later run succeeds (the next timer, or the "
+               "previous-closes job run by hand, also inside the day)")
+        return int(ExitCode.FAILED)
+    _emit(PREVIOUS_CLOSES, {"written": True, "day": day.isoformat()})
+    return int(ExitCode.READY)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.runtime")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -629,6 +655,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("preflight", help="may the bot start today?")
     sub.add_parser("watchdog", help="read-only end-of-day checks, separate from the bot")
     sub.add_parser(REQUIRE_FLAT, help="exit 0 only when the broker and the database show flat")
+    sub.add_parser(PREVIOUS_CLOSES,
+                   help="bring the lists' previous-closes file to the next session (read only)")
     sub.add_parser(MIGRATE_DATABASE,
                    help="with the bot down: migrate the database to this code's schema")
     run = sub.add_parser("run-bot", help="preflight, then run the bot command after --")
@@ -675,6 +703,8 @@ def main(argv: list[str] | None = None) -> int:
             return _watchdog(args.config)
         if args.command == REQUIRE_FLAT:
             return _require_flat(args.config)
+        if args.command == PREVIOUS_CLOSES:
+            return _previous_closes(args.config)
         if args.command == MIGRATE_DATABASE:
             return _migrate_database(args.config)
         if args.command == "alert":

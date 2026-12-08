@@ -483,7 +483,8 @@ cfg = config.load(Path({str(ROOT)!r}) / "config" / "bot.toml", root=Path({str(tm
 today = datetime.date(2026, 12, 7)
 target = previous_closes.path(cfg)
 target.parent.mkdir(parents=True)
-target.write_text(json.dumps({{"format": 1, "day": "2026-12-07", "closes": {{"AAA": 2.0}}}}))
+closes = {{"AAA": [2.0, "2026-12-04"]}}
+target.write_text(json.dumps({{"format": 2, "day": "2026-12-07", "closes": closes}}))
 closes = previous_closes.read(cfg, today)
 class Ref:
     def listing(self, path, query):
