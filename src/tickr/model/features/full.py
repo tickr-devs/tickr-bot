@@ -151,6 +151,7 @@ import shutil
 import tempfile
 import threading
 import weakref
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -414,6 +415,7 @@ def _builder(day: str | None) -> SimpleNamespace:
         modules[stem] = _private_module(stem, text, modules, LIVE_SURFACE[stem])
     labels, feat = modules["l1labels"], modules["l1feat"]
     _extend_calendar(labels)
+    feat.gzip = _FAST_GZIP
     if texts["wm2tk_l1.py"] != _replaced(texts["wm2tk.py"], feat.TKPATCH):
         raise ModelRefused("table_code_replacement", "wm2tk_l1.py is not TKPATCH on wm2tk.py")
     if any(getattr(modules[s], "L", labels) is not labels for s in ("l1feat", "l1bz", "l1fl")):
@@ -434,6 +436,16 @@ def _builder(day: str | None) -> SimpleNamespace:
                            tk2=modules["l1tk2"], ref=modules["wm2ref16"], tk=modules["wm2tk_l1"],
                            w=w, table=SimpleNamespace(**table), settings=settings,
                            groups=ordered, names=names)
+
+
+def _fast_open(*args: Any, **kwargs: Any) -> Any:
+    return gzip.open(*args, **{"compresslevel": zlib.Z_BEST_SPEED, **kwargs})
+
+
+# The gzip the private l1feat writes its per-minute cut of the Benzinga files with: the same
+# records, compressed at the fastest level instead of gzip's default best. Every reader of
+# these files (l1bz.rows) decompresses them; nothing identifies them by their compressed bytes.
+_FAST_GZIP = SimpleNamespace(open=_fast_open)
 
 
 def _extend_calendar(labels: ModuleType) -> None:
@@ -734,8 +746,8 @@ class HeldFiles:
                                              dir=self._folder)
         os.close(handle)
         copy = Path(copy_name)
-        if compressed:
-            with gzip.open(copy, "wt", encoding="utf-8") as f:
+        if compressed:  # read back only decompressed (l1bz.rows): the fastest level
+            with _fast_open(copy, "wt", encoding="utf-8") as f:
                 f.write(text)
         else:
             copy.write_text(text, "utf-8")
@@ -857,7 +869,7 @@ def _as_received(code: SimpleNamespace, given: FullInputs, limit: int,
         if whole:
             (bz / path.name).symlink_to(held.put(path, last, "".join(kept), True)[0])
             continue
-        with gzip.open(bz / path.name, "wt", encoding="utf-8") as f:
+        with _fast_open(bz / path.name, "wt", encoding="utf-8") as f:
             f.write("".join(kept))
     ref = root / "ref"
     ref.mkdir()
