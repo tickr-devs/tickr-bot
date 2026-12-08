@@ -20,15 +20,15 @@ lists the model was trained on:
 
 Equal values keep ticker order (the model's stable sort over sorted tickers).
 
-The previous closes are the model's own (`DayState.prev` of `tickr.model.features.history` for
-today): per ticker the close of its last regular-session minute bar on the last day it had a bar
-(else that day's last bar), carried across the 20 history sessions and put on today's scale by
-the splits up to and including today. `load` takes them as built for the model, so a list and the
-model's features measure change from the same price. Today's running values come from a
-`DayTotals` source that names its New York day (`StreamTotals`, fed by the stream's `AM.*`
-minute aggregates of the whole market); totals of another day
-than the loaded one are refused. This module never opens a connection of its own and never
-reads another provider: a list it cannot build is refused with one cause.
+The previous closes are the model's own (`DayState.prev` of `tickr.model.features.history`):
+per ticker the close of its last regular-session minute bar on the last day it had a bar (else
+that day's last bar), carried across the 20 history sessions. `tickr.data.previous_closes`
+computes them nightly into a file; `load` puts them on today's scale with the splits executing
+today, read at that moment, so a list and the model's features measure change from the same
+price. Today's running values come from a `DayTotals` source that names its New York day
+(`StreamTotals`, fed by the stream's `AM.*` minute aggregates of the whole market); totals of
+another day than the loaded one are refused. A list that cannot be built is refused with one
+cause; no other provider is read.
 
 Only reads: nothing here decides, places or asks anything of the broker.
 """
@@ -48,7 +48,7 @@ from typing import Any, Protocol
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
-from tickr.model import massive
+from tickr.model import features, massive
 from tickr.model.errors import ModelRefused
 
 PROVIDER = "massive"
@@ -92,9 +92,11 @@ class DayTotals(Protocol):
 
 
 class Listing(Protocol):
-    """Massive's REST listings (`tickr.model.massive.Reference`)."""
+    """Massive's REST reference reads (`tickr.model.massive.Reference`)."""
 
     def listing(self, path: str, query: Mapping[str, str]) -> list[dict[str, Any]]: ...
+
+    def splits(self, first: str, last: str) -> dict[str, list[tuple[str, float]]]: ...
 
 
 @dataclass(frozen=True)
@@ -123,17 +125,23 @@ class MassiveScreeners:
         self._previous: dict[str, float] = {}
 
     def load(self, today: datetime.date, previous: Mapping[str, float]) -> None:
-        """Read the universe and keep `previous`, the model's previous closes for `today`
-        (`DayState.prev` after today's splits). A failed read or no close keeps nothing: the
-        lists stay refused until a later `load` succeeds."""
+        """Read the universe and keep `previous`, the model's previous closes on the scale of
+        the session before `today` (the model's carried closes before today's splits), put on
+        today's scale here by the splits executing `today`, read from Massive at this call
+        (`features.apply_splits`, the model's own step): a split of this morning is never
+        missed by closes prepared the evening before. A failed read or no close keeps
+        nothing: the lists stay refused until a later `load` succeeds."""
         self.day = None
         if not previous:
             raise ListsRefused("previous_closes_missing", today.isoformat())
         try:
             universe = self._read_universe()
+            iso = today.isoformat()
+            state = features.DayState(prev=dict(previous))
+            features.apply_splits(state, self.reference.splits(iso, iso).get(iso, ()))
         except ModelRefused as exc:
             raise ListsRefused(exc.cause, exc.detail) from exc
-        self._universe, self._previous, self.day = universe, dict(previous), today
+        self._universe, self._previous, self.day = universe, state.prev, today
 
     def _read_universe(self) -> dict[str, _Instrument]:
         universe: dict[str, _Instrument] = {}

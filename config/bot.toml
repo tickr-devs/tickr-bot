@@ -1356,6 +1356,10 @@ lists_size = 500
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.
 snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
+# File under the data directory holding the model's previous closes for one trading day (computed the evening before
+# from the 20 earlier sessions' minute-bar files, before that day's splits); written by tickr.data.previous_closes.write,
+# read by tickr.data.previous_closes.read for the lists.
+previous_closes_file = "massive/previous-closes.json"
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
