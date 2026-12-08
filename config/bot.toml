@@ -1590,16 +1590,22 @@ app_bundle_id = "bot.tickr.ios"
 # Name of the iOS app's ActivityAttributes type, sent as aps.attributes-type on start so the system knows which
 # activity to start; must match the app's widget extension; read by runtime.live_activity.
 attributes_type = "TickrActivityAttributes"
-# Seconds between pushes that only refresh prices and unrealized P&L while a position is open (sent only when they
-# changed, at priority 5, which Apple does not count against the priority 10 budget); 0 = events only (start, fill,
-# stop confirmed, pause, alarm, close, end), which leaves the card's P&L as of the last event. The same as
-# keepalive_seconds, so a refresh takes the keep-alive's place rather than adding pushes; read by runtime.live_activity.
-pnl_refresh_seconds = 60
-# Seconds without any push after which the watchdog pushes the unchanged content again, at priority 5, so the
-# activity's stale date (below) moves on while everything is calm; 0 = no keep-alive and no stale date. The same as
-# [runtime] watchdog_status_stale_seconds. Priority 5 rather than 10: it is not counted against Apple's priority 10
-# budget, which the alarm and the end need; read by runtime.live_activity.
-keepalive_seconds = 60
+# Least seconds since the last push before a push that only refreshes prices and P&L (sent only when they changed, at
+# routine_priority); 0 = events only (start, fill, stop confirmed, pause, alarm, close, end), which leaves the card's
+# P&L as of the last event. A third of keepalive_seconds: at most three routine pushes per device per keep-alive span,
+# so a moving price shows within 5 s while the iOS push budget is spent at a bounded rate; read by
+# runtime.live_activity.
+pnl_refresh_seconds = 5
+# Most seconds between two pushes: after this long without any push the watchdog pushes the unchanged content again,
+# at routine_priority, so the app's "Refresh" countdown (content refresh_at = push time plus this) never runs out on a
+# calm card and the stale date (below) moves on; 0 = no keep-alive, no countdown and no stale date; read by
+# runtime.live_activity.
+keepalive_seconds = 15
+# APNs priority of the routine pushes (price refreshes and keep-alives): 10 = delivered at once, counted against the
+# app's priority 10 budget (raised by the app's NSSupportsLiveActivitiesFrequentUpdates); 5 = when the device's
+# budget allows (measured below: 16-55 s late, 4 of 10 coalesced away, so a 15 s countdown would not hold). Events
+# (start, a new state, the alarm, the end) are always 10; read by runtime.live_activity.
+routine_priority = 10
 # Seconds after each start or update push at which iOS marks the activity stale (aps.stale-date) unless another push
 # came: the app then shows the last content in grey ("No update since"); a server that is down gets the red "Bot
 # silent" from [offsite_alarm] instead. Measured with

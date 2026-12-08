@@ -53,8 +53,9 @@ only when a push arrives.
 
 The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
 carries `aps.stale-date` = push time + `stale_after_seconds`, and after `keepalive_seconds`
-without a push the watchdog pushes the last content again at priority 5. A calm day so never
-goes stale; when it does anyway (Apple delays and coalesces priority 5 pushes) the app shows the
+without a push the watchdog pushes the last content again at `routine_priority`. Every push carries
+`pushed_at` and `refresh_at` (the latest time of the next push), which the app counts down to. A
+calm day so never goes stale; when it does anyway (Apple delays pushes) the app shows the
 last content in grey, "No update since". When the watchdog or the whole server stops, the
 off-server alarm (runtime/offsite.py) pushes the red silent alarm from outside the server.
 
@@ -216,6 +217,17 @@ def observe(status: StatusV1, account: AccountV1 | None, now: datetime,
     return Observation(content, events, confirmed)
 
 
+def stamped(event: Event, content: dict[str, Any], now: int,
+            live: LiveActivityConfig) -> dict[str, Any]:
+    """`content` as pushed at `now`: `pushed_at` now, and `refresh_at` when the next push is due
+    at the latest (the keep-alive's time); no next push is promised for an end, a silent alarm
+    (no keep-alive runs while the bot is silent) or with keep-alives off."""
+    due = (event is not Event.END and live.keepalive_seconds > 0
+           and content.get("reason_code") != BOT_SILENT)
+    return {**content, "pushed_at": now,
+            "refresh_at": now + live.keepalive_seconds if due else None}
+
+
 def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityConfig) -> bytes:
     """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
     alert iOS needs to start an activity by push, on start and update the stale date
@@ -223,7 +235,7 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
     dismissal date (`[live_activity] end_linger_seconds` after it; 0 = at once)."""
     attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
     aps: dict[str, Any] = {"timestamp": now, "event": event.value,
-                           "content-state": content}
+                           "content-state": stamped(event, content, now, live)}
     if event is Event.START:
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
@@ -248,9 +260,14 @@ class Sent:
     started_at: int | None = None
 
 
+# Keys of a content-state that change on their own (every status write, every push), never a
+# change worth a push.
+CLOCK_KEYS = frozenset({"status_at", "pushed_at", "refresh_at"})
+
+
 def _prices(content: dict[str, Any]) -> dict[str, Any]:
-    """A pushed content-state without `status_at`, which changes with every status write."""
-    return {k: v for k, v in content.items() if k != "status_at"}
+    """A pushed content-state without the keys that only follow the clock (`CLOCK_KEYS`)."""
+    return {k: v for k, v in content.items() if k not in CLOCK_KEYS}
 
 
 Journal = Callable[[str, dict[str, Any]], None]
@@ -408,7 +425,8 @@ class Publisher:
             event = Event.UPDATE
         elif answering is not None and unix - answering >= silent_after:
             event = Event.UPDATE
-        elif (answering is None and refresh > 0 and unix - sent.sent_at >= refresh
+        elif (answering is None and refresh > 0
+              and unix - max(sent.sent_at, self._kept_at or 0) >= refresh
               and _prices(content.jsonable()) != _prices(sent.content)):
             event = Event.UPDATE
         elif answering is None and self._renewal_due(sent, unix):
@@ -446,16 +464,18 @@ class Publisher:
             self._no_start = None
         self._no_update = None
         started = unix if event is Event.START else (None if sent is None else sent.started_at)
-        self._sent = Sent(event is not Event.END, events, content.jsonable(), unix, started)
+        self._sent = Sent(event is not Event.END, events,
+                          stamped(event, content.jsonable(), unix, self._live), unix, started)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
         # may hold them for minutes, leaving a cleared pause or alarm on screen. Price and row
-        # changes stay at 5.
+        # changes go at `routine_priority`.
         moved = active and sent.content.get("state") != content.state.value
         urgent = (event is not Event.UPDATE or content.state is ActivityState.ALARM
                   or recovered or moved)
-        body = self._push(event, content, unix, PRIORITY_NOW if urgent else PRIORITY_BUDGETED,
+        routine = str(self._live.routine_priority)
+        body = self._push(event, content, unix, PRIORITY_NOW if urgent else routine,
                           devices, failures)
         if event is Event.UPDATE and body["sent"] == 0 and sent is not None:
             # Every token answered gone (410 or BadDeviceToken, so the client dropped it), as an
@@ -476,7 +496,8 @@ class Publisher:
         devices, failures = self._recipients(Event.END)
         if not devices:
             return None
-        self._sent = Sent(False, sent.events, sent.content, unix, sent.started_at)
+        self._sent = Sent(False, sent.events, stamped(Event.END, sent.content, unix, self._live),
+                          unix, sent.started_at)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.END, sent.content, unix, self._live)
         self._send(Event.END, ActivityState(sent.content["state"]), data, PRIORITY_NOW, devices,
@@ -484,17 +505,22 @@ class Publisher:
         return Event.END
 
     def _keepalive(self, sent: Sent, unix: int) -> Event:
-        """The last pushed content again, unchanged, at priority 5: only its stale date moves on,
-        so a calm day never looks stale while the watchdog runs. Nothing new is shown, so the
-        state file stays as it is; the journal gets a line only when the outcome (sent, or the
-        failures met) differs from the last keep-alive's."""
+        """The last pushed content again at `routine_priority`: only its stale date, `pushed_at`
+        and `refresh_at` move on, so a calm day never looks stale while the watchdog runs. The
+        state file keeps the push's `pushed_at` and `refresh_at` (GET /live-activity serves
+        them), nothing else; the journal
+        gets a line only when the outcome (sent, or the failures met) differs from the last
+        keep-alive's."""
         self._kept_at = unix
+        self._sent = replace(sent, content=stamped(Event.UPDATE, sent.content, unix, self._live))
+        self._save(self._sent)
         devices, failures = self._recipients(Event.UPDATE)
         if not devices:
             failures = failures or [NO_UPDATE_TOKEN]
         data = payload(Event.UPDATE, sent.content, unix, self._live)
         state = ActivityState(sent.content["state"])
-        body = self._send(Event.UPDATE, state, data, PRIORITY_BUDGETED, devices, failures,
+        body = self._send(Event.UPDATE, state, data, str(self._live.routine_priority), devices,
+                          failures,
                           record=False)
         outcome = "; ".join(body["failures"])
         if outcome != self._kept_outcome:
@@ -519,7 +545,8 @@ class Publisher:
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
         content["silent_stops"] = self._silent_stops(content, datetime.fromtimestamp(unix, UTC))
-        self._sent = Sent(True, {**sent.events, SILENT: True}, content, unix, sent.started_at)
+        self._sent = Sent(True, {**sent.events, SILENT: True},
+                          stamped(Event.UPDATE, content, unix, self._live), unix, sent.started_at)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
@@ -538,7 +565,8 @@ class Publisher:
         if not devices:
             return None
         content = {**sent.content, "silent_stops": self._silent_stops(sent.content, now)}
-        self._sent = replace(sent, content=content, sent_at=unix)
+        self._sent = replace(sent, content=stamped(Event.UPDATE, content, unix, self._live),
+                             sent_at=unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
         self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
