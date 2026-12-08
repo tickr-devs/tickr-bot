@@ -25,7 +25,9 @@ W=/work/sealcopy; mkdir -p $W; : > $W/fail
 IID=$(T=$(curl -s -m 2 -X PUT http://169.254.169.254/latest/api/token -H 'X-aws-ec2-metadata-token-ttl-seconds: 60'); curl -s -m 2 -H "X-aws-ec2-metadata-token: $T" http://169.254.169.254/latest/meta-data/instance-id | tr -dc a-z0-9-); IID=${IID:-unknown-$$}
 LOG=$W/$TAG-$IID.log
 say() { echo "$(date -u +%FT%TZ) $*" >> $LOG; aws s3 cp $LOG $J/logs/$TAG-$IID.log --only-show-errors || true; }
-trap 'touch "$STOP_FILE"' TERM
+# On SIGTERM: mark the stop and end every running copy at once (the wrapper's 90 s; a quotes file
+# takes minutes). The copies' unfinished multipart uploads are aborted at the next start.
+trap 'touch "$STOP_FILE"; pkill -TERM -P $$ 2>/dev/null; pkill -TERM -f "s3 cp" 2>/dev/null' TERM
 
 # 128 MB parts: a 20 GB file is about 160 parts (Deep Archive bills every part request).
 aws configure set default.s3.multipart_chunksize 128MB
@@ -39,6 +41,14 @@ massive() { AWS_ACCESS_KEY_ID="$MK" AWS_SECRET_ACCESS_KEY="$MS" aws --endpoint-u
 # Months touched by FIRST..LAST, as YYYY/MM.
 months() { d=${FIRST:0:7}-01; while [[ "$d" < "${LAST:0:7}-02" ]]; do date -u -d "$d" +%Y/%m; d=$(date -u -d "$d +1 month" +%F); done; }
 dest() { case $1 in trades_v1|quotes_v1) echo DEEP_ARCHIVE ;; *) echo STANDARD ;; esac; }
+
+# Unfinished multipart uploads under sealed/ (a copy stopped or failed mid-file) are billed until
+# aborted: abort them before anything else, so nothing is left from an earlier run.
+aws s3api list-multipart-uploads --bucket $BUCKET --prefix sealed/ --query 'Uploads[].[Key,UploadId]' --output text \
+  | while read -r k id; do
+      [ "$k" = None ] || [ -z "$k" ] && continue
+      aws s3api abort-multipart-upload --bucket $BUCKET --key "$k" --upload-id "$id" && say "aborted unfinished upload of $k"
+    done
 
 # The list: every Massive key of SETS dated FIRST..LAST, with its size. A failed listing refuses;
 # an empty one is a fact and goes into the receipt.
@@ -87,6 +97,7 @@ while read -r ds k s key; do
   if [ $running -ge $PARALLEL ]; then wait -n; running=$((running - 1)); fi
 done < $W/list
 wait
+[ -e "$STOP_FILE" ] && pkill -TERM -P $$ 2>/dev/null
 unset MK MS
 
 { echo -e "key\tbytes\taction"; sort $W/receipt; } | aws s3 cp - $J/receipt-$TAG.tsv --only-show-errors || true
