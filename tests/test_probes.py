@@ -14,8 +14,8 @@ import pytest
 from tickr import config, probes
 from tickr.api import contract as api
 from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted, RequestBudget, RouteLimit
-from tickr.broker.webull import BrokerReadFailed, Route
+from tickr.broker.budget import BudgetExhausted, RequestBudget
+from tickr.broker.webull import BrokerReadFailed
 from tickr.cli import data_paths
 from tickr.data.base import FakeMarketData
 
@@ -91,126 +91,10 @@ def test_read_once_tells_our_own_budget_from_a_429():
     assert issubclass(BudgetExhausted, RateLimited)
 
 
-def test_the_limit_worker_spreads_its_requests_over_one_window(tmp_path):
-    clock, market, out = Clock(), FakeMarketData(), tmp_path / "worker.jsonl"
-    start = T0 + timedelta(seconds=20)
-    probes.run_limit_worker(market, "ABC", 20, 60.0, start, out, now=clock.now,
-                            sleep=clock.sleep)
-    rows = [json.loads(line) for line in out.read_text().splitlines()]
-    assert [row["seq"] for row in rows] == list(range(20))
-    assert {row["outcome"] for row in rows} == {probes.OK}
-    sent = [datetime.fromisoformat(row["sent_at"]) for row in rows]
-    assert sent[0] == start and sent[-1] == start + timedelta(seconds=57)
-    assert len(market.calls) == 20  # one request each, never repeated
-
-
-def test_the_limit_worker_records_a_429_and_goes_on_without_repeating(tmp_path):
-    clock, market, out = Clock(), FakeMarketData(), tmp_path / "worker.jsonl"
-    market.limit("history_bars", 3)
-    probes.run_limit_worker(market, "ABC", 5, 60.0, T0, out, now=clock.now, sleep=clock.sleep)
-    rows = [json.loads(line) for line in out.read_text().splitlines()]
-    assert [row["outcome"] for row in rows] == [probes.OK] * 3 + [probes.HTTP_429] * 2
-    assert len(market.calls) == 3
-
-
-def rows(*outcomes: str) -> list[dict]:
-    return [{"seq": seq, "outcome": outcome} for seq, outcome in enumerate(outcomes)]
-
-
-def test_the_limit_verdict():
-    full = rows(*[probes.OK] * 20)
-    assert probes.limit_verdict([full, full], 20) == probes.NOT_SHARED
-    assert probes.limit_verdict([full, rows(*[probes.OK] * 12, probes.HTTP_429)], 20) \
-        == probes.SHARED
-    # A process that did not finish, or a read that failed for another reason, proves nothing.
-    assert probes.limit_verdict([full, rows(*[probes.OK] * 12)], 20) == probes.INCONCLUSIVE
-    assert probes.limit_verdict([full, rows(*[probes.OK] * 19, probes.READ_FAILED)], 20) \
-        == probes.INCONCLUSIVE
-    assert probes.limit_verdict([full, []], 20) == probes.INCONCLUSIVE
-
-
-def test_chart_limit_refuses_next_to_a_bot(tmp_path):
-    cfg = cfg_in(tmp_path)
-    live_bot(cfg)
-    launched: list[list[list[str]]] = []
-    with pytest.raises(probes.ProbeRefused, match="recorded in the lock"):
-        probes.chart_limit(cfg, config_file(tmp_path), "ABC", now=Clock().now,
-                           launch=lambda commands: launched.append(commands) or [])
-    assert launched == [] and not (tmp_path / CFG.run.data_dir / CFG.probe.evidence_dir).exists()
-
-
-@pytest.mark.parametrize("at, refused", [
-    (datetime(2026, 11, 16, 14, 29, 59, tzinfo=UTC), None),          # 09:29:59 New York
-    (datetime(2026, 11, 16, 14, 30, tzinfo=UTC), "regular session is on"),
-    (datetime(2026, 11, 16, 20, 59, 59, tzinfo=UTC), "regular session is on"),
-    (datetime(2026, 11, 16, 21, 0, tzinfo=UTC), None),                # the close
-    (datetime(2026, 11, 15, 17, 0, tzinfo=UTC), None),                # a Sunday at noon
-    (datetime(2031, 1, 6, 17, 0, tzinfo=UTC), "calendar cannot say"),  # no calendar file
-])
-def test_chart_limit_runs_only_outside_the_regular_session(tmp_path, at, refused):
-    cfg, launched = cfg_in(tmp_path), []
-
-    def run() -> None:
-        probes.chart_limit(cfg, config_file(tmp_path), "ABC", now=lambda: at,
-                           launch=lambda commands: launched.append(commands) or [0, 0])
-
-    if refused is None:
-        run()
-        assert len(launched) == 1
-    else:
-        with pytest.raises(probes.ProbeRefused, match=refused):
-            run()
-        assert launched == []
-
-
-@pytest.mark.parametrize("processes, requests, cause", [
-    (2, 31, "above the bars route limit"),       # a process would pass its own limit
-    (1, 20, "would prove nothing"),              # together they would not pass the limit
-])
-def test_chart_limit_refuses_numbers_that_cannot_answer(tmp_path, processes, requests, cause):
-    cfg = cfg_in(tmp_path)
-    cfg = replace(cfg, probe=replace(cfg.probe, chart_limit_processes=processes,
-                                     chart_limit_requests=requests))
-    assert probes.budget_from_config(cfg).limit_for(Route.BARS.path) == RouteLimit(
-        30, 60.0, float(cfg.environment.rate_limit_cooldown_seconds))
-    with pytest.raises(probes.ProbeRefused, match=cause):
-        probes.chart_limit(cfg, config_file(tmp_path), "ABC", now=Clock().now,
-                           launch=lambda commands: [])
-
-
-def test_chart_limit_starts_its_processes_and_writes_the_answer(tmp_path):
-    cfg, clock = cfg_in(tmp_path), Clock()
-    path = config_file(tmp_path)
-
-    def launch(commands: list[list[str]]) -> list[int]:
-        assert len(commands) == cfg.probe.chart_limit_processes
-        for index, command in enumerate(commands):
-            assert command[1:6] == ["-m", "tickr.probes", "--config", str(path),
-                                    "chart-limit-worker"]
-            out, start = Path(command[command.index("--out") + 1]), command[-1]
-            assert datetime.fromisoformat(start) == T0 + timedelta(
-                seconds=cfg.probe.chart_limit_start_delay_seconds)
-            market = FakeMarketData()
-            if index:
-                market.limit("history_bars", 11)  # Webull refuses the 31st request overall
-            probes.run_limit_worker(market, "ABC", cfg.probe.chart_limit_requests, 60.0,
-                                    datetime.fromisoformat(start), out,
-                                    now=clock.now, sleep=lambda seconds: None)
-        return [0] * len(commands)
-
-    verdict, folder = probes.chart_limit(cfg, path, "ABC", now=clock.now, launch=launch)
-    assert verdict == probes.SHARED
-    assert folder == tmp_path / cfg.run.data_dir / "probes" / "2026-11-16" / "chart-limit-130000"
-    summary = json.loads((folder / probes.SUMMARY_FILE).read_text())
-    assert summary["verdict"] == probes.SHARED and summary["route_limit"] == 30
-    assert summary["workers"] == [
-        {"exit_code": 0, "outcomes": {probes.OK: 20}},
-        {"exit_code": 0, "outcomes": {probes.OK: 11, probes.HTTP_429: 9}}]
-
-
 def test_a_symbol_that_is_not_a_ticker_is_refused(tmp_path):
     with pytest.raises(probes.ProbeRefused, match="not a ticker"):
-        probes.chart_limit(cfg_in(tmp_path), config_file(tmp_path), "abc; rm", now=Clock().now)
+        probes.chart_client(cfg_in(tmp_path), config_file(tmp_path), "abc; rm",
+                            now=Clock().now, sleep=Clock().sleep)
 
 
 # --- chart-client ------------------------------------------------------------------------------
@@ -299,7 +183,7 @@ def test_the_chart_gate_opens_only_on_a_newest_run_that_passed(tmp_path):
                  started_at="2026-11-16T15:00:00+00:00")
     assert probes.chart_client_gate(cfg) is None
     # Another probe's summary and another environment's run say nothing about this one.
-    summary_file(cfg, "2026-11-16", "chart-limit-160000", verdict=probes.SHARED,
+    summary_file(cfg, "2026-11-16", "chart-limit-160000", verdict="shared",
                  started_at="2026-11-16T16:00:00+00:00")
     other = summary_file(cfg, "2026-11-17", "chart-client-150000", verdict=probes.FAILED,
                          started_at="2026-11-17T15:00:00+00:00")
@@ -470,114 +354,6 @@ def test_main_refuses_with_exit_3_and_sends_nothing(tmp_path, monkeypatch, capsy
     assert probes.main(["--config", str(config_file(tmp_path)), "chart-client", "ABC"]) \
         == probes.EXIT_REFUSED
     assert "refused: no bot process" in capsys.readouterr().err
-
-
-def test_main_runs_one_worker_process(tmp_path, monkeypatch):
-    clock, market, out = Clock(), FakeMarketData(), tmp_path / "w.jsonl"
-    monkeypatch.setattr(probes.config_module, "load", lambda path: cfg_in(tmp_path))
-    monkeypatch.setattr(probes, "LIMIT_MARKET", lambda cfg: market)
-    monkeypatch.setattr(probes, "NOW", clock.now)
-    monkeypatch.setattr(probes, "SLEEP", clock.sleep)
-    assert probes.main(["chart-limit-worker", "ABC", "--out", str(out),
-                        "--start-at", T0.isoformat()]) == probes.EXIT_ANSWERED
-    assert len(out.read_text().splitlines()) == CFG.probe.chart_limit_requests
-    assert len(market.calls) == CFG.probe.chart_limit_requests
-
-
-# --- tick (K) ----------------------------------------------------------------------------------
-
-
-def test_tick_refuses_next_to_a_bot_and_builds_nothing(tmp_path):
-    cfg = cfg_in(tmp_path)
-    live_bot(cfg)
-    with pytest.raises(probes.ProbeRefused, match="entitlement"):
-        probes.tick(cfg, ["SOFI"], now=Clock().now, sleep=Clock().sleep,
-                    market=lambda c: pytest.fail("built a client"),
-                    stream=lambda c, e: pytest.fail("built a stream"))
-    assert not (tmp_path / CFG.run.data_dir / CFG.probe.evidence_dir).exists()
-
-
-def test_tick_takes_the_cap_symbols_from_the_screeners(tmp_path, monkeypatch, capsys):
-    from tickr.data.base import ScreenerKind, ScreenerRow, StreamAnswer
-    from tickr.engine import tick_probe
-
-    market = FakeMarketData()
-    for kind, names in ((ScreenerKind.TOP_ACTIVES, ["SOFI", "NIO"]),
-                        (ScreenerKind.GAINERS, ["ABC"]), (ScreenerKind.LOSERS, ["XYZ"])):
-        market.set_screener(kind, [ScreenerRow(kind, n, f"id-{s}", s, "NAS", "USD", "CS")
-                                   for n, s in enumerate(names, start=1)])
-    sent: list[tuple[str, list[str]]] = []
-
-    class Stream:
-        def __init__(self, on_event):
-            self.on_event = on_event
-
-        def start(self):
-            pass
-
-        def wait_connected(self, seconds):
-            return True
-
-        def subscribe(self, symbols, sub_type):
-            sent.append((sub_type, list(symbols)))
-            if sub_type == tick_probe.TICK:
-                self.on_event({"kind": "tick", "symbol": symbols[0]})
-            return StreamAnswer(True)
-
-        def unsubscribe_all(self):
-            return StreamAnswer(True)
-
-        def stop(self):
-            pass
-
-    clock = Clock()
-    monkeypatch.setattr(probes.config_module, "load", lambda path: cfg_in(tmp_path))
-    monkeypatch.setattr(probes, "LIMIT_MARKET", lambda cfg: market)
-    monkeypatch.setattr(probes, "TICK_STREAM", lambda cfg, on_event: Stream(on_event))
-    monkeypatch.setattr(probes, "NOW", clock.now)
-    monkeypatch.setattr(probes, "SLEEP", clock.sleep)
-    # Four distinct symbols cannot reach the first cap step: all four are sent, and with no
-    # refusal q2 stays unanswered.
-    assert probes.main(["tick", "SOFI"]) == probes.EXIT_NO_ANSWER
-    assert sent[0] == (tick_probe.TICK, ["SOFI"]) and sent[1] == (tick_probe.QUOTE, ["SOFI"])
-    out = capsys.readouterr().out
-    assert "q1_tick_streams: streams" in out and "universe-too-small: 4 symbol(s) held of 4" in out
-
-
-def test_tick_holds_the_lock_for_its_run(tmp_path):
-    from tickr.data.base import StreamAnswer
-    from tickr.lock import SingleInstanceLock
-
-    cfg = cfg_in(tmp_path)
-    _, lock_path = data_paths(cfg)
-    seen = []
-
-    class Stream:
-        def start(self):
-            try:  # a bot job starting during the probe is refused
-                SingleInstanceLock(lock_path).acquire()
-                seen.append("bot started")
-            except Exception as exc:  # noqa: BLE001
-                seen.append(type(exc).__name__)
-
-        def wait_connected(self, seconds):
-            return False
-
-        def stop(self):
-            pass
-
-        def subscribe(self, symbols, sub_type):
-            return StreamAnswer(True)
-
-        def unsubscribe_all(self):
-            return StreamAnswer(True)
-
-    probes.tick(cfg, ["SOFI"], now=Clock().now, sleep=Clock().sleep,
-                market=lambda c: FakeMarketData(), stream=lambda c, e: Stream(),
-                out=lambda line: None)
-    assert seen == ["AlreadyRunning"]
-    with SingleInstanceLock(lock_path):  # released after the run
-        pass
 
 
 # --- history (H2) -------------------------------------------------------------------------

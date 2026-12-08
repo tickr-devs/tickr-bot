@@ -162,13 +162,6 @@ limit of 30 requests per 60 s per route that the bot uses.
   The bot journals each change of its subscribed set (a `stream-subscriptions` event with
   `added`, `removed` and the whole `subscribed` set), so a symbol missing from the report
   can be checked against what was subscribed and when.
-- **Chart C2** (is the bars limit shared between processes): with the bot stopped and outside
-  the regular session; on Monday the bot is off in the morning, so before 09:30:
-  `python -m tickr.probes chart-limit SYM`. It takes about 90 s, starts two processes that
-  send 20 bars requests each, and prints `shared`, `not-shared` or `inconclusive`. It refuses
-  while a bot process is recorded in the lock, and during the regular session (09:30 to 16:00)
-  even with the bot stopped. A `shared` answer means Webull answered 429
-  once; the bars route then stays refused for a minute or so.
 - **Chart C1** (a second Webull client next to the running bot): needs
   `[chart] webull_enabled = true` in `config/bot.toml` from before the bot started, so the
   bot has left the chart its slice of the bars limit. If you want C1 on Monday, set it on

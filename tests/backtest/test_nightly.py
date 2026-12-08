@@ -12,9 +12,9 @@ import pytest
 
 from tickr.backtest import fetch, nightly
 from tickr.backtest.errors import BacktestError
+from tickr.backtest.massive import HistoryReadFailed
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import PoolEntry, read_caps, read_pool, write_caps, write_pool
-from tickr.broker.webull import BrokerReadFailed
 
 from .helpers import NY, ROOT, FakeHistory, calendar, cfg, daily_bar, flat_bars
 
@@ -173,7 +173,7 @@ class _FlakyDaily(FakeHistory):
         if self.failures:
             self.failures -= 1
             self.requests += 1
-            raise BrokerReadFailed("BARS", None, "SDK.HttpError")
+            raise HistoryReadFailed("daily", "no answer", True)
         return super().daily_bars(symbols, end, count)
 
 

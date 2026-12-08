@@ -402,12 +402,6 @@ replace_max_move_usd = 0.50
 replace_observe_seconds = 15
 # Folder for the evidence of `python -m tickr.probes` (one sub-folder per New York date and run), relative to [run] data_dir; read by the probes.
 evidence_dir = "probes"
-# Processes `probes chart-limit` starts at once, count; each has its own Webull client and its own request budget; read by the probes.
-chart_limit_processes = 2
-# Bars requests each chart-limit process sends inside one bars route window, count; must be within the route limit, and all processes together must pass it (docs/webull-facts.md C2: 20 each against a limit of 30); read by the probes.
-chart_limit_requests = 20
-# Seconds between starting the chart-limit processes and their first request, so every process has built its Webull client by then; read by the probes.
-chart_limit_start_delay_seconds = 20
 # Bars reads `probes chart-client` makes next to the running bot, count; with chart_client_interval_seconds this is how long the bot is watched (20 x 30 s = 10 minutes, docs/webull-facts.md C1); read by the probes.
 chart_client_reads = 20
 # Seconds between two chart-client reads; keep 60 / this at or below half of [chart] requests_per_minute, so the API's own charts still fit in the chart's slice; read by the probes.
@@ -486,18 +480,6 @@ listing_far_percent = 20
 # probe-trailing (L2): seconds the open orders are read (once per [orders] detail_poll_seconds) until every stop placed
 # together is listed, before all are cancelled; read by the probe-trailing command.
 listing_wait_seconds = 30
-# probe tick (python -m tickr.probes tick): seconds to wait for the stream connection before the probe gives up; read by
-# tickr.engine.tick_probe.
-tick_connect_wait_seconds = 30
-# probe tick: seconds TICK and QUOTE messages are counted after both are subscribed for the given symbols (question 1:
-# does TICK stream on our entitlement?); read by tickr.engine.tick_probe.
-tick_flow_wait_seconds = 60
-# probe tick: cumulative TICK symbol counts the cap ramp subscribes, ascending, one step after another, until a request
-# is refused (question 2: how many symbols one connection may hold for TICK; QUOTE allows 100, probe M3); count; read by
-# tickr.engine.tick_probe.
-tick_cap_steps = [20, 50, 100, 101, 150, 200]
-# probe tick: seconds between two cap steps, so ticks of the new symbols can arrive; read by tickr.engine.tick_probe.
-tick_step_wait_seconds = 10
 # Probe H2 (python -m tickr.probes history): most order-history pages read to see a page's size and the rows' order
 # (each a request of the order-history route, sent once, within its budget); read by the history probe.
 history_max_pages = 5

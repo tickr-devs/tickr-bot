@@ -9,7 +9,7 @@ an evaluation tool, never an acceptance gate (decisions.md, 2026-11-14). The bot
 ## Steps
 
 ```
-# On the owner's Mac (read-only market data of the configured environment, its credentials):
+# Where the Massive API key is set ([massive] api_key_variable; read-only market data):
 python -m tickr.backtest fetch-all --out data/backtest --first 2026-08-17 --last 2026-11-13
 # Anywhere (offline):
 python -m tickr.backtest run --out data/backtest --results out/backtest \
@@ -18,19 +18,19 @@ python -m tickr.backtest run --out data/backtest --results out/backtest \
 
 `fetch-all` = `fetch-universe`, `fetch-daily`, `select`, `fetch-minutes` (each also runs alone).
 Every fetch step is resumable: finished files are skipped, so rerun the same command after an
-interruption. Requests take the bot's request budget; when it refuses, the step waits the time it
-names. A read that gets no answer or an HTTP 5xx is sent again after `read_failure_wait_seconds`,
+interruption. All reads go to Massive REST (`backtest/massive.py`), never to the broker. A read
+that gets no answer, an HTTP 429 or a 5xx is sent again after `read_failure_wait_seconds`,
 up to `read_failures_in_a_row` failures of the same read (reads only); then the step refuses and
 a rerun resumes. The first response of each kind and every failed one are kept in `<out>/raw/`.
 
-1. **Universe** (`universe.jsonl`): the full instrument list (`/trading/instruments/stocks/
-   profiles/list` without symbols, paged by `pagination_key`) for bot.toml
-   `allowed_security_types`, filtered by `allowed_exchanges` and `allowed_currencies` exactly like
-   discovery, plus `instrument_statuses` (Webull status; NT instruments are refused by the bars
-   route). No symbol lists. A symbol under two instrument ids is refused
+1. **Universe** (`universe.jsonl`): Massive's active tickers (`/v3/reference/tickers`, paged by
+   cursor) of the model's types (bot.toml `[massive] stock_types`), filtered by the primary
+   exchanges of `[backtest] exchanges` and bot.toml `allowed_currencies`. No symbol lists
    (`universe_refused.jsonl` has every refused row and its cause).
-2. **Daily bars** (`daily/*.jsonl`): the window's sessions plus the one before, 20 symbols per
-   request. A bar label whose New York date is not a session of the window stops the step.
+2. **Daily bars** (`daily/*.jsonl`): the window's sessions plus the one before, from one
+   whole-market grouped read per session (`/v2/aggs/grouped/...`, split- and dividend-adjusted as
+   of the read), written in chunks of `symbols_per_read`. A bar label whose New York date is not
+   a session of the window stops the step.
 3. **Pool** (`pool.csv`): per session, symbols whose daily high reached `gainer_change_percent`
    above the previous close and whose whole day passes the active strategy's session liquidity
    rules (its `[liquidity]` `min_dollar_volume_usd` on the day's typical price x volume; the
@@ -51,10 +51,12 @@ a rerun resumes. The first response of each kind and every failed one are kept i
    `select --rule all` keeps every symbol with a bar on the day whose previous close is at least
    `all_min_price_usd`: the whole universe, so stocks that jumped and faded are in it too (the
    gainer pool only holds symbols whose day ended up as a gainer). Symbols delisted since are
-   still missing: the universe is Webull's current instrument list.
+   still missing: the universe is Massive's current list of active tickers.
 4. **Minute bars** (`minutes/<SYMBOL>.jsonl`, replay bar format; `minutes_status.jsonl`): each
    pool day plus `[market_data] history_sessions` (bot.toml) sessions before it, merged into contiguous runs
-   and paged back with `end_time` (probe M4). Symbols that page from the same end share a request.
+   paged back by end time over Massive's unadjusted minute aggregates
+   (`/v2/aggs/ticker/<symbol>/range/1/minute/...`, one read per symbol, newest first; only bars
+   inside a regular session of the bot's calendar are kept).
    A run that cannot be completed (no older bars, page limit, conflict) is recorded with its cause.
 5. **Run** (`trades.csv`, `signals.csv`, `summary.json`, `skipped.csv`, `report.json`,
    `report.md`): see below. `--last-sessions N` replays only the pool days of the latest N
@@ -70,9 +72,8 @@ a rerun resumes. The first response of each kind and every failed one are kept i
 `python -m tickr.backtest nightly --out data/nightly --seed data/backtest` keeps a rolling folder
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
 (`[api] lab_replay_data_dir` is its `current/`). Its timer runs it at the extended close, when
-the bot's trading day ends (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A full fetch of
-that many sessions takes many hours under Webull's limits, so a night adds only what the newest
-completed sessions bring:
+the bot's trading day ends (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A night
+adds only what the newest completed sessions bring:
 
 1. Daily bars of every universe symbol for the new sessions (and the one before, for its close),
    as their own `daily/n<last day>-<chunk>.jsonl` files. The universe is the folder's own.

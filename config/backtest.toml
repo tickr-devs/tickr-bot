@@ -42,10 +42,21 @@ split_tolerance_percent = 2
 # Share of the window's sessions, the most recent ones, reported separately as a hold-out (the earlier sessions are
 # reported on their own too), percent; read by backtest/report.py.
 holdout_percent = 33
-# Instrument `status` values (Webull instrument profile) kept in the universe. Measured 2026-11-14 on 1020 symbols:
-# every OC symbol had daily bars, 314 of 397 NT symbols were refused by the bars route as INVALID_SYMBOL and most of
-# the rest had no bars, CO was mixed; read by backtest/fetch.py.
-instrument_statuses = ["OC", "CO"]
+# Primary listing exchanges (Massive reference `primary_exchange`, ISO 10383 MIC) kept in the universe: Nasdaq, NYSE,
+# NYSE American and NYSE Arca; the universe's ticker types are [massive] stock_types in bot.toml; read by
+# backtest/fetch.py.
+exchanges = ["XNAS", "XNYS", "XASE", "ARCX"]
+# Symbols handled together in one daily chunk file and in one minute-bar read group; the daily bars come from one
+# whole-market Massive read per session, the minute bars from one Massive read per symbol, so this only sizes files
+# and progress lines; count; read by backtest/fetch.py.
+symbols_per_read = 20
+# M1 bars one minute-bar page asks per symbol before the fetch pages further back (1200 bars is about three regular
+# sessions); count; read by backtest/fetch.py.
+minute_bars_per_page = 1200
+# Rows one Massive aggregates read may return (Massive's documented largest `limit` for /v2/aggs); the bars of the
+# [market_data] history_max_lookback_days calendar days before a page's end, extended hours included, must fit, or the
+# page holds only the newest of them and the fetch pages on; count; read by backtest/massive.py.
+minute_page_limit = 50000
 # Rule "liquid" of `select` (a universe without look-ahead, for research beyond gainers): per session, this many
 # symbols with the highest previous-session dollar volume; count; read by backtest/universe.py.
 liquid_top_count = 300
@@ -58,8 +69,8 @@ all_min_price_usd = 0.30
 # completed session; older pool days and the minute files only they used are dropped; count; read by
 # backtest/nightly.py.
 nightly_window_sessions = 60
-# Most missing sessions one night adds; more (a long gap) is refused, run fetch-all instead: a night under Webull's
-# rate limits fits a few sessions, not weeks; count; read by backtest/nightly.py.
+# Most missing sessions one night adds; more (a long gap) is refused, run fetch-all instead; count; read by
+# backtest/nightly.py.
 nightly_max_new_sessions = 3
 # Free disk space the data volume must have before a night starts, megabytes; read by backtest/nightly.py.
 nightly_min_free_disk_mb = 5000

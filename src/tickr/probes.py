@@ -1,15 +1,8 @@
 """Read-only Webull probes for the owner's Mac: `python -m tickr.probes <command> SYMBOL`.
 
-They answer open facts of docs/webull-facts.md with market-data reads only (no account route,
-no order, the account id is never read). Section C, with chart bars reads:
+They answer open facts of docs/webull-facts.md (no order is sent). Section C, with chart bars
+reads (no account route, the account id is never read):
 
-- `chart-limit` (C2): is the bars route limit counted per App Key across processes? It starts
-  `[probe] chart_limit_processes` processes that each send `chart_limit_requests` bars requests
-  inside one route window. Each process stays within the route limit on its own; together they
-  pass it. An HTTP 429 in any of them says the limit is shared. This is deliberately more than
-  one process may send, so it REFUSES while a bot process is recorded in the lock (it has no
-  place in the bot's budget) and during the regular session, when the watchdog may start a bot
-  at any moment and a paused bars route would cost it evaluations.
 - `chart-client` (C1): can a second Webull client read next to the running bot? It reads bars
   from its own market-data-only client while the bot runs, and after each read notes whether the
   bot still reads the broker and whether the token folder changed. It runs only inside the
@@ -18,14 +11,6 @@ no order, the account id is never read). Section C, with chart bars reads:
   If the experiment fails the bot may lose its broker reads, so it REFUSES to start while the
   bot's status or its last broker read shows a position or a working order of its own, or
   either cannot be read or is stale.
-
-Section K, on the L1 stream:
-
-- `tick SYMBOL...` (K): does the stream deliver trade-by-trade TICK messages on our
-  entitlement, and how many symbols may one connection hold for TICK? See
-  tickr/engine/tick_probe.py. Only one device may hold the market-data entitlement, so it
-  REFUSES while a bot process is recorded in the lock (the bot's own stream would be taken).
-  The cap ramp takes its symbols from the three screeners after the given ones.
 
 Section H, account read only (the adapter reads the account id itself; it is never printed):
 
@@ -45,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
@@ -62,26 +46,18 @@ from tickr.broker.base import BrokerError, RateLimited
 from tickr.broker.budget import BudgetExhausted
 from tickr.broker.webull import (
     BrokerReadFailed,
-    Route,
     broker_from_config,
-    budget_from_config,
     chart_market_data_from_config,
-    chart_probe_market_data_from_config,
-    tick_probe_stream_from_config,
 )
 from tickr.calendar import (
     NEW_YORK,
-    CalendarCause,
-    CalendarRefused,
-    SessionCalendar,
     ny_date_of,
 )
 from tickr.cli import data_paths
 from tickr.config import Config, ConfigError
-from tickr.data.base import BarSpan, MarketData, MarketDataError, ScreenerKind, SymbolsRefused
-from tickr.engine import tick_probe
+from tickr.data.base import BarSpan, MarketData, MarketDataError, SymbolsRefused
 from tickr.engine.core import Fence
-from tickr.lock import AlreadyRunning, SingleInstanceLock, recorded_holder
+from tickr.lock import recorded_holder
 
 MICROSECONDS_PER_MILLISECOND = 1000  # unit factor: the history window's milliseconds
 # One bar is enough: the probes count requests and answers, never prices.
@@ -93,9 +69,6 @@ HTTP_429 = "http-429"
 READ_FAILED = "read-failed"
 ERROR = "error"
 
-SHARED = "shared"
-NOT_SHARED = "not-shared"
-INCONCLUSIVE = "inconclusive"
 PASSED = "passed"
 UNFINISHED = "unfinished"
 FAILED = "failed"
@@ -108,7 +81,6 @@ EXIT_NO_ANSWER = 4
 
 Clock = Callable[[], datetime]
 Sleep = Callable[[float], None]
-Launch = Callable[[list[list[str]]], list[int]]
 
 
 class ProbeRefused(Exception):
@@ -159,102 +131,11 @@ def _require_symbol(symbol: str) -> None:
         raise ProbeRefused(f"{symbol!r} is not a ticker")
 
 
-# --------------------------------------------------------------------------------------------
-# chart-limit (C2)
-# --------------------------------------------------------------------------------------------
-
-NO_SESSION_CAUSES = frozenset({CalendarCause.WEEKEND, CalendarCause.HOLIDAY})
-
-
-def _refuse_in_regular_session(cfg: Config, at: datetime) -> None:
-    """Outside the regular session only. A calendar that cannot answer is a refusal too."""
-    try:
-        day = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent).day_at(at)
-    except CalendarRefused as exc:
-        if exc.cause in NO_SESSION_CAUSES:
-            return
-        raise ProbeRefused(f"the calendar cannot say whether the regular session is on: "
-                           f"{exc.cause}: {exc.detail}") from exc
-    if day.in_regular_session(at):
-        raise ProbeRefused("the regular session is on: the watchdog may start a bot at any "
-                           "moment, and this probe can pause the bars route it needs")
-
-
-def run_limit_worker(market: MarketData, symbol: str, requests: int, window_seconds: float,
-                     start_at: datetime, out: Path, *, now: Clock, sleep: Sleep) -> None:
-    """One process of `chart-limit`: `requests` reads spread evenly over one route window that
-    starts at `start_at`, each written to `out` as soon as it is answered."""
-    step = timedelta(seconds=window_seconds / requests)
-    for seq in range(requests):
-        _wait_until(start_at + seq * step, now, sleep)
-        sent_at = now()
-        answer = read_once(market, symbol, sent_at)
-        _append(out, {"seq": seq, "sent_at": sent_at.isoformat(),
-                      "answered_at": now().isoformat(), **answer})
-
-
-def limit_verdict(workers: Sequence[Sequence[dict[str, Any]]], requests: int) -> str:
-    """SHARED: Webull refused a request with HTTP 429 although no process passed the limit on
-    its own. NOT_SHARED: every request of every process was answered. Anything else (a process
-    that did not finish, a failed read) proves nothing."""
-    rows = [row for worker in workers for row in worker]
-    if any(row["outcome"] == HTTP_429 for row in rows):
-        return SHARED
-    if all(len(worker) == requests for worker in workers) and all(
-            row["outcome"] == OK for row in rows):
-        return NOT_SHARED
-    return INCONCLUSIVE
-
-
 def _counts(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for row in rows:
         counts[row["outcome"]] = counts.get(row["outcome"], 0) + 1
     return counts
-
-
-def _launch(commands: list[list[str]]) -> list[int]:
-    processes = [subprocess.Popen(command) for command in commands]  # noqa: S603 - our own argv
-    return [process.wait() for process in processes]
-
-
-def chart_limit(cfg: Config, config_path: Path, symbol: str, *, now: Clock,
-                launch: Launch = _launch) -> tuple[str, Path]:
-    _require_symbol(symbol)
-    _, lock_path = data_paths(cfg)
-    pid = recorded_holder(lock_path)
-    if pid is not None:
-        raise ProbeRefused(f"a bot process (pid {pid}) is recorded in the lock; this probe "
-                           "sends more than one process may and has no place in its budget")
-    _refuse_in_regular_session(cfg, now())
-    probe = cfg.probe
-    limit = budget_from_config(cfg, quiet_split=False).limit_for(Route.BARS.path)
-    if probe.chart_limit_requests > limit.max_requests:
-        raise ProbeRefused(f"[probe] chart_limit_requests {probe.chart_limit_requests} is above "
-                           f"the bars route limit {limit.max_requests}")
-    total = probe.chart_limit_processes * probe.chart_limit_requests
-    if total <= limit.max_requests:
-        raise ProbeRefused(f"{total} requests in all do not pass the bars route limit "
-                           f"{limit.max_requests}: the probe would prove nothing")
-    started = now()
-    folder = evidence_folder(cfg, "chart-limit", started)
-    start_at = started + timedelta(seconds=probe.chart_limit_start_delay_seconds)
-    files = [folder / f"worker-{index}.jsonl" for index in range(probe.chart_limit_processes)]
-    codes = launch([[sys.executable, "-m", "tickr.probes", "--config", str(config_path),
-                     "chart-limit-worker", symbol, "--out", str(out),
-                     "--start-at", start_at.isoformat()] for out in files])
-    workers = [_rows(out) for out in files]
-    verdict = limit_verdict(workers, probe.chart_limit_requests)
-    (folder / SUMMARY_FILE).write_text(json.dumps({
-        "probe": "chart-limit", "environment": cfg.environment_name, "symbol": symbol,
-        "started_at": started.isoformat(), "window_start": start_at.isoformat(),
-        "route_limit": limit.max_requests, "window_seconds": limit.window_seconds,
-        "requests_per_process": probe.chart_limit_requests,
-        "workers": [{"exit_code": code, "outcomes": _counts(rows)}
-                    for code, rows in zip(codes, workers, strict=True)],
-        "verdict": verdict,
-    }, indent=1, sort_keys=True) + "\n", "utf-8")
-    return verdict, folder
 
 
 # --------------------------------------------------------------------------------------------
@@ -439,48 +320,6 @@ def chart_client_gate(cfg: Config) -> str | None:
 
 
 # --------------------------------------------------------------------------------------------
-# tick (K)
-# --------------------------------------------------------------------------------------------
-
-
-def tick(cfg: Config, symbols: Sequence[str], *, now: Clock, sleep: Sleep,
-         market: Callable[[Config], MarketData],
-         stream: Callable[[Config, Callable[[dict[str, Any]], None]], tick_probe.TickStream],
-         out: Callable[[str], None] = print) -> tuple[int, Path]:
-    for symbol in symbols:
-        _require_symbol(symbol)
-    _, lock_path = data_paths(cfg)
-    pid = recorded_holder(lock_path)
-    if pid is not None:
-        raise ProbeRefused(f"a bot process (pid {pid}) is recorded in the lock; this probe "
-                           "takes the market-data entitlement its stream holds")
-    universe, reads = list(symbols), market(cfg)
-    for kind in (ScreenerKind.TOP_ACTIVES, ScreenerKind.GAINERS, ScreenerKind.LOSERS):
-        try:
-            universe += [row.symbol for row in reads.screener(kind)]
-        except (BrokerError, MarketDataError) as exc:
-            out(f"screener {kind} not read ({type(exc).__name__}); the cap ramp has fewer "
-                "symbols")
-    probe = cfg.probe
-    settings = tick_probe.TickSettings(
-        float(probe.tick_connect_wait_seconds), float(probe.tick_flow_wait_seconds),
-        probe.tick_cap_steps, float(probe.tick_step_wait_seconds),
-        cfg.market_data.stream_max_symbols)
-    try:
-        # Held for the whole run, as the trading probes do: a bot job starting meanwhile is
-        # refused instead of sharing the one market-data entitlement with this stream.
-        with SingleInstanceLock(lock_path):
-            folder = evidence_folder(cfg, "tick", now())
-            out(f"tick {' '.join(symbols)}; evidence in {folder}")
-            code = tick_probe.run(lambda on_event: stream(cfg, on_event), symbols, universe,
-                                  settings, folder, now=now, sleep=sleep, out=out,
-                                  environment=cfg.environment_name)
-    except AlreadyRunning as exc:
-        raise ProbeRefused("another tickr process holds the lock") from exc
-    return code, folder
-
-
-# --------------------------------------------------------------------------------------------
 # history (H2)
 # --------------------------------------------------------------------------------------------
 
@@ -614,10 +453,7 @@ def history_since(cfg: Config, *, now: Clock, broker: Callable[[Config], Any],
 # Replaced in tests with fakes.
 NOW: Clock = lambda: datetime.now(UTC)  # noqa: E731
 SLEEP: Sleep = time.sleep
-LIMIT_MARKET: Callable[[Config], MarketData] = chart_probe_market_data_from_config
 CLIENT_MARKET: Callable[[Config], MarketData] = chart_market_data_from_config
-TICK_STREAM: Callable[[Config, Callable[[dict[str, Any]], None]],
-                      tick_probe.TickStream] = tick_probe_stream_from_config
 HISTORY_BROKER: Callable[[Config], Any] = broker_from_config
 
 
@@ -626,30 +462,16 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"))
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, text in (("chart-limit", "C2: is the bars limit shared between processes? "
-                                       "Only with the bot stopped"),
-                       ("chart-client", "C1: a second client next to the running bot")):
-        sub.add_parser(name, help=text).add_argument("symbol")
+    sub.add_parser("chart-client", help="C1: a second client next to the running bot"
+                   ).add_argument("symbol")
     sub.add_parser("history", help="H2: order-history page size and row order (read only; "
                    "next to a running bot only while it is flat)")
     sub.add_parser("history-since", help="H2b: does the order history take start_time, "
                    "and in which format (read only; next to a running bot only while it is "
                    "flat)")
-    sub.add_parser("tick", help="K: trade-by-trade stream and its symbol cap. Only with the "
-                   "bot stopped").add_argument("symbols", nargs="+")
-    worker = sub.add_parser("chart-limit-worker", help="one process of chart-limit (internal)")
-    worker.add_argument("symbol")
-    worker.add_argument("--out", type=Path, required=True)
-    worker.add_argument("--start-at", type=datetime.fromisoformat, required=True)
     args = parser.parse_args(argv)
     try:
         cfg = config_module.load(args.config)
-        if args.command == "chart-limit-worker":
-            limit = budget_from_config(cfg, quiet_split=False).limit_for(Route.BARS.path)
-            run_limit_worker(LIMIT_MARKET(cfg), args.symbol, cfg.probe.chart_limit_requests,
-                             limit.window_seconds, args.start_at, args.out,
-                             now=NOW, sleep=SLEEP)
-            return EXIT_ANSWERED
         if args.command == "history":
             verdict, folder = history(cfg, now=NOW, broker=HISTORY_BROKER)
             print(f"history: {verdict}; evidence in {folder}")
@@ -658,16 +480,8 @@ def main(argv: list[str] | None = None) -> int:
             verdict, folder = history_since(cfg, now=NOW, broker=HISTORY_BROKER)
             print(f"history-since: {verdict}; evidence in {folder}")
             return EXIT_ANSWERED if verdict == PASSED else EXIT_NO_ANSWER
-        if args.command == "tick":
-            code, folder = tick(cfg, args.symbols, now=NOW, sleep=SLEEP, market=LIMIT_MARKET,
-                                stream=TICK_STREAM)
-            print(f"tick: evidence in {folder}")
-            return code
-        if args.command == "chart-limit":
-            verdict, folder = chart_limit(cfg, args.config, args.symbol, now=NOW)
-        else:
-            verdict, folder = chart_client(cfg, args.config, args.symbol, now=NOW, sleep=SLEEP,
-                                           market=CLIENT_MARKET)
+        verdict, folder = chart_client(cfg, args.config, args.symbol, now=NOW, sleep=SLEEP,
+                                       market=CLIENT_MARKET)
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG
@@ -675,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return EXIT_REFUSED
     print(f"{args.command}: {verdict}; evidence in {folder}")
-    return EXIT_ANSWERED if verdict in (SHARED, NOT_SHARED, PASSED) else EXIT_NO_ANSWER
+    return EXIT_ANSWERED if verdict == PASSED else EXIT_NO_ANSWER
 
 
 if __name__ == "__main__":  # pragma: no cover

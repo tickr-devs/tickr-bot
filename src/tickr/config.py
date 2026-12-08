@@ -200,9 +200,6 @@ class ProbeConfig:
     replace_max_move_usd: Decimal
     replace_observe_seconds: int
     evidence_dir: str
-    chart_limit_processes: int
-    chart_limit_requests: int
-    chart_limit_start_delay_seconds: int
     chart_client_reads: int
     chart_client_interval_seconds: int
     extended_end_margin_minutes: int
@@ -227,10 +224,6 @@ class ProbeConfig:
     listing_stops: int
     listing_far_percent: Decimal
     listing_wait_seconds: int
-    tick_connect_wait_seconds: int
-    tick_flow_wait_seconds: int
-    tick_cap_steps: tuple[int, ...]
-    tick_step_wait_seconds: int
     history_max_pages: int
     paging_orders: int
     paging_far_percent: Decimal
@@ -1064,11 +1057,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "above 0 and trailing_unit_factor above 1")
     if max(probe.trailing_tight_percents) >= probe.trailing_wide_percent:
         raise ConfigError("[probe] trailing_tight_percents must be below trailing_wide_percent")
-    if (probe.tick_connect_wait_seconds <= 0 or probe.tick_flow_wait_seconds <= 0
-            or probe.tick_step_wait_seconds < 0 or not probe.tick_cap_steps
-            or min(probe.tick_cap_steps) < 1):
-        raise ConfigError("[probe] tick_* waits must be above 0 (tick_step_wait_seconds at "
-                          "least 0) and tick_cap_steps at least 1")
     if probe.history_max_pages < 1:
         raise ConfigError("[probe] history_max_pages must be at least 1")
     if (probe.paging_orders < 1 or probe.open_orders_paging_orders < 1
@@ -1080,8 +1068,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "must be above "
                           "0 and paging_far_percent between 0 and 100")
     for name, values in (("trailing_tight_percents", probe.trailing_tight_percents),
-                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd),
-                         ("tick_cap_steps", probe.tick_cap_steps)):
+                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd)):
         if list(values) != sorted(set(values)):
             raise ConfigError(f"[probe] {name} must be ascending, without repeats")
     if (probe.prev_day_poll_seconds < 1 or not probe.prev_day_tick_prefixes
