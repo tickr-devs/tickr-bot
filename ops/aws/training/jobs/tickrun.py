@@ -44,7 +44,9 @@ env: RUN_FETCH (parallel day downloads, default 4), RUN_CONV (parallel converter
   and the rest of the environment. Credentials: names only, nothing is printed.
 """
 
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -283,11 +285,27 @@ else:
         os.makedirs(os.path.dirname(o), exist_ok=True)
         open(o, "w").write(json.dumps(rec))
 
+    # One claim step at a time across every process that shares this folder. The etag is the
+    # file's modification time, read in a second call after the write, and an overwrite is a
+    # check followed by a write: without a lock held over both, another process can write
+    # between them and this one keeps an etag (or a claim) that is not its own. S3 does both
+    # in one request; here an exclusive lock on one file beside the claims gives the same.
     CL = threading.Lock()
+    CLF = os.path.join(out, "claims.lock")
+
+    @contextlib.contextmanager
+    def cstep():
+        with CL:
+            fd = os.open(CLF, os.O_CREAT | os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(fd)  # closing the descriptor releases the lock
 
     def cput(dt, etag):
         f = os.path.join(CD, dt + ".json")
-        with CL:
+        with cstep():
             try:
                 if etag is None:
                     fd = os.open(f, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -302,15 +320,16 @@ else:
                 return None
 
     def cget(dt):
-        try:
-            st = os.stat(os.path.join(CD, dt + ".json"))
-            return str(st.st_mtime_ns), time.time() - st.st_mtime
-        except FileNotFoundError:
-            return None
+        with cstep():
+            try:
+                st = os.stat(os.path.join(CD, dt + ".json"))
+                return str(st.st_mtime_ns), time.time() - st.st_mtime
+            except FileNotFoundError:
+                return None
 
     def cread(dt):
         f = os.path.join(CD, dt + ".json")
-        with CL:
+        with cstep():
             try:
                 return str(os.stat(f).st_mtime_ns), open(f).read()
             except FileNotFoundError:
@@ -318,7 +337,7 @@ else:
 
     def cdel(dt, etag):
         f = os.path.join(CD, dt + ".json")
-        with CL:
+        with cstep():
             try:
                 if str(os.stat(f).st_mtime_ns) != etag:
                     return False

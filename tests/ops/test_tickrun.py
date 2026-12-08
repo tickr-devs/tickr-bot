@@ -5,6 +5,8 @@ the object one has seen). The converter is a stub: it needs the day's two raw fi
 day's table and adds a line to a ledger, so a day converted twice is visible.
 """
 
+import contextlib
+import fcntl
 import io
 import json
 import os
@@ -81,6 +83,31 @@ def claims(tmp_path):
     return sorted(p.stem for p in (tmp_path / "out" / "claims").iterdir())
 
 
+@contextlib.contextmanager
+def claim_step(tmp_path):
+    """The runner's own lock over one claim step. Another machine is another process under this
+    lock: a write of the claim file made outside it can land between the runner's write and its
+    read of the etag, and the runner then holds the other machine's etag as its own."""
+    fd = os.open(tmp_path / "out" / "claims.lock", os.O_CREAT | os.O_RDWR)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def take_over(tmp_path, claim, who):
+    """Another machine takes a claimed day: one claim step, as the runner makes it."""
+    with claim_step(tmp_path):
+        claim.write_text(who)
+
+
+def refresh(tmp_path, claim):
+    """Another machine keeps its claim fresh: one claim step."""
+    with claim_step(tmp_path):
+        os.utime(claim)
+
+
 def test_two_machines_convert_every_day_once(tmp_path):
     stub = setup(tmp_path)
     a, b = start(tmp_path, stub, "a"), start(tmp_path, stub, "b")
@@ -144,7 +171,7 @@ def test_never_exits_zero_while_another_machine_holds_a_day(tmp_path):
     p = start(tmp_path, stub, "a", RUN_RAW="")
     t0 = time.time()
     while time.time() - t0 < 4:  # the other machine keeps its claim fresh
-        os.utime(held)
+        refresh(tmp_path, held)
         time.sleep(0.2)
     assert p.poll() is None  # own share finished long ago, the runner still waits
     assert ledger(tmp_path) == DAYS[1:]
@@ -163,11 +190,11 @@ def test_lost_claim_kills_the_converter_and_writes_nothing(tmp_path):
     while not mine.exists() and time.time() < deadline:
         time.sleep(0.1)
     time.sleep(1)
-    mine.write_text("other")  # another machine took the day over
+    take_over(tmp_path, mine, "other")  # another machine took the day over
     t0 = time.time()
     log = tmp_path / "a.log"
     while "CLAIM LOST" not in log.read_text() and time.time() - t0 < WAIT:
-        os.utime(mine)
+        refresh(tmp_path, mine)
         time.sleep(0.2)
     assert "CLAIM LOST" in log.read_text()
     p.send_signal(signal.SIGTERM)
@@ -191,11 +218,30 @@ def test_lost_day_is_done_here_after_the_other_machine_dies(tmp_path):
     deadline = time.time() + WAIT
     while not mine.exists() and time.time() < deadline:
         time.sleep(0.05)
-    mine.write_text("other")  # taken once by another machine, which then dies (no refresh)
+    take_over(tmp_path, mine, "other")  # taken once by another machine, which then dies
     assert p.wait(WAIT) == 0
     log = (tmp_path / "a.log").read_text()
     assert "CLAIM LOST" in log and "took over the stale claim" in log
     assert ledger(tmp_path) == DAYS[:1] and claims(tmp_path) == []
+
+
+def test_a_take_over_right_after_the_claim_appears_is_always_seen(tmp_path):
+    # The other machine writes the claim file the moment it exists, several runs in a row. The
+    # runner creates the file and reads its etag in two calls; under one lock no writer gets
+    # between them, so the runner never mistakes the other machine's etag for its own.
+    for i in range(5):
+        d = tmp_path / str(i)
+        d.mkdir()
+        stub = setup(d, DAYS[:1], closed=DAYS[1:])
+        p = start(d, stub, "a", STUB_SLEEP="1", RUN_CLAIM_MIN="0.02", RUN_RAW="")
+        mine = d / "out" / "claims" / f"{DAYS[0]}.json"
+        deadline = time.time() + WAIT
+        while not mine.exists() and time.time() < deadline:
+            pass  # no sleep: the write lands as close to the creation as a process can get
+        take_over(d, mine, "other")
+        assert p.wait(WAIT) == 0
+        assert "CLAIM LOST" in (d / "a.log").read_text()
+        assert ledger(d) == DAYS[:1] and claims(d) == []
 
 
 def test_one_file_of_a_day_missing_is_a_failure_not_a_holiday(tmp_path):
