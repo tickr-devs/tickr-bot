@@ -48,7 +48,7 @@ from typing import Any, Protocol
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
-from tickr.model import features, massive
+from tickr.model import massive
 from tickr.model.errors import ModelRefused
 
 PROVIDER = "massive"
@@ -137,11 +137,14 @@ class MassiveScreeners:
         try:
             universe = self._read_universe()
             iso = today.isoformat()
-            state = features.DayState(prev=dict(previous))
-            features.apply_splits(state, self.reference.splits(iso, iso).get(iso, ()))
+            factors = self.reference.splits(iso, iso).get(iso, ())
         except ModelRefused as exc:
             raise ListsRefused(exc.cause, exc.detail) from exc
-        self._universe, self._previous, self.day = universe, state.prev, today
+        closes = dict(previous)
+        for ticker, factor in factors:  # what features.apply_splits does to `prev`, numpy-free
+            if ticker in closes:
+                closes[ticker] *= factor
+        self._universe, self._previous, self.day = universe, closes, today
 
     def _read_universe(self) -> dict[str, _Instrument]:
         universe: dict[str, _Instrument] = {}

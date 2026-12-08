@@ -75,7 +75,7 @@ def test_write_then_read_for_the_day_and_refusals(tmp_path):
     previous_closes.write(cfg, CALENDAR, TODAY, history, FakeReference(splits))
     got = previous_closes.read(cfg, TODAY)
     assert got == previous_closes.carry(list(market.items()), splits)
-    assert not (tmp_path / "hist" / "2020-01-02.csv.gz").exists()
+    assert (tmp_path / "hist" / "2020-01-02.csv.gz").exists()  # other day files are kept
     with pytest.raises(previous_closes.PreviousClosesRefused, match="previous_closes_stale"):
         previous_closes.read(cfg, TODAY + datetime.timedelta(days=1))
     previous_closes.path(cfg).write_text("{", "utf-8")

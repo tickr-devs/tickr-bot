@@ -13,10 +13,14 @@ and applied when the bot loads it (`MassiveScreeners.load`), so a split executin
 is never missed.
 
 `write(cfg, calendar, day)` reads the day files one at a time (`model.massive.History.fetch`,
-the same files the training reads; at most one in memory) and writes
+the same files the training reads; at most one in memory; no other day file of that folder
+is removed) and writes
 `<data_dir>/[massive] previous_closes_file` atomically. `read(cfg, day)` returns the closes for
 `day` or refuses by name: `previous_closes_missing` (no file), `previous_closes_stale` (a file
 for another day), `previous_closes_unreadable`.
+
+`write` needs the model libraries (pandas, numpy: the `model` extra) and the flat-file keys;
+`read` and the lists need neither.
 """
 
 from __future__ import annotations
@@ -86,10 +90,6 @@ def write(cfg: Config, calendar: SessionCalendar, day: datetime.date,
     closes = carry(((session, massive.read_day_file(history.fetch(session).read_bytes(),
                                                      session))
                      for session in sessions), splits)  # one day file in memory at a time
-    keep = {history.path(s).name for s in sessions}
-    for stale in history.folder.glob("*.csv.gz"):  # as History.window keeps its folder
-        if stale.name not in keep:
-            stale.unlink()
     target = path(cfg)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_suffix(".part")

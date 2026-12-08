@@ -443,3 +443,41 @@ def test_read_snapshot_sends_the_key_in_the_header_only_and_refuses_an_empty_ans
     body = {"tickers": []}
     with pytest.raises(ModelRefused, match="snapshot_unreadable"):
         read_snapshot(CFG, opener)
+
+
+def test_read_and_load_run_without_the_model_libraries(tmp_path):
+    """The bot image has no numpy or pandas (`model` extra): reading the closes file and
+    loading the lists with a split of the day must not import them."""
+    import subprocess
+    import sys
+
+    script = f"""
+import sys, datetime, json
+from pathlib import Path
+for name in ("numpy", "pandas"):
+    sys.modules[name] = None  # any import of them raises ImportError
+from tickr import config
+from tickr.data import previous_closes
+from tickr.data.massive_lists import MassiveScreeners, ScreenerKind, SymbolDay
+cfg = config.load(Path({str(ROOT)!r}) / "config" / "bot.toml", root=Path({str(tmp_path)!r}))
+today = datetime.date(2026, 12, 7)
+target = previous_closes.path(cfg)
+target.parent.mkdir(parents=True)
+target.write_text(json.dumps({{"format": 1, "day": "2026-12-07", "closes": {{"AAA": 2.0}}}}))
+closes = previous_closes.read(cfg, today)
+class Ref:
+    def listing(self, path, query):
+        return [{{"ticker": "AAA", "type": "CS"}}] if query["type"] == "CS" else []
+    def splits(self, first, last):
+        return {{"2026-12-07": [("AAA", 10.0)]}}
+class Totals:
+    def totals(self):
+        return today, {{"AAA": SymbolDay(21.0, 1.0, None, False)}}
+lists = MassiveScreeners(cfg, Totals(), Ref())
+lists.load(today, closes)
+row = lists.screener(ScreenerKind.GAINERS)[0]
+assert float(row.fields["base_close"]) == 20.0, row.fields
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          check=False)
+    assert done.returncode == 0, done.stderr[-2000:]
