@@ -154,19 +154,6 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
     return left + read_without_refused(read, symbols[middle:], found)
 
 
-class SubscriptionLimit(MarketDataError):
-    """A stream subscribe was refused for the per-connection symbol limit. The symbols already
-    subscribed stay subscribed (probe M3); the refused ones were not added."""
-
-    def __init__(self, symbols: Iterable[str], limit: int, by_provider: bool) -> None:
-        self.symbols = tuple(sorted(symbols))
-        self.limit = limit
-        self.by_provider = by_provider
-        who = "provider" if by_provider else "configured"
-        refused = ", ".join(self.symbols)
-        super().__init__(f"{who} stream limit of {limit} symbols: refused {refused}")
-
-
 @dataclass(frozen=True)
 class StreamNotice:
     """A stream status notice (Webull type 1001): the provider's counters as received. Their
