@@ -108,7 +108,8 @@ class ExtendedWatchFeed:
         """Take the stream's book and new prints for `symbols`. `handed`: the symbols of trades
         handed to the regular session and still watched (their prints are the regular
         session's), each with its hand-over time. `books`: symbols only followed, so their book
-        is on the stream when they are watched later; their prints are not kept."""
+        is on the stream when they are watched later, and is served alone (no prints, not
+        proven alive) for the regular session's stop trail; their prints are not kept."""
         handed = dict(handed or {})
         wanted = frozenset(symbols) | frozenset(handed)
         session = self.config.session
@@ -143,6 +144,9 @@ class ExtendedWatchFeed:
                 self._awaiting.discard(symbol)
             seen[symbol] = WatchQuote(book, alive, prints=tuple(given), newest_print=top,
                                       stream_down=symbol in self._awaiting)
+        for symbol in sorted(frozenset(books) - wanted):
+            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None, False,
+                                      stream_down=not up)
         self._seen = seen
 
     def _transport(self, up: bool, wanted: frozenset[str]) -> None:
@@ -169,5 +173,6 @@ class ExtendedWatchFeed:
             self.store.append(kind, body, run_id=self.run_id)
 
     def quote(self, symbol: str) -> WatchQuote | None:
-        """What the latest pass took for `symbol`, None when it was not watched then."""
+        """What the latest pass took for `symbol`, None when it was neither watched nor
+        followed for its book then."""
         return self._seen.get(symbol)
