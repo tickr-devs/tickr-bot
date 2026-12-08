@@ -391,7 +391,7 @@ class RefusingHistory:
         self.error = error
         self.calls = 0
 
-    def prior_sessions(self, symbols, before, sessions, *, budget_reserve=0):
+    def prior_sessions(self, symbols, before, sessions):
         self.calls += 1
         if isinstance(self.error, HistoryUnavailable):
             return HistoryRead({}, {s: self.error for s in symbols}, None, 0)
@@ -450,7 +450,7 @@ def test_a_failed_history_read_stops_the_minute_and_is_retried(tmp_path, error):
     rig.symbol("ABC")
     healthy = rig.source.bars_before
 
-    def broken(symbols, end, count, *, budget_reserve=0):
+    def broken(symbols, end, count):
         raise error
 
     rig.source.bars_before = broken  # type: ignore[method-assign]
@@ -612,7 +612,6 @@ def test_preload_loads_screener_history_before_the_open_in_bounded_batches(tmp_p
         rig.evaluator.tick(market)
     loads = bars_calls(rig, "bars_before")
     assert [len(c) for c in loads] == [20, 5]  # one batch per pass, then nothing left
-    assert rig.source.bars_reserves == [CFG.market_data.discovery_bars_reserve_requests] * 2
     assert [r.body for r in rig.store.journal(PRELOAD)] == [
         {"symbols": 20, "loaded": 20, "refused": 0, "requests": 1, "queued": 5},
         {"symbols": 5, "loaded": 5, "refused": 0, "requests": 1, "queued": 0}]
@@ -625,7 +624,7 @@ def test_preload_loads_screener_history_before_the_open_in_bounded_batches(tmp_p
     assert [len(c.prior_sessions) for c in rig.strategy.seen] == [5, 5]
 
 
-def test_preload_pauses_after_a_budget_refusal_and_stops_at_the_open(tmp_path):
+def test_preload_pauses_after_a_refused_read_and_stops_at_the_open(tmp_path):
     rig = Rig(tmp_path)
     rig.source.add_bars(prior_bars("AAA"))
     screener(rig, ["AAA"])
@@ -634,10 +633,10 @@ def test_preload_pauses_after_a_budget_refusal_and_stops_at_the_open(tmp_path):
     rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
     rig.evaluator.tick(market)  # screeners
     rig.now += timedelta(seconds=1)
-    rig.evaluator.tick(market)  # refused by the budget: no row, a pause
+    rig.evaluator.tick(market)  # refused by the source: one row with the error, a pause
     rig.now += timedelta(seconds=1)
     rig.evaluator.tick(market)
-    assert rig.store.journal(PRELOAD) == []
+    assert [r.body["error"] for r in rig.store.journal(PRELOAD)] == ["RateLimited"]
     rig.source.limit("bars_before", 100)
     assert bars_calls(rig, "bars_before") == []
     rig.now += timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
@@ -721,11 +720,10 @@ class BreaksOn:
     def __init__(self, inner: HistoryReader, symbol: str) -> None:
         self.inner, self.symbol = inner, symbol
 
-    def prior_sessions(self, symbols, before, sessions, *, budget_reserve=0):
+    def prior_sessions(self, symbols, before, sessions):
         if self.symbol in symbols:
             raise KeyError("bug")
-        return self.inner.prior_sessions(symbols, before, sessions,
-                                         budget_reserve=budget_reserve)
+        return self.inner.prior_sessions(symbols, before, sessions)
 
 
 def test_a_candidate_bug_never_skips_the_positions_minute(tmp_path):
@@ -892,9 +890,9 @@ def test_in_the_pre_market_the_listed_strategy_decides_on_that_session_s_bars(tm
     sessions: list[ScreenerSession] = []
     read = rig.source.bars
 
-    def bars_of(symbols, count, *, budget_reserve=0, session=ScreenerSession.REGULAR):
+    def bars_of(symbols, count, *, session=ScreenerSession.REGULAR):
         sessions.append(session)
-        return read(symbols, count, budget_reserve=budget_reserve, session=session)
+        return read(symbols, count, session=session)
 
     rig.source.bars = bars_of
     rig.source.add_bars(prior_bars("ABC"))

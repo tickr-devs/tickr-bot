@@ -776,11 +776,9 @@ def send_once(
     route: Route,
     params: Mapping[str, Any],
     clock: Callable[[], float],
-    reserve: int = 0,
 ) -> WireResponse:
-    """Take budget (leaving `reserve` requests of the route free), send once, handle transport
-    failure and 429. Never retries."""
-    budget.take(route.path, reserve)  # BudgetExhausted (RateLimited): nothing was sent
+    """Take budget, send once, handle transport failure and 429. Never retries."""
+    budget.take(route.path)  # BudgetExhausted (RateLimited): nothing was sent
     started = clock()
     try:
         response = transport.send(route, params)
@@ -1494,8 +1492,8 @@ class WebullMarketData:
     def provider(self) -> str:
         return MARKET_DATA_PROVIDER
 
-    def _read(self, route: Route, params: Mapping[str, Any], reserve: int = 0) -> Any:
-        response = send_once(self._transport, self._budget, route, params, self._clock, reserve)
+    def _read(self, route: Route, params: Mapping[str, Any]) -> Any:
+        response = send_once(self._transport, self._budget, route, params, self._clock)
         if not response.ok:
             if response.error_code == CODE_INVALID_SYMBOL:
                 raise SymbolsRefused(route.name, response.status, response.error_code)
@@ -1550,15 +1548,14 @@ class WebullMarketData:
 
         return [typed(r) for r in rows]
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
         """Every profile row of `symbols`, `profile_symbols_per_request` per request. Rows of
         symbols not asked are dropped."""
         found: list[InstrumentProfile] = []
         for start in range(0, len(symbols), self._profile_chunk):
             chunk = list(symbols[start:start + self._profile_chunk])
             rows = read_profiles(self._read(Route.PROFILES, {
-                "symbols": ",".join(chunk), "category": self._category}, budget_reserve))
+                "symbols": ",".join(chunk), "category": self._category}))
             found.extend(p for p in rows.values() if p.symbol in chunk)
         return found
 
@@ -1598,7 +1595,7 @@ class WebullMarketData:
                                     self._utc_now()))
         return found
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         params: dict[str, Any] = {
             "symbols": list(symbols),
@@ -1611,10 +1608,9 @@ class WebullMarketData:
         if label != BAR_SESSION_REGULAR:
             asked = BAR_SESSIONS_ALL
             params["trading_sessions"] = ",".join(asked)
-        return read_bars(self._read(Route.BARS, params, budget_reserve), label, asked)
+        return read_bars(self._read(Route.BARS, params), label, asked)
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         """One history page for up to 20 symbols: `end_time` (epoch ms) with `count` per symbol
         (probe M4: end_time is exclusive, the newest bar starts at end - 1 min; order newest
         first; probe 2026-11-16: count is per symbol, 20 symbols at most). `start_time` is never
@@ -1628,7 +1624,7 @@ class WebullMarketData:
             "timespan": BARS_TIMESPAN_M1,
             "count": str(count),
             "end_time": int(end.timestamp() * MILLISECONDS_PER_SECOND),
-        }, budget_reserve)
+        })
         bars = read_bars(body)
         stray = sorted({b.symbol for b in bars} - set(symbols))
         if stray:
@@ -2453,14 +2449,11 @@ def probe_adapters(config: Config, on_token_pending: Callable[[], None] = _no_to
 
 def bot_adapters(
     config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
-) -> tuple[WebullBroker, WebullMarketData]:
-    """Broker and REST market data for `tickr run`: one SDK transport (one token) and one
-    request budget shared by both. The bot's quotes come from the Massive stream
-    (runtime.massive_market), never from Webull."""
+) -> WebullBroker:
+    """The broker for `tickr run`. The run reads no Webull market data: lists, profiles, bars
+    and quotes come from Massive (runtime.massive_market)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
-    budget = budget_from_config(config)
-    return (broker_from_config(config, transport, budget),
-            market_data_from_config(config, transport, budget))
+    return broker_from_config(config, transport, budget_from_config(config))
 
 
 def history_from_config(config: Config, raw_dir: Path | None = None) -> WebullHistory:

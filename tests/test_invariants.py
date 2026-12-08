@@ -324,22 +324,18 @@ def test_no_host_name_is_written_in_source():
 @pytest.mark.parametrize("environment", sorted(CFG.environments))
 def test_every_adapter_request_goes_to_an_allowlisted_host(tmp_path, monkeypatch, environment):
     """The whole adapter stack, built from config as `tickr run` builds it, in every
-    environment: token setup, account reads, market data and (where the gate allows) orders."""
+    environment: token setup, account reads and (where the gate allows) orders. The run reads
+    no Webull market data."""
     from tickr.broker.webull import bot_adapters
 
     cfg = config.load(repo_copy(tmp_path, environment))
     canaries = plant_canaries(monkeypatch, cfg)
     wire = install_fake_webull(monkeypatch, canaries[cfg.environment.account_variable])
     monkeypatch.chdir(tmp_path)
-    broker, market = bot_adapters(cfg)
+    broker = bot_adapters(cfg)
     broker.account()
     broker.positions()
     broker.open_orders()
-    for kind in ScreenerKind:
-        try:
-            market.screener(kind)
-        except Exception:  # noqa: BLE001 - the stand-in has no screener; only the host matters
-            pass
     gate = config.trading_gate(cfg)
     try:
         broker.place(OrderRequest("ap-allow-e1", "ABC", Side.BUY, OrderType.LIMIT, D(1),

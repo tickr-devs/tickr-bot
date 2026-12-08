@@ -185,7 +185,7 @@ def test_page_limit(tmp_path):
 class IgnoresEnd(FakeMarketData):
     """A provider that does not apply the end time: always the newest bars."""
 
-    def bars_before(self, symbols, end: datetime, count: int, *, budget_reserve=0) -> list[Bar]:
+    def bars_before(self, symbols, end: datetime, count: int) -> list[Bar]:
         return [b for s in symbols for b in session_bars(s, MONDAY)[-count:]]
 
 
@@ -198,7 +198,7 @@ class IgnoresEndFiltered(FakeMarketData):
         for day in [*WEEK, MONDAY]:  # asked during Monday: today's bars are the newest
             self.add_bars(session_bars("AAA", day))
 
-    def bars_before(self, symbols, end: datetime, count: int, *, budget_reserve=0) -> list[Bar]:
+    def bars_before(self, symbols, end: datetime, count: int) -> list[Bar]:
         self.calls.append(("bars_before", tuple(symbols)))
         newest = sorted(self._bars[symbols[0]], key=lambda b: b.start)[-count:]
         return [b for b in newest if b.start < end]
@@ -237,7 +237,7 @@ class Scripted(FakeMarketData):
         super().__init__()
         self.page = page
 
-    def bars_before(self, symbols, end: datetime, count: int, *, budget_reserve=0) -> list[Bar]:
+    def bars_before(self, symbols, end: datetime, count: int) -> list[Bar]:
         return self.page
 
 
@@ -307,11 +307,9 @@ def many_source(symbols, minutes: dict[str, int] | None = None,
 
 def test_a_batch_pages_together_and_a_finished_symbol_drops_out(tmp_path):
     md = many_source(["AAA", "BBB", "CCC"], {"CCC": 7})  # CCC thin: one page reaches back
-    read = reader(md, tmp_path).prior_sessions(["AAA", "BBB", "CCC"], MONDAY, 5,
-                                               budget_reserve=12)
+    read = reader(md, tmp_path).prior_sessions(["AAA", "BBB", "CCC"], MONDAY, 5)
     assert read.error is None and read.refused == {} and read.requests == 2
     assert md.calls == [("bars_before", ("AAA", "BBB", "CCC")), ("bars_before", ("AAA", "BBB"))]
-    assert md.bars_reserves == [12, 12]  # the reserve reaches every page
     assert [len(read.found[s].bars) for s in ("AAA", "BBB", "CCC")] == [1950, 1950, 35]
     assert read.found["CCC"].pages == 1 and read.found["AAA"].pages == 2
     assert (tmp_path / "2026-11-16" / "CCC-5.jsonl").exists()
@@ -348,11 +346,11 @@ def test_one_symbols_refusal_never_fails_the_others(tmp_path):
 class UnknownSymbol(FakeMarketData):
     """The bars route refuses any request that holds BAD (Webull 417 INVALID_SYMBOL)."""
 
-    def bars_before(self, symbols, end, count, *, budget_reserve=0):
+    def bars_before(self, symbols, end, count):
         if "BAD" in symbols:
             self.calls.append(("refused", tuple(symbols)))
             raise SymbolsRefused("BARS", 417, "INVALID_SYMBOL")
-        return super().bars_before(symbols, end, count, budget_reserve=budget_reserve)
+        return super().bars_before(symbols, end, count)
 
 
 def test_an_unknown_symbol_is_isolated_and_refused_alone():

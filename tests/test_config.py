@@ -634,14 +634,6 @@ def test_cli_status_refuses_schema_mismatch(tmp_path, capsys):
     db.close()
 
 
-def test_candidates_must_leave_the_reserved_stream_slots(tmp_path):
-    text = BOT.read_text("utf-8").replace("candidate_subscriptions = 5",
-                                          "candidate_subscriptions = 81")
-    path = _copy(tmp_path, text)
-    with pytest.raises(config.ConfigError, match="stream_reserved_symbols"):
-        config.load(path)
-
-
 @pytest.mark.parametrize("old,new", [
     ("stream_ticks_buffer = 50000", "stream_ticks_buffer = 0"),
     ("stream_ticks_retry_seconds = 60", "stream_ticks_retry_seconds = 0"),
@@ -739,14 +731,6 @@ def test_current_bot_toml_uses_no_old_key_names():
     with warnings.catch_warnings():
         warnings.simplefilter("error", config.RenamedKeyWarning)
         assert config.load(BOT).renamed_keys == ()
-
-
-@pytest.mark.parametrize("reserve", ["-1", "30", "31"])
-def test_discovery_bars_reserve_must_leave_discovery_some_requests(tmp_path, reserve):
-    text = re.sub(r"(?m)^discovery_bars_reserve_requests = \d+",
-                  f"discovery_bars_reserve_requests = {reserve}", BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match="discovery_bars_reserve_requests"):
-        config.load(_copy(tmp_path, text))
 
 
 @pytest.mark.parametrize("key, value, match", [

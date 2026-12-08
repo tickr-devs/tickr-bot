@@ -8,8 +8,7 @@ Evaluation of the minute starting at M uses a symbol's kept bars only when that 
 at or after M + 1 minute by our clock; otherwise it reads the symbol itself. This is the same
 completeness check as a direct read at that moment, and it has the same limit: it trusts the
 local clock, and a bar the provider publishes late is simply absent from the read, so the
-strategy then decides on the previous bar (as it did before this cache existed). Discovery's
-reserve rule (`[market_data] discovery_bars_reserve_requests`) is unchanged.
+strategy then decides on the previous bar (as it did before this cache existed).
 
 Keyed by the open of the session being decided in (the regular session's, or an extended
 window's: 04:00 or 16:00 ET): the first use for another session drops everything. A put

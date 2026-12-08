@@ -74,12 +74,11 @@ min_daily_room_usd = 10
 buying_power_max_age_seconds = 15
 # Position slots: most open trades at once, count; a trade (working entry, position or exit in progress) takes one slot,
 # at most one trade per symbol, every trade has its own broker stop and all share the daily loss ceiling (their planned
-# losses are reserved against it). At most [market_data] stream_reserved_symbols (each position keeps a stream slot),
-# and the session flatten (one stop at a time, up to [orders] max_stops_per_trade each, two [orders]
-# detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
+# losses are reserved against it). The session flatten (one stop at a time, up to [orders] max_stops_per_trade each,
+# two [orders] detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
 # runtime.jobtimes.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
 # max_working_entries below, not by the slots. 20 since 2026-11-27 (as many as Webull's limits allow;
-# 20 is the cap our own [market_data] stream_reserved_symbols and [session] flatten_grace_seconds set): the daily loss
+# 20 is the cap [session] flatten_grace_seconds sets): the daily loss
 # reserve is 20 x planned_loss_usd = 1000 USD of max_daily_loss_usd, and the most open orders the bot can
 # hold (20 x max_stops_per_trade stops + max_working_entries entries = 86) fit one open-orders page (probe H2d,
 # 2026-11-27: one page listed 90, docs/webull-facts.md); read by safety, the engine and the status.
@@ -1001,18 +1000,6 @@ discovery_first_book_poll_seconds = 0.05
 bars_symbols_per_request = 20
 # M1 bars requested per symbol in discovery (one regular session = 390 minutes); read by data.discovery.
 bars_per_symbol = 390
-# Requests of the bars route window (shared with the evaluation of positions, WATCH symbols and candidates, and their
-# history pages) every discovery bars read and every pre-open history preload page must leave free, count; below the
-# bars route limit of every environment (checked when config loads). Discovery stops its pass ("bars budget") rather than
-# take them; read by data.discovery and runtime.preload.
-discovery_bars_reserve_requests = 12
-# Seconds one discovery pass may wait in all for its own request budget (a bars read our budget refused before sending,
-# cause window_full or reserved; it still leaves discovery_bars_reserve_requests free) before it stops visibly ("bars
-# budget"); a refusal whose wait does not fit what is left stops the pass at once, and a pause after an HTTP 429 always
-# does. Snapshot reads never wait: that route keeps no reserve for the entry guard's snapshot reads. Back-to-back passes meet the
-# previous pass's reads still in the 60 s window and freed again 1-6 s later (2026-11-23: 200 of 377 passes stopped,
-# median wait 1.3 s); 0 = never wait; below discovery_interval_seconds; read by data.discovery.
-discovery_budget_wait_seconds = 20
 # M1 bars asked per prior-session history request, per symbol (SDK maximum 1200; probe 2026-11-16: count is per symbol,
 # 20 symbols x 1200 served in one response; one regular session = 390); read by data.history.
 history_bars_per_request = 1200
@@ -1053,32 +1040,19 @@ profile_refresh_seconds = 300
 # Move from the previous close, in percent of it, from which a gainer's profile is refreshed like a loser's; read by
 # runtime.profiles.
 profile_refresh_gainer_move_percent = 20
-# Most instrument-profile requests the profile recorder sends per screener round (each up to
-# profile_symbols_per_request symbols); the rest wait for the next round; read by runtime.profiles.
-profile_max_requests_per_round = 3
-# Instrument-profile requests the profile recorder leaves free in the route's minute window, for discovery's
-# security-type lookups; read by runtime.profiles.
-profile_reserve_requests = 10
 # Seconds the pre-open preload pauses after a budget refusal or a failed read before its next batch; read by
 # runtime.preload.
 history_preload_retry_seconds = 60
 # Most discovery candidates (best first) kept on the L1 stream besides the position and the strategy's WATCH symbols, so
-# a candidate has a fresh quote the minute the strategy first says ENTER; count. At most stream_max_symbols minus
-# stream_reserved_symbols (checked when config loads); read by runtime.market.
+# a candidate has a fresh quote the minute the strategy first says ENTER; count; read by runtime.market.
 candidate_subscriptions = 5
 # Most observer WATCH/ENTER symbols kept on the L1 stream after the position, the strategy's WATCH symbols and the
-# candidates, so observers can reach ENTER on their own symbols, and never more than the slots those leave free above
-# stream_reserved_symbols; count. candidate_subscriptions plus this is at most
-# stream_max_symbols minus stream_reserved_symbols (checked when config loads); read by runtime.market.
+# candidates, so observers can reach ENTER on their own symbols; count; read by runtime.market.
 observer_subscriptions = 20
 # Seconds between changes of the observer tier of the L1 stream (it shrinks at once when the position, WATCH symbols or
 # candidates need its slots), so observers cost at most one subscribe and one unsubscribe request per period on routes
 # shared with the active strategy's subscribes; read by runtime.market.
 observer_resync_seconds = 60
-# Subscribe (and unsubscribe) requests per budget window a candidate or observer request must leave free for the
-# position, entry and WATCH symbols, count; below the route limit (requests_per_route_per_minute, route_limits) those
-# tiers wait. Read by runtime.market for broker.webull StreamSession.subscribe_optional.
-stream_reserved_subscribe_requests = 10
 # Seconds candidates, or observer symbols, stay off the stream after their subscribe was refused (the position and
 # WATCH symbols are never affected); read by runtime.market.
 candidate_retry_seconds = 300
@@ -1095,11 +1069,6 @@ stream_reconnect_delay_seconds = 10
 # subscribe past it is refused with HTTP 417 TOO_MANY_SYMBOLS_SUBSCRIPTION); never set above 100. A subscribe that would
 # pass it is refused before sending (SubscriptionLimit); read by broker.webull stream.
 stream_max_symbols = 100
-# Stream slots never used by discovery candidates or observer symbols, kept for open positions and the strategy's WATCH
-# symbols, count
-# (position and WATCH symbols beyond stream_max_symbols get the same SubscriptionLimit refusal);
-# read by config (checks candidate_subscriptions + observer_subscriptions <= stream_max_symbols - stream_reserved_symbols).
-stream_reserved_symbols = 20
 # Hold TICK (trade-by-trade stream messages, docs/webull-facts.md K) for the position, entry and WATCH symbols, true or
 # false; the trades are captured to ticks.jsonl and nothing trades on them yet. A failed TICK request never touches the
 # quote subscriptions; read by runtime.market.

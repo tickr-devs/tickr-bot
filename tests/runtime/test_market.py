@@ -384,24 +384,6 @@ def test_observer_symbols_are_a_lowest_tier_of_the_stream(tmp_path):
     assert rig.source.subscribed == {"WAT", "AAA"}
 
 
-def test_lower_tiers_give_their_slots_back_to_the_active_symbols(tmp_path):
-    rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2,
-                 stream_max_symbols=7, stream_reserved_symbols=2)
-    rig.market.bind()
-    rig.source.transport(True, rig.now, "up")
-    rig.market.watch = {"W1", "W2"}
-    rig.market.observer_watch = {"OB1", "OB2"}
-    rig.advance(RESYNC)
-    rig.market.tick()
-    assert rig.source.subscribed == {"W1", "W2", "AAA", "OB1", "OB2"}
-    rig.market.watch = {"W1", "W2", "W3", "W4"}  # 7 - 2 reserved - 5 taken: no observer slot
-    rig.market.tick()  # at once, not at the next resync
-    assert rig.source.subscribed == {"W1", "W2", "W3", "W4", "AAA"}
-    rig.market.watch = {f"W{i}" for i in range(7)}  # the whole connection: no candidate
-    rig.market.tick()
-    assert rig.source.subscribed == rig.market.watch
-
-
 def test_the_observer_tier_is_frozen_while_a_position_is_open(tmp_path):
     rig = tiered(tmp_path, candidate_subscriptions=1, observer_subscriptions=2)
     rig.market.bind()
@@ -720,7 +702,7 @@ def test_a_slow_or_failing_profile_route_never_delays_or_changes_the_collected_p
     entered, release = threading.Event(), threading.Event()
 
     class SlowProfiles(FakeMarketData):
-        def profiles(self, symbols, *, budget_reserve=0):
+        def profiles(self, symbols):
             entered.set()
             assert release.wait(5)
             raise MalformedResponse("profiles: timed out")
@@ -843,13 +825,13 @@ def test_a_closed_position_gives_its_tick_back_before_its_quote(tmp_path):
     order: list[str] = []
 
     class Ordered(FakeMarketData):
-        def set_ticks(self, symbols, budget_reserve):
+        def set_ticks(self, symbols):
             order.append(f"ticks {sorted(symbols)}")
-            return super().set_ticks(symbols, budget_reserve)
+            return super().set_ticks(symbols)
 
-        def unsubscribe_optional(self, symbols, budget_reserve):
+        def unsubscribe_optional(self, symbols):
             order.append(f"unsubscribe {sorted(symbols)}")
-            super().unsubscribe_optional(symbols, budget_reserve)
+            super().unsubscribe_optional(symbols)
 
     rig = Rig(tmp_path, now=SATURDAY, source=Ordered())
     rig.market.watch = {"WAT"}
@@ -863,7 +845,7 @@ def test_a_closed_position_gives_its_tick_back_before_its_quote(tmp_path):
 
 def test_a_partly_done_tick_request_journals_what_is_really_held(tmp_path):
     class Partly(FakeMarketData):
-        def set_ticks(self, symbols, budget_reserve):
+        def set_ticks(self, symbols):
             self.ticked = set()  # the unsubscribe went out, the subscribe failed
             raise RuntimeError("HTTP 500")
 
@@ -905,16 +887,16 @@ def test_a_tick_slot_a_failed_subscribe_may_hold_is_released_before_the_quote(tm
     class Lost(FakeMarketData):
         lose = True
 
-        def set_ticks(self, symbols, budget_reserve):
+        def set_ticks(self, symbols):
             order.append(f"ticks {sorted(symbols)}")
             if self.lose:
                 self.ticks_maybe = set(symbols) & self.subscribed  # the answer was lost
                 raise MarketDataError("timeout")
-            return super().set_ticks(symbols, budget_reserve)
+            return super().set_ticks(symbols)
 
-        def unsubscribe_optional(self, symbols, budget_reserve):
+        def unsubscribe_optional(self, symbols):
             order.append(f"unsubscribe {sorted(symbols)}")
-            super().unsubscribe_optional(symbols, budget_reserve)
+            super().unsubscribe_optional(symbols)
 
     rig = Rig(tmp_path, now=SATURDAY, source=Lost())
     rig.market.watch = {"WAT"}

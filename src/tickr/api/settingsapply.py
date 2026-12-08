@@ -86,6 +86,7 @@ from tickr.observers.loader import (
     load_strategy,
     parse_modules,
 )
+from tickr.runtime.jobtimes import check_timings
 from tickr.settings_schema import Applies
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")  # SHA-256 in lowercase hex (protocol constant)
@@ -391,9 +392,10 @@ def _refused_load(shown: str, exc: Exception, *names: str) -> ApplyRefused:
 def _check_loads(paths: SettingsPaths, writes: list[_Write]) -> None:
     """Load every candidate file with the bot's own loaders before anything is written: the
     config file with `config.load` from a temp file beside it, a strategy file with
-    `load_strategy` and `check_history` from a temp folder beside its folder. A value the schema
-    passes but a loader refuses is refused here, with the loader's cause, and nothing is
-    written or journaled."""
+    `load_strategy` and `check_history` from a temp folder beside its folder. The config also
+    meets the start-time bounds (`runtime.jobtimes.check_timings`, such as the session flatten of
+    every slot), so the bot still starts on it. A value the schema passes but a loader refuses is
+    refused here, with the loader's cause, and nothing is written or journaled."""
     platform = next((w for w in writes if w.owner == schema.PLATFORM), None)
     path = paths.config_file
     candidate = path.with_name(f".{path.name}.candidate-{uuid.uuid4().hex}.toml")
@@ -403,6 +405,7 @@ def _check_loads(paths: SettingsPaths, writes: list[_Write]) -> None:
         else:
             candidate.write_text(platform.text, "utf-8")
             cfg = config.load(candidate)
+        check_timings(cfg)
     except (ValueError, OSError) as exc:
         shown = platform.shown if platform is not None else path.name
         raise _refused_load(shown, exc, str(candidate), candidate.name) from exc

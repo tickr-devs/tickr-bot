@@ -13,11 +13,8 @@ rows here. Due are:
   screener row) is at least `profile_refresh_gainer_move_percent`: the stocks whose borrow
   terms may change during the day.
 
-At most `profile_max_requests_per_round` profile requests a round, each leaving
-`profile_reserve_requests` of the route free for discovery's security-type lookups. A request
-refused (budget or a failed read) ends the round with a `profiles-skipped` event in
-`events.jsonl`: the request's `symbols`, its `cause` and how many more were `waiting`; the
-round cap alone writes one with cause `round-cap` and the count. Everything not read stays due
+A read that fails ends the round with a `profiles-skipped` event in `events.jsonl`: the
+request's `symbols`, its `cause` and how many more were `waiting`. Everything not read stays due
 for the next round. The reads run on a thread of their own (`submit`): neither a discovery
 pass nor the loop ever waits for them. A row whose price or
 previous close is missing or not a number is never a "big gainer" (no guess), but is still
@@ -44,8 +41,6 @@ PERCENT = Decimal(100)
 PRICE_FIELD = "price"  # screener row: last price, string (docs/webull-facts.md)
 PREVIOUS_CLOSE_FIELD = "pre_close"  # screener row: previous close, string
 SYMBOL_SEPARATOR = ","  # the `symbols` of a profiles-skipped event
-# The cause of a profiles-skipped event for instruments due beyond the round's request cap.
-SKIPPED_ROUND_CAP = "round-cap"
 PROFILE_THREAD = "tickr-profiles"
 
 
@@ -84,8 +79,6 @@ class ProfileRecorder:
         md = config.market_data
         self.refresh = timedelta(seconds=float(md.profile_refresh_seconds))
         self.gainer_move = Decimal(md.profile_refresh_gainer_move_percent)
-        self.max_requests = md.profile_max_requests_per_round
-        self.reserve = md.profile_reserve_requests
         self.chunk = md.profile_symbols_per_request
         self.source = source
         self.capture = capture
@@ -175,18 +168,17 @@ class ProfileRecorder:
         if self._day != today:
             self._day, self._asked = today, {}
         symbols = self.due(rows, now)
-        limit = self.max_requests * self.chunk
-        asked, later = symbols[:limit], symbols[limit:]
+        asked = symbols
         wanted = {r.instrument_id: r.symbol for r in rows}
         for start in range(0, len(asked), self.chunk):
             chunk = asked[start:start + self.chunk]
             if self.stopping.is_set():
                 return  # the run is ending: no request is started now
             try:
-                got = self.source.profiles(chunk, budget_reserve=self.reserve)
+                got = self.source.profiles(chunk)
             except (RateLimited, MarketDataError, BrokerError) as exc:
                 cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
-                waiting = len(asked) - start - len(chunk) + len(later)
+                waiting = len(asked) - start - len(chunk)
                 self._skipped(chunk, waiting, cause, now)
                 return
             # Only the listed instruments: a stale second row of a symbol is not theirs.
@@ -195,8 +187,6 @@ class ProfileRecorder:
             for instrument_id, symbol in wanted.items():
                 if symbol in chunk:
                     self._asked[instrument_id] = now
-        if later:
-            self._skipped([], len(later), SKIPPED_ROUND_CAP, now)
 
     def _skipped(self, symbols: Sequence[str], waiting: int, cause: str,
                  now: datetime) -> None:

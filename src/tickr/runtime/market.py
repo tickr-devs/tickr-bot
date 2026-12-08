@@ -208,15 +208,14 @@ class _StopsBetweenRequests:
         self._check()
         return self._source.snapshot(symbols)
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
         self._check()
-        return self._source.profiles(symbols, budget_reserve=budget_reserve)
+        return self._source.profiles(symbols)
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._check()
-        return self._source.bars(symbols, count, budget_reserve=budget_reserve, session=session)
+        return self._source.bars(symbols, count, session=session)
 
 
 @dataclass(frozen=True)
@@ -503,21 +502,19 @@ class MarketRuntime:
 
     def _observer_symbols(self, taken: set[str], trading: bool) -> set[str]:
         """The observer tier: symbols the observers watch that the higher tiers (`taken`) do
-        not, at most `observer_subscriptions` and never more than the slots left free after
-        the higher tiers and `stream_reserved_symbols`, so it shrinks at once when they need
-        room. Otherwise it changes at most once per `observer_resync_seconds`, so it costs at
-        most one subscribe and one unsubscribe request per period; symbols already subscribed
-        keep their slot. While `trading` (a position or a working entry) it is not changed
-        except to give slots back: any failed (un)subscribe reconnects the whole stream,
-        which must not happen to a position's quotes for an observer. Same live-transport
-        rule as candidates. The screener-signal observer's open paper trades come first."""
+        not, at most `observer_subscriptions`. It changes at most once per
+        `observer_resync_seconds`, so it costs at most one subscribe and one unsubscribe request
+        per period; symbols already subscribed keep their slot. While `trading` (a position or
+        a working entry) it is not changed except to give slots back: any failed (un)subscribe
+        reconnects the whole stream, which must not happen to a position's quotes for an
+        observer. Same live-transport rule as candidates. The screener-signal observer's open
+        paper trades come first."""
         now = self.monotonic()
         if not self.health.transport.up:
             self._observers_applied = set()
             return set()
         md = self.config.market_data
-        free = md.stream_max_symbols - md.stream_reserved_symbols - len(taken)
-        cap = max(min(md.observer_subscriptions, free), 0)
+        cap = md.observer_subscriptions
         live = self._observers_applied & self.subscribed  # what this tier really holds
         if now >= self._observers_next_sync and not trading and now >= self._observers_retry_at:
             self._observers_next_sync = now + float(md.observer_resync_seconds)
@@ -558,21 +555,16 @@ class MarketRuntime:
         discovery candidates, so a quote is there the first minute the strategy says ENTER,
         then the observers' WATCH symbols so their results are not limited to the active
         strategy's symbols. Candidates and observer symbols are kept only while the transport
-        is up, and each tier goes in its own request after the one above it; lower tiers give
-        their slots back first. A refused tier stays off for `candidate_retry_seconds`.
-        Candidates and observer symbols go through `subscribe_optional` /
-        `unsubscribe_optional`: no position or entry depends on them, so they never take the
-        subscribe budget reserve, and their failure never reconnects the stream (a reconnect
-        cuts the position's quotes and can end in the stream-loss exit). Only subscribing the
+        is up, and each tier goes in its own request after the one above it. A refused tier
+        stays off for `candidate_retry_seconds`. Candidates and observer symbols go through
+        `subscribe_optional` / `unsubscribe_optional`: no position or entry depends on them, so
+        their failure never reconnects the stream (a reconnect cuts the position's quotes).
+        Only subscribing the
         position, entry and WATCH symbols uses the required path; every unsubscribe is
         optional."""
         trading = self._position_symbols() | self._entry_symbols()
         essential = trading | self.watch
-        md = self.config.market_data
-        # Lower tiers give their slots back first, so the essential request fits whenever it
-        # fits the connection at all.
-        candidates = self._trim(self._candidate_symbols() - essential,
-                                md.stream_max_symbols - len(essential))
+        candidates = self._candidate_symbols() - essential
         observed = self._observer_symbols(essential | candidates, bool(trading))
         desired = essential | candidates | observed
         removed = self.subscribed - desired
@@ -586,8 +578,7 @@ class MarketRuntime:
             # quote anyone needs is lost by it, and its failure must never reconnect the
             # stream (the leftovers are counted as maybe-held instead).
             try:
-                self.source.unsubscribe_optional(sorted(removed),
-                                                 md.stream_reserved_subscribe_requests)
+                self.source.unsubscribe_optional(sorted(removed))
             except Exception as exc:  # noqa: BLE001 - never ends the loop, no reconnect
                 self.inbox.on_error("unsubscribe", exc)
             self._optional -= removed
@@ -646,7 +637,7 @@ class MarketRuntime:
             return  # nothing to ask, and nothing unwanted may still take a slot
         md = self.config.market_data
         try:
-            self.source.set_ticks(sorted(wanted), md.stream_reserved_subscribe_requests)
+            self.source.set_ticks(sorted(wanted))
         except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
             self.inbox.on_error("ticks", exc)
             self._ticks_retry_at = self.monotonic() + float(md.stream_ticks_retry_seconds)
@@ -676,9 +667,7 @@ class MarketRuntime:
         self.health.track(added)
         try:
             if optional:
-                self.source.subscribe_optional(
-                    sorted(added), self.listener,
-                    self.config.market_data.stream_reserved_subscribe_requests)
+                self.source.subscribe_optional(sorted(added), self.listener)
             else:
                 self.source.subscribe(sorted(added), self.listener)
         except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
@@ -758,14 +747,12 @@ class MarketRuntime:
         refused, checked, today_bars, clock, monotonic = (
             self._refused_symbols, self._checked_symbols, self.today_bars, self.now,
             self.monotonic)
-        # A wait for the budget ends at once when the run stops; the next read then refuses.
-        wait = self._worker.stopping.wait
 
         def job() -> DiscoveryOutcome:
             begun = monotonic()
             try:
                 result = discover(source, settings, screen, session_open, clock, capture,
-                                  refused, today_bars, wait, checked, session)
+                                  refused, today_bars, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
             failed: Exception | None = None

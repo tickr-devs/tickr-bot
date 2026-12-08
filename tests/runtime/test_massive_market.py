@@ -144,7 +144,7 @@ def test_quotes_reach_only_subscribed_symbols_and_trades_only_ticked_ones():
     listener = Listener()
     market.subscribe(["A", "B"], listener)
     assert feed.followed == {"A", "B"}
-    assert market.set_ticks(["A", "C"], 0) == (["A"], [])  # C is not subscribed
+    assert market.set_ticks(["A", "C"]) == (["A"], [])  # C is not subscribed
     feed.ticks.subscribe(["A", "B", "C"], 0)
     feed.ticks.add("quotes", [quote_row(s, 1.0) for s in "ABC"], 1, "t")
     feed.ticks.add("trades", [trade_row(s, 1.0) for s in "ABC"], 1, "t")
@@ -160,8 +160,8 @@ def test_quotes_reach_only_subscribed_symbols_and_trades_only_ticked_ones():
 def test_set_ticks_reports_added_and_removed():
     _, _, _, _, market = rig()
     market.subscribe(["A", "B"], Listener())
-    assert market.set_ticks(["A"], 0) == (["A"], [])
-    assert market.set_ticks(["B"], 0) == (["B"], ["A"])
+    assert market.set_ticks(["A"]) == (["A"], [])
+    assert market.set_ticks(["B"]) == (["B"], ["A"])
 
 
 def test_poll_reports_each_transport_change_once():
@@ -201,11 +201,11 @@ class Bars:
     def __init__(self) -> None:
         self.asked: list[list[str]] = []
 
-    def bars(self, symbols, count, *, budget_reserve=0, session=None):
+    def bars(self, symbols, count, *, session=None):
         self.asked.append(list(symbols))
         return []
 
-    def bars_before(self, symbols, end, count, *, budget_reserve=0):
+    def bars_before(self, symbols, end, count):
         self.asked.append(list(symbols))
         return []
 
@@ -239,7 +239,7 @@ def test_bars_refuse_while_the_stream_cannot_vouch_for_them():
 
 def test_known_by_is_false_only_for_an_unknown_symbol():
     class Profiles:
-        def profiles(self, symbols, *, budget_reserve=0):
+        def profiles(self, symbols):
             if symbols == ["X"]:
                 raise UnknownSymbols(["X"])
             if symbols == ["DOWN"]:

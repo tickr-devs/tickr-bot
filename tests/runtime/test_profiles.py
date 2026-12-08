@@ -84,15 +84,13 @@ def test_a_budget_refusal_is_marked_and_the_symbols_stay_due(tmp_path: Path) -> 
     assert [c["symbol"] for c in lines(capture, PROFILES_FILE)] == ["AAA", "BBB"]
 
 
-def test_at_most_the_configured_requests_a_round(tmp_path: Path) -> None:
+def test_every_due_symbol_is_read_in_one_round(tmp_path: Path) -> None:
     chunk = CFG.market_data.profile_symbols_per_request
-    most = CFG.market_data.profile_max_requests_per_round
-    symbols = [f"S{n}" for n in range(chunk * most + 2)]
+    symbols = [f"S{n}" for n in range(chunk * 4 + 2)]
     source, capture, recorder = rig(tmp_path, symbols)
     recorder.record([row(ScreenerKind.TOP_ACTIVES, s) for s in symbols], T0)
-    assert len(asked(source)) == most
-    (event,) = lines(capture, EVENTS_FILE)
-    assert (event["symbols"], event["waiting"], event["cause"]) == ("", "2", "round-cap")
+    assert len(asked(source)) == 5
+    assert lines(capture, EVENTS_FILE) == []
 
 
 def test_only_the_listed_instrument_of_a_symbol_is_kept(tmp_path: Path) -> None:

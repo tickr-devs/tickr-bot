@@ -342,14 +342,13 @@ def test_rollback_refuses_values_the_config_loader_rejects(served, monkeypatch):
     assert _untouched(server, root) == before
 
 
-def test_promote_refuses_a_pending_value_the_config_loader_rejects(served, monkeypatch):
+def test_promote_refuses_a_pending_value_the_config_loader_rejects(served):
     server, root = served
-    _without_rule(monkeypatch, "slots_fit_stream")
     assert _apply(server, ("platform", SLOTS, "21"), biometric=True)[0].status == 200
     before = _untouched(server, root)
     path = root / "config/bot.toml"
     note, written = promote_at_start(config.load(path), path, T0 + timedelta(days=1))
-    assert not written and "would not load" in note and "stream_reserved_symbols" in note
+    assert not written and "would not load" in note and "flatten of every slot" in note
     assert _untouched(server, root) == before
     assert _history(server)[0]["changes"][0]["state"] == "pending"
 

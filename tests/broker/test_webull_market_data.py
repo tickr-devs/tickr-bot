@@ -400,7 +400,7 @@ def test_bars_before_asks_several_symbols_in_one_request():
     md, transport = adapter(ok({"result": [
         {"delay_minutes": 0, "instrument_id": "1", "symbol": "AAA", "result": [bar_row(0)]},
         {"delay_minutes": 0, "instrument_id": "2", "symbol": "BBB", "result": [bar_row(0)]}]}))
-    bars = md.bars_before(["AAA", "BBB"], end, 1200, budget_reserve=1)
+    bars = md.bars_before(["AAA", "BBB"], end, 1200)
     assert sorted(b.symbol for b in bars) == ["AAA", "BBB"]
     assert len(transport.sent) == 1 and transport.sent[0][1]["symbols"] == ["AAA", "BBB"]
 
@@ -446,18 +446,6 @@ def test_m4_extended_sessions_are_refused_and_start_time_adds_a_bar():
         read_bars(body)  # only RTH is requested; any other session is refused
 
 
-def test_discovery_bars_leave_the_reserve_and_send_nothing_when_refused():
-    body = {"result": []}
-    md, transport = adapter(*[WireResponse(200, body)] * 3, limit=3)
-    md.bars(["A"], 5, budget_reserve=1)
-    md.bars(["A"], 5, budget_reserve=1)
-    with pytest.raises(RateLimited) as caught:
-        md.bars(["A"], 5, budget_reserve=1)
-    assert caught.value.cause == "reserved"  # type: ignore[attr-defined]
-    md.bars(["A"], 5)  # evaluation (no reserve) still reads
-    assert md.budget.usage(Route.BARS.path).used == 3  # type: ignore[attr-defined]
-
-
 def test_profiles_keep_the_short_and_margin_fields_of_the_recorded_rows():
     profiles = read_profiles(recorded("instruments_stocks_profiles_list_mixed_types.json"))
     aapl = next(p for p in profiles.values() if p.symbol == "AAPL")
@@ -467,17 +455,15 @@ def test_profiles_keep_the_short_and_margin_fields_of_the_recorded_rows():
     assert grabw.fields["shortable"] == "false"
 
 
-def test_profile_reads_chunk_leave_the_reserve_and_drop_symbols_not_asked():
+def test_profile_reads_chunk_and_drop_symbols_not_asked():
     md, transport = adapter(
         ok({"data": [profile("A"), profile("B")]}),
         ok({"data": [profile("C"), profile("ZZZ")]}),
         limit=3, chunk=2)
-    got = md.profiles(["A", "B", "C"], budget_reserve=1)
+    got = md.profiles(["A", "B", "C"])
     assert [p.symbol for p in got] == ["A", "B", "C"]
     assert [p for _, p in transport.sent] == [
         {"symbols": "A,B", "category": "US_STOCK"}, {"symbols": "C", "category": "US_STOCK"}]
-    with pytest.raises(RateLimited):
-        md.profiles(["D"], budget_reserve=1)  # the last request of the window is kept free
 
 
 def test_quote_sources_sends_each_read_once_and_keeps_refusals():

@@ -164,10 +164,10 @@ class RunAdapters:
     """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
     data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
     data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
-    without it `market` is used as it is."""
+    without it `market` is used as it is (one of the two is set)."""
 
     broker: Broker
-    market: MarketData
+    market: MarketData | None
     start_stream: Callable[[], None]
     stop_stream: Callable[[], None]
     # The broker behind the account file's balances and fills, read on their own thread; None
@@ -184,7 +184,7 @@ def _webull_run_adapters(cfg: config_module.Config,
                          on_stream_error: Callable[[str, Exception], None],
                          on_token_pending: Callable[[], None]) -> RunAdapters:
     from tickr.broker.webull import bot_adapters  # optional dependency
-    broker, rest = bot_adapters(cfg, on_token_pending)
+    broker = bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
     # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
     # the lists' whole-market totals, both in the stream's bars slot
@@ -203,7 +203,7 @@ def _webull_run_adapters(cfg: config_module.Config,
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
-    return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,
+    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
                        on_feed=on_feed,
                        stream_bars=stream_bars)
 
@@ -1057,7 +1057,12 @@ def _run(path: Path) -> int:
             calendar = service.load_calendar(cfg)
             feed = MARKET_FEED(cfg, None if adapters.stream_bars is None
                                else adapters.stream_bars(calendar))
-            source = adapters.market if adapters.on_feed is None else adapters.on_feed(feed)
+            if adapters.on_feed is not None:
+                source = adapters.on_feed(feed)
+            elif adapters.market is not None:
+                source = adapters.market
+            else:
+                raise RuntimeError("run adapters give no market data")
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,
                 window_of=lambda at: current_window(calendar, cfg.session, at))

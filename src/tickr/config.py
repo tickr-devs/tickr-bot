@@ -20,8 +20,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, get_type_hints
 
-# The Webull bars route (protocol constant, also `broker.webull.Route.BARS`): the chart's
-# request slice is carved from this route's limit, which must be counted per 60 s.
+# The Webull bars route (protocol constant, `broker.webull.Route.BARS`).
 BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
@@ -407,8 +406,6 @@ class MarketDataConfig:
     discovery_first_book_poll_seconds: Decimal
     bars_symbols_per_request: int
     bars_per_symbol: int
-    discovery_bars_reserve_requests: int
-    discovery_budget_wait_seconds: Decimal
     history_bars_per_request: int
     history_max_pages_per_symbol: int
     history_max_lookback_days: int
@@ -417,7 +414,6 @@ class MarketDataConfig:
     candidate_subscriptions: int
     observer_subscriptions: int
     observer_resync_seconds: Decimal
-    stream_reserved_subscribe_requests: int
     candidate_retry_seconds: Decimal
     refused_symbol_recheck_seconds: Decimal
     failure_detail_max_chars: int
@@ -427,12 +423,9 @@ class MarketDataConfig:
     screener_record_seconds: Decimal
     profile_refresh_seconds: Decimal
     profile_refresh_gainer_move_percent: Decimal
-    profile_max_requests_per_round: int
-    profile_reserve_requests: int
     history_preload_retry_seconds: Decimal
     stream_reconnect_delay_seconds: Decimal
     stream_max_symbols: int
-    stream_reserved_symbols: int
     stream_ticks_enabled: bool
     stream_ticks_buffer: int
     stream_ticks_retry_seconds: Decimal
@@ -1008,15 +1001,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
     md: MarketDataConfig = built["market_data"]
-    if (md.profile_refresh_seconds <= 0 or md.profile_refresh_gainer_move_percent <= 0
-            or md.profile_max_requests_per_round < 1 or md.profile_reserve_requests < 0):
+    if md.profile_refresh_seconds <= 0 or md.profile_refresh_gainer_move_percent <= 0:
         raise ConfigError("[market_data] profile_refresh_seconds and "
-                          "profile_refresh_gainer_move_percent must be above 0, "
-                          "profile_max_requests_per_round at least 1 and "
-                          "profile_reserve_requests at least 0")
-    if not 0 <= md.discovery_budget_wait_seconds < md.discovery_interval_seconds:
-        raise ConfigError("[market_data] discovery_budget_wait_seconds must be at least 0 and "
-                          "below discovery_interval_seconds")
+                          "profile_refresh_gainer_move_percent must be above 0")
     if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
                           "stream_ticks_retry_seconds above 0")
@@ -1037,12 +1024,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[market_data] history_preload_minutes_before_open must be at least 0, "
                           "screener_record_seconds and history_preload_retry_seconds "
                           "above 0")
-    if (md.candidate_subscriptions + md.observer_subscriptions
-            > md.stream_max_symbols - md.stream_reserved_symbols):
-        raise ConfigError(
-            "[market_data] candidate_subscriptions plus observer_subscriptions must leave "
-            "stream_reserved_symbols free within stream_max_symbols"
-        )
     if built["observers"].watching_seconds <= 0:
         raise ConfigError("[observers] watching_seconds must be above 0")
     if built["observers"].forget_symbol_seconds <= 0:
@@ -1169,9 +1150,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                 probe.prev_day_window_start, probe.prev_day_window_end))):
         raise ConfigError("[probe] prev_day_window_start/end must be HH:MM, "
                           "prev_day_poll_seconds at least 1, prev_day_tick_prefixes not empty")
-    if not 1 <= risk.max_open_positions <= md.stream_reserved_symbols:
-        raise ConfigError("[risk] max_open_positions must be at least 1 and at most "
-                          "[market_data] stream_reserved_symbols (a stream slot per position)")
+    if risk.max_open_positions < 1:
+        raise ConfigError("[risk] max_open_positions must be at least 1")
     if risk.max_working_entries < 1:
         raise ConfigError("[risk] max_working_entries must be at least 1")
     check_extended_sessions(built["session"])
@@ -1256,15 +1236,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")
-    reserve = built["market_data"].discovery_bars_reserve_requests
-    for name, env in environments.items():
-        count, _ = env.route_limits.get(BARS_ROUTE,
-                                        (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-        bot_count = count  # the bot's whole bars limit: no other process reads Webull bars
-        if not 0 <= reserve < bot_count:
-            raise ConfigError(f"[market_data] discovery_bars_reserve_requests must be at least 0 "
-                              f"and below the bot's bars route limit of [environments.{name}] "
-                              f"({bot_count}), or discovery could never read bars")
     orders, api = built["orders"], built["api"]
     if not 0 < orders.stop_split_tick_share <= 1:
         raise ConfigError("[orders] stop_split_tick_share must be above 0 and at most 1")

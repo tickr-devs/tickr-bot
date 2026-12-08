@@ -10,13 +10,7 @@ One pass (spec section 6):
 3. Quote: one snapshot quote per symbol, fresh (provider time within `max_quote_age` and not
    ahead of our clock by more than `max_clock_skew`), bid and ask positive and not crossed.
    Then the active strategy's `quote_liquidity` rules (the spread).
-4. Bars: M1 bars, at least one completed. Discovery shares the bars route with the evaluation of
-   positions, WATCH symbols and candidates (and their history pages), so every discovery bars
-   read leaves `[market_data] discovery_bars_reserve_requests` of the route's window free: when
-   only those are left the pass waits for the window to free a request, within
-   `[market_data] discovery_budget_wait_seconds` for the whole pass (`BudgetPacer`), else stops
-   visibly ("bars budget") and the symbols not reached wait for the next pass; discovery never
-   starves the trading path. Then the strategy's
+4. Bars: M1 bars, at least one completed. Then the strategy's
    `session_liquidity` rules on the completed minutes of the current regular session (bar
    start >= session open, bar end <= now), such as the session dollar volume.
 
@@ -25,8 +19,8 @@ other liquidity rule are the strategy's, refused here as `STRATEGY_LIQUIDITY` wi
 strategy's failed check, so fewer bar reads, history reads and stream slots go to symbols the
 strategy would refuse anyway.
 
-Every refusal has one cause and the measured value. When the request budget refuses a call
-(`RateLimited`) or the provider reports delayed data, the pass stops at that point and the result
+Every refusal has one cause and the measured value. When the source refuses a call
+(`RateLimited`) or reports delayed data, the pass stops at that point and the result
 says so ("evaluated 140 of 200: bars budget"); nothing is cut silently.
 
 When a snapshot or bars read is refused whole because one requested symbol is unknown to the
@@ -61,7 +55,6 @@ from enum import StrEnum
 from typing import Any, Protocol
 
 from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted, RequestBudget
 from tickr.config import Config
 from tickr.data.base import (
     DelayedData,
@@ -216,8 +209,6 @@ class DiscoverySettings:
     bars_symbols_per_request: int
     bars_per_symbol: int
     refused_symbol_recheck: timedelta  # a symbol refused as unknown is asked again after this
-    bars_budget_reserve: int
-    budget_wait: timedelta = timedelta(0)  # most a pass waits in all for its own request budget
 
     @classmethod
     def from_config(cls, config: Config) -> DiscoverySettings:
@@ -232,8 +223,6 @@ class DiscoverySettings:
             bars_symbols_per_request=md.bars_symbols_per_request,
             bars_per_symbol=md.bars_per_symbol,
             refused_symbol_recheck=timedelta(seconds=float(md.refused_symbol_recheck_seconds)),
-            bars_budget_reserve=md.discovery_bars_reserve_requests,
-            budget_wait=timedelta(seconds=float(md.discovery_budget_wait_seconds)),
         )
 
 
@@ -256,36 +245,7 @@ class CaptureSink(Protocol):
 
 SNAPSHOT_SOURCE = "snapshot"
 DISCOVERY_SOURCE = "discovery"  # the `source` of a screener-skipped event written by discovery
-SKIPPED_BUDGET = "budget"  # its `cause` when our request budget was spent
-
-
-# Our own budget's refusals a pass may wait out: nothing was sent, and the window frees a request
-# at a known time. A pause after an HTTP 429 is the provider's refusal and is never waited out.
-_WAITABLE = frozenset({RequestBudget.CAUSE_WINDOW_FULL, RequestBudget.CAUSE_RESERVED})
-
-
-class BudgetPacer:
-    """Waits out the request budget's own refusals for one pass, at most `allowance` in all.
-    A refused read sent nothing, so reading again after the wait is its first send."""
-
-    def __init__(self, allowance: timedelta, wait: Callable[[float], object] | None) -> None:
-        self._left = allowance.total_seconds()
-        self._wait = wait
-
-    def read[T](self, read: Callable[[Sequence[str]], list[T]]
-                ) -> Callable[[Sequence[str]], list[T]]:
-        def paced(symbols: Sequence[str]) -> list[T]:
-            while True:
-                try:
-                    return read(symbols)
-                except BudgetExhausted as exc:
-                    seconds = exc.retry_after_seconds
-                    if (self._wait is None or exc.cause not in _WAITABLE
-                            or not 0 <= seconds <= self._left):
-                        raise
-                    self._left -= seconds
-                    self._wait(seconds)
-        return paced
+SKIPPED_BUDGET = "budget"  # its `cause` when the source refused the read (RateLimited)
 
 
 def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
@@ -501,7 +461,6 @@ def discover(
     capture: CaptureSink | None = None,
     refused_symbols: RefusedSymbols | None = None,
     today_bars: TodayBars | None = None,
-    wait: Callable[[float], object] | None = None,
     checked_symbols: CheckedSymbols | None = None,
     trading_session: ScreenerSession = ScreenerSession.REGULAR,
 ) -> DiscoveryResult:
@@ -509,20 +468,16 @@ def discover(
     `clock` returns the aware current time. `refused_symbols` carries the symbols refused as
     unknown from pass to pass within the session (a fresh memory when None). Every bars read
     is also kept in `today_bars` (with the time it was sent) for the strategy's evaluation.
-    `wait(seconds)` sleeps (ending early when the run stops); with it, a bars read our budget
-    refused is read again after the window frees it, within `settings.budget_wait` for the
-    whole pass (`BudgetPacer`); without it, and always for a snapshot read (that route keeps no
-    reserve for the trading path), the pass stops at the first refusal. `checked_symbols`
+    A read the source refuses (`RateLimited`) stops the pass there. `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
     least recently decided first, and keeps its candidates in screener order. `trading_session`
     is the trading session discovered in (from `session_open`): the gainers and losers rank by its
     change, and the bars read is of that session.
 
     A bar counts as complete only when its minute ended before the request that returned it
-    was sent (that request's own send time, taken after any wait for the budget), and the
+    was sent (that request's own send time), and the
     same time goes to the candidate check, the capture and `today_bars`: an answer that
     arrives late never turns the minute in progress into a closed one."""
-    pacer = BudgetPacer(settings.budget_wait, wait)
     memory = refused_symbols if refused_symbols is not None else RefusedSymbols()
     refused = memory.active(session_open, clock(), settings.refused_symbol_recheck)
     checks = checked_symbols if checked_symbols is not None else CheckedSymbols()
@@ -609,8 +564,6 @@ def discover(
     for chunk in _chunks(asked, settings.snapshot_symbols_per_request):
         unknown: list[str] = []
         try:
-            # Never paced: the snapshot route keeps nothing for the entry guard's reads
-            # (runtime/entries.py), so a full window stops the pass and leaves them the requests.
             quotes = read_without_refused(source.snapshot, chunk,
                                            refused_by(Stage.SNAPSHOT, unknown))
         except RateLimited as exc:
@@ -639,15 +592,13 @@ def discover(
 
         def read_bars(symbols: Sequence[str],
                       sent_at: dict[str, datetime] = sent_at) -> list[Bar]:
-            at = clock()  # right before the send, after any wait for the budget
-            got = source.bars(symbols, settings.bars_per_symbol,
-                              budget_reserve=settings.bars_budget_reserve,
-                              session=trading_session)
+            at = clock()  # right before the send
+            got = source.bars(symbols, settings.bars_per_symbol, session=trading_session)
             sent_at.update(dict.fromkeys(symbols, at))
             return got
 
         try:
-            bars = read_without_refused(pacer.read(read_bars), chunk,
+            bars = read_without_refused(read_bars, chunk,
                                         refused_by(Stage.BARS, unknown))
         except RateLimited as exc:
             return result(candidates, Stopped(Stage.BARS, StopCause.BUDGET, str(exc)))

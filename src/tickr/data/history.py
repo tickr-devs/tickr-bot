@@ -16,8 +16,7 @@ back) are carried along and receive bars they partly have, which is harmless (id
 merge, different ones are a CONFLICT). A symbol is finished when a bar at or before the first
 wanted day's open arrives, and drops out of later pages. The latest end falls with every page,
 so the paging ends; `max_pages` counts a symbol's own pages only, as a single-symbol read would.
-Every page takes request budget (`budget_reserve` requests of the route are left free, as for
-discovery). When a page refuses the batch for an unknown symbol (`SymbolsRefused`), the batch
+When a page refuses the batch for an unknown symbol (`SymbolsRefused`), the batch
 is split until that symbol is alone (`read_without_refused`, like discovery) and it alone is
 refused (SYMBOL_REFUSED).
 
@@ -215,8 +214,7 @@ class HistoryReader:
                      / config.environment_name)
         return cls(source, calendar, HistorySettings.from_config(config), directory)
 
-    def prior_sessions(self, symbols: Sequence[str], before: date, sessions: int, *,
-                       budget_reserve: int = 0) -> HistoryRead:
+    def prior_sessions(self, symbols: Sequence[str], before: date, sessions: int) -> HistoryRead:
         """Prior sessions of every symbol in `symbols` (in that order of priority: batches are
         formed and read in it). See the module docstring."""
         found: dict[str, SessionHistory] = {}
@@ -274,7 +272,7 @@ class HistoryReader:
                 for start in range(0, len(missing), size):
                     try:
                         self._fetch(missing[start:start + size], days, before, sessions,
-                                    budget_reserve, found, refused, counter)
+                                    found, refused, counter)
                     except (MarketDataError, BrokerError) as exc:  # RateLimited, DelayedData
                         error = exc
                         break
@@ -322,7 +320,7 @@ class HistoryReader:
 
     # -- provider
     def _fetch(self, batch: list[str], days: list[MarketDay], before: date, sessions: int,
-               budget_reserve: int, found: dict[str, SessionHistory],
+               found: dict[str, SessionHistory],
                refused: dict[str, HistoryUnavailable], counter: list[int]) -> None:
         """Page `batch` back until each symbol reached the first wanted open or was refused.
         A symbol is settled (memory, disk, `found` or `refused`) the moment it finishes, so a
@@ -369,8 +367,7 @@ class HistoryReader:
             def read(symbols: Sequence[str], end: datetime = end) -> list[Bar]:
                 try:
                     page = self._source.bars_before(symbols, end,
-                                                    self._settings.bars_per_request,
-                                                    budget_reserve=budget_reserve)
+                                                    self._settings.bars_per_request)
                 except SymbolsRefused:
                     counter[0] += 1  # answered (refused whole), unlike a budget refusal
                     raise
