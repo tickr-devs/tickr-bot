@@ -568,6 +568,23 @@ def test_history_for_new_symbols_goes_twenty_per_request(tmp_path):
     assert len(bars_calls(rig, "bars_before")) == 4  # the next minute: history from memory
 
 
+def test_a_minute_evaluates_at_most_the_capped_candidates_best_first(tmp_path):
+    rig = Rig(tmp_path)
+    cap = CFG.market_data.max_candidates_per_minute
+    symbols = [f"S{i:03d}" for i in range(cap + 11)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    rig.evaluator.watch = {symbols[-1]}  # a WATCH symbol is decided first and never capped
+    rig.evaluator.tick(Market(symbols))
+    seen = [c.symbol for c in rig.strategy.seen]
+    assert seen == [symbols[-1], *symbols[:cap]]
+    (row,) = rig.store.journal(evaluation.CANDIDATES_CAPPED)
+    assert row.body["candidates"] == cap + 10 and row.body["evaluated"] == cap
+    rig.now += timedelta(minutes=1)
+    rig.evaluator.tick(Market(symbols[:cap]))  # not over the cap: nothing journaled
+    assert len(rig.store.journal(evaluation.CANDIDATES_CAPPED)) == 1
+
+
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
     rig = Rig(tmp_path)
     symbols = [f"S{i:02d}" for i in range(25)]
