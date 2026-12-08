@@ -228,6 +228,8 @@ NETWORK_IMPORTERS = {
                       "only",
     "model/stream.py": "the model's one Massive stocks connection (AM, T, Q on one socket): "
                        "host from [massive] in config, credentials by variable name only",
+    "api/live.py": "the apps' live socket, server side only: frames the connection the API's "
+                   "listener accepted (websockets' Sans-I/O protocol), never opens one",
     "demo/record.py": "`tickr demo --record`: reads the demo's own API on the loopback port it "
                       "opened itself (127.0.0.1, port 0), never another host",
     "runtime/alerts.py": "the Telegram alert channel: one HTTPS POST to [alerts] telegram_host "

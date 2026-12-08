@@ -339,6 +339,19 @@ class ApiConfig:
     poll_seconds: Decimal
     max_request_body_bytes: int
     request_timeout_seconds: Decimal
+    live_max_sockets: int
+    live_max_sockets_per_device: int
+    live_beat_seconds: Decimal
+    live_silent_seconds: Decimal
+    live_auth_recheck_seconds: Decimal
+    live_read_workers: int
+    live_max_frame_bytes: int
+    live_max_watches: int
+    live_frames_per_minute: int
+    live_send_timeout_seconds: Decimal
+    live_fast_watch_paths: tuple[str, ...]
+    live_fast_watch_seconds: Decimal
+    live_watch_seconds: Decimal
     max_pending_commands: int
     command_max_age_seconds: Decimal
     status_recent_commands: int

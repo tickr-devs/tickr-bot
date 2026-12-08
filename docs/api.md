@@ -296,6 +296,60 @@ forwarded: one carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or Tailscale's
 headers came through `tailscale serve`, whose caller chose its `Host`, and gets `403
 forbidden_host`. So a copy of the Simulator's file opens nothing from the tailnet.
 
+## Live socket
+
+The apps hold one WebSocket to the remote port while they are in the foreground: `GET /live`
+with `Upgrade: websocket` (api/live.py). It carries the API's own routes: no document is defined
+for the socket alone.
+
+**Opening.** Only on the remote port (the local port answers 404), never with an `Origin` header
+(403: an app sends none, a browser always does), and only with what any request there needs:
+the device's bearer token and the `Tickr-App` header, checked by the same code and counted by the
+same failed-token limit. A refusal is the usual JSON error before any upgrade (401, 403, 409,
+429 with `Retry-After`, 503). A plain `GET /live` without the upgrade is 400. Over
+`[api] live_max_sockets` open sockets the upgrade is 503; a device's upgrade over
+`live_max_sockets_per_device` closes that device's oldest socket (4409).
+
+**Frames.** Text frames, one JSON object each, schemas `live-*-v1`.
+
+| Frame | Direction | What it is |
+|---|---|---|
+| `hello` | bot -> app | first frame: protocol, epoch (a new one per API process: every `rev` restarts), server clock, when the socket's access token expires, beat and silence limits |
+| `request` | app -> bot | one route: `method` (GET, POST, PUT), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
+| `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
+| `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
+| `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
+| `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
+
+Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
+`/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/advisor/decision`,
+`/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
+Sign-in, refresh, sign-out, pairing and push tokens stay HTTP. Another route is a 404 reply; a
+frame with an unknown `type` or out-of-shape fields is a 400 reply; a frame without an `id` or
+not a JSON object closes the socket (1008), as does a binary frame (1003) and more than
+`live_frames_per_minute` frames (4429).
+
+A request runs through the same handler code as over HTTP, with the socket's device: same
+validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
+the first answer; the other writes have no remembered answer and are never re-sent on their own).
+Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read.
+
+**Watches.** Each watched route is built again every `live_fast_watch_seconds` (the routes of
+`live_fast_watch_paths`) or `live_watch_seconds`, whatever its files say, so an answer that depends
+on the clock (a stale status) changes on time. Only a changed answer (status and body) is sent; a
+failed build is sent with its error status. A `beat` names every watch's last build, so an app
+can tell a route that is no longer built from one that did not change.
+
+**Closing.** The device is checked again (same device entry and sign-in, revocation floor,
+access expiry, sign-in authority, app floor) before every write and every
+`live_auth_recheck_seconds`; these checks present no new credential and count nothing against the
+failed-token limit. Close codes: 4401 the access token expired or was renewed (`POST
+/session/refresh` closes the device's sockets at once; the app opens a new one with the new
+token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
+the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
+4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
+
 ## Wire rules
 
 - Money, prices and quantities are decimal strings (`"12.34"`), never JSON numbers.
