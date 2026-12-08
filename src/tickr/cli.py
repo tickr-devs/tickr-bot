@@ -21,6 +21,7 @@ from tickr import config as config_module
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData
+from tickr.data.massive_profiles import MassiveProfiles
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -37,11 +38,13 @@ from tickr.lock import (
     SingleInstanceLock,
     recorded_holder,
 )
+from tickr.model.stream import GapBarSink
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
+from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
-from tickr.runtime.massive_market import MassiveMarket
+from tickr.runtime.massive_market import MassiveMarket, known_by
 from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
@@ -165,6 +168,9 @@ class RunAdapters:
     # and is not made for a second thread): those fields then stay null.
     display_reads: DisplayReads | None = None
     on_feed: Callable[[MassiveFeed], MarketData] | None = None
+    # The minute-bar sink of the run's Massive stream, built on the run's calendar; None when
+    # the run reads no bars from the stream (the demo's and the tests' fakes).
+    stream_bars: Callable[[SessionCalendar], GapBarSink] | None = None
 
 
 def _webull_run_adapters(cfg: config_module.Config,
@@ -172,9 +178,22 @@ def _webull_run_adapters(cfg: config_module.Config,
                          on_token_pending: Callable[[], None]) -> RunAdapters:
     from tickr.broker.webull import bot_adapters  # optional dependency
     broker, rest = bot_adapters(cfg, on_token_pending)
+    profiles = MassiveProfiles(cfg, now=NOW)
+    bars: list[StreamBars] = []  # the one sink `run` builds on its calendar, before `on_feed`
+
+    def stream_bars(calendar: SessionCalendar) -> StreamBars:
+        bars.append(StreamBars(cfg, calendar, known_by(profiles)))
+        return bars[-1]
+
+    def on_feed(feed: MassiveFeed) -> MarketData:
+        if len(bars) != 1:  # run builds exactly one bars sink, before it builds the feed
+            raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(bars)}")
+        return MassiveMarket(cfg, rest, profiles, bars[0], feed, now=NOW,
+                             on_error=on_stream_error)
+
     return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,
-                       on_feed=lambda feed: MassiveMarket(cfg, rest, feed, now=NOW,
-                                                          on_error=on_stream_error))
+                       on_feed=on_feed,
+                       stream_bars=stream_bars)
 
 
 def _nothing() -> None:
@@ -199,7 +218,7 @@ PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, MarketData]] = \
 RUN_ADAPTERS: Callable[[config_module.Config, Callable[[str, Exception], None],
                         Callable[[], None]], RunAdapters] = _webull_run_adapters
 # The Massive market stream of a run (runtime.massive_feed); replaced in tests with fakes.
-MARKET_FEED: Callable[[config_module.Config], MassiveFeed] = MassiveFeed
+MARKET_FEED: Callable[[config_module.Config, GapBarSink | None], MassiveFeed] = MassiveFeed
 
 
 def _default_notifier(cfg: config_module.Config) -> Any:
@@ -1024,7 +1043,8 @@ def _run(path: Path) -> int:
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
-            feed = MARKET_FEED(cfg)
+            feed = MARKET_FEED(cfg, None if adapters.stream_bars is None
+                               else adapters.stream_bars(calendar))
             source = adapters.market if adapters.on_feed is None else adapters.on_feed(feed)
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,

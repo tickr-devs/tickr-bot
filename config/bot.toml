@@ -1350,6 +1350,16 @@ bars_before_lookback_days = 10
 # symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
 # full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
 bars_kept_symbols = 200
+# Seconds of the stream bar lane's own lag a bars read allows: the bot's bar reads (runtime.massive_market) ask the
+# stream whether every bar received up to this long ago was handed, acknowledged and without an open hole. A short
+# allowance for a message in flight, not a measured value; read by tickr.runtime.massive_market.
+bars_lane_lag_seconds = 2
+# Seconds without any minute bar of the full market (AM.*) after which the bot's bar reads refuse (bars_stale): a
+# connected stream that stopped sending bars is not caught by the lane checks. Some ticker trades every minute from
+# 04:00 to 20:00, so three minutes of silence means the bars stopped; a stream that dies right after a bar still
+# serves that minute's bars for up to this long. A chosen value, not measured (measure the largest gap between AM bars
+# of a full day, its first and last half hours and a half day); read by tickr.runtime.massive_market.
+bars_stale_seconds = 180
 # Calendar days searched back from today for the history sessions (20 sessions span about 28 calendar days with weekends
 # and holidays; a search that finds fewer refuses); read by tickr.model.massive.
 calendar_lookback_days = 60
