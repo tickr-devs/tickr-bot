@@ -1366,6 +1366,10 @@ profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
 # without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
 # tickr.data.massive_profiles.
 profile_unknown_refresh_seconds = 300
+# Rows of each screener list (gainers, losers, top actives) built from Massive bars, at least 1; the model's list depth
+# (TOPN of the pinned table code), so the bot trades from the lists the model was trained on; read by
+# tickr.data.massive_lists.
+lists_size = 500
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
