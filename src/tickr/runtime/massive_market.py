@@ -118,9 +118,7 @@ class DayLists:
     loads the universe with it. A load or a list that fails is refused with its cause
     (`ListsRefused`) and answered again without a read for `[massive] lists_load_retry_seconds`,
     so one failure (a missing file, a failed reference read, a failed snapshot repair of the
-    totals) is not read again for every list of a discovery pass. A list gives its first
-    `[massive] discovery_list_rows` rows: discovery follows every row it checks on the stream
-    for the run, so this bounds what the lists add to the stream. Nothing else provides the
+    totals) is not read again for every list of a discovery pass. Nothing else provides the
     lists."""
 
     provider = massive_lists.PROVIDER
@@ -135,7 +133,6 @@ class DayLists:
         self._read_closes = read_closes
         self._monotonic = monotonic
         self._retry = float(config.massive.lists_load_retry_seconds)
-        self._rows = config.massive.discovery_list_rows
         self._lock = threading.Lock()
         self._failed: tuple[date, float, ListsRefused] | None = None
         self._refused: tuple[float, ListsRefused] | None = None
@@ -172,7 +169,7 @@ class DayLists:
                 self._refused = (self._monotonic(), exc)
                 raise
             self._refused = None
-        return rows[:self._rows]
+        return rows
 
 
 class GuardedTotals:

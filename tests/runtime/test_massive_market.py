@@ -451,15 +451,6 @@ def test_bar_sinks_feed_both_and_refuse_only_by_the_minute_bars():
         == "stream_gap"
 
 
-def test_day_lists_give_discovery_its_rows_of_each_list():
-    at, clock = [AT], [0.0]
-    cfg, lists, screeners, _closes = day_lists(at, clock)
-    screeners.rows = cfg.massive.lists_size
-    rows = lists.screener(ScreenerKind.TOP_ACTIVES)
-    assert len(rows) == cfg.massive.discovery_list_rows < cfg.massive.lists_size
-    assert rows[0] == "TOP_ACTIVES:2026-12-07"
-
-
 def test_a_refused_list_is_answered_again_without_a_read_until_the_pause_ends():
     at, clock = [AT], [0.0]
     cfg, lists, screeners, _closes = day_lists(at, clock)

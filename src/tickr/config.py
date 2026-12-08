@@ -587,7 +587,6 @@ class MassiveConfig:
     profile_unknown_refresh_seconds: Decimal
     lists_size: int
     lists_load_retry_seconds: Decimal
-    discovery_list_rows: int
     snapshot_path: str
     previous_closes_file: str
 
@@ -1088,8 +1087,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
-            or massive.lists_size < 1 or massive.lists_load_retry_seconds <= 0
-            or not 1 <= massive.discovery_list_rows <= massive.lists_size):
+            or massive.lists_size < 1 or massive.lists_load_retry_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
@@ -1100,8 +1098,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size at least 1, "
-                          "lists_load_retry_seconds above 0, discovery_list_rows from 1 to "
-                          "lists_size")
+                          "lists_load_retry_seconds above 0")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")
