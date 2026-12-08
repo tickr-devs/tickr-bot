@@ -50,7 +50,7 @@ from tickr.data.base import (
     StreamTrade,
     SymbolsRefused,
 )
-from tickr.data.massive_lists import ListsRefused
+from tickr.data.massive_lists import ListsRefused, StreamTotals, SymbolDay
 from tickr.model.errors import ModelRefused
 from tickr.model.stream import GapBarSink
 from tickr.runtime.massive_bars import BarsRefused
@@ -60,6 +60,7 @@ from tickr.types import Bar, Quote
 NO_SIDE = ""  # Massive's trade carries no aggressor side
 NO_SESSION = ""  # nor a session label; the capture keeps the provider time
 NO_CLOCK = ""
+TOTALS_ERROR = "massive-totals"  # the `on_error` name of a failed lists totals sink
 NS_PER_SECOND = 1_000_000_000
 
 
@@ -114,9 +115,13 @@ class Screeners(Protocol):
 class DayLists:
     """The screener lists from Massive bars (`MassiveScreeners`), loaded once per New York day:
     the first read of a day reads that day's previous-closes file (`previous_closes.read`) and
-    loads the universe with it. A load that fails is refused with its cause (`ListsRefused`) and
-    answered again without a read for `[massive] lists_load_retry_seconds`, so one failure is
-    not read again for every list of a discovery pass. Nothing else provides the lists."""
+    loads the universe with it. A load or a list that fails is refused with its cause
+    (`ListsRefused`) and answered again without a read for `[massive] lists_load_retry_seconds`,
+    so one failure (a missing file, a failed reference read, a failed snapshot repair of the
+    totals) is not read again for every list of a discovery pass. A list gives its first
+    `[massive] discovery_list_rows` rows: discovery follows every row it checks on the stream
+    for the run, so this bounds what the lists add to the stream. Nothing else provides the
+    lists."""
 
     provider = massive_lists.PROVIDER
 
@@ -130,8 +135,10 @@ class DayLists:
         self._read_closes = read_closes
         self._monotonic = monotonic
         self._retry = float(config.massive.lists_load_retry_seconds)
+        self._rows = config.massive.discovery_list_rows
         self._lock = threading.Lock()
         self._failed: tuple[date, float, ListsRefused] | None = None
+        self._refused: tuple[float, ListsRefused] | None = None
 
     def _load(self, today: date) -> None:
         with self._lock:
@@ -155,14 +162,62 @@ class DayLists:
     def screener(self, kind: ScreenerKind,
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
         self._load(ny_date_of(self._now()))
-        return self.screeners.screener(kind, session)
+        with self._lock:
+            refused = self._refused
+            if refused is not None and self._monotonic() - refused[0] < self._retry:
+                raise refused[1]
+            try:
+                rows = self.screeners.screener(kind, session)
+            except ListsRefused as exc:
+                self._refused = (self._monotonic(), exc)
+                raise
+            self._refused = None
+        return rows[:self._rows]
+
+
+class GuardedTotals:
+    """The lists' totals sink (`StreamTotals`) behind a guard: a failure of its `add`, `down` or
+    `gap` is handed to `on_error` once and ends the totals for the run (`totals` then refuses
+    with `totals_failed`), never the stream's bar lane, so a lists fault cannot refuse a
+    decision's bars."""
+
+    def __init__(self, totals: StreamTotals, on_error: Callable[[str, Exception], None]) -> None:
+        self.inner = totals
+        self._on_error = on_error
+        self.failed: Exception | None = None
+
+    def _guard(self, step: Callable[[], None]) -> None:
+        if self.failed is not None:
+            return
+        try:
+            step()
+        except Exception as exc:  # noqa: BLE001 - the lists fail alone (class text)
+            self.failed = exc
+            self._on_error(TOTALS_ERROR, exc)
+
+    def add(self, message: Mapping[str, Any], arrived: Any) -> None:
+        self._guard(lambda: self.inner.add(message, arrived))
+
+    def down(self, down: Any, cause: str) -> None:
+        self._guard(lambda: self.inner.down(down, cause))
+
+    def gap(self, down: Any, up: Any, cause: str) -> None:
+        self._guard(lambda: self.inner.gap(down, up, cause))
+
+    def refusal(self, cutoff: Any) -> str | None:
+        return "totals_failed" if self.failed is not None else self.inner.refusal(cutoff)
+
+    def totals(self) -> tuple[date, Mapping[str, SymbolDay]]:
+        if self.failed is not None:
+            raise ListsRefused("totals_failed", type(self.failed).__name__)
+        return self.inner.totals()
 
 
 class BarSinks:
     """Two sinks in the stream's one bars slot: the run's minute bars (`StreamBars`, `first`)
-    and the lists' whole-market totals (`StreamTotals`, `second`). Every message, drop and gap
-    goes to both, `first` first. `refusal` is `first`'s alone: a totals gap refuses the lists
-    (their own `totals_gap`), never a decision's bars."""
+    and the lists' whole-market totals (`GuardedTotals`, `second`, which never raises). Every
+    message, drop and gap goes to both, `first` first. `refusal` is `first`'s alone: a totals
+    gap refuses the lists (their own `totals_gap`), never a decision's bars."""
 
     def __init__(self, first: GapBarSink, second: GapBarSink) -> None:
         self.first = first

@@ -45,7 +45,13 @@ from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
-from tickr.runtime.massive_market import BarSinks, DayLists, MassiveMarket, known_by
+from tickr.runtime.massive_market import (
+    BarSinks,
+    DayLists,
+    GuardedTotals,
+    MassiveMarket,
+    known_by,
+)
 from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
@@ -182,11 +188,11 @@ def _webull_run_adapters(cfg: config_module.Config,
     profiles = MassiveProfiles(cfg, now=NOW)
     # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
     # the lists' whole-market totals, both in the stream's bars slot
-    built: list[tuple[StreamBars, StreamTotals]] = []
+    built: list[tuple[StreamBars, GuardedTotals]] = []
 
     def stream_bars(calendar: SessionCalendar) -> GapBarSink:
         built.append((StreamBars(cfg, calendar, known_by(profiles)),
-                      StreamTotals(cfg, calendar)))
+                      GuardedTotals(StreamTotals(cfg, calendar), on_stream_error)))
         return BarSinks(*built[-1])
 
     def on_feed(feed: MassiveFeed) -> MarketData:

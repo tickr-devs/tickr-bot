@@ -1462,6 +1462,11 @@ lists_size = 500
 # one failure is not read again for each list of a discovery pass, not a measured value; read by
 # tickr.runtime.massive_market (DayLists).
 lists_load_retry_seconds = 60
+# Rows of each list the bot's discovery takes (the first ones of the lists_size ranking), from 1 to lists_size: discovery
+# checks every row it takes with a stream quote and follows its symbol on the Massive stream for the run, so this bounds
+# the stream load the lists add. 200 is the depth the Webull lists gave discovery before, not a measured stream limit;
+# read by tickr.runtime.massive_market (DayLists).
+discovery_list_rows = 200
 # REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.

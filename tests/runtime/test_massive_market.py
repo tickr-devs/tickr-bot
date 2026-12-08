@@ -23,7 +23,13 @@ from tickr.data.previous_closes import PreviousClosesRefused
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.massive_bars import BarsRefused, StreamBars
 from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
-from tickr.runtime.massive_market import BarSinks, DayLists, MassiveMarket, known_by
+from tickr.runtime.massive_market import (
+    BarSinks,
+    DayLists,
+    GuardedTotals,
+    MassiveMarket,
+    known_by,
+)
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -328,6 +334,9 @@ class Screeners:
         self.day = None
         self.loads: list[tuple[object, dict[str, float]]] = []
         self.refuse: str | None = None
+        self.refuse_list: str | None = None
+        self.lists = 0
+        self.rows = 1
 
     def load(self, today, previous) -> None:
         self.loads.append((today, dict(previous)))
@@ -337,7 +346,10 @@ class Screeners:
         self.day = today
 
     def screener(self, kind, session=ScreenerSession.REGULAR):
-        return [f"{kind.value}:{self.day}"]
+        self.lists += 1
+        if self.refuse_list is not None:
+            raise ListsRefused(self.refuse_list)
+        return [f"{kind.value}:{self.day}"] + [f"{kind.value}:{n}" for n in range(1, self.rows)]
 
 
 class Closes:
@@ -437,3 +449,50 @@ def test_bar_sinks_feed_both_and_refuse_only_by_the_minute_bars():
     assert sinks.refusal(0) is None  # a totals gap refuses the lists, never the bars
     assert BarSinks(Sink("bars", log, "stream_gap"), Sink("totals", log, None)).refusal(0) \
         == "stream_gap"
+
+
+def test_day_lists_give_discovery_its_rows_of_each_list():
+    at, clock = [AT], [0.0]
+    cfg, lists, screeners, _closes = day_lists(at, clock)
+    screeners.rows = cfg.massive.lists_size
+    rows = lists.screener(ScreenerKind.TOP_ACTIVES)
+    assert len(rows) == cfg.massive.discovery_list_rows < cfg.massive.lists_size
+    assert rows[0] == "TOP_ACTIVES:2026-12-07"
+
+
+def test_a_refused_list_is_answered_again_without_a_read_until_the_pause_ends():
+    at, clock = [AT], [0.0]
+    cfg, lists, screeners, _closes = day_lists(at, clock)
+    screeners.refuse_list = "totals_gap"  # e.g. a snapshot repair that failed
+    for kind in ScreenerKind:
+        with pytest.raises(ListsRefused, match="totals_gap"):
+            lists.screener(kind)
+    assert screeners.lists == 1
+    screeners.refuse_list = None
+    clock[0] = float(cfg.massive.lists_load_retry_seconds)
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-07"]
+    assert screeners.lists == 2
+
+
+class FailingTotals(Sink):
+    def add(self, message, arrived) -> None:
+        raise OverflowError("volume")
+
+    def totals(self):
+        raise AssertionError("not read after a failure")
+
+
+def test_a_failed_totals_sink_refuses_the_lists_and_never_the_bars():
+    log: list[tuple[str, str]] = []
+    errors: list[tuple[str, Exception]] = []
+    totals = GuardedTotals(FailingTotals("totals", log, None),
+                           lambda name, exc: errors.append((name, exc)))
+    sinks = BarSinks(Sink("bars", log, None), totals)
+    sinks.add({}, 0)  # does not raise: the bar lane goes on
+    sinks.add({}, 1)
+    sinks.gap(0, 1, "drop")
+    assert log == [("bars", "add"), ("bars", "add"), ("bars", "gap")]
+    assert [(name, type(exc)) for name, exc in errors] == [("massive-totals", OverflowError)]
+    assert sinks.refusal(0) is None
+    with pytest.raises(ListsRefused, match="totals_failed: OverflowError"):
+        totals.totals()
