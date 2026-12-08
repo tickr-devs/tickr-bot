@@ -14,7 +14,7 @@ trades and the Sandbox probe day are in docs/manual-trade.md.
 | watchdog | `tickr-watchdog.timer` | `[runtime] watchdog_start_local` on `launch_weekdays`; then runs at every hour, nights and weekends too | |
 | nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (the extended close); refuses inside the bot's trading day and stops itself before the next pre-market open | never |
 | api | `tickr-api.service` | always on, loopback only; holds no credential | Docker keeps it alive |
-| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Webull | Docker keeps it alive |
+| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Massive | Docker keeps it alive |
 
 The bot job has one starter besides its schedule: near the flatten time the watchdog may start it
 once a day (see "Watchdog", `watchdog-restarted-bot`). Times in `[runtime]` are wall-clock times
@@ -171,12 +171,9 @@ range that touches one.
 ## Feed-arrival measurement (one trading day)
 
 Read-only: no orders, no model. It records when Massive's minute bars (every symbol, every
-correction) and Webull's three lists (request sent, answer received, members) reach this machine,
-plus every stream drop. Start it before 04:00 ET in its own terminal; it
+correction) reach this machine, plus every stream drop. Start it before 04:00 ET in its own terminal; it
 ends by itself at 20:05 ET (`[massive] arrival_tail_seconds` after the close), or on Ctrl-C.
-It reads the lists at the bot's own cadence and budget (3 screener requests a minute); it may run
-next to the bot (a second market-data client, C1 passed in Sandbox), but only one process should
-hold a Massive stream, so nothing else may stream Massive meanwhile.
+Only one process should hold a Massive stream, so nothing else may stream Massive meanwhile.
 
 ```sh
 cd ~/Development/Tickr && source .venv/bin/activate && set -a && . ~/.config/tickr/env && set +a && tickr probe-feed-arrival
@@ -192,8 +189,7 @@ tickr report-feed-arrival 2026-11-27 > arrival-2026-11-27.txt
 It prints per session the bar delay after the minute's end, what share of the file's
 symbol-minutes had arrived at each `[massive] arrival_report_points_seconds` (present, late,
 lost in a gap, never streamed; minutes without a trade are not in the file and are never counted
-as missing), corrections, list latency and, for each list member, whether its bar for the
-decision minute had arrived. `--flat-file PATH` uses a file already on disk. The report points
+as missing) and corrections. `--flat-file PATH` uses a file already on disk. The report points
 are report columns only; no guard reads them. Keep the machine's clock synchronised (NTP):
 delays are measured on its wall clock.
 
@@ -214,8 +210,7 @@ apart.
 ## Disk upkeep: `tickr maintain`
 
 What grows under `data/`, per environment and New York date: `capture/<env>/<date>/`
-(`quotes.jsonl` is by far the largest: every stream quote; then `bars.jsonl`, `screener.jsonl`,
-`notices.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
+(`quotes.jsonl` is by far the largest; then `bars.jsonl`, `screener.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
 grows slowly and is never pruned: the journal is the audit trail. `history/` is a cache of
 prior-session bars, the backup folder keeps one file, `watchdog.jsonl` gets a few lines a day;
 the containers' logs are rotated by Docker (compose.yaml `logging`).
@@ -435,17 +430,16 @@ next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
 loads the prior-session history of the screener recorder's symbols (below), one batch of up to
-20 symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
+`[market_data] symbols_per_pass` symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read writes one with
-`error` and the preload pauses `history_preload_retry_seconds` (a budget refusal pauses
-silently). History refusals of the strategy's symbols are `history-refused` rows, once a
+`error` and the preload pauses `history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
 symbol a day.
 
 The evaluation keeps at most `[market_data] history_memory_symbols` prior-session histories in
 memory; one pushed out is read again from its cache file. A minute that read any back writes one
 `history-reloaded` row (`bar_start`, `reloads`) once the next minute is evaluated. Such rows every
 minute mean the limit is below what a minute asks: raise it. A cache file deleted during the day
-is fetched again (request budget) the next time its history is not in memory.
+is fetched again the next time its history is not in memory.
 
 ### Screener lists outside the regular session
 
@@ -453,12 +447,11 @@ From the pre-market open to the regular open, and from the regular close to the 
 (the calendar's hours), the bot reads the gainers, losers and top actives every `[market_data]
 screener_record_seconds`, on the first loop pass of a minute, and appends them as they came to
 `<capture>/<date>/screener-recorded.jsonl` (discovery's own reads, in every session it runs in, go
-to `screener.jsonl`, the file the app's flow splits into passes). There the gainers and losers rank by the pre-market's or the post-market's
-change (`[market_data] premarket_gainers_losers_rank_type`,
-`postmarket_gainers_losers_rank_type`), and each record says which in `session`. A list not
-read, because the request budget was spent or the read failed, is written to `events.jsonl` in
-the same folder as one `screener-skipped` row per list: `kind`, `cause` (`budget` or the error's
-type) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
+to `screener.jsonl`, the file the app's flow splits into passes). The lists are the Massive lists (data/massive_lists.py), ranked as they are for that session,
+and each record names the session in `session`. A list not
+read, because the read failed, is written to `events.jsonl` in
+the same folder as one `screener-skipped` row per list: `kind`, `cause` (the error's type; older
+files may say `budget`) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
 row for each run (`run_id`, `code_version`, the stop's `cause`), so a gap in the lists can be
 told apart from a bot that was not running.
 
@@ -466,14 +459,11 @@ told apart from a bot that was not running.
 
 With each round of lists (a discovery pass, or a recorder round), the bot reads the instrument
 profiles of the listed instruments and appends them to `profiles.jsonl` in the same folder:
-`shortable`, `easy_to_borrow`, `marginable` and the short margin requirements, as Webull sent
-them (Webull states no borrow quantity). Each instrument is read once a day when first listed,
-and again every `[market_data] profile_refresh_seconds` while it is a loser or a gainer up at
-least `profile_refresh_gainer_move_percent`. At most `profile_max_requests_per_round` requests
-are sent a round, leaving `profile_reserve_requests` of the route free for discovery. A refused
-or failed request ends its round with a `profiles-skipped` row in `events.jsonl` (that request's
-`symbols`, its `cause`, and how many more were `waiting`); the round cap alone writes one with
-cause `round-cap`. What was not read is asked again in the next round. The reads run on a thread
+the row of the day's ticker table as the profile source states it. Each instrument is read once a
+day when first listed (the table is one per day, so a later read would return the same row). A
+failed read ends its round with a
+`profiles-skipped` row in `events.jsonl` (that request's `symbols`, its `cause`, and how many
+more were `waiting`). What was not read is asked again in the next round. The reads run on a thread
 of their own, after a discovery pass is collected: neither the pass, its candidates nor the loop
 waits for them. A capture that cannot be written is a `capture-failed` journal row (`what`:
 `screener-recorder` or `profile-recorder`); the bot goes on.

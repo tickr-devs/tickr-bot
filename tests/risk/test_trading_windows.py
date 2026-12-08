@@ -37,7 +37,7 @@ def test_shipped_config_trades_both_extended_sessions() -> None:
 def test_with_both_off_only_the_regular_session_is_traded() -> None:
     (regular,) = trading_windows(MONDAY, CFG.session)
     assert regular.kind is WindowKind.REGULAR
-    assert regular.order_session is TradingSession.CORE
+    assert regular.order_session is TradingSession.REGULAR
     assert regular.size_fraction == 1
     times = MONDAY.session_times(CFG.session.last_entry_minutes_before_close,
                                  CFG.session.flatten_minutes_before_close)
@@ -54,7 +54,7 @@ def test_extended_windows_follow_the_shipped_offsets() -> None:
     assert regular.flatten is None
     assert (post.opens, post.first_entry, post.last_entry, post.flatten, post.closes) == (
         ny(d, 16, 0), ny(d, 16, 0), ny(d, 19, 0), ny(d, 19, 30), ny(d, 20, 0))
-    assert pre.order_session is post.order_session is TradingSession.ALL
+    assert pre.order_session is post.order_session is TradingSession.EXTENDED
     assert pre.size_fraction == post.size_fraction == Decimal(1)
     windows = (pre, regular, post)
     assert window_at(windows, ny(d, 3, 59)) is None

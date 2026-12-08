@@ -146,19 +146,16 @@ limit of 30 requests per 60 s per route that the bot uses.
 
 - **Quotes real time or delayed** (right after 09:30): manual-trade.md, "Step 0"
   (`tickr check-quote SYM`).
-- **Quotes for all subscribed symbols** (stream, webull-facts.md M3, second half): no extra
+- **Quotes for all subscribed symbols** (stream): no extra
   reads. While the bot runs, note in the apps whether the stream is healthy and whether quote
   ages stay low for the symbols being watched; a stream that reconnects or goes silent is the
-  finding. After the close, count the day's captured quotes per symbol and the stream's drop
-  counters (research.md, "latency"):
+  finding. After the close, count the day's captured quotes per symbol and their latency
+  (research.md, "latency"):
   ```sh
   python -m tickr.research latency \
     --quotes data/capture/sandbox/2026-11-16/quotes.jsonl \
-    --notices data/capture/sandbox/2026-11-16/notices.jsonl \
     --settings config/research.toml --out data/probe-2026-11-16/latency
   ```
-  If `notices.jsonl` does not exist (the stream sent no notice), leave the `--notices` line
-  out: the command refuses a file that is missing.
   The bot journals each change of its subscribed set (a `stream-subscriptions` event with
   `added`, `removed` and the whole `subscribed` set), so a symbol missing from the report
   can be checked against what was subscribed and when.

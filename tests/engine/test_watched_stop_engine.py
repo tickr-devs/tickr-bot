@@ -123,7 +123,7 @@ def test_extended_orders_go_out_session_all_and_no_stop_is_placed(
         rig: Rig, monkeypatch: pytest.MonkeyPatch, window: WindowKind) -> None:
     t = rig.open(monkeypatch, window)
     rig.run(5)
-    assert [r.session for r in rig.broker.sent] == [TradingSession.ALL]
+    assert [r.session for r in rig.broker.sent] == [TradingSession.EXTENDED]
     assert not [o for o in rig.engine.orders(t) if o.leg is Leg.STOP]
     assert rig.engine.trade(t).state is TradeState.OPEN
     assert not any(n.startswith(Fence.UNPROTECTED) for n in rig.engine.fences())
@@ -136,7 +136,7 @@ def test_regular_orders_stay_core(rig: Rig) -> None:
     entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
     rig.broker.fill(entry.client_order_id, D(2), D(10))
     rig.run(3)
-    assert {r.session for r in rig.broker.sent} == {TradingSession.CORE}
+    assert {r.session for r in rig.broker.sent} == {TradingSession.REGULAR}
     assert [o.order_type for o in rig.engine.orders(t) if o.leg is Leg.STOP] == [
         OrderType.STOP_LOSS]
 
@@ -231,7 +231,7 @@ def test_exit_is_a_limit_all_priced_under_the_bid(rig: Rig,
     t = breach(rig, monkeypatch)
     [sell] = exit_sells(rig)
     assert sell.order_type is OrderType.LIMIT
-    assert sell.session is TradingSession.ALL
+    assert sell.session is TradingSession.EXTENDED
     assert sell.quantity == D(2)
     assert sell.limit_price == D("9.65")  # 9.70 less 0.5 %, down to the cent
     [row] = [r.body for r in rig.store.journal(EXTENDED_EXIT_PRICE, t)]
@@ -546,7 +546,7 @@ def test_at_0930_an_open_pre_market_trade_gets_a_broker_stop(
     rig.run(3)
     [stop] = stops(rig, t)
     assert stop.order_type is OrderType.STOP_LOSS and stop.stop_price == D("9.80")
-    assert rig.broker.sent[-1].session is TradingSession.CORE
+    assert rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def test_after_0930_the_watch_runs_until_the_broker_stop_is_verified(
@@ -603,7 +603,7 @@ def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     market = [o for o in rig.engine.orders(t) if o.leg is Leg.EXIT
               and o.order_type is OrderType.MARKET]
-    assert market and rig.broker.sent[-1].session is TradingSession.CORE
+    assert market and rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def open_regular(rig: Rig) -> str:
@@ -629,7 +629,7 @@ def test_at_1600_a_regular_trade_drops_its_stop_and_is_watched_in_the_post_marke
     rig.run(CONFIRM + 3)
     assert rig.verdicts(t)[-1]["verdict"] == "breach"
     sell = exit_sells(rig)[-1]  # after the broker stop (a SELL STOP_LOSS, cancelled)
-    assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.ALL
+    assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.EXTENDED
 
 
 def refreshed_only(rig: Rig) -> list[list[str]]:
@@ -789,7 +789,7 @@ def test_a_bot_the_watchdog_started_still_watches_exits_and_hands_over(
     rig.run(4)
     assert rig.engine.order(limit.client_order_id).broker_state is OrderState.CANCELLED
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
-    assert rig.broker.sent[-1].session is TradingSession.CORE
+    assert rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_read(

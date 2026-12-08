@@ -1,4 +1,4 @@
-"""The chart feed: the API's chart reads bars through files; only the feed holds a Webull client."""
+"""The chart feed: the API's chart reads bars through files; only the feed holds the Massive key."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ import pytest
 from tickr import chartfeed, config
 from tickr.api import contract
 from tickr.broker.base import BrokerError
-from tickr.broker.budget import BudgetExhausted
 from tickr.data.base import BarSpan, FakeMarketData, SessionBar, SourceRefused
 from tickr.types import Bar
 
@@ -95,8 +94,6 @@ def test_bars_go_through_and_come_back_exactly(tmp_path):
 
 
 @pytest.mark.parametrize("error, kind, check", [
-    (BudgetExhausted("bars", "route limit", 12.5), chartfeed.FeedRateLimited,
-     lambda exc: exc.retry_after_seconds == 12.5),
     (BrokerError("HTTP 500"), SourceRefused,
      lambda exc: exc.cause == "market data read failed: BrokerError: BrokerError"),
     (RuntimeError("app-secret-ish"), SourceRefused,

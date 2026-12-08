@@ -95,8 +95,7 @@ Refused, leaving `current/` as it was and the cause in `nightly.json`: during th
 trading day (pre-market open to extended close), with less free disk than
 `nightly_min_free_disk_mb`, with more missing sessions than `nightly_max_new_sessions` (run
 `fetch-all` instead), and once the next session's pre-market open (the bot's start) minus
-`nightly_stop_minutes_before_open` is reached, so it never shares the market-data budget or
-the CPU with the bot. GET /jobs shows the last outcome. The universe is not refreshed: a new listing enters
+`nightly_stop_minutes_before_open` is reached, so it never shares the CPU with the bot. GET /jobs shows the last outcome. The universe is not refreshed: a new listing enters
 the pool only after the next `fetch-all`.
 
 ## How a pool day is replayed

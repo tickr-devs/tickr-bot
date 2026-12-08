@@ -31,9 +31,6 @@ so, and a bar of another day (earlier, or stamped ahead of the clock) is counted
 A symbol outside `known` (the universe of tickers Massive lists) is refused as
 `SymbolsRefused`, the same refusal the reads of `data.base` give for an unknown symbol, so the
 callers' splitting (`read_without_refused`) finds it.
-
-Massive has no request budget on these reads: `budget_reserve` is accepted for the
-`MarketData` signature and not used.
 """
 
 from __future__ import annotations
@@ -307,7 +304,7 @@ class StreamBars:
                     self._repaired.setdefault(symbol, set()).add(index)
         return day
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         """Up to `count` latest bars of today's `session` per symbol, oldest first per symbol
         (module text). Refused whole: `SymbolsRefused` for an unknown symbol, `BarsRefused`
@@ -350,8 +347,7 @@ class StreamBars:
             self._repaired.pop(symbol, None)
             self._used.pop(symbol, None)
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         """Up to `count` regular-session bars per symbol starting strictly before the aware
         `end`, oldest first per symbol, from REST aggregates over the
         `[massive] bars_before_lookback_days` calendar days before `end`."""

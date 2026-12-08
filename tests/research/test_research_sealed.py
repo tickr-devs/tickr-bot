@@ -13,7 +13,6 @@ from decimal import Decimal as D
 import pytest
 from research_helpers import HERE, NY, bar_json, flat, record, series, write_jsonl
 
-from tickr.data.base import StreamNotice
 from tickr.data.capture import CaptureWriter
 from tickr.replay.errors import MeasuredSlippageError
 from tickr.replay.measured import FORMAT as MEASURED_FORMAT
@@ -119,13 +118,12 @@ def _decisions(tmp_path, days, name="decisions.jsonl"):
 
 
 def _capture(tmp_path, days):
-    w = CaptureWriter(tmp_path / "cap", "webull")
-    paths = {"quotes": [], "notices": [], "bars": []}
+    w = CaptureWriter(tmp_path / "cap", "massive")
+    paths = {"quotes": [], "bars": []}
     for day in days:
         t0 = datetime.combine(day, time(10), NY).astimezone(UTC)
-        w.bars([b for b in series("09:58", BARS[:2], day=day)], "webull", t0)
+        w.bars([b for b in series("09:58", BARS[:2], day=day)], "massive", t0)
         w.on_quote(Quote("ABC", D("10.00"), D("10.02"), D(1), D(1), t0, t0))
-        w.on_notice(StreamNotice(t0, 0, 40, 3))
         for kind in paths:
             paths[kind].append(str(tmp_path / "cap" / day.isoformat() / f"{kind}.jsonl"))
     w.close()
@@ -196,15 +194,7 @@ def _refusals(tmp_path, days):
 
 def _latency(tmp_path, days):
     cap = _capture(tmp_path, days)
-    return ["latency", "--quotes", *cap["quotes"], "--notices", *cap["notices"], *SETTINGS,
-            *PLACES]
-
-
-def _latency_notices(tmp_path, days):
-    # Quotes of the open day only: the notices alone carry the sealed day.
-    quotes = _capture(tmp_path / "open", [OPEN])["quotes"]
-    return ["latency", "--quotes", *quotes, "--notices", *_capture(tmp_path, days)["notices"],
-            *SETTINGS, *PLACES]
+    return ["latency", "--quotes", *cap["quotes"], *SETTINGS, *PLACES]
 
 
 def _collar(tmp_path, days):
@@ -275,7 +265,7 @@ REFUSED = {"decide": _decide, "outcomes": _outcomes, "whatif": _whatif,
            "collar": _collar, "collar --bars": _collar_bars,
            "latency": _latency, "fill-quality --quotes": _fill_quality_quotes}
 # Execution reports reading only the bot's own order, fill and timing records of sealed days.
-OWN_RECORDS = {"refusals": _refusals, "latency --notices": _latency_notices,
+OWN_RECORDS = {"refusals": _refusals,
                "slippage": _slippage, "fill-quality": _fill_quality}
 ALL = {**REFUSED, **OWN_RECORDS}
 
@@ -407,7 +397,7 @@ def test_every_command_is_in_exactly_one_list():
 
 
 def test_own_records_of_a_sealed_command_are_refused():
-    refuse_sealed_own_records("latency", "--notices", days=[date(2026, 7, 1)])
+    refuse_sealed_own_records("latency", "--trades", days=[date(2026, 7, 1)])
     with pytest.raises(SealedWindowRefused):
         refuse_sealed_own_records("outcomes", "--decisions", days=[date(2026, 7, 1)])
 

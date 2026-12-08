@@ -380,7 +380,6 @@ FIELD_SAMPLES = {
         "chart market data unavailable: HistoryUnavailable: credential_missing: ABCD M1 bars",
         "chart market data unavailable: FeedSilent: the chart feed has not shown it is serving "
         "within [chart] feed_answer_timeout_seconds",
-        "chart read budget: market-data-bars: HTTP 429",
         "market data is delayed: data delayed by 15 min for ABCD",
         "market data read failed: SymbolsRefused: HTTP 417 INVALID_SYMBOL",
         "market data read failed: BrokerError: timeout",
@@ -466,7 +465,7 @@ FIELD_SAMPLES = {
     ),
     "flow binding_cause": (
         "not proven by the record: the planned loss, the notional cap or the daily room",),
-    "chart cause": ("no 5m bars from webull for ABCD in range 1d",),
+    "chart cause": ("no 5m bars from massive for ABCD in range 1d",),
     "advisor runs cause": (
         "no advisor run yet: the proposals folder does not exist",
         "proposals folder unreadable (PermissionError)",
@@ -610,9 +609,8 @@ _LETTER = re.compile(r"[A-Za-z]")
 
 
 # Texts in those calls that are not a cause: the exit reason an emergency's flatten records,
-# and a chart refusal's error-v1 code and the attribute its retry time is read from.
-NOT_CAUSES = {"operator-emergency", "bad_request", "unavailable", "rate_limited",
-              "retry_after_seconds"}
+# and a chart refusal's error-v1 code.
+NOT_CAUSES = {"operator-emergency", "bad_request", "unavailable"}
 
 
 def _pieces(node) -> list[str]:

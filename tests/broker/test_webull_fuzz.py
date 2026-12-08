@@ -5,7 +5,7 @@ field by field and at random with fixed seeds: fields dropped, set to None, "", 
 negative, NaN, Infinity, huge numbers, unknown or lower-case statuses, another account, extra
 unknown fields, duplicate rows, empty and non-list bodies. The property is always the same:
 a reader returns a value equal to what an independent oracle reads off the body, or raises a
-typed error (`BrokerError`, or `MarketDataError` for market data). Never a bare KeyError,
+typed error (`BrokerError`). Never a bare KeyError,
 TypeError, ValueError or InvalidOperation, never a defaulted value, and never a state other than
 UNKNOWN for a status outside the spec-v1 section 9 map.
 
@@ -14,9 +14,6 @@ a stricter one may refuse or treat as absent (a blank string; a fill, stop or li
 or ask, or a position cost that is not positive), the oracle forks: the reading "as today" and
 the hardened one are both accepted, so hardening is never blocked. The clear violations are
 pinned as strict xfail bugs in tests/broker/test_bug_nonsense_values.py.
-
-Out-of-range epoch and bar times are left out of the market-data fuzz here: they escape as
-bare exceptions (tests/broker/test_bug_time_out_of_range.py).
 """
 
 from __future__ import annotations
@@ -25,7 +22,6 @@ import copy
 import json
 import random
 from collections.abc import Callable, Iterator, Mapping
-from datetime import UTC, datetime
 from decimal import Decimal as D
 from decimal import InvalidOperation
 from pathlib import Path
@@ -53,16 +49,12 @@ from tickr.broker.webull import (
     parse_json,
     read_accounts,
     read_acknowledgement,
-    read_bars,
     read_order_detail,
     read_order_rows,
     read_positions,
     read_profiles,
     read_replace_ack,
-    read_screener,
-    read_snapshot,
 )
-from tickr.data.base import DelayedData, MarketDataError, ScreenerKind
 from tickr.types import OrderDetail, OrderState, OrderType, Side
 
 from .test_webull_broker import OWN, broker, limit_buy
@@ -70,12 +62,10 @@ from .test_webull_broker import OWN, broker, limit_buy
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "webull"
 CID = "probe-d13d7316437b4405b9a3a655c0"
 PREFIXES = ("ap-", "probe-")
-RECEIPT = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
-QUOTE_MS = 1794431115431  # recorded example value of snapshot quote_time
 NON_TRADING = "OPENAPI_CAN_NOT_TRADING_FOR_NON_TRADING_HOURS"
 PARAM_ERR = "OPENAPI_PARAM_ERR"
 
-TYPED = (BrokerError, MarketDataError)
+TYPED = (BrokerError,)
 
 
 class _Missing:
@@ -928,198 +918,13 @@ def test_recorded_error_fixtures_on_every_trading_route():
 
 
 # --------------------------------------------------------------------------------------------
-# Market data
+# Instrument profiles
 # --------------------------------------------------------------------------------------------
-
-# quote_time and bar `time` are fuzzed with in-range values only; see the module docstring.
-OUT_OF_RANGE_TIMES = {"9" * 40, "1e30", "1e999999999999999999999"}
-TIME_MUTANTS = tuple(v for v in MUTANTS
-                     if not (isinstance(v, str) and v in OUT_OF_RANGE_TIMES)
-                     and not (isinstance(v, D) and v.is_finite() and abs(v) > 10**15))
-
-SNAPSHOT = {"symbol": "AAPL", "instrument_id": "913256135", "bid": "10.00", "ask": "10.02",
-            "bid_size": "300", "ask_size": "200", "price": "10.01", "quote_time": QUOTE_MS,
-            "last_trade_time": QUOTE_MS, "trade_status": "ATH", "list_status": "LISTED"}
-QUOTE_KEYS = ("bid", "ask", "bid_size", "ask_size", "quote_time")
-
-
-def expected_quote(row: Any, choices: Choices) -> tuple | None:
-    if not isinstance(row, Mapping):
-        raise Refuse
-    symbol = text(get(row, "symbol"), choices)
-    if any(missing(get(row, k), choices) for k in QUOTE_KEYS):
-        return None  # no quote: the caller records NO_QUOTE
-    millis = number(get(row, "quote_time"))
-    if millis != millis.to_integral_value() or millis <= 0:
-        raise Refuse
-    bid, ask, bid_size, ask_size = (number(row[k]) for k in QUOTE_KEYS[:4])
-    if bid <= 0 or ask <= 0:
-        implausible(choices)
-    return (symbol, bid, ask, bid_size, ask_size,
-            datetime.fromtimestamp(int(millis) / 1000, tz=UTC))
-
-
-def check_snapshot(body: Any) -> None:
-    got, error = outcome(lambda: read_snapshot(body, RECEIPT))
-
-    def oracle(choices: Choices) -> list[tuple]:
-        if isinstance(body, list):
-            rows = body
-        elif isinstance(body, Mapping) and isinstance(body.get("data"), list):
-            rows = body["data"]
-        else:
-            raise Refuse
-        return [q for q in (expected_quote(r, choices) for r in rows) if q is not None]
-
-    if error is None:
-        assert all(q.receipt_time == RECEIPT for q in got)
-        got = [(q.symbol, q.bid, q.ask, q.bid_size, q.ask_size, q.provider_time) for q in got]
-    assert_one_reading(body, got, error, readings(oracle))
-
-
-def test_snapshot_every_field_mutated():
-    for row in field_mutations(SNAPSHOT, mutants=TIME_MUTANTS):
-        check_snapshot([row, SNAPSHOT])
-    check_snapshot([SNAPSHOT, SNAPSHOT])  # a duplicate row is returned twice, never merged
-
-
-def test_snapshot_random_mutations():
-    rng = random.Random(1111)
-    bases = [[SNAPSHOT], [SNAPSHOT, {**SNAPSHOT, "symbol": "MSFT"}], {"data": [SNAPSHOT]}]
-    for _ in range(1500):
-        check_snapshot(random_mutation(rng.choice(bases), rng, TIME_MUTANTS))
-    for body in (None, "", 0, {}, {"data": None}, [None], ["AAPL"], [[]]):
-        check_snapshot(body)
-
-
-def recorded_bars(name: str) -> Any:
-    raw = json.loads((FIXTURES / "market_data" / name).read_text("utf-8"))
-    return parse_json(json.dumps(raw["body"]))
-
-
-BAR_FIXTURES = ("stocks_bars_list_aapl_m1.json",
-                "stocks_bars_list_aapl_m1_end_time_all_sessions_trimmed.json",
-                "stocks_bars_list_aapl_m1_window_pre_rth.json")
-BAR_FIELDS = ("open", "high", "low", "close", "volume")
-
-
-BAR_TIME = "%Y-%m-%dT%H:%M:%S.%f%z"
-
-
-def recorded_starts() -> set[datetime]:
-    starts = set()
-    for name in BAR_FIXTURES:
-        for series in recorded_bars(name)["result"]:
-            for row in series["result"]:
-                starts.add(datetime.strptime(row["time"], BAR_TIME))
-    return starts
-
-
-def check_bar_reader(body: Any, read: Callable[[Any], list], starts: set[datetime]) -> None:
-    """A bar reader returns one bar per input row with the row's own values and a recorded
-    start time (no mutant is a valid time), or a typed refusal. A minute the body repeats may
-    instead come back once (a fix of tests/broker/test_bug_duplicate_bars.py)."""
-    got, error = outcome(lambda: read(body))
-    if error is not None:
-        assert isinstance(error, MalformedResponse | DelayedData), (body, error)
-        return
-    rows = [r for s in body["result"] for r in s["result"]]
-    if len(got) != len(rows):  # rows dropped: only a repeated minute, kept once
-        minutes = [(str(s["symbol"]), datetime.strptime(r["time"].strip(), BAR_TIME))
-                   for s in body["result"] for r in s["result"]]
-        returned = [(b.bar if hasattr(b, "bar") else b) for b in got]
-        kept = sorted((b.symbol, getattr(b, "start", None) or b.time) for b in returned)
-        assert len(set(minutes)) < len(minutes) and kept == sorted(set(minutes)), body
-    for item in got:
-        bar = item.bar if hasattr(item, "bar") else item
-        start = getattr(bar, "start", None) or bar.time
-        assert start in starts and start.tzinfo is not None
-        row_values = [tuple(number(r[k]) for k in BAR_FIELDS) for r in rows]
-        assert (bar.open, bar.high, bar.low, bar.close, bar.volume) in row_values
-    keys = [(b.bar if hasattr(b, "bar") else b) for b in got]
-    times = [getattr(b, "start", None) or b.time for b in keys]
-    symbols = [b.symbol for b in keys]
-    named = [str(s["symbol"]) for s in body["result"]]
-    if len(set(named)) != len(named):
-        return  # one symbol in two series: tests/broker/test_bug_duplicate_bars.py
-    for i in range(1, len(times)):  # oldest first within each symbol's series
-        if symbols[i] == symbols[i - 1]:
-            assert times[i - 1] <= times[i]
-
-
-def test_bars_random_mutations():
-    rng = random.Random(2468)
-    starts = recorded_starts()
-    readers: tuple[Callable[[Any], list], ...] = (
-        read_bars,)
-    bases = [recorded_bars(name) for name in BAR_FIXTURES]
-    for _ in range(400):
-        body = random_mutation(rng.choice(bases), rng, TIME_MUTANTS)
-        for read in readers:
-            check_bar_reader(body, read, starts)
-
-
-def test_bars_every_bar_field_mutated():
-    starts = recorded_starts()
-    base = recorded_bars("stocks_bars_list_aapl_m1.json")
-    series = base["result"][0]
-    for row in field_mutations(series["result"][0], mutants=TIME_MUTANTS):
-        body = {"result": [{**series, "result": [row, *series["result"][1:]]}]}
-        check_bar_reader(body, read_bars, starts)
-    for entry in field_mutations(series, mutants=TIME_MUTANTS):
-        check_bar_reader({"result": [entry]}, read_bars, starts)
-    for body in (None, [], {}, {"result": None}, {"result": {}}, {"result": [None]},
-                 {"result": [[]]}):
-        with pytest.raises(MalformedResponse):
-            read_bars(body)
-
-
-def test_bars_delay_is_never_read_as_real_time():
-    series = recorded_bars("stocks_bars_list_aapl_m1.json")["result"][0]
-    for delay in (1, 15, D("0.5"), "15", D("-1")):
-        with pytest.raises(DelayedData):
-            read_bars({"result": [{**series, "delay_minutes": delay}]})
-    for delay in (MISSING, None, "", "abc", "NaN", D("Infinity"), 1.5, True):
-        with pytest.raises(MalformedResponse):
-            read_bars({"result": [with_field(series, "delay_minutes", delay)]})
-
-
-def screener_row(index: int) -> dict[str, str]:
-    keys = json.loads((FIXTURES / "market_data" / "screener_gainers_losers_keys.json")
-                      .read_text("utf-8"))["observations"][0]["key_names"]
-    row = {k: "1.5" for k in keys}
-    row.update(symbol=f"S{index}", instrument_id=f"9{index}", exchange_code="NSQ", currency="USD")
-    return row
-
-
-def test_screener_random_mutations():
-    rng = random.Random(97)
-    base = [screener_row(i) for i in range(4)]
-    identity = ("instrument_id", "symbol", "exchange_code", "currency")
-    for _ in range(800):
-        body = random_mutation(rng.choice([base, {"data": base}]), rng, MUTANTS)
-        got, error = outcome(lambda b=body: read_screener(b, ScreenerKind.GAINERS))
-        rows = body if isinstance(body, list) else body.get("data")
-        if not isinstance(rows, list) or any(
-                not isinstance(r, Mapping) or any(absent(get(r, k)) for k in identity)
-                for r in rows):
-            assert isinstance(error, MalformedResponse), body
-            continue
-        if error is not None and any(blank(get(r, k)) for r in rows for k in identity):
-            assert isinstance(error, MalformedResponse)  # a blank identity may be refused
-            continue
-        assert error is None, (body, error)
-        assert [r.rank for r in got] == list(range(1, len(rows) + 1))
-        for item, row in zip(got, rows, strict=True):
-            assert (item.instrument_id, item.symbol, item.exchange_code, item.currency) == \
-                tuple(str(row[k]) for k in identity)
-            assert item.security_type is None  # filled from the profile, never guessed
-            assert item.fields == {k: str(v) for k, v in row.items() if v is not None}
 
 
 def test_profiles_random_mutations():
     rng = random.Random(55)
-    base = load("market_data/instruments_stocks_profiles_list_mixed_types.json")
+    base = load("instruments_stocks_profiles_list_mixed_types.json")
     for _ in range(800):
         body = random_mutation(base, rng, MUTANTS)
         got, error = outcome(lambda b=body: read_profiles(b))

@@ -1230,28 +1230,14 @@ class ChartBarV1:
 
 
 @dataclass(frozen=True)
-class ChartPendingV1:
-    """A chart answered before the chart's request budget let it read everything: `read` of
-    `total` parts are in `bars` (sessions for 1d/5d, newest first; the one daily series for
-    1m/3m/1y, so 0 of 1), and asking again after `retry_after_seconds` (the budget's own wait)
-    reads more. The apps draw what is there and say how far it has got."""
-
-    read: int
-    total: int
-    retry_after_seconds: Decimal
-
-
-@dataclass(frozen=True)
 class ChartV1:
     """GET /chart?symbol=&interval=&range=: candles of any US stock from market data, oldest
     first. `source` names the provider; `cached_at` is when the oldest data in the answer was
     read from it (the answer's time when nothing was read); `cause` says why `bars` is empty
-    (null when it is not, and while `pending`); `pending` is null for a complete answer, else
-    how much the spent budget let it read (added after version 1 shipped).
+    (null when it is not).
     `previous_after_candles`: on a 1d range while its session runs, how many after-hours candles
     the session before it had in this interval, so the apps reserve as many slots for today's
-    after-hours (mockup v113); null otherwise, or when the budget did not let it be read (added
-    after version 1 shipped)."""
+    after-hours (mockup v113); null otherwise (added after version 1 shipped)."""
 
     symbol: str
     interval: ChartInterval
@@ -1260,7 +1246,6 @@ class ChartV1:
     cached_at: datetime
     cause: str | None
     bars: tuple[ChartBarV1, ...]
-    pending: ChartPendingV1 | None = _added_later(None)
     previous_after_candles: int | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
@@ -1948,9 +1933,9 @@ class LinkState(StrEnum):
 
 @dataclass(frozen=True)
 class BrokerLinkV1:
-    """The link to Webull as the bot's status reports it: its last successful broker read and
-    the quote stream's health. `stream` and `last_read_at` are null without a status file;
-    `cause` says why `state` is unknown."""
+    """The bot's links as its status reports them: its last successful broker read (Webull)
+    and the health of the market-data stream (Massive). `stream` and `last_read_at` are null
+    without a status file; `cause` says why `state` is unknown."""
 
     last_read_at: datetime | None
     warn_seconds: Decimal
@@ -2117,7 +2102,7 @@ class ModelV1:
 
 @dataclass(frozen=True)
 class SystemV1:
-    """GET /system: the System card. Portable parts first (the Webull link, the latest
+    """GET /system: the System card. Portable parts first (the broker and stream links, the latest
     preflight, model training), then `host` with the machine's own services, null with
     `host_cause` on a machine without them. Each part null with its cause when its source is
     missing or unreadable. `bot_state` and `status_stale` as in GET /jobs."""
@@ -3410,14 +3395,13 @@ class SymbolState(StrEnum):
     PASSED = "passed"  # through the last stage: in a trade whose stop was seen working
     WAITING = "waiting"  # nothing failed; the next stage has not happened yet (e.g. WATCH)
     DROPPED = "dropped"  # refused at this stage; `cause` and the check or detail say why
-    NOT_REACHED = "not_reached"  # the latest pass stopped before deciding it (bars budget)
+    NOT_REACHED = "not_reached"  # the latest pass stopped before deciding it (delayed data)
 
 
 class NotReachedCause(StrEnum):
     """Why the latest pass stopped before deciding a symbol (`SymbolRowV1.cause` of a
     `not_reached` row): a code the apps translate, never the broker route's own text."""
 
-    REQUEST_BUDGET = "REQUEST_BUDGET"  # a market-data route's request budget was used up
     DELAYED_DATA = "DELAYED_DATA"  # the data provider answered with delayed data
 
 
@@ -3471,8 +3455,7 @@ class SymbolRowV1:
     """That decision's checks, in the strategy's order, rounded like every shown check."""
     checked_at: datetime | None = _added_later(None)
     """When a discovery pass last decided it past the screeners (refused at the quote or bars
-    stage, or kept as a candidate) this session; null when none has. While the request budget
-    stops passes early its age shows how stale a `not_reached` row's last check is."""
+    stage, or kept as a candidate) this session; null when none has."""
 
 
 @dataclass(frozen=True)

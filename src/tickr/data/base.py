@@ -1,11 +1,8 @@
-"""Market-data interface. Every provider (fake, Webull) satisfies `MarketData`.
-
-Only `broker/webull.py` may import the Webull SDK (CLAUDE.md rule 9), so the Webull
-implementation of this protocol lives there; everything in `tickr.data` depends only on this
+"""Market-data interface. Every provider (the fake, the Massive one in
+runtime.massive_market) satisfies `MarketData`; everything in `tickr.data` depends only on this
 module. Providers return typed values (Decimal prices, aware datetimes) and raise typed errors:
 
-- `tickr.broker.base.RateLimited` when the request budget refuses a call (nothing was sent);
-- `DelayedData` when the provider says the data is delayed (Webull bars `delay_minutes`);
+- `DelayedData` when the provider says the data is delayed;
 - any other `MarketDataError` (or the adapter's `BrokerError`) for a failed or malformed read.
 
 They never return raw provider payloads, except `ScreenerRow.fields`, which keeps the complete
@@ -21,7 +18,6 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
 
-from tickr.broker.base import RateLimited
 from tickr.types import Bar, Quote
 
 
@@ -85,7 +81,7 @@ class ScreenerRow:
 
 
 class BarSpan(StrEnum):
-    """Bar sizes read for charts (`MarketData.history_bars`), as Webull names its timespans.
+    """Bar sizes read for charts (`MarketData.history_bars`).
     Every other chart interval is aggregated from these by `tickr.api.chart`."""
 
     M1 = "M1"  # one minute, unadjusted (SDK docstring); pre-, regular and post-market
@@ -124,10 +120,8 @@ class DelayedData(MarketDataError):
 
 
 class SymbolsRefused(MarketDataError):
-    """A read was refused whole because a requested symbol is unknown to that route (Webull:
-    HTTP 417 INVALID_SYMBOL, seen 2026-11-14 for bars of listed-but-odd symbols such as 1ESC011
-    and 2026-11-16 for the snapshot of DJT, a symbol the provider's own screener listed). The
-    response names no symbol in a structured field, so the caller finds it by splitting."""
+    """A read was refused whole because a requested symbol is unknown to that route. The
+    refusal names no symbol in a structured field, so the caller finds it by splitting."""
 
     def __init__(self, route: str, http_status: int | None, code: str | None) -> None:
         super().__init__(f"{route}: http_status={http_status} code={code}")
@@ -140,9 +134,9 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
                            found: Callable[[str], None]) -> list[T]:
     """`read(symbols)`; when the route refuses the request for an unknown symbol
     (`SymbolsRefused`), the symbols are split in halves until each refused symbol is alone, and
-    `found(symbol)` is called for it at once, so a split the budget interrupts still keeps what
-    it isolated. Returns the rows read. Every split is a new request; RateLimited and
-    DelayedData propagate. Used by discovery (snapshot, bars) and history (bars pages)."""
+    `found(symbol)` is called for it at once, so a split a failed read interrupts still keeps
+    what it isolated. Returns the rows read. Every split is a new request; DelayedData and
+    every other error propagate. Used by discovery (snapshot, bars) and history."""
     try:
         return read(symbols)
     except SymbolsRefused:
@@ -154,36 +148,11 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
     return left + read_without_refused(read, symbols[middle:], found)
 
 
-class SubscriptionLimit(MarketDataError):
-    """A stream subscribe was refused for the per-connection symbol limit. The symbols already
-    subscribed stay subscribed (probe M3); the refused ones were not added."""
-
-    def __init__(self, symbols: Iterable[str], limit: int, by_provider: bool) -> None:
-        self.symbols = tuple(sorted(symbols))
-        self.limit = limit
-        self.by_provider = by_provider
-        who = "provider" if by_provider else "configured"
-        refused = ", ".join(self.symbols)
-        super().__init__(f"{who} stream limit of {limit} symbols: refused {refused}")
-
-
-@dataclass(frozen=True)
-class StreamNotice:
-    """A stream status notice (Webull type 1001): the provider's counters as received. Their
-    meaning and units are unproven (docs/webull-facts.md M3); kept for research only."""
-
-    receipt_time: datetime
-    drop: int
-    rtt: int
-    sent: int
-
-
 @dataclass(frozen=True)
 class StreamTrade:
-    """One trade from the stream's TICK topic (probe K), as received. `provider_time` is the
-    message's epoch-millisecond timestamp; `clock_time` is its clock-only `time` field (a New
-    York time of day, no date), kept for evidence only. Whether TICK covers every venue is
-    unproven (docs/webull-facts.md K): a missing trade is never evidence."""
+    """One trade from the stream, as received. `provider_time` is the provider's timestamp;
+    `clock_time` is a clock-only time of day when the provider sends one, kept for evidence
+    only."""
 
     symbol: str
     price: Decimal
@@ -195,24 +164,10 @@ class StreamTrade:
     receipt_time: datetime
 
 
-@dataclass(frozen=True)
-class StreamAnswer:
-    """The provider's answer to one stream subscribe or unsubscribe request, for the tick probe:
-    accepted, or refused with its HTTP status and error code as received (None when absent) and
-    the exception type. The provider's message is never kept."""
-
-    accepted: bool
-    http_status: int | None = None
-    error_code: str | None = None
-    error_type: str | None = None
-
-
 class QuoteListener(Protocol):
     """Receives stream events. Called on the provider's thread; keep the work tiny."""
 
     def on_quote(self, quote: Quote) -> None: ...
-
-    def on_notice(self, notice: StreamNotice) -> None: ...
 
     def on_quote_withdrawn(self, symbol: str) -> None:
         """The provider's book of `symbol` is no longer firm (a quote marked not firm): its
@@ -233,39 +188,42 @@ class QuoteListener(Protocol):
         ...
 
 
+class QuoteSource(Protocol):
+    """A one-off quote read (the manual probe commands: data.massive_quote)."""
+
+    @property
+    def provider(self) -> str: ...
+
+    def snapshot(self, symbols: Sequence[str]) -> list[Quote]: ...
+
+
 class MarketData(Protocol):
     @property
     def provider(self) -> str:
-        """Provider name recorded with every captured record (for example "webull")."""
+        """Provider name recorded with every captured record (for example "massive")."""
         ...
 
     def screener(self, kind: ScreenerKind,
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]: ...
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
         """The instrument profile rows of `symbols` (several rows per symbol possible; match by
-        instrument_id), leaving `budget_reserve` requests of the route free."""
+        instrument_id)."""
         ...
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         """Up to `count` most recent M1 bars per symbol, oldest first per symbol.
 
         May include the bar of the minute in progress; callers keep completed bars only.
         `session`: the session whose bars are returned (the regular session's by default).
-        `budget_reserve`: requests of the bars route this read must leave free in the budget
-        window (discovery keeps them for evaluation and history); refused as `RateLimited`
-        (cause `reserved`) when only those are left.
         """
         ...
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         """Up to `count` regular-session M1 bars PER SYMBOL (probe 2026-11-16) of each of
-        `symbols` (at most `[market_data] bars_symbols_per_request`) that START strictly before
-        the aware `end`, oldest first per symbol. One request: one page of history for all of
-        them; `tickr.data.history` pages and caches. `budget_reserve` as for `bars`. Refused
+        `symbols` that START strictly before the aware `end`, oldest first per symbol: one page
+        of history for all of them; `tickr.data.history` pages and caches. Refused
         whole as `SymbolsRefused` when one symbol is unknown to the route."""
         ...
 
@@ -284,33 +242,14 @@ class MarketData(Protocol):
 
     def unsubscribe(self, symbols: Iterable[str]) -> None: ...
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener,
-                           budget_reserve: int) -> None:
-        """Like `subscribe`, but for symbols nobody trades on (observers): only on a live
-        stream, only while at least `budget_reserve` subscribe requests would stay free, and a
-        failure is raised without disturbing the connection (no reconnect)."""
-        ...
-
-    def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
-        """Drop symbols added by `subscribe_optional`, with the same guarantees."""
-        ...
-
-    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
-        """Hold TICK (trade by trade) for exactly `symbols`, each one already subscribed for
-        quotes, on the live connection: (added, removed) as the provider acknowledged them. Like
-        the optional path: only while up, only while `budget_reserve` subscribe requests stay
-        free, and a failure is raised as MarketDataError without touching the quote
-        subscriptions or the connection."""
+    def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
+        """Hand the listener the stream's trades for exactly `symbols`, each one already
+        subscribed for quotes: (added, removed). A failure is raised as MarketDataError without
+        touching the quote subscriptions."""
         ...
 
     def held_ticks(self) -> frozenset[str]:
-        """The symbols TICK is held for on the current connection, after any `set_ticks`
-        outcome (a failed request may leave part of it done)."""
-        ...
-
-    def tick_slots(self) -> frozenset[str]:
-        """`held_ticks` plus the symbols a failed or raced TICK subscribe may have left at the
-        provider: never delivered, but taking a slot until a `set_ticks` releases them."""
+        """The symbols whose trades are handed on, after any `set_ticks` outcome."""
         ...
 
     def poll(self) -> None:
@@ -320,10 +259,11 @@ class MarketData(Protocol):
 
 
 class FakeMarketData:
-    """In-memory `MarketData` for tests: scripted rows, bars and quotes; a call budget per method.
+    """In-memory `MarketData` for tests: scripted rows, bars and quotes.
 
-    `limit(method, calls)` makes the (calls + 1)-th call of that method raise `RateLimited`,
-    like the request budget. `delay_bars(minutes)` makes `bars` raise `DelayedData`.
+    `fail_after(method, calls)` makes every call of that method after the first `calls` raise
+    `error` (a failed read, `MarketDataError`, unless another is given). `delay_bars(minutes)`
+    makes `bars` raise `DelayedData`.
     """
 
     def __init__(self, provider: str = "fake") -> None:
@@ -334,12 +274,10 @@ class FakeMarketData:
         self._quotes: dict[str, Quote] = {}
         self.ticked: set[str] = set()
         self.ticks_refused = False
-        self.ticks_maybe: set[str] = set()  # tests: what a failed TICK subscribe may leave
         self._profiles: dict[str, list[InstrumentProfile]] = {}
-        self._limits: dict[str, int] = {}
+        self._failures: dict[str, tuple[int, Exception | None]] = {}
         self._bars_delay: Decimal | None = None
         self.calls: list[tuple[str, tuple[str, ...]]] = []
-        self.bars_reserves: list[int] = []  # budget_reserve of each bars and bars_before call
         self.subscribed: set[str] = set()
         self._listener: QuoteListener | None = None
 
@@ -365,8 +303,8 @@ class FakeMarketData:
     def set_quote(self, quote: Quote) -> None:
         self._quotes[quote.symbol] = quote
 
-    def limit(self, method: str, calls: int) -> None:
-        self._limits[method] = calls
+    def fail_after(self, method: str, calls: int, error: Exception | None = None) -> None:
+        self._failures[method] = (calls, error)
 
     def delay_bars(self, minutes: Decimal) -> None:
         self._bars_delay = minutes
@@ -382,8 +320,9 @@ class FakeMarketData:
     # -- MarketData
     def _call(self, method: str, args: Iterable[str]) -> None:
         used = sum(1 for name, _ in self.calls if name == method)
-        if method in self._limits and used >= self._limits[method]:
-            raise RateLimited(f"fake {method} budget")
+        failing = self._failures.get(method)
+        if failing is not None and used >= failing[0]:
+            raise failing[1] or MarketDataError(f"fake {method} read failed")
         self.calls.append((method, tuple(args)))
 
     def screener(self, kind: ScreenerKind,
@@ -392,22 +331,18 @@ class FakeMarketData:
                    else [kind.value, session.value])
         return list(self._rows.get(kind, []))
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
         self._call("profiles", symbols)
         return [p for s in symbols for p in self._profiles.get(s, [])]
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
-        self.bars_reserves.append(budget_reserve)
         self._call("bars", symbols)
         if self._bars_delay is not None:
             raise DelayedData(symbols, self._bars_delay)
         return [bar for symbol in symbols for bar in self._bars.get(symbol, [])[-count:]]
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
-        self.bars_reserves.append(budget_reserve)
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         self._call("bars_before", symbols)
         if self._bars_delay is not None:
             raise DelayedData(symbols, self._bars_delay)
@@ -436,28 +371,17 @@ class FakeMarketData:
     def unsubscribe(self, symbols: Iterable[str]) -> None:
         self.subscribed.difference_update(symbols)
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener,
-                           budget_reserve: int) -> None:
-        self.subscribe(symbols, listener)
-
-    def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
-        self.unsubscribe(symbols)
-
-    def set_ticks(self, symbols: Iterable[str], budget_reserve: int) -> tuple[list[str], list[str]]:
+    def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
         if self.ticks_refused:
             raise MarketDataError("fake set_ticks refused")
         wanted = set(symbols) & self.subscribed
         added = sorted(wanted - self.ticked)
-        removed = sorted((self.ticked | self.ticks_maybe) - wanted)
+        removed = sorted(self.ticked - wanted)
         self.ticked = wanted
-        self.ticks_maybe = set()
         return added, removed
 
     def held_ticks(self) -> frozenset[str]:
         return frozenset(self.ticked)
-
-    def tick_slots(self) -> frozenset[str]:
-        return frozenset(self.ticked | self.ticks_maybe)
 
     def poll(self) -> None:
         """The fake pushes its transport changes (`transport`)."""

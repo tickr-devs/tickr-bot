@@ -173,7 +173,7 @@ def _line(minute: int, high: str, close: str) -> str:
     start = OPEN + minute * M1
     return json.dumps({"symbol": "ABCD", "start": start.isoformat(), "open": "12.30",
                        "high": high, "low": "12.00", "close": close, "volume": "1000",
-                       "provider": "webull", "receipt_time": start.isoformat()}) + "\n"
+                       "provider": "massive", "receipt_time": start.isoformat()}) + "\n"
 
 
 def test_day_trades_carry_prices_after_and_overshoot(paths):

@@ -33,7 +33,6 @@ from tickr.api.contract import (
     BotState,
     ChartBarV1,
     ChartInterval,
-    ChartPendingV1,
     ChartRange,
     ChartSession,
     ChartV1,
@@ -825,7 +824,7 @@ def documents() -> dict[str, object]:
                 ("12.34", "12.52", "12.34", "12.50", "40211"))))),
         # 5m candles around the regular open of 2026-11-16 (09:20 and 09:25 New York are
         # pre-market, 09:30 is the first regular candle).
-        "chart-v1": ChartV1("ABCD", ChartInterval.M5, ChartRange.D1, "webull",
+        "chart-v1": ChartV1("ABCD", ChartInterval.M5, ChartRange.D1, "massive",
                             datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC), None, tuple(
             ChartBarV1(datetime(2026, 11, 16, 14, 20, tzinfo=UTC) + timedelta(minutes=5 * i),
                        Decimal(o), Decimal(h), Decimal(lo), Decimal(c), Decimal(v), i < 2,
@@ -834,23 +833,9 @@ def documents() -> dict[str, object]:
                 ("12.10", "12.18", "12.05", "12.16", "3120"),
                 ("12.16", "12.31", "12.15", "12.30", "5410"),
                 ("12.30", "12.52", "12.28", "12.47", "182300"))))),
-        # A cold 5D whose chart budget ran out after the newest four sessions: the 09:30 New
-        # York 1h candle of 2026-11-11 to 2026-11-16; the oldest session (2026-11-10) follows
-        # once the budget refills.
-        "chart-v1.pending": ChartV1("ABCD", ChartInterval.H1, ChartRange.D5, "webull",
-                                    datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC), None,
-                                    tuple(
-            ChartBarV1(datetime(2026, 11, d, 14, 30, tzinfo=UTC), Decimal(o), Decimal(h),
-                       Decimal(lo), Decimal(c), Decimal(v), False, ChartSession.REGULAR)
-            for d, (o, h, lo, c, v) in zip((11, 12, 13, 16), (
-                ("12.10", "12.40", "12.05", "12.30", "41200"),
-                ("12.30", "12.35", "11.90", "12.00", "38900"),
-                ("12.00", "12.60", "11.95", "12.55", "52100"),
-                ("12.55", "12.70", "12.40", "12.47", "182300")), strict=True)),
-            ChartPendingV1(4, 5, Decimal("37.250"))),
-        "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "webull",
+        "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "massive",
                                   datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC),
-                                  "no 1d bars from webull for ABCD in range 1y", ()),
+                                  "no 1d bars from massive for ABCD in range 1y", ()),
         "account-v1": account(),
         # ABCD quoted 1 s after T0; EFGH's quote is from a quiet minute, still its market while
         # the stream delivers (last receipt: ABCD's).
@@ -1089,7 +1074,7 @@ def documents() -> dict[str, object]:
                         None, None, T0.replace(microsecond=0)),
             SymbolRowV1("SLOW", (SymbolSourceV1(ScreenerKind.LOSERS, 30),), Decimal("-4.00"),
                         T0.replace(microsecond=0) - timedelta(minutes=2), SymbolStage.BARS,
-                        SymbolStage.BARS, SymbolState.NOT_REACHED, "REQUEST_BUDGET", None,
+                        SymbolStage.BARS, SymbolState.NOT_REACHED, "DELAYED_DATA", None,
                         None, None, None, T0.replace(microsecond=0)))),
         "symbols-v1.empty": SymbolsV1(DAY - timedelta(days=3), None,
                                       "no discovery pass recorded for this day", tuple(

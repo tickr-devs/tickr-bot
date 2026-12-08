@@ -175,6 +175,12 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     text = _set_line(text, "max_open_positions", str(scenario.max_open_positions))
     text = _set_line(text, "data_dir", f'"{DEMO_DATA_DIR}"')
     text = _set_line(text, "start_bot_command", "[]")  # never the real bot's job
+    # The simulated world has only the regular session: no quotes on the Massive stream (the
+    # replay runs `IdleFeed`) and no fills outside 09:30-16:00. A trade carried into the
+    # post-market would go blind there and the bot would stop with it unsold, so the demo trades
+    # the regular session alone and flattens it before 16:00.
+    text = _set_line(text, "premarket_enabled", "false")
+    text = _set_line(text, "postmarket_enabled", "false")
     renamed = table.split("\n", 1)
     text += f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n{renamed[1]}"
     path.write_text(_unreachable(text), "utf-8")

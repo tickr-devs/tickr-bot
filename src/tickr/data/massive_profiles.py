@@ -113,11 +113,9 @@ class MassiveProfiles:
     def provider(self) -> str:
         return PROVIDER
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
-        """One profile per symbol of `symbols`, in their order. `budget_reserve` is accepted
-        for the protocol and unused: a read sends no request beyond the table's downloads."""
-        del budget_reserve
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
+        """One profile per symbol of `symbols`, in their order. A read sends no request beyond
+        the table's downloads."""
         day = self.now().astimezone(NEW_YORK).date().isoformat()
         with self._lock:
             if self._day != day:

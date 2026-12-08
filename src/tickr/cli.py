@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Any
 from tickr import config as config_module
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
-from tickr.data.base import MarketData
+from tickr.data.base import MarketData, QuoteSource
 from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
@@ -164,10 +164,10 @@ class RunAdapters:
     """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
     data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
     data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
-    without it `market` is used as it is."""
+    without it `market` is used as it is (one of the two is set)."""
 
     broker: Broker
-    market: MarketData
+    market: MarketData | None
     start_stream: Callable[[], None]
     stop_stream: Callable[[], None]
     # The broker behind the account file's balances and fills, read on their own thread; None
@@ -184,7 +184,7 @@ def _webull_run_adapters(cfg: config_module.Config,
                          on_stream_error: Callable[[str, Exception], None],
                          on_token_pending: Callable[[], None]) -> RunAdapters:
     from tickr.broker.webull import bot_adapters  # optional dependency
-    broker, rest = bot_adapters(cfg, on_token_pending)
+    broker = bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
     # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
     # the lists' whole-market totals, both in the stream's bars slot
@@ -203,7 +203,7 @@ def _webull_run_adapters(cfg: config_module.Config,
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
-    return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,
+    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
                        on_feed=on_feed,
                        stream_bars=stream_bars)
 
@@ -212,20 +212,22 @@ def _nothing() -> None:
     """No stream of the market data's own: the quotes come from the Massive feed."""
 
 
-def _webull_probe_adapters(cfg: config_module.Config) -> tuple[Broker, MarketData]:
-    from tickr.broker.webull import probe_adapters  # optional dependency
+def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
+    """The Webull broker and Massive's one-off quotes for the manual probe commands."""
+    from tickr.broker.webull import probe_broker  # optional dependency
+    from tickr.data.massive_quote import MassiveLastQuote
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
         wait = cfg.environment.token_check_duration_seconds
         print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
 
-    return probe_adapters(cfg, token_pending)
+    return probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
 
 
 # Replaced in tests with fakes.
-PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, MarketData]] = \
-    _webull_probe_adapters
+PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, QuoteSource]] = \
+    _probe_adapters
 # Replaced in tests with fakes. Arguments: config, stream error sink, token-pending hook.
 RUN_ADAPTERS: Callable[[config_module.Config, Callable[[str, Exception], None],
                         Callable[[], None]], RunAdapters] = _webull_run_adapters
@@ -569,30 +571,9 @@ def _probe_trailing(args: argparse.Namespace) -> int:
         return code
 
 
-def _probe_quote_sources(args: argparse.Namespace) -> int:
-    """Read-only probe Q1 (docs/manual-trade.md): which read is fresh outside the regular
-    session. Sends no orders. Exit 0 when every read was answered, 3 otherwise."""
-    from tickr.engine import quote_sources_probe, session_probe
-
-    bad = [s for s in args.symbols if not session_probe.SYMBOL.match(s)]
-    if bad:
-        print(f"refused: not a symbol: {', '.join(bad)}", file=sys.stderr)
-        return 2
-    cfg = config_module.load(args.config)
-    _, market = PROBE_ADAPTERS(cfg)
-    if not isinstance(market, quote_sources_probe.QuoteSources):
-        print("refused: this market data cannot run probe Q1", file=sys.stderr)
-        return 2
-    folder = session_probe.evidence_folder(cfg, NOW(), "quote-sources")
-    print(f"probe-quote-sources {' '.join(args.symbols)}; evidence in {folder}")
-    code = quote_sources_probe.run(market, args.symbols, folder, print)
-    print(f"answers: {folder / quote_sources_probe.SOURCES_FILE}")
-    return code
-
-
 def _probe_tradability(args: argparse.Namespace) -> int:
     """Read-only probe T8 (docs/manual-trade.md): how a halted or non-tradable instrument shows
-    in the snapshot, the profile and the trade instrument. Sends no orders. Exit 0 when every
+    in the instrument profile and the trade instrument. Sends no orders. Exit 0 when every
     read was answered, 3 otherwise."""
     from tickr.engine import session_probe, tradability_probe
 
@@ -708,8 +689,8 @@ def _probe_prev_day(args: argparse.Namespace) -> int:
 
 
 def _probe_feed_arrival(args: argparse.Namespace) -> int:
-    """Read-only measurement for one trading day (tickr.model.arrival): Massive minute bars and
-    the Webull lists with their receipt times, into a compressed capture. No orders, no model.
+    """Read-only measurement for one trading day (tickr.model.arrival): Massive minute bars with
+    their receipt times, into a compressed capture. No orders, no model.
     Exit 0 recorded, 3 refused, 1 the stream failed."""
     import threading
 
@@ -725,12 +706,11 @@ def _probe_feed_arrival(args: argparse.Namespace) -> int:
     except (CalendarRefused, ModelRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
-    _, market = PROBE_ADAPTERS(cfg)
     stop = threading.Event()
     previous = {sig: signal.signal(sig, lambda *_: stop.set())
                 for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        return arrival.record(cfg, day, market, stop, print)
+        return arrival.record(cfg, day, stop, print)
     except ModelRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
@@ -788,7 +768,7 @@ def _compare_stream_day(args: argparse.Namespace) -> int:
 
 
 def _check_quote(args: argparse.Namespace) -> int:
-    """Read-only: one snapshot quote through the probes' market-data path, and whether its age
+    """Read-only: one Massive last quote through the probes' quote path, and whether its age
     passes the check `probe-replace-stop` applies. Sends no orders. Exit 0 fresh, 3 not."""
     from tickr.engine.replace_probe import read_quote, stale_cause
 
@@ -1057,7 +1037,12 @@ def _run(path: Path) -> int:
             calendar = service.load_calendar(cfg)
             feed = MARKET_FEED(cfg, None if adapters.stream_bars is None
                                else adapters.stream_bars(calendar))
-            source = adapters.market if adapters.on_feed is None else adapters.on_feed(feed)
+            if adapters.on_feed is not None:
+                source = adapters.on_feed(feed)
+            elif adapters.market is not None:
+                source = adapters.market
+            else:
+                raise RuntimeError("run adapters give no market data")
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,
                 window_of=lambda at: current_window(calendar, cfg.session, at))
@@ -1237,14 +1222,10 @@ def main(argv: list[str] | None = None) -> int:
                    "SIGTERM")
     sub.add_parser("resume", help="recover after a crash and keep protecting open trades")
     sub.add_parser("exit", help="close every open trade through the normal exit path")
-    quote = sub.add_parser("check-quote", help="read-only: is the snapshot quote fresh enough "
+    quote = sub.add_parser("check-quote", help="read-only: is the Massive quote fresh enough "
                            "for the probes? Sends no orders")
     quote.add_argument("symbol")
-    sources = sub.add_parser("probe-quote-sources", help="read-only probe Q1: snapshot, "
-                             "extended snapshot, top of book and newest trades, with the age "
-                             "of each; sends no orders")
-    sources.add_argument("symbols", nargs="+")
-    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: snapshot, "
+    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: "
                               "instrument profile and trade instrument (trade_policy, "
                               "forbid_reason) of each symbol; sends no orders")
     tradable.add_argument("symbols", nargs="+")
@@ -1258,7 +1239,7 @@ def main(argv: list[str] | None = None) -> int:
     prev_day.add_argument("--summary", action="store_true", help="print the first-available "
                           "times over every captured night; sends no request")
     sub.add_parser("probe-feed-arrival", help="read-only measurement for today, 04:00-20:00 "
-                   "ET: Massive minute bars and the Webull lists with their receipt times into "
+                   "ET: Massive minute bars with their receipt times into "
                    "a compressed capture (docs/operations.md); no orders, no model")
     arrival_report = sub.add_parser("report-feed-arrival", help="read-only: the arrival "
                                     "report of a day's captures against its flat file")
@@ -1340,8 +1321,6 @@ def main(argv: list[str] | None = None) -> int:
             return _compare_stream_day(args)
         if args.command == "check-quote":
             return _check_quote(args)
-        if args.command == "probe-quote-sources":
-            return _probe_quote_sources(args)
         if args.command == "probe-tradability":
             return _probe_tradability(args)
         if args.command == "probe-trade-events":

@@ -2,7 +2,7 @@
   "symbol": "ABCD",
   "interval": "5m",
   "range": "1d",
-  "source": "webull",
+  "source": "massive",
   "cached_at": "2026-11-16T14:41:02.250Z",
   "cause": null,
   "bars": [
@@ -37,7 +37,6 @@
       "session": "regular"
     }
   ],
-  "pending": null,
   "previous_after_candles": null,
   "api_version": 1,
   "cause_codes": []

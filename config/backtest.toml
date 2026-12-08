@@ -6,15 +6,16 @@
 
 [backtest]
 # A symbol counts as a gainer from the first completed M1 bar whose close is at least this many percent above the
-# previous session's last close (proxy for being on Webull's top-200 gainers list); a day enters the pool when its
+# previous session's last close (proxy for being on the bot's gainers list); a day enters the pool when its
 # daily high reaches it. Percent; read by backtest/universe.py and backtest/gate.py.
 gainer_change_percent = 5.0
 # Most pool symbols per session, best daily-high change first. The ranking uses the day's high (look-ahead), so this
 # is set high enough not to bind; pool_cap.csv and the report show any session where it did; count; read by
 # backtest/universe.py.
 max_pool_per_day = 2000
-# Most M1 pages per symbol and contiguous run of sessions before that run is recorded incomplete (1200 bars per page
-# is about three sessions); count; read by backtest/fetch.py.
+# Most M1 pages per symbol and contiguous run of sessions before that run is recorded incomplete (one page is one
+# Massive read of the [market_data] history_max_lookback_days calendar days before its end, about ten sessions); count;
+# read by backtest/fetch.py.
 minute_max_pages_per_run = 40
 # Symbols fetched together before their bar files are written (bounds memory; a rerun skips written symbols); count;
 # read by backtest/fetch.py.
@@ -50,9 +51,9 @@ exchanges = ["XNAS", "XNYS", "XASE", "ARCX"]
 # whole-market Massive read per session, the minute bars from one Massive read per symbol, so this only sizes files
 # and progress lines; count; read by backtest/fetch.py.
 symbols_per_read = 20
-# M1 bars one minute-bar page asks per symbol before the fetch pages further back (1200 bars is about three regular
-# sessions); count; read by backtest/fetch.py.
-minute_bars_per_page = 1200
+# M1 bars one minute-bar page keeps per symbol before the fetch pages further back; at minute_page_limit every bar one
+# Massive read returns is kept, so a page covers its whole lookback window; count; read by backtest/fetch.py.
+minute_bars_per_page = 50000
 # Rows one Massive aggregates read may return (Massive's documented largest `limit` for /v2/aggs); the bars of the
 # [market_data] history_max_lookback_days calendar days before a page's end, extended hours included, must fit, or the
 # page holds only the newest of them and the fetch pages on; count; read by backtest/massive.py.
@@ -75,5 +76,5 @@ nightly_max_new_sessions = 3
 # Free disk space the data volume must have before a night starts, megabytes; read by backtest/nightly.py.
 nightly_min_free_disk_mb = 5000
 # A night stops (and keeps the old data) this many minutes before the next session's pre-market open (the bot's
-# start), so it never shares the market-data budget or the CPU with the bot; minutes; read by backtest/nightly.py.
+# start), so it never shares the CPU, the disk or the network with the bot; minutes; read by backtest/nightly.py.
 nightly_stop_minutes_before_open = 120

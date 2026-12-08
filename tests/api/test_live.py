@@ -212,7 +212,7 @@ def test_every_read_answers_the_phone_as_the_macs_port_answers_it(settings, serv
 
 def test_the_socket_reads_the_chart_source_attached_to_the_local_listener(settings, serve):
     """`python -m tickr.api` attaches the chart source to the local listener only: the phone's
-    listener shares it (one source, one request budget), so its /chart is not left off."""
+    listener shares it (one source), so its /chart is not left off."""
     from tickr.api.chart import OFF_CAUSE
     from tickr.data.base import FakeMarketData
 

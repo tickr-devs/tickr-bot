@@ -151,7 +151,7 @@ def test_answers_every_question_and_records_each_order_before_sending(tmp_path: 
     far = world.broker.sent[0]
     assert far.stop_price == Decimal("12.02") and far.side is Side.BUY
     assert world.broker.sent[1].order_type is OrderType.STOP_LOSS_LIMIT
-    assert world.broker.sent[2].session is TradingSession.CORE
+    assert world.broker.sent[2].session is TradingSession.REGULAR
 
 
 def test_unfilled_entry_is_cancelled_and_nothing_is_triggered(tmp_path: Path) -> None:
@@ -223,7 +223,7 @@ def test_refuses_on_a_stale_quote(tmp_path: Path) -> None:
 
 def test_order_body_and_row_of_a_stop_limit() -> None:
     request = OrderRequest("probe-x1", SYMBOL, Side.SELL, OrderType.STOP_LOSS_LIMIT,
-                           Decimal(1), TimeInForce.DAY, TradingSession.ALL,
+                           Decimal(1), TimeInForce.DAY, TradingSession.EXTENDED,
                            limit_price=Decimal("9.80"), stop_price=Decimal("9.99"))
     body = build_order_body(request, CFG.orders.client_order_id_max_length)
     assert (body["order_type"], body["stop_price"], body["limit_price"],
@@ -235,7 +235,7 @@ def test_order_body_and_row_of_a_stop_limit() -> None:
     for order_type, limit in ((OrderType.STOP_LOSS, None),
                               (OrderType.STOP_LOSS_LIMIT, Decimal("9.80"))):
         gtc = replace(request, order_type=order_type, limit_price=limit,
-                      time_in_force=TimeInForce.GTC, session=TradingSession.CORE)
+                      time_in_force=TimeInForce.GTC, session=TradingSession.REGULAR)
         body = build_order_body(gtc, CFG.orders.client_order_id_max_length)
         assert (body["time_in_force"], body["support_trading_session"]) == ("GTC", "CORE")
     row = read_order({"client_order_id": "probe-x1", "symbol": SYMBOL, "side": "SELL",
@@ -378,7 +378,7 @@ def test_a_protective_sell_stop_limit_is_asked_while_holding_and_then_trigger_te
     code, summary = world.run()
     assert summary["sell-acceptance"] == dict.fromkeys(SELL_CASES, "accepted (SUBMITTED)")
     far = next(r for r in world.broker.sent if r.side is Side.SELL)
-    assert far.order_type is OrderType.STOP_LOSS_LIMIT and far.session is TradingSession.ALL
+    assert far.order_type is OrderType.STOP_LOSS_LIMIT and far.session is TradingSession.EXTENDED
     assert far.stop_price == Decimal("8.00") and far.limit_price == Decimal("7.84")
     assert summary["trigger-stop-all"] == sp.NOT_TESTED
     assert summary["trigger-stop-limit-all"].startswith(sp.TRIGGERED)
@@ -401,9 +401,9 @@ def test_the_gtc_sell_stops_are_asked_far_under_the_bid_and_cancelled(tmp_path: 
     _, summary = world.run()
     gtc = [r for r in _sells(world) if r.time_in_force is TimeInForce.GTC]
     assert [(r.order_type, r.session) for r in gtc] == [
-        (OrderType.STOP_LOSS, TradingSession.CORE),
-        (OrderType.STOP_LOSS_LIMIT, TradingSession.CORE),
-        (OrderType.STOP_LOSS_LIMIT, TradingSession.ALL)]
+        (OrderType.STOP_LOSS, TradingSession.REGULAR),
+        (OrderType.STOP_LOSS_LIMIT, TradingSession.REGULAR),
+        (OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED)]
     assert all(r.stop_price == Decimal("8.00") for r in gtc)
     assert [r.limit_price for r in gtc] == [None, Decimal("7.84"), Decimal("7.84")]
     intents = {s["case"]: s["time_in_force"] for s in world.steps() if s.get("step") == "intent"

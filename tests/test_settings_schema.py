@@ -122,7 +122,6 @@ P = schema.PLATFORM
     ({"risk.min_daily_room_usd": 5000}, [("risk.min_daily_room_usd", Cause.RULE_BROKEN)]),
     ({"risk.max_daily_loss_usd": 10}, [("risk.min_daily_room_usd", Cause.RULE_BROKEN)]),
     ({"risk.max_daily_loss_usd": 0}, [("risk.max_daily_loss_usd", Cause.BELOW_MINIMUM)]),
-    ({"risk.max_open_positions": 10_000}, [("risk.max_open_positions", Cause.RULE_BROKEN)]),
 ])
 def test_platform_draft_refusals(draft, expected):
     assert _causes(P, draft) == expected
@@ -131,9 +130,9 @@ def test_platform_draft_refusals(draft, expected):
 def test_strategy_rule_and_a_missing_rule_value():
     assert _causes(schema.PA3, {"indicators.fast_ema_period": 20}) == [
         ("indicators.fast_ema_period", Cause.RULE_BROKEN)]
-    refusals = schema.validate(SETTINGS, P, {"risk.max_open_positions": 2}, {})
+    refusals = schema.validate(SETTINGS, P, {"risk.min_daily_room_usd": 2}, {})
     assert [(r.key, r.cause) for r in refusals] == [
-        ("market_data.stream_reserved_symbols", Cause.VALUE_MISSING)]
+        ("risk.max_daily_loss_usd", Cause.VALUE_MISSING)]
 
 
 def test_loosening_protection_waits_for_the_next_session_and_needs_face_id():

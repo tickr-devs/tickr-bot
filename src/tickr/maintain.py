@@ -14,7 +14,7 @@ when all of these hold, otherwise it is kept with one printed cause:
 
 Chart cache (`<[chart] cache_dir>/<environment>/<symbol>/<NY date>.json`, written by the API):
 day files older than `[chart] cache_max_age_days` before today are deleted (a later chart of that
-day reads it from Webull again). Symbol folders are left in place, even empty, so a running API
+day reads it from Massive again). Symbol folders are left in place, even empty, so a running API
 never loses the folder it is writing into.
 
 History cache (`<[market_data] history_dir>/<environment>/<NY date asked on>/`, written by the

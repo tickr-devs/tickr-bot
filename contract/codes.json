@@ -461,8 +461,7 @@
   "bot_silent"
  ],
  "not_reached_causes": [
-  "DELAYED_DATA",
-  "REQUEST_BUDGET"
+  "DELAYED_DATA"
  ],
  "prose_reasons": {
   "account_file_invalid": [
@@ -703,11 +702,6 @@
   "chart_range_invalid": [
    [
     "allowed"
-   ]
-  ],
-  "chart_read_budget": [
-   [
-    "detail"
    ]
   ],
   "chart_read_failed": [

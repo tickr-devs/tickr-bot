@@ -61,7 +61,7 @@ CENT = Decimal("0.01")  # prices are quoted in cents
 SHARE = Decimal(1)  # volumes are whole shares
 SECONDS_PER_MINUTE = Decimal(60)
 # Screener row fields the fake feed fills in (protocol values of a US common stock row).
-SCREENER_EXCHANGE = "NSQ"
+SCREENER_EXCHANGE = "XNAS"
 SCREENER_CURRENCY = "USD"
 SCREENER_TYPE = "COMMON_STOCK"
 # Raw status a stop shows after the stop-unverified demo fault: one the adapter does not map.
@@ -425,20 +425,20 @@ class Feed(FakeMarketData):
                   if self.world.listed_from.get(s, self.world.now) <= self.world.now]
         symbols = sorted(listed, key=self.world.change,
                          reverse=kind is not ScreenerKind.LOSERS)
-        # Provider row keys as Webull names them; the world's previous close is today's open.
+        # List row keys as data.massive_lists names them; the world's previous close is today's
+        # open.
         return [ScreenerRow(kind, rank, f"id-{symbol}", symbol, SCREENER_EXCHANGE,
                             SCREENER_CURRENCY, SCREENER_TYPE, {
                                 "symbol": symbol, "price": str(self.world.price(symbol)),
                                 "pre_close": str(self.world.today[symbol][0].open)})
                 for rank, symbol in enumerate(symbols, start=1)]
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._call("bars", symbols)
         return [b for s in symbols for b in self.world.completed_and_current(s)[-count:]]
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         self._call("bars_before", symbols)
         out: list[Bar] = []
         for symbol in symbols:

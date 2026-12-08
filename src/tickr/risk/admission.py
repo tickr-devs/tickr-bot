@@ -23,26 +23,9 @@ from tickr.risk.locks import check_streak, check_weekly
 from tickr.risk.sizing import check_size
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
 from tickr.strategy.base import Decision, Verdict
-from tickr.types import (
-    INSTRUMENT_HALTED,
-    TRADE_POLICY_ALL,
-    TRADE_POLICY_CLOSE_ONLY,
-    TRADE_POLICY_DENIED,
-    Bar,
-    Quote,
-    Tradability,
-)
+from tickr.types import Bar, Quote, Tradability, TradabilityState
 
 C = AdmissionCause
-
-
-@dataclass(frozen=True)
-class TradabilityRules:
-    """The profile statuses `[risk]` lists (backlog T8): those an entry may go in, and those
-    known to mean not tradable. A status in neither refuses as unknown."""
-
-    entry_profile_statuses: frozenset[str]
-    blocked_profile_statuses: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -84,8 +67,8 @@ class AdmissionLimits:
     collar_quote_ratio: Decimal
     """Farthest the final limit may be from the previous quote's ask, as a ratio of that ask
     (`[risk] entry_collar_quote_ratio`); 0 = off."""
-    tradability: TradabilityRules | None = None
-    """None = the tradability check is off (`[risk] tradability_check_enabled = false`)."""
+    tradability_check: bool = False
+    """The tradability check (backlog T8) is on (`[risk] tradability_check_enabled`)."""
     planned_loss_percent: Decimal = Decimal(0)
     position_notional_cap_percent: Decimal = Decimal(0)
     max_daily_loss_percent: Decimal = Decimal(0)
@@ -123,9 +106,7 @@ class AdmissionLimits:
             planned_loss_percent=risk.planned_loss_percent,
             position_notional_cap_percent=risk.position_notional_cap_percent,
             max_daily_loss_percent=risk.max_daily_loss_percent,
-            tradability=(TradabilityRules(frozenset(risk.tradability_entry_profile_statuses),
-                                          frozenset(risk.tradability_blocked_profile_statuses))
-                         if risk.tradability_check_enabled else None),
+            tradability_check=risk.tradability_check_enabled,
             collar_bar_ratio=risk.entry_collar_bar_ratio,
             collar_quote_ratio=risk.entry_collar_quote_ratio,
         )
@@ -675,45 +656,38 @@ def _check_budget(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
     if not i.stop_budget_available:
         return _refuse(C.STOP_BUDGET_UNAVAILABLE, "no request budget for the protective stops "
                        "of every working entry and this one")
-    if lim.tradability is not None and not i.tradability_budget_available:
+    if lim.tradability_check and not i.tradability_budget_available:
         return _refuse(C.TRADABILITY_BUDGET_UNAVAILABLE,
                        "no request budget for the tradability reads (profile, trade instrument)")
     return None
 
 
 def _check_tradability(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
-    """Backlog T8, only when `lim.tradability` is set: the broker must say the symbol may be
-    opened now. HALTED, CLOSE_ONLY and DENIED refuse with their own cause, a profile status
-    known to mean not tradable with INSTRUMENT_NOT_TRADABLE; a missing, unknown or unread
-    answer refuses as TRADABILITY_UNKNOWN (refuse, never guess). Entries only: an exit never
-    goes through admission."""
-    rules = lim.tradability
-    if rules is None:
+    """Backlog T8, only when `lim.tradability_check` is on: the broker must say the symbol may
+    be opened now. The broker adapter reads its broker's words into a TradabilityState (the
+    Webull words live in broker/webull.py); here each state maps to one cause: HALTED,
+    CLOSE_ONLY and DENIED their own, NOT_TRADABLE INSTRUMENT_NOT_TRADABLE, and a missing or
+    UNKNOWN answer TRADABILITY_UNKNOWN (refuse, never guess). Entries only: an exit never goes
+    through admission."""
+    if not lim.tradability_check:
         return None
     t, symbol = i.tradability, i.decision.symbol
     if t is None:
         return _refuse(C.TRADABILITY_UNKNOWN, f"tradability of {symbol} not read")
-    if t.read_error is not None:
-        return _refuse(C.TRADABILITY_UNKNOWN, f"tradability of {symbol}: {t.read_error}")
     if t.symbol != symbol:
         return _refuse(C.TRADABILITY_UNKNOWN, f"tradability read for {t.symbol}, not {symbol}")
-    reason = "" if t.forbid_reason is None else f" ({t.forbid_reason})"
-    if INSTRUMENT_HALTED in (t.trade_policy, t.profile_status):
+    reason = "" if t.detail is None else f" ({t.detail})"
+    if t.state is TradabilityState.OPEN:
+        return None
+    if t.state is TradabilityState.HALTED:
         return _refuse(C.INSTRUMENT_HALTED, f"{symbol} is halted{reason}")
-    if t.trade_policy == TRADE_POLICY_CLOSE_ONLY:
+    if t.state is TradabilityState.CLOSE_ONLY:
         return _refuse(C.INSTRUMENT_CLOSE_ONLY, f"{symbol} is close only{reason}")
-    if t.trade_policy == TRADE_POLICY_DENIED:
+    if t.state is TradabilityState.DENIED:
         return _refuse(C.INSTRUMENT_DENIED, f"{symbol} trading is denied{reason}")
-    if t.trade_policy != TRADE_POLICY_ALL:
-        return _refuse(C.TRADABILITY_UNKNOWN, f"{symbol} trade_policy {t.trade_policy!r}")
-    if t.forbid_reason is not None:
-        return _refuse(C.TRADABILITY_UNKNOWN,
-                       f"{symbol} trade_policy ALL with forbid_reason {t.forbid_reason!r}")
-    if t.profile_status in rules.blocked_profile_statuses:
-        return _refuse(C.INSTRUMENT_NOT_TRADABLE, f"{symbol} profile status {t.profile_status}")
-    if t.profile_status not in rules.entry_profile_statuses:
-        return _refuse(C.TRADABILITY_UNKNOWN, f"{symbol} profile status {t.profile_status!r}")
-    return None
+    if t.state is TradabilityState.NOT_TRADABLE:
+        return _refuse(C.INSTRUMENT_NOT_TRADABLE, f"{symbol} is not tradable{reason}")
+    return _refuse(C.TRADABILITY_UNKNOWN, f"tradability of {symbol} unknown{reason}")
 
 
 CHECKS = (

@@ -166,21 +166,18 @@ def test_sdk_writes_no_logs_stdout_or_files(env, monkeypatch, capsys, caplog):
     assert not list(env.glob("*.log"))
 
 
-def test_market_data_requests_never_carry_the_account_id(env, monkeypatch):
+def test_instrument_reads_never_carry_the_account_id(env, monkeypatch):
     wire = install(monkeypatch, {
-        "/market-data/stocks/snapshots/list": [(200, [])],
-        "/market-data/stocks/bars/list": [(200, {"result": []})],
+        "/trading/instruments/stocks/profiles/list": [(200, {"data": []})],
+        "/trade/instrument": [(200, {"trade_policy": "ALL"})],
     })
     transport = SdkTransport(settings(env))
-    transport.send(Route.SNAPSHOT, {"symbols": "AAA", "category": "US_STOCK"})
-    transport.send(Route.BARS, {"symbols": ["AAA"], "category": "US_STOCK", "timespan": "M1",
-                                "count": "390"})
-    get, post = wire.calls[-2:]
-    query = parse_qs(urlsplit(get.url).query)
-    assert "account_id" not in query and query["symbols"] == ["AAA"]
-    assert "account_id" not in json.loads(post.body)
-    assert json.loads(post.body)["symbols"] == ["AAA"]
-    assert ACCOUNT not in get.url and ACCOUNT not in str(post.body)
+    transport.send(Route.PROFILES, {"symbols": "AAA", "category": "US_STOCK"})
+    transport.send(Route.TRADE_INSTRUMENT, {"instrument_id": "913"})
+    for call in wire.calls[-2:]:
+        query = parse_qs(urlsplit(call.url).query)
+        assert "account_id" not in query and ACCOUNT not in call.url
+    assert parse_qs(urlsplit(wire.calls[-2].url).query)["symbols"] == ["AAA"]
 
 
 def test_replace_goes_once_to_the_host_with_the_account(env, monkeypatch):
@@ -275,21 +272,3 @@ def test_a_failing_hook_never_stops_token_creation(env, monkeypatch, sdk_clock, 
 
     SdkTransport(settings(env), hook)  # no exception: the token still becomes usable
     assert "token-pending alert failed (OSError)" in capsys.readouterr().err
-
-
-def test_market_data_only_transport_never_reads_the_account_and_refuses_trading(
-        env, monkeypatch):
-    """The API's chart transport: no account id variable needed, bars go out with the sessions
-    string, and a trading or account route is refused before any request."""
-    monkeypatch.delenv("T_ACCOUNT")
-    wire = install(monkeypatch, {"/market-data/stocks/bars/list": [(200, {"result": []})]})
-    transport = SdkTransport(settings(env), market_data_only=True)
-    transport.send(Route.BARS, {"symbols": ["AAA"], "category": "US_STOCK", "timespan": "M1",
-                                "count": "1200", "trading_sessions": "PRE,RTH,ATH"})
-    sent = len(wire.calls)
-    body = json.loads(wire.calls[-1].body)
-    assert body["trading_sessions"] == "PRE,RTH,ATH" and "account_id" not in body
-    for route in (Route.PLACE, Route.CANCEL, Route.REPLACE, Route.POSITIONS, Route.ACCOUNTS):
-        with pytest.raises(AdapterConfigError, match=route.name):
-            transport.send(route, {})
-    assert len(wire.calls) == sent and not transport.is_own_account("")

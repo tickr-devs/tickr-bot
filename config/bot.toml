@@ -74,15 +74,14 @@ min_daily_room_usd = 10
 buying_power_max_age_seconds = 15
 # Position slots: most open trades at once, count; a trade (working entry, position or exit in progress) takes one slot,
 # at most one trade per symbol, every trade has its own broker stop and all share the daily loss ceiling (their planned
-# losses are reserved against it). At most [market_data] stream_reserved_symbols (each position keeps a stream slot),
-# and the session flatten (one stop at a time, up to [orders] max_stops_per_trade each, two [orders]
-# detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
+# losses are reserved against it). The session flatten (one stop at a time, up to [orders] max_stops_per_trade each,
+# two [orders] detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
 # runtime.jobtimes.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
-# max_working_entries below, not by the slots. 20 since 2026-11-27 (as many as Webull's limits allow;
-# 20 is the cap our own [market_data] stream_reserved_symbols and [session] flatten_grace_seconds set): the daily loss
-# reserve is 20 x planned_loss_usd = 1000 USD of max_daily_loss_usd, and the most open orders the bot can
-# hold (20 x max_stops_per_trade stops + max_working_entries entries = 86) fit one open-orders page (probe H2d,
-# 2026-11-27: one page listed 90, docs/webull-facts.md); read by safety, the engine and the status.
+# max_working_entries below, not by the slots. 20 is the trading rule's position cap (docs/decisions.md; also the cap
+# [session] flatten_grace_seconds sets): the daily loss reserve is 20 x planned_loss_usd = 1000 USD of
+# max_daily_loss_usd. The broker must still list every open order the bot can hold in one read (20 x max_stops_per_trade
+# stops + max_working_entries entries = 86; the broker's page is checked in tests/test_config.py), so a larger cap needs
+# that check to pass too; read by safety, the engine and the status.
 max_open_positions = 20
 # Most of our entries working at once, count (a working entry also takes a slot, so max_open_positions caps it too): only working entries can fill in the same
 # poll, and every one of them must get its verified stops within [orders] max_unprotected_seconds less a poll
@@ -119,23 +118,15 @@ max_weekly_loss_usd = 0
 # streak; a losing exit that was not a stop fill leaves it as it is. Blocks new entries only, never exits or
 # protection. 0 = off, as shipped: the owner has not decided the number yet; read by safety and the status.
 stop_out_streak_limit = 0
-# Tradability check before an entry (backlog T8): true = for an entry every other check admitted, the bot reads the
-# symbol's instrument profile and its trade instrument (`GET /trade/instrument`) and refuses the entry when Webull says
-# HALTED (INSTRUMENT_HALTED), CLOSE_ONLY (INSTRUMENT_CLOSE_ONLY) or DENIED (INSTRUMENT_DENIED), when the profile status
-# is listed in tradability_blocked_profile_statuses (INSTRUMENT_NOT_TRADABLE), and when any answer is missing, unknown or
-# unreadable (TRADABILITY_UNKNOWN); exits are never checked. Two more reads per admitted entry, counted in the request
-# budget check (TRADABILITY_BUDGET_UNAVAILABLE when they do not fit). false = off (the two
-# lists below are then not read). Off until the owner has run `tickr probe-tradability` (docs/manual-trade.md) and
-# checked the lists below against what Webull showed; read by safety and runtime.entries.
+# Tradability check before an entry (backlog T8): true = for an entry every other check admitted, the bot asks the
+# broker whether the symbol may be opened now and refuses the entry when it is halted (INSTRUMENT_HALTED), close only
+# (INSTRUMENT_CLOSE_ONLY), denied (INSTRUMENT_DENIED) or not tradable (INSTRUMENT_NOT_TRADABLE), and when the answer is
+# missing, unknown or unreadable (TRADABILITY_UNKNOWN); exits are never checked. The broker adapter reads its broker's
+# own words into those states (broker/webull.py: two reads per admitted entry, counted in the request budget check,
+# TRADABILITY_BUDGET_UNAVAILABLE when they do not fit). false = off. Off until `tickr probe-tradability`
+# (docs/manual-trade.md) has checked the adapter's status lists against what the broker shows; read by safety and
+# runtime.entries.
 tradability_check_enabled = false
-# Profile `status` values that allow an entry (strings, Webull's words): OC was seen on every common stock, ETF and ADR
-# probed (M1, 2026-11-14, docs/webull-facts.md); its meaning is not documented. A status in neither list refuses as
-# unknown; read by safety when tradability_check_enabled.
-tradability_entry_profile_statuses = ["OC"]
-# Profile `status` values known to mean not tradable (strings): none proven yet (NT was seen on a stale OPENW row, CO on
-# warrants; both stay unknown, so refused, until the probe says what they mean); read by safety when
-# tradability_check_enabled.
-tradability_blocked_profile_statuses = []
 # Price collar on an entry (backlog T10): an entry whose final limit price is further than this ratio from the close
 # of the last completed M1 bar, |limit - close| / close, is refused (PRICE_COLLAR_BREACH). 0 = off. Shipped off: no
 # measured number yet; the owner picks one from `python -m tickr.research collar` over captured days (docs/research.md).
@@ -212,8 +203,8 @@ postmarket_flatten_minutes_before_close = 30
 # the regular session); read by risk.timers.
 postmarket_size_fraction = 1.0
 # Pre-market: maximum quote age for an entry, seconds, from provider time; the regular session uses [risk]
-# max_quote_age_seconds. Equal to it: probe Q1 (docs/webull-facts.md) found every read carries the same book time, so
-# an old book is a quiet book, not a slow read, and an entry needs one this fresh; read by safety.
+# max_quote_age_seconds. Equal to it: an old book is a quiet book, not a slow read, and an entry needs one this fresh;
+# read by safety.
 premarket_max_quote_age_seconds = 5
 # Post-market: maximum quote age for an entry, seconds, from provider time; equal to the regular one, as above; read by
 # safety.
@@ -449,9 +440,9 @@ evidence_dir = "probes"
 # max_exit_seconds) = 450, close 2 x extended_position_agree_seconds + 2 x max_exit_seconds = 90, final read
 # extended_position_agree_seconds = 15; read by the probe-extended command.
 extended_end_margin_minutes = 20
-# probe-extended (F7): oldest snapshot quote, in seconds, it prices its orders from. Not [risk] max_quote_age_seconds:
-# after hours even active stocks' quotes were 9-700 s old on 2026-11-16 (a quote that has not changed is still the
-# market); its orders are 1 share and limit-priced; read by the probe-extended command.
+# probe-extended (F7): oldest quote (Massive's last NBBO), in seconds, it prices its orders from. Not [risk]
+# max_quote_age_seconds: after hours even active stocks' quotes can be minutes old (a quote that has not changed is
+# still the market); its orders are 1 share and limit-priced; read by the probe-extended command.
 extended_max_quote_age_seconds = 300
 # probe-extended: acceptance-test stops sit this many percent beyond the price (BUY above the ask, the SELL stops under the bid), so none can trigger; read by the probe-extended command.
 extended_far_stop_percent = 20
@@ -480,8 +471,8 @@ attached_stop_wait_seconds = 30
 # trailing_stop_step = this / 100, the SDK sample's ratio form, and the stop price Detail shows says which unit Webull
 # reads; read by the probe-trailing command.
 trailing_wide_percent = 20
-# probe-trailing (T6, T7): tight trailing stop distances, percent, tried smallest first until Webull accepts one (0.5
-# sent as the ratio 0.005 was refused with OPENAPI_PARAM_ERR on 2026-11-17); the accepted one should trigger within
+# probe-trailing (T6, T7): tight trailing stop distances, percent, tried smallest first until the broker accepts one
+# (0.5 was refused, docs/webull-facts.md T7); the accepted one should trigger within
 # trailing_trigger_seconds on an active stock; sent only once the wide stop proved the unit; read by the probe-trailing
 # command.
 trailing_tight_percents = [0.5, 1, 2, 3]
@@ -951,35 +942,16 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
-# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE") and the listing exchanges' MICs the Massive lists carry (Nasdaq
-# XNAS, NYSE XNYS, NYSE American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security
-# type below, never by exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so
-# US-listed foreign companies (ADRs) pass; read by data.discovery.
-allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE", "XNAS", "XNYS", "XASE", "ARCX", "BATS"]
-# Currencies allowed in discovery (screener `currency`); read by data.discovery.
+# Listing exchanges allowed in discovery, as the Massive list rows name them (MIC: Nasdaq XNAS, NYSE XNYS, NYSE
+# American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security type below, never by
+# exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies
+# (ADRs) pass; read by data.discovery.
+allowed_exchanges = ["XNAS", "XNYS", "XASE", "ARCX", "BATS"]
+# Currencies allowed in discovery (list row `currency`); read by data.discovery.
 allowed_currencies = ["USD"]
-# Webull `category` sent with every screener, snapshot, bars and instrument-profile request; read by broker.webull market data.
-screener_category = "US_STOCK"
-# Security types allowed, as named by Webull's instrument profile (no ETFs, no warrants; ADRs on US
-# exchanges are fine). Probe M1 proved the profile field `sub_category` (COMMON_STOCK, ETF, WARRANT; ADRs are
-# COMMON_STOCK); a row whose type is unknown is refused. Read by data.discovery.
+# Security types allowed in discovery (no ETFs, no warrants; ADRs on US exchanges are fine). The Massive profiles
+# name common stocks and ADRs COMMON_STOCK; a row whose type is unknown is refused. Read by data.discovery.
 allowed_security_types = ["COMMON_STOCK"]
-# Symbols per instrument-profile request (security type lookup, cached per symbol per New York day; limit unverified);
-# read by broker.webull market data.
-profile_symbols_per_request = 100
-# Webull gainers/losers `rank_type` during the regular session (DAY_1 = today's change); read by broker.webull market data.
-gainers_losers_rank_type = "DAY_1"
-# Webull gainers/losers `rank_type` the screener recorder reads in the pre-market (PRE_MARKET = the pre-market's change,
-# 200 rows in tests/fixtures/webull/market_data/screener_gainers_losers_keys.json); read by broker.webull market data.
-premarket_gainers_losers_rank_type = "PRE_MARKET"
-# Webull gainers/losers `rank_type` the screener recorder reads in the post-market (AFTER_MARKET = the post-market's
-# change, 200 rows in the same probe); read by broker.webull market data.
-postmarket_gainers_losers_rank_type = "AFTER_MARKET"
-# Webull top-actives `rank_type` (RELATIVE_VOLUME_10D, as in the 2026-11-10 probe); read by broker.webull market data.
-top_actives_rank_type = "RELATIVE_VOLUME_10D"
-# Symbols per discovery quote read from the Massive stream's books; read by data.discovery.
-snapshot_symbols_per_request = 100
 # Seconds a discovery quote read waits for the first Massive book of symbols it has just followed on the stream (a
 # symbol without one by then has no quote in that pass and is read again on the next); read by
 # runtime.massive_market. A chosen setting, not measured.
@@ -987,30 +959,13 @@ discovery_first_book_wait_seconds = 2
 # Seconds between two looks at the stream's books during that wait; read by runtime.massive_market.
 # A chosen setting, not measured: short against the wait, long enough not to spin.
 discovery_first_book_poll_seconds = 0.05
-# Symbols per M1 bars request (Webull docs: 20; probe 2026-11-16: 21 refused with HTTP 417); read by data.discovery,
-# data.history (history pages) and runtime.evaluation.
-bars_symbols_per_request = 20
+# Symbols the strategy evaluation and the pre-open history preload take per step: each step reads its symbols' bars
+# and prior sessions (Massive REST, one request per symbol) before it decides, so a position, evaluated first, waits
+# for at most this many symbols' reads instead of the whole minute's; count; read by runtime.evaluation and
+# runtime.preload. A chosen setting, not a provider limit.
+symbols_per_pass = 20
 # M1 bars requested per symbol in discovery (one regular session = 390 minutes); read by data.discovery.
 bars_per_symbol = 390
-# Requests of the bars route window (shared with the evaluation of positions, WATCH symbols and candidates, and their
-# history pages) every discovery bars read and every pre-open history preload page must leave free, count; below the
-# bars route limit of every environment (checked when config loads). Discovery stops its pass ("bars budget") rather than
-# take them; read by data.discovery and runtime.preload.
-discovery_bars_reserve_requests = 12
-# Seconds one discovery pass may wait in all for its own request budget (a bars read our budget refused before sending,
-# cause window_full or reserved; it still leaves discovery_bars_reserve_requests free) before it stops visibly ("bars
-# budget"); a refusal whose wait does not fit what is left stops the pass at once, and a pause after an HTTP 429 always
-# does. Snapshot reads never wait: that route keeps no reserve for the entry guard's snapshot reads. Back-to-back passes meet the
-# previous pass's reads still in the 60 s window and freed again 1-6 s later (2026-11-23: 200 of 377 passes stopped,
-# median wait 1.3 s); 0 = never wait; below discovery_interval_seconds; read by data.discovery.
-discovery_budget_wait_seconds = 20
-# M1 bars asked per prior-session history request, per symbol (SDK maximum 1200; probe 2026-11-16: count is per symbol,
-# 20 symbols x 1200 served in one response; one regular session = 390); read by data.history.
-history_bars_per_request = 1200
-# Most history pages at a symbol's own end time per (symbol, day, sessions) before refusing with PAGE_LIMIT (five sessions
-# need two at 1200 per request; pages where a thinner symbol is only carried along in its batch do not count); read by
-# data.history.
-history_max_pages_per_symbol = 4
 # Most calendar days walked back to find the requested prior sessions (weekends and holidays are skipped); read by
 # data.history.
 history_max_lookback_days = 14
@@ -1035,69 +990,25 @@ history_cache_max_age_days = 2
 # read by runtime.preload.
 history_preload_minutes_before_open = 30
 # Seconds between two rounds of the screener recorder (gainers, losers, top actives) in the pre-market and post-market,
-# captured to screener-recorded.jsonl for research; the pre-open preload takes its symbols from these rounds (3 screener
-# requests per round, well inside the route's 30 per minute); read by runtime.screeners.
+# captured to screener-recorded.jsonl for research; the pre-open preload takes its symbols from these rounds; read by
+# runtime.screeners.
 screener_record_seconds = 60
-# Seconds before a loser's or big gainer's instrument profile (shortable, easy_to_borrow, margins) is read and captured
-# again; every screener instrument is captured once a day when first listed; read by runtime.profiles.
-profile_refresh_seconds = 300
-# Move from the previous close, in percent of it, from which a gainer's profile is refreshed like a loser's; read by
-# runtime.profiles.
-profile_refresh_gainer_move_percent = 20
-# Most instrument-profile requests the profile recorder sends per screener round (each up to
-# profile_symbols_per_request symbols); the rest wait for the next round; read by runtime.profiles.
-profile_max_requests_per_round = 3
-# Instrument-profile requests the profile recorder leaves free in the route's minute window, for discovery's
-# security-type lookups; read by runtime.profiles.
-profile_reserve_requests = 10
-# Seconds the pre-open preload pauses after a budget refusal or a failed read before its next batch; read by
-# runtime.preload.
+# Seconds the pre-open preload pauses after a failed read before its next batch; read by runtime.preload.
 history_preload_retry_seconds = 60
-# Most discovery candidates (best first) kept on the L1 stream besides the position and the strategy's WATCH symbols, so
-# a candidate has a fresh quote the minute the strategy first says ENTER; count. At most stream_max_symbols minus
-# stream_reserved_symbols (checked when config loads); read by runtime.market.
-candidate_subscriptions = 5
-# Most observer WATCH/ENTER symbols kept on the L1 stream after the position, the strategy's WATCH symbols and the
-# candidates, so observers can reach ENTER on their own symbols, and never more than the slots those leave free above
-# stream_reserved_symbols; count. candidate_subscriptions plus this is at most
-# stream_max_symbols minus stream_reserved_symbols (checked when config loads); read by runtime.market.
-observer_subscriptions = 20
-# Seconds between changes of the observer tier of the L1 stream (it shrinks at once when the position, WATCH symbols or
-# candidates need its slots), so observers cost at most one subscribe and one unsubscribe request per period on routes
-# shared with the active strategy's subscribes; read by runtime.market.
-observer_resync_seconds = 60
-# Subscribe (and unsubscribe) requests per budget window a candidate or observer request must leave free for the
-# position, entry and WATCH symbols, count; below the route limit (requests_per_route_per_minute, route_limits) those
-# tiers wait. Read by runtime.market for broker.webull StreamSession.subscribe_optional.
-stream_reserved_subscribe_requests = 10
-# Seconds candidates, or observer symbols, stay off the stream after their subscribe was refused (the position and
-# WATCH symbols are never affected); read by runtime.market.
-candidate_retry_seconds = 300
-# Seconds a symbol a market-data route refused as unknown (SymbolsRefused) stays refused without a request before
+# Seconds a symbol the market data refused as unknown (SymbolsRefused) stays refused without a request before
 # discovery asks for it again (also forgotten when the next regular session starts); read by data.discovery via
 # runtime.market. Kept across restarts through the day's discovery.jsonl pass records.
 refused_symbol_recheck_seconds = 900
 # Most characters of an error's text kept in a `discovery-failed` journal row's `detail` (longer text is cut, and the
 # row says how long the whole text was); read by runtime.market.
 failure_detail_max_chars = 300
-# Most symbols on the L1 stream connection, count. Webull's limit is 100 per connection, cumulative (probe M3: the
-# subscribe past it is refused with HTTP 417 TOO_MANY_SYMBOLS_SUBSCRIPTION); never set above 100. A subscribe that would
-# pass it is refused before sending (SubscriptionLimit); read by broker.webull stream.
-stream_max_symbols = 100
-# Stream slots never used by discovery candidates or observer symbols, kept for open positions and the strategy's WATCH
-# symbols, count
-# (position and WATCH symbols beyond stream_max_symbols get the same SubscriptionLimit refusal);
-# read by config (checks candidate_subscriptions + observer_subscriptions <= stream_max_symbols - stream_reserved_symbols).
-stream_reserved_symbols = 20
-# Hold TICK (trade-by-trade stream messages, docs/webull-facts.md K) for the position, entry and WATCH symbols, true or
-# false; the trades are captured to ticks.jsonl and nothing trades on them yet. A failed TICK request never touches the
-# quote subscriptions; read by runtime.market.
+# Hold the stream's trades (trade-by-trade messages of the Massive stream) for the position, entry and WATCH symbols,
+# true or false; the trades are captured to ticks.jsonl and nothing trades on them yet (every other symbol's trades are
+# in Massive's flat files); read by runtime.market.
 stream_ticks_enabled = true
 # Stream trades queued between two loop passes before they are written, count; more are dropped and counted
 # (ticks-dropped in events.jsonl), so a slow disk never holds the stream's receive loop; read by data.capture.
 stream_ticks_buffer = 50000
-# Seconds stream trades stay off after a failed TICK subscribe or unsubscribe request; read by runtime.market.
-stream_ticks_retry_seconds = 60
 # Seconds without a received quote, transport up, after which a subscribed symbol is quiet; read by data.health.
 quiet_after_seconds = 5
 # Capture folder relative to [run] data_dir; files go to <capture_dir>/<environment>/<NY date>/; read by data.capture.
@@ -1133,9 +1044,9 @@ forget_symbol_seconds = 600
 # count; read by observers.runner.
 history_sends_per_pass = 30
 # Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,
-# exit on the L1 stream's observer tier and the discovery snapshots; records in <decisions_dir>/<environment>/<NY
-# date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (it spent Webull request
-# budget on paper trades nobody uses after the re-scope to trading the model; the code stays until R28).
+# exit on the stream's quotes of the symbols it follows and the discovery snapshots; records in
+# <decisions_dir>/<environment>/<NY date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (paper
+# trades nobody uses after the re-scope to trading the model; the code stays until R28).
 ignition = ""
 
 [advisor]
@@ -1262,7 +1173,7 @@ max_worse_atr = 0.5
 
 [massive]
 # Market data vendor of the model's inputs (the model's features come live from Massive, the same
-# source as its training; Webull stays for orders, positions and the bot's lists). Read by tickr.model.massive only.
+# source as its training; the bot's lists, bars and quotes come from it too; Webull stays for orders and positions). Read by tickr.model.massive only.
 # REST host of Massive's reference data (splits, ticker types); read by tickr.model.massive.
 api_host = "api.massive.com"
 # WebSocket host of the real-time stocks stream (full-market minute aggregates, channel AM.*); read by
@@ -1333,9 +1244,10 @@ bars_backfill_settle_seconds = 15
 # first read that asks for it, which takes the minutes after the settled one from here. Must cover
 # bars_backfill_settle_seconds plus 3 minutes (config check); read by tickr.runtime.massive_bars.
 bars_recent_minutes = 5
-# Calendar days before the end of a prior-session history page that one REST aggregates read of a symbol covers
-# (runtime.massive_bars bars_before; data.history pages further back on its own); read by tickr.runtime.massive_bars.
-bars_before_lookback_days = 10
+# Calendar days before the end of a prior-session history read that one REST aggregates read of a symbol covers
+# (runtime.massive_bars bars_before); data.history reads its whole window in one call, so this is at least
+# [market_data] history_max_lookback_days (config check); read by tickr.runtime.massive_bars.
+bars_before_lookback_days = 14
 # Most symbols whose whole day of stream bars the bot keeps (runtime.massive_bars); beyond it the least recently read
 # symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
 # full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
@@ -1401,15 +1313,14 @@ news_probe_earnings_lookback_days = 7
 # tickr.model.newsprobe.
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
-# York date, one gzip JSONL file per run): every Massive minute bar and the Webull lists with their receipt times, for
-# measurement only; read by tickr.model.arrival.
+# York date, one gzip JSONL file per run): every Massive minute bar with its receipt time, for measurement only; read
+# by tickr.model.arrival.
 arrival_dir = "massive/arrival"
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
 # recorder, no decision depends on it; read by tickr.model.arrival.
 arrival_flush_seconds = 5
-# Seconds of the recorder's main loop between two checks for a due Webull list round and for the end of the day; a
-# convenience pace, the rounds keep the bot's own cadence ([market_data] discovery_interval_seconds in the regular
-# session, screener_record_seconds outside it); read by tickr.model.arrival.
+# Seconds of the recorder's main loop between two checks for the end of the day; a convenience pace; read by
+# tickr.model.arrival.
 arrival_loop_seconds = 1
 # Seconds the recorder keeps listening after the calendar's extended close, for the last minute's bars and their
 # corrections, before it ends by itself; a convenience span of the measurement, not a measured value; read by
@@ -1456,6 +1367,9 @@ lists_load_retry_seconds = 60
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.
 snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
+# REST path of Massive's last NBBO quote of one ticker (the ticker is appended); the manual probe commands read their
+# one quote here (the bot itself takes every quote from the stream); read by tickr.data.massive_quote.
+last_quote_path = "/v2/last/nbbo/"
 # File under the data directory holding the model's previous closes for one trading day (per ticker its close and
 # session, carried over the 20 earlier sessions, before that day's splits); written by tickr.data.previous_closes.update
 # (job `python -m tickr.runtime previous-closes`), read by tickr.data.previous_closes.read for the lists.
@@ -1798,8 +1712,9 @@ read_timeout_seconds = 15
 # request covers a day; a year of daily bars is at most 366 calendar days); read by the api server and the chart feed.
 bars_per_request = 1200
 # Seconds the M1 bars of a day still in progress, and the daily series while a session day is not over, are served from
-# memory before Massive is read again; closed days are kept on disk; read by the api server.
-live_ttl_seconds = 30
+# memory before Massive is read again, so the apps' reads of one chart within it share one read (Massive's REST has no
+# request budget; this only bounds how stale the last candle can be); closed days are kept on disk; read by the api server.
+live_ttl_seconds = 5
 # Seconds after a session's extended close (20:00 ET, 17:00 on half days) before its M1 bars count as final and are
 # written to the disk cache; until then they are served from memory and read again after live_ttl_seconds (a read
 # just after the close can miss the last minute); a day without bars is never written; read by the api server.
