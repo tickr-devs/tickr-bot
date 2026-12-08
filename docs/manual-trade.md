@@ -384,13 +384,13 @@ from collections import namedtuple
 from datetime import UTC, datetime
 from tickr import config
 from tickr.broker.base import BrokerError
-from tickr.broker.webull import (Route, SdkTransport, budget_from_config, send_once,
-                                    settings_from_config)
+from tickr.broker.webull import (INSTRUMENT_CATEGORY, Route, SdkTransport, budget_from_config,
+                                    send_once, settings_from_config)
 
 cfg = config.load("config/bot.toml")
 transport = SdkTransport(settings_from_config(cfg))
 budget = budget_from_config(cfg)  # this process's own [environments.*] route limits
-category = cfg.orders.instrument_category
+category = INSTRUMENT_CATEGORY
 # Not an Tickr route, so the transport adds account_id to its query (output is scrubbed).
 TRADE_INSTRUMENT = namedtuple("R", "name method path mutating")(
     "TRADE_INSTRUMENT", "GET", "/trade/instrument", False)

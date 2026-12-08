@@ -165,7 +165,6 @@ class SessionConfig:
 
 @dataclass(frozen=True)
 class OrdersConfig:
-    instrument_category: str
     client_order_id_prefix: str
     probe_client_order_id_prefix: str
     client_order_id_max_length: int

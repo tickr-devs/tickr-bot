@@ -86,6 +86,9 @@ CODE_PARAM_ERROR = "OPENAPI_PARAM_ERR"
 CODE_INVALID_SYMBOL = "INVALID_SYMBOL"
 GATE_CLOSED = "GATE_CLOSED"
 MESSAGE_ORDER_NOT_PRESENT = "order not present"
+# Instrument `category` of the tradability check's profile and trade-instrument reads: Webull's
+# protocol value for US-listed stocks (common stocks and ADRs alike).
+INSTRUMENT_CATEGORY = "US_STOCK"
 
 # Error codes that prove a place request did NOT create an order (probe evidence only).
 PLACE_REFUSAL_CODES = frozenset({CODE_NON_TRADING_HOURS})
@@ -792,7 +795,6 @@ class WebullBroker:
         history_max_pages: int,
         cash_activities_max_pages: int,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
-        instrument_category: str | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -812,9 +814,6 @@ class WebullBroker:
         self._client_order_id_max_length = client_order_id_max_length
         self._clock = clock
         self._wall = wall
-        # The instrument category of the profile reads (`[orders] instrument_category`);
-        # None = tradability cannot be read.
-        self._category = instrument_category
 
     # -- plumbing -------------------------------------------------------------------------
 
@@ -858,17 +857,12 @@ class WebullBroker:
 
     # -- tradability (backlog T8, read only) ----------------------------------------------
 
-    def _require_category(self) -> str:
-        if self._category is None:
-            raise AdapterConfigError("no instrument category: tradability cannot be read")
-        return self._category
-
     def tradability(self, symbol: str) -> Tradability:
         """The symbol's profile `status` and its trade instrument's `trade_policy` and
         `forbid_reason`: two reads, each sent once. A symbol with no profile row or several
         (OPENW had two, probe M1) is refused, never resolved by guessing."""
         rows = [p for p in read_profiles(self._read(Route.PROFILES, {
-            "symbols": symbol, "category": self._require_category()})).values()
+            "symbols": symbol, "category": INSTRUMENT_CATEGORY})).values()
             if p.symbol == symbol]
         if len(rows) != 1:
             raise MalformedResponse(f"profiles: {len(rows)} instruments for {symbol}, need one")
@@ -887,7 +881,7 @@ class WebullBroker:
         trade instrument of every profile row's instrument id, each sent once and kept as
         answered (a refusal is evidence too). Returns (label, read) pairs, the label naming
         the symbols or the instrument. Never used to trade."""
-        category = self._require_category()
+        category = INSTRUMENT_CATEGORY
         joined = ",".join(symbols)
         found: list[tuple[str, SourceRead]] = []
 
@@ -1681,7 +1675,6 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         gate=lambda: trading_gate(config),
         history_max_pages=config.environment.history_max_pages,
         cash_activities_max_pages=config.environment.cash_activities_max_pages,
-        instrument_category=config.orders.instrument_category,
     )
 
 

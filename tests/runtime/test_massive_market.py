@@ -15,7 +15,6 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerSession,
     SourceRefused,
-    StreamNotice,
     StreamTrade,
 )
 from tickr.data.massive_lists import ListsRefused
@@ -74,9 +73,6 @@ class Listener:
 
     def on_quote(self, quote: Quote) -> None:
         self.quotes.append(quote)
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        raise AssertionError("Massive sends no notices")
 
     def on_trade(self, trade: StreamTrade) -> None:
         self.trades.append(trade)

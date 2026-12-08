@@ -11,7 +11,6 @@ from funded import FUNDS
 
 from tickr import config
 from tickr.broker.fake import FakeBroker
-from tickr.broker.webull import BrokerReadFailed, MalformedResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, ScreenerRow
@@ -33,6 +32,7 @@ from tickr.runtime.evaluation import (
     Evaluator,
 )
 from tickr.runtime.market import StreamInbox
+from tickr.runtime.massive_bars import BarsRefused
 from tickr.runtime.preload import PRELOAD
 from tickr.runtime.screeners import ScreenerRecorder
 from tickr.store import Store
@@ -398,7 +398,7 @@ class RefusingHistory:
 
 
 def test_history_refusal_is_recorded_once_a_day_and_the_strategy_still_decides(tmp_path):
-    history = RefusingHistory(HistoryUnavailable("ABC", "PAGE_LIMIT", "too many pages"))
+    history = RefusingHistory(HistoryUnavailable("ABC", "LOOKBACK", "no sessions in range"))
     rig = Rig(tmp_path, history=history)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
@@ -441,8 +441,7 @@ def test_a_failed_history_read_or_delayed_data_stops_the_minute(tmp_path):
         "bar_start": "2026-11-16T09:35:00-05:00", "stage": "bars", "error": "DelayedData"}
 
 
-@pytest.mark.parametrize("error", [MalformedResponse("bars page"),
-                                   BrokerReadFailed("bars", None, None),
+@pytest.mark.parametrize("error", [BarsRefused("bars_backfill_failed", "ABC: http 500"),
                                    MarketDataError("http 500")])
 def test_a_failed_history_read_stops_the_minute_and_is_retried(tmp_path, error):
     rig = Rig(tmp_path)

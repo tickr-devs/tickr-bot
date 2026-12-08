@@ -4,7 +4,7 @@ pool symbol would have been a discovery candidate, as live, never earlier.
 For a (symbol, session) in the pool, the symbol is eligible from the first completed M1 bar at
 which BOTH hold, using bars up to that bar only:
 - close >= previous session's last M1 close x (1 + `gainer_change_percent` / 100) (on the
-  gainers list; Webull ranks by change against the previous close), and
+  gainers list, which ranks by change against the previous close), and
 - the wrapped strategy's `session_liquidity` rules pass on the session's bars so far (live,
   discovery applies them to the active strategy's candidates; the spread rules need a quote
   and are left to the strategy's own evaluation).

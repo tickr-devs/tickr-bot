@@ -306,7 +306,7 @@ class MassiveMarket:
 
     def history_bars(self, symbol: str, span: BarSpan, end: datetime,
                      count: int) -> list[SessionBar]:
-        # Chart bars belong to the chart feed's own client and budget, never the trading loop.
+        # Chart bars belong to the chart feed's own process, never the trading loop.
         raise SourceRefused("history_bars is not served by the trading loop's market data")
 
     # --- quotes from the stream ------------------------------------------------------------

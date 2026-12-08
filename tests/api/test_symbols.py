@@ -56,7 +56,7 @@ DV_CHECK = {"rule": "dollar_volume_usd", "measured": "812345.123456", "operator"
 
 
 def _discovery(cfg, *passes):
-    writer = CaptureWriter.from_config(cfg, "webull")
+    writer = CaptureWriter.from_config(cfg, "massive")
     for record in passes:
         writer.discovery(record, symbols._time(record["finished_at"], "t"))
     writer.close()
@@ -271,7 +271,7 @@ def test_rules_come_from_the_strategy_spike_section():
 
 def test_the_capture_is_read_incrementally(cfg):
     day = symbols.DiscoveryDay()
-    path = CaptureWriter.from_config(cfg, "webull").path(DAY, "discovery.jsonl")
+    path = CaptureWriter.from_config(cfg, "massive").path(DAY, "discovery.jsonl")
     _discovery(cfg, _pass(0, candidates=("ABCD",)))
     assert day.read(path, open_tail=True).latest["ABCD"].state is contract.SymbolState.WAITING
     _discovery(cfg, _pass(1, rejections=(_refused("ABCD", "snapshot", "NO_QUOTE"),)))
@@ -299,7 +299,7 @@ def test_an_unknown_stop_cause_is_a_clean_refusal(api, cfg):
 
 def test_a_read_hands_out_a_snapshot_a_later_fold_leaves_alone(cfg):
     day = symbols.DiscoveryDay()
-    path = CaptureWriter.from_config(cfg, "webull").path(DAY, "discovery.jsonl")
+    path = CaptureWriter.from_config(cfg, "massive").path(DAY, "discovery.jsonl")
     _discovery(cfg, _pass(0, candidates=("ABCD",), movers=(_mover("ABCD", 0),)))
     first = day.read(path, open_tail=True)
     _discovery(cfg, _pass(1, rejections=(_refused("ABCD", "snapshot", "NO_QUOTE"),),

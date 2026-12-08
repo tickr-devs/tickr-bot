@@ -1,5 +1,5 @@
-"""Quote latency from capture files: receipt time minus provider time, by symbol and by hour,
-plus the stream notice 1001 counters per hour. See docs/research.md ("latency").
+"""Quote latency from capture files: receipt time minus provider time, by symbol and by hour.
+See docs/research.md ("latency").
 
 Reads the capture format of `tickr.data.capture` as written; any malformed line is refused
 with file, line and cause. A negative latency (receipt before provider time) is clock skew: it
@@ -23,9 +23,6 @@ from tickr.research.errors import ResearchError
 
 QUOTE_KEYS = frozenset({"symbol", "bid", "ask", "bid_size", "ask_size", "provider_time",
                         "receipt_time", "provider", "source"})
-NOTICE_KEYS = frozenset({"type", "drop", "rtt", "sent", "provider", "receipt_time"})
-NOTICE_COUNTERS = ("drop", "rtt", "sent")
-NOTICE_STATUS_TYPE = "1001"
 # The report's percentile column is named p90: it is the definition of the column, not a tunable.
 PERCENTILE = 90
 PERCENT = 100
@@ -47,7 +44,6 @@ class Stats:
 class LatencyReport:
     by_symbol: dict[str, Stats]
     by_hour: dict[str, Stats]
-    notices_by_hour: dict[str, dict[str, Decimal | int]]
     partial_last_lines: int  # files whose last line had no newline yet (being written)
 
 
@@ -92,7 +88,7 @@ def _time(where: str, value: Any) -> datetime:
 
 
 def capture_times(files: Sequence[Path], keys: frozenset[str]) -> list[datetime]:
-    """Every receipt time of the capture files (quotes or notices), parsed and refused exactly
+    """Every receipt time of the capture files (quotes), parsed and refused exactly
     as the reports do; the research commands check them against the sealed window first."""
     times: list[datetime] = []
     for path in files:
@@ -101,12 +97,10 @@ def capture_times(files: Sequence[Path], keys: frozenset[str]) -> list[datetime]
     return times
 
 
-def latency_report(quote_files: Sequence[Path], notice_files: Sequence[Path], source: str,
-                   zone: ZoneInfo) -> LatencyReport:
+def latency_report(quote_files: Sequence[Path], source: str, zone: ZoneInfo) -> LatencyReport:
     """Quotes of `source` ("stream" or "snapshot"); hours are receipt hours in `zone`."""
     by_symbol: dict[str, list[Decimal]] = {}
     by_hour: dict[str, list[Decimal]] = {}
-    counters: dict[str, dict[str, list[int]]] = {}
 
     def quote(where: str, record: dict[str, Any]) -> None:
         if record["source"] != source:
@@ -117,24 +111,6 @@ def latency_report(quote_files: Sequence[Path], notice_files: Sequence[Path], so
         by_symbol.setdefault(str(record["symbol"]), []).append(millis)
         by_hour.setdefault(received.astimezone(zone).strftime(HOUR_FORMAT), []).append(millis)
 
-    def notice(where: str, record: dict[str, Any]) -> None:
-        if record["type"] != NOTICE_STATUS_TYPE:
-            raise ResearchError(f"{where}: unknown notice type {record['type']!r}")
-        hour = _time(where, record["receipt_time"]).astimezone(zone).strftime(HOUR_FORMAT)
-        slot = counters.setdefault(hour, {name: [] for name in NOTICE_COUNTERS})
-        for name in NOTICE_COUNTERS:
-            value = record[name]
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ResearchError(f"{where}: {name} is not a whole number >= 0: {value!r}")
-            slot[name].append(value)
-
     partial = sum(_read(p, QUOTE_KEYS, quote) for p in quote_files)
-    partial += sum(_read(p, NOTICE_KEYS, notice) for p in notice_files)
-    notices = {
-        hour: {"notices": len(c["rtt"]), "drop_sum": sum(c["drop"]), "drop_max": max(c["drop"]),
-               "sent_sum": sum(c["sent"]), "sent_max": max(c["sent"]),
-               "rtt_median": statistics.median(map(Decimal, c["rtt"])), "rtt_max": max(c["rtt"])}
-        for hour, c in sorted(counters.items())
-    }
     return LatencyReport({k: stats(v) for k, v in sorted(by_symbol.items())},
-                         {k: stats(v) for k, v in sorted(by_hour.items())}, notices, partial)
+                         {k: stats(v) for k, v in sorted(by_hour.items())}, partial)

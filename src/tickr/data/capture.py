@@ -39,8 +39,6 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   instrument's outcome (candidate, refused with cause and measured value, or not reached) and
   the active strategy's fast movers, with `provider` and `receipt_time` (the pass's end). Read
   by the api server for the funnel stages, the symbols screen and the fast-movers list.
-- notices.jsonl: stream status notices: `type` ("1001"), the integer counters `drop`, `rtt`,
-  `sent` as received, `provider` and `receipt_time`. Read by `tickr.research latency`.
 
 Bulk market data never enters the trading database (spec section 3). A write failure raises
 `CaptureError`; the caller decides what that means for trading.
@@ -67,7 +65,6 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
-    StreamNotice,
     StreamTrade,
 )
 from tickr.replay.bars import BAR_KEYS, bar_from_record
@@ -81,7 +78,6 @@ QUOTES_FILE = "quotes.jsonl"
 TICKS_FILE = "ticks.jsonl"
 TICKS_DROPPED = "ticks-dropped"
 TICKS_REFUSED = "ticks-refused"
-NOTICES_FILE = "notices.jsonl"
 DISCOVERY_FILE = "discovery.jsonl"
 SCREENER_RECORDED_FILE = "screener-recorded.jsonl"
 EVENTS_FILE = "events.jsonl"
@@ -90,7 +86,6 @@ PROFILES_FILE = "profiles.jsonl"
 PROFILES_SKIPPED = "profiles-skipped"
 BOT_START = "bot-start"
 BOT_STOP = "bot-stop"
-NOTICE_STATUS_TYPE = "1001"
 STREAM_SOURCE = "stream"
 CAPTURE_KEYS = frozenset({"provider", "receipt_time"})
 # A record of bars-extended.jsonl also names its session: PRE or POST.
@@ -323,14 +318,6 @@ class CaptureWriter:
 
     def on_quote(self, quote: Quote) -> None:
         self.quotes([quote], self._provider, STREAM_SOURCE)
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        record = {"type": NOTICE_STATUS_TYPE, "drop": notice.drop, "rtt": notice.rtt,
-                  "sent": notice.sent, "provider": self._provider,
-                  "receipt_time": _time(notice.receipt_time)}
-        day = _day(notice.receipt_time)
-        with self._lock:
-            self._append(day, NOTICES_FILE, [record])
 
     def on_trade(self, trade: StreamTrade) -> None:
         if self._ticks_buffer is None:

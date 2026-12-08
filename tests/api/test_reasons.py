@@ -465,7 +465,7 @@ FIELD_SAMPLES = {
     ),
     "flow binding_cause": (
         "not proven by the record: the planned loss, the notional cap or the daily room",),
-    "chart cause": ("no 5m bars from webull for ABCD in range 1d",),
+    "chart cause": ("no 5m bars from massive for ABCD in range 1d",),
     "advisor runs cause": (
         "no advisor run yet: the proposals folder does not exist",
         "proposals folder unreadable (PermissionError)",

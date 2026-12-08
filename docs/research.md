@@ -10,7 +10,7 @@ format (`records.py`), through the observers (`docs/observers.md`).
 | `whatif` | What if we had entered on an ENTER that was refused or never evaluated? | `simulated` |
 | `decide` + `diff` | What would another strategy version have decided over the same day? | (decisions) |
 | `observers` | How did the live observer versions do against the active one today? | `simulated` |
-| `latency` | How late do captured quotes arrive, by symbol and hour? What do stream notices say? | (measured) |
+| `latency` | How late do captured quotes arrive, by symbol and hour? | (measured) |
 | `collar` | How far is an entry price from the last completed bar's close and the previous quote's ask? | (measured) |
 | `refusals` | Per day and setup: which check refused first, which platform causes, how many entries? | (counts) |
 | `calibration` | Does a model answer of 0.7 come true 70% of the time? | `measured` |
@@ -71,7 +71,7 @@ output written); a sealed day is never dropped while the rest is reported.
 | `diff` | every decision of each record set | - |
 | `collar` | every captured quote and captured bar (both are market data), `--decisions` | - |
 | `calibration`, `sizing` | every answer's `day` (the answers file must carry the column) | - |
-| `latency` | every captured quote (`--quotes` is market data and required, so in practice the whole command) | stream notices (`--notices`) |
+| `latency` | every captured quote (`--quotes` is market data and required, so in practice the whole command) | - |
 | `fill-quality` | every captured quote (`--quotes`) | the database's trades, orders and fills (run it without `--quotes`); absolute prices withheld (below) |
 | `slippage` | - | the database's stopped trades; absolute prices and P&L withheld, never in the replay feed (below) |
 | `refusals` | - | the bot's decision records: platform refusal causes only (below) |
@@ -208,7 +208,7 @@ or `whatif` over those days says nothing about the change; run it on other days.
 
 ```
 python -m tickr.research latency --quotes data/capture/<env>/<NY date>/quotes.jsonl \
-  [--notices data/capture/<env>/<NY date>/notices.jsonl] [--source stream|snapshot] \
+  [--source stream|snapshot] \
   --settings config/research.toml --out out/latency
 ```
 
@@ -221,21 +221,14 @@ Latency = `receipt_time` minus `provider_time` in milliseconds, for quotes of `-
   averaged), `p90_ms` (nearest rank: the smallest value with at least 90% of values at or
   below it), `max_ms`, `min_ms`, `clock_skew`.
 - **Clock skew is shown, never hidden.** A negative latency means the quote arrived before the
-  provider's own timestamp: our clock and Webull's disagree. It stays in every statistic and is
+  provider's own timestamp: our clock and the provider's disagree. It stays in every statistic and is
   counted in `clock_skew`; `min_ms` shows how far.
-- `notices.csv`: stream notice 1001 counters per receipt hour: `notices`, `drop_sum`,
-  `drop_max`, `sent_sum`, `sent_max`, `rtt_median`, `rtt_max`. The bot captures them to
-  `notices.jsonl` (`type`, integer `drop`, `rtt`, `sent`, `provider`, `receipt_time`), about one a
-  minute. Their meaning is unproven (`docs/webull-facts.md` M3): whether `drop`/`sent` count per
-  interval or since connect, and whether `rtt` is milliseconds, is not known yet, so both sum
-  and max are shown and nothing is converted. A malformed notice is not captured: the stream
-  journals it as a `stream-error` (`where` = `notice`) and carries on.
 - Which symbols the bot was subscribed to, and when, is in the bot's journal: one
   `stream-subscriptions` event per change, with `added`, `removed`, the whole `subscribed` set
   and its `optional` part (candidates and observer symbols). A symbol with few quotes in
   `latency.csv` can be read against how long it was subscribed.
-- `latency_summary.json`: quote, symbol and hour counts, `clock_skew_quotes`, `min_latency_ms`,
-  notice count and `partial_last_lines`.
+- `latency_summary.json`: quote, symbol and hour counts, `clock_skew_quotes`, `min_latency_ms`
+  and `partial_last_lines`.
 
 A malformed line is refused with file, line and cause. A last line without its newline (a file
 the bot is still appending to) is left unread and counted in `partial_last_lines`.

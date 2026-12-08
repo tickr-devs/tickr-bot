@@ -14,7 +14,7 @@ trades and the Sandbox probe day are in docs/manual-trade.md.
 | watchdog | `tickr-watchdog.timer` | `[runtime] watchdog_start_local` on `launch_weekdays`; then runs at every hour, nights and weekends too | |
 | nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (the extended close); refuses inside the bot's trading day and stops itself before the next pre-market open | never |
 | api | `tickr-api.service` | always on, loopback only; holds no credential | Docker keeps it alive |
-| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Webull | Docker keeps it alive |
+| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Massive | Docker keeps it alive |
 
 The bot job has one starter besides its schedule: near the flatten time the watchdog may start it
 once a day (see "Watchdog", `watchdog-restarted-bot`). Times in `[runtime]` are wall-clock times
@@ -210,8 +210,7 @@ apart.
 ## Disk upkeep: `tickr maintain`
 
 What grows under `data/`, per environment and New York date: `capture/<env>/<date>/`
-(`quotes.jsonl` is by far the largest: every stream quote; then `bars.jsonl`, `screener.jsonl`,
-`notices.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
+(`quotes.jsonl` is by far the largest; then `bars.jsonl`, `screener.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
 grows slowly and is never pruned: the journal is the audit trail. `history/` is a cache of
 prior-session bars, the backup folder keeps one file, `watchdog.jsonl` gets a few lines a day;
 the containers' logs are rotated by Docker (compose.yaml `logging`).
@@ -460,8 +459,8 @@ told apart from a bot that was not running.
 
 With each round of lists (a discovery pass, or a recorder round), the bot reads the instrument
 profiles of the listed instruments and appends them to `profiles.jsonl` in the same folder:
-`shortable`, `easy_to_borrow`, `marginable` and the short margin requirements, as Webull sent
-them (Webull states no borrow quantity). Each instrument is read once a day when first listed,
+`shortable`, `easy_to_borrow`, `marginable` and the short margin requirements, as the profile
+source states them. Each instrument is read once a day when first listed,
 and again every `[market_data] profile_refresh_seconds` while it is a loser or a gainer up at
 least `profile_refresh_gainer_move_percent`. A failed read ends its round with a
 `profiles-skipped` row in `events.jsonl` (that request's `symbols`, its `cause`, and how many

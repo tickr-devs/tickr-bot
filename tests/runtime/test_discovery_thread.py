@@ -8,9 +8,9 @@ import threading
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 
-from tickr.broker.webull import MalformedResponse
 from tickr.calendar import NEW_YORK
 from tickr.data.base import FakeMarketData, ScreenerKind, ScreenerRow, ScreenerSession
+from tickr.data.massive_lists import ListsRefused
 from tickr.engine.core import Leg
 from tickr.runtime import service
 from tickr.runtime.evaluation import EVALUATION_STOPPED
@@ -133,7 +133,7 @@ def test_protection_never_starts_a_pass_but_lets_one_in_flight_finish(tmp_path):
 
 
 def test_a_failed_pass_is_journaled_by_the_loop_and_never_raised(tmp_path):
-    for error, name in ((MalformedResponse("screener: missing field"), "MalformedResponse"),
+    for error, name in ((ListsRefused("screener", "missing field"), "ListsRefused"),
                         (KeyError("bug"), "KeyError")):
         rig, source, threads = threaded(tmp_path / name)
         source.error = error

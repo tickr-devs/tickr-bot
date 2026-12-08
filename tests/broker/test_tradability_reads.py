@@ -19,7 +19,6 @@ from tickr.broker.webull import (
     ACCOUNT_FREE_ROUTES,
     SOURCE_PROFILES,
     SOURCE_TRADE_INSTRUMENT,
-    AdapterConfigError,
     MalformedResponse,
     Route,
     WireResponse,
@@ -44,8 +43,7 @@ def profile(symbol: str, iid: str, status: str = "OC") -> dict:
 
 
 def with_category(*responses):
-    b, transport, budget = broker(*responses)
-    b._category = "US_STOCK"  # what broker_from_config passes
+    b, transport, _ = broker(*responses)
     return b, transport
 
 
@@ -81,13 +79,6 @@ def test_several_instruments_for_a_symbol_are_refused_before_the_instrument_read
     with pytest.raises(MalformedResponse, match="2 instruments"):
         b.tradability("OPENW")
     assert [r for r, _ in transport.sent] == [Route.PROFILES]
-
-
-def test_without_a_category_nothing_is_sent():
-    b, transport, _ = broker()
-    with pytest.raises(AdapterConfigError, match="no instrument category"):
-        b.tradability("ABC")
-    assert transport.sent == []
 
 
 @pytest.mark.parametrize("body, match", [

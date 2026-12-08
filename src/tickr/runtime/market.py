@@ -36,7 +36,6 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
-    StreamNotice,
     StreamTrade,
 )
 from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
@@ -116,9 +115,6 @@ class StreamInbox:
                 self._connected_at = at
             self._events.append((STREAM_TRANSPORT, {"up": up, "at": at.isoformat(),
                                                     "detail": detail}))
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        """Notice counters go to capture only (about one a minute), not to the journal."""
 
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades go to capture only; nothing trades on them yet."""
@@ -358,9 +354,6 @@ class TradedQuotes:
 
     def on_quote_withdrawn(self, symbol: str) -> None:
         self.capture.on_quote_withdrawn(symbol)
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        self.capture.on_notice(notice)
 
     def on_trade(self, trade: StreamTrade) -> None:
         self.capture.on_trade(trade)

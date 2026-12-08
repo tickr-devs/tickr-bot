@@ -425,7 +425,8 @@ class Feed(FakeMarketData):
                   if self.world.listed_from.get(s, self.world.now) <= self.world.now]
         symbols = sorted(listed, key=self.world.change,
                          reverse=kind is not ScreenerKind.LOSERS)
-        # Provider row keys as Webull names them; the world's previous close is today's open.
+        # List row keys as data.massive_lists names them; the world's previous close is today's
+        # open.
         return [ScreenerRow(kind, rank, f"id-{symbol}", symbol, SCREENER_EXCHANGE,
                             SCREENER_CURRENCY, SCREENER_TYPE, {
                                 "symbol": symbol, "price": str(self.world.price(symbol)),

@@ -1933,9 +1933,9 @@ class LinkState(StrEnum):
 
 @dataclass(frozen=True)
 class BrokerLinkV1:
-    """The link to Webull as the bot's status reports it: its last successful broker read and
-    the quote stream's health. `stream` and `last_read_at` are null without a status file;
-    `cause` says why `state` is unknown."""
+    """The bot's links as its status reports them: its last successful broker read (Webull)
+    and the health of the market-data stream (Massive). `stream` and `last_read_at` are null
+    without a status file; `cause` says why `state` is unknown."""
 
     last_read_at: datetime | None
     warn_seconds: Decimal
@@ -2102,7 +2102,7 @@ class ModelV1:
 
 @dataclass(frozen=True)
 class SystemV1:
-    """GET /system: the System card. Portable parts first (the Webull link, the latest
+    """GET /system: the System card. Portable parts first (the broker and stream links, the latest
     preflight, model training), then `host` with the machine's own services, null with
     `host_cause` on a machine without them. Each part null with its cause when its source is
     missing or unreadable. `bot_state` and `status_stale` as in GET /jobs."""

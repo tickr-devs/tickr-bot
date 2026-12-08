@@ -28,10 +28,10 @@ Not in v1 (see backlog): trailing stop and stop tightening, extended hours, shor
 One Mac. One bot process (single writer), one SQLite database, one folder of daily market-data files.
 
 ```
-Webull OpenAPI (HTTPS data + trading, MQTT L1 quotes)
-        |
-  broker/webull.py   <- only module importing the SDK
-        |
+Massive (REST + WebSocket market data)     Webull OpenAPI (HTTPS trading)
+        |                                           |
+  data/, runtime/massive_*              broker/webull.py  <- only module importing the SDK
+        |                                           |
   marketdata -> strategy (module) -> safety -> orders/protection/reconcile
         |                                           |
   data/capture/<day>/*.jsonl              store (SQLite, journal)

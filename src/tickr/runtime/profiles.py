@@ -2,8 +2,8 @@
 
 For later research on shorts: whether each listed stock could be
 shorted and on what terms at the time: the profile row says `shortable`,
-`easy_to_borrow`, `marginable` and the margin requirements. Webull states no borrow quantity
-(docs/webull-facts.md), so these flags are all there is.
+`easy_to_borrow`, `marginable` and the margin requirements, when the provider's profile has
+them; no provider states a borrow quantity, so these flags are all there is.
 
 Each screener round (a discovery pass, or the pre-market and post-market recorder) hands its
 rows here. Due are:
@@ -38,7 +38,7 @@ from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerR
 from tickr.data.capture import PROFILES_SKIPPED, CaptureWriter
 
 PERCENT = Decimal(100)
-PRICE_FIELD = "price"  # screener row: last price, string (docs/webull-facts.md)
+PRICE_FIELD = "price"  # list row: last price, string (data/massive_lists.py)
 PREVIOUS_CLOSE_FIELD = "pre_close"  # screener row: previous close, string
 SYMBOL_SEPARATOR = ","  # the `symbols` of a profiles-skipped event
 PROFILE_THREAD = "tickr-profiles"

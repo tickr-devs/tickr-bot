@@ -310,9 +310,6 @@ extended_exit_slow_after_attempts = 3
 extended_exit_slow_seconds = 60
 
 [orders]
-# Webull instrument `category` sent with the instrument-profile read of the tradability check (US_STOCK covers common
-# stocks and ADRs); read by broker.webull.
-instrument_category = "US_STOCK"
 # Prefix of bot client order ids; read by orders and reconciliation to recognise own orders.
 # Kept "ap-" after the rename to Tickr on purpose: changing it would orphan orders placed under the old prefix.
 client_order_id_prefix = "ap-"
@@ -1734,8 +1731,9 @@ read_timeout_seconds = 15
 # request covers a day; a year of daily bars is at most 366 calendar days); read by the api server and the chart feed.
 bars_per_request = 1200
 # Seconds the M1 bars of a day still in progress, and the daily series while a session day is not over, are served from
-# memory before Massive is read again; closed days are kept on disk; read by the api server.
-live_ttl_seconds = 30
+# memory before Massive is read again, so the apps' reads of one chart within it share one read (Massive's REST has no
+# request budget; this only bounds how stale the last candle can be); closed days are kept on disk; read by the api server.
+live_ttl_seconds = 5
 # Seconds after a session's extended close (20:00 ET, 17:00 on half days) before its M1 bars count as final and are
 # written to the disk cache; until then they are served from memory and read again after live_ttl_seconds (a read
 # just after the close can miss the last minute); a day without bars is never written; read by the api server.

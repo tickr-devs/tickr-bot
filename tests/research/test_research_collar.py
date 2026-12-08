@@ -37,17 +37,17 @@ def test_nearest_rank_percentiles():
 
 
 def test_collar_from_capture_files_end_to_end(tmp_path):
-    w = CaptureWriter(tmp_path / "cap", "webull")
+    w = CaptureWriter(tmp_path / "cap", "massive")
     # Bars: 09:59 (ends 10:00) closes 10.00; 10:00 (ends 10:01) closes 11.00, first written
     # as 10.50 then revised: the last version counts.
-    w.bars([bar("AAA", -1, "10.00"), bar("AAA", 0, "10.50")], "webull", T0)
-    w.bars([bar("AAA", 0, "11.00")], "webull", T0 + timedelta(minutes=1, seconds=5))
+    w.bars([bar("AAA", -1, "10.00"), bar("AAA", 0, "10.50")], "massive", T0)
+    w.bars([bar("AAA", 0, "11.00")], "massive", T0 + timedelta(minutes=1, seconds=5))
     w.on_quote(quote("AAA", 10, "10.10"))  # bar 10.00: 0.01; no previous quote
     w.on_quote(quote("AAA", 20, "10.20"))  # bar 0.02; previous 10.10: 0.0099
     w.on_quote(quote("AAA", 15, "99.00"))  # older than the newest: the inbox ignores it
     w.on_quote(quote("AAA", 70, "11.22"))  # bar 11.00: 0.02; previous 10.20: 0.1
     w.on_quote(quote("BBB", 10, "5.00"))  # no bar of BBB: missing reference
-    w.quotes([quote("AAA", 30, "50.00")], "webull", "snapshot")  # not a stream quote
+    w.quotes([quote("AAA", 30, "50.00")], "massive", "snapshot")  # not a stream quote
     w.close()
     day = tmp_path / "cap" / DAY
     with open(day / "quotes.jsonl", "a") as handle:

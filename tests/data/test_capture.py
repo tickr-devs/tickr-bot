@@ -9,7 +9,7 @@ import pytest
 from md_helpers import NOW, OPEN, Screen, bars, quote, row, settings
 
 from tickr import config
-from tickr.data.base import FakeMarketData, ScreenerKind, StreamNotice, StreamTrade
+from tickr.data.base import FakeMarketData, ScreenerKind, StreamTrade
 from tickr.data.capture import (
     DISCOVERY_FILE,
     CapturedBarsDays,
@@ -57,19 +57,6 @@ def test_records_are_strings_with_provider_and_receipt_time(tmp_path):
     b = lines(day / "bars.jsonl")
     assert b[0]["close"] == "10" and b[0]["provider"] == "fake"
     assert all(isinstance(v, str) for rec in b for v in rec.values())
-
-
-def test_stream_notices_reach_capture_through_fan_out(tmp_path):
-    w = CaptureWriter(tmp_path, "webull")
-    inbox = StreamInbox()
-    fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
-                 on_error=inbox.on_listener_error)
-    fan.on_notice(StreamNotice(NOW, 1, 43, 7))
-    w.close()
-    assert lines(tmp_path / DAY / "notices.jsonl") == [
-        {"type": "1001", "drop": 1, "rtt": 43, "sent": 7, "provider": "webull",
-         "receipt_time": NOW.isoformat()}]
-    assert inbox.take_events() == []
 
 
 def test_ny_date_decides_the_folder(tmp_path):
@@ -146,15 +133,15 @@ def test_discovery_writes_through_capture(tmp_path):
 
 
 def test_discovery_pass_is_one_line_with_provider_and_end_time(tmp_path):
-    writer = CaptureWriter(tmp_path, "webull")
+    writer = CaptureWriter(tmp_path, "massive")
     end = datetime(2026, 11, 13, 15, 0, 10, tzinfo=UTC)
     writer.discovery({"candidates": ["AAA"]}, end)
     writer.discovery({"candidates": []}, end)
     writer.close()
     lines = (tmp_path / "2026-11-13" / DISCOVERY_FILE).read_text().splitlines()
     assert [json.loads(line) for line in lines] == [
-        {"candidates": ["AAA"], "provider": "webull", "receipt_time": "2026-11-13T15:00:10+00:00"},
-        {"candidates": [], "provider": "webull", "receipt_time": "2026-11-13T15:00:10+00:00"}]
+        {"candidates": ["AAA"], "provider": "massive", "receipt_time": "2026-11-13T15:00:10+00:00"},
+        {"candidates": [], "provider": "massive", "receipt_time": "2026-11-13T15:00:10+00:00"}]
 
 
 def _by_symbol(path: Path) -> dict[str, tuple[Bar, ...]]:
@@ -283,7 +270,7 @@ def trade(symbol: str = "AAA", price: str = "10.01") -> StreamTrade:
 
 
 def test_stream_trades_are_queued_by_the_stream_and_written_by_the_loop(tmp_path):
-    w = CaptureWriter(tmp_path, "webull", ticks_buffer=2)
+    w = CaptureWriter(tmp_path, "massive", ticks_buffer=2)
     inbox = StreamInbox()
     fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
                  on_error=inbox.on_listener_error)
@@ -296,21 +283,21 @@ def test_stream_trades_are_queued_by_the_stream_and_written_by_the_loop(tmp_path
     assert lines(tmp_path / DAY / "ticks.jsonl") == [
         {"symbol": "AAA", "price": p, "volume": "40", "side": "N", "session": "RTH",
          "provider_time": NOW.isoformat(), "clock_time": "10:00:00",
-         "receipt_time": NOW.isoformat(), "provider": "webull"} for p in ("10.01", "10.02")]
+         "receipt_time": NOW.isoformat(), "provider": "massive"} for p in ("10.01", "10.02")]
     [dropped] = lines(tmp_path / DAY / "events.jsonl")
     assert dropped["event"] == "ticks-dropped" and dropped["count"] == "1"
     assert inbox.take_events() == []
 
 
 def test_without_a_queue_a_trade_is_written_at_once(tmp_path):
-    w = CaptureWriter(tmp_path, "webull")
+    w = CaptureWriter(tmp_path, "massive")
     w.on_trade(trade())
     w.close()
     assert [t["price"] for t in lines(tmp_path / DAY / "ticks.jsonl")] == ["10.01"]
 
 
 def test_malformed_trades_are_one_counted_event_per_flush(tmp_path):
-    w = CaptureWriter(tmp_path, "webull", ticks_buffer=2)
+    w = CaptureWriter(tmp_path, "massive", ticks_buffer=2)
     inbox = StreamInbox()
     fan = FanOut(StreamHealth(timedelta(seconds=5)), inbox, w,
                  on_error=inbox.on_listener_error)

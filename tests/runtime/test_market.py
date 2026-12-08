@@ -11,7 +11,6 @@ from baseline import load_baseline
 
 from tickr.api import contract as api
 from tickr.broker.fake import FakeBroker
-from tickr.broker.webull import MalformedResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.data.base import (
@@ -24,6 +23,8 @@ from tickr.data.base import (
 from tickr.data.capture import DISCOVERY_FILE, CaptureWriter
 from tickr.data.discovery import NoStrategy
 from tickr.data.health import StreamHealth
+from tickr.data.massive_lists import ListsRefused
+from tickr.data.massive_profiles import ProfilesUnavailable
 from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine
 from tickr.observers.loader import load_active
@@ -289,7 +290,7 @@ class Malformed(FakeMarketData):
     def screener(self, kind, session=ScreenerSession.REGULAR):
         if self.failures:
             self.failures -= 1
-            raise MalformedResponse("screener: missing field")
+            raise ListsRefused("screener", "missing field")
         return super().screener(kind, session)
 
 
@@ -297,7 +298,7 @@ def test_discovery_failure_is_journaled_and_retried_next_interval(tmp_path):
     rig = Rig(tmp_path, source=Malformed())
     rig.market.tick()
     (failed,) = rig.store.journal(DISCOVERY_FAILED)
-    assert failed.body == {"error": "MalformedResponse", "detail": "screener: missing field"}
+    assert failed.body == {"error": "ListsRefused", "detail": "screener: missing field"}
     rig.advance(INTERVAL)
     rig.market.tick()
     assert len(rig.store.journal(DISCOVERY)) == 1
@@ -305,7 +306,7 @@ def test_discovery_failure_is_journaled_and_retried_next_interval(tmp_path):
 
 class Wordy(FakeMarketData):
     def screener(self, kind, session=ScreenerSession.REGULAR):
-        raise MalformedResponse("screener: " + "x" * 5000)
+        raise ListsRefused("screener", "x" * 5000)
 
 
 def test_discovery_failure_detail_is_capped(tmp_path):
@@ -495,7 +496,7 @@ def _discovery_file(tmp_path, text):
     from tickr.calendar import ny_date_of
     from tickr.data.capture import DISCOVERY_FILE, CaptureWriter
 
-    writer = CaptureWriter(tmp_path / "capture", "webull")
+    writer = CaptureWriter(tmp_path / "capture", "massive")
     path = writer.path(ny_date_of(MONDAY_11), DISCOVERY_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, "utf-8")
@@ -530,7 +531,7 @@ def test_a_truncated_archived_discovery_record_never_stops_the_start(tmp_path):
     from tickr.calendar import ny_date_of
     from tickr.data.capture import DISCOVERY_FILE, CaptureWriter
 
-    writer = CaptureWriter(tmp_path / "capture", "webull")
+    writer = CaptureWriter(tmp_path / "capture", "massive")
     plain = writer.path(ny_date_of(MONDAY_11), DISCOVERY_FILE)
     plain.parent.mkdir(parents=True, exist_ok=True)
     whole = gzip.compress(b'{"session_open": "x"}\n' * 50)
@@ -593,9 +594,6 @@ class Ignition:
 
     def on_quote(self, quote):
         self.ticks.append(quote)
-
-    def on_notice(self, notice):
-        pass
 
     def on_transport(self, up, at, detail):
         pass
@@ -705,7 +703,7 @@ def test_a_slow_or_failing_profile_route_never_delays_or_changes_the_collected_p
         def profiles(self, symbols):
             entered.set()
             assert release.wait(5)
-            raise MalformedResponse("profiles: timed out")
+            raise ProfilesUnavailable("profiles", "timed out")
 
     source = SlowProfiles()
     writer = CaptureWriter(tmp_path / "capture", source.provider)

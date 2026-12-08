@@ -27,7 +27,6 @@ from tickr.api.chart import (
 )
 from tickr.api.contract import ChartInterval, ChartRange
 from tickr.api.server import make_server, settings_from_config
-from tickr.broker.webull import Route, WireResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.base import BarSpan, FakeMarketData, SessionBar
 from tickr.demo.world import World, day_bars, flat_bars
@@ -45,21 +44,6 @@ HALF_DAY = date(2026, 11, 27)
 TTL = timedelta(seconds=30)
 SETTLE = timedelta(minutes=5)
 IV, R = ChartInterval, ChartRange
-
-
-class Scripted:
-    """A recorded transport: answers in order and keeps what was sent."""
-
-    def __init__(self, *responses: WireResponse) -> None:
-        self.responses = list(responses)
-        self.sent: list[Route] = []
-
-    def send(self, route: Route, params: dict) -> WireResponse:
-        self.sent.append(route)
-        return self.responses.pop(0)
-
-    def is_own_account(self, account_id: str) -> bool:
-        return False
 
 
 def ny(day: date, clock: str) -> datetime:
@@ -523,7 +507,7 @@ def _feed(cfg: config.Config) -> chartfeed.FeedPaths:
 
 
 def test_status_and_commands_answer_while_the_chart_feed_starts(served, tmp_path):
-    """The API builds no Webull client: until the chart feed states it serves, /chart is 503
+    """The API holds no market-data key: until the chart feed states it serves, /chart is 503
     "starting", and status and the stop and emergency commands answer as always."""
     cfg = chart_on(tmp_path)
     source = attach_chart_source(served, cfg)
@@ -579,7 +563,7 @@ def test_the_feeds_off_cause_is_the_charts_cause(served, tmp_path):
 def test_a_feed_that_does_not_answer_is_503_and_its_request_is_withdrawn(served, tmp_path):
     cfg = chart_on(tmp_path)
     paths = _feed(cfg)
-    chartfeed.write_state(paths, chartfeed.READY, "webull")
+    chartfeed.write_state(paths, chartfeed.READY, "massive")
     now = [0.0]  # the answer wait runs on a clock that only sleeping moves: no real time
     served.chart.use(chartfeed.FeedSource(
         paths, 0.01, 0.05, sleep=lambda seconds: now.__setitem__(0, now[0] + seconds),

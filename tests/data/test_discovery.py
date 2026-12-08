@@ -267,8 +267,7 @@ def test_every_shipped_strategy_screens_like_the_former_platform_limits(name):
 
 
 class Unknown(FakeMarketData):
-    """A route refuses the whole read when it holds a symbol it does not know (Webull HTTP 417
-    INVALID_SYMBOL, 2026-11-16: the snapshot of a chunk holding DJT)."""
+    """A route refuses the whole read when it holds a symbol it does not know."""
 
     def __init__(self, snapshot: set[str] = frozenset(), bars: set[str] = frozenset()) -> None:
         super().__init__()

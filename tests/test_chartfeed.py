@@ -1,4 +1,4 @@
-"""The chart feed: the API's chart reads bars through files; only the feed holds a Webull client."""
+"""The chart feed: the API's chart reads bars through files; only the feed holds the Massive key."""
 
 from __future__ import annotations
 

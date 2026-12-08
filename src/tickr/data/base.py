@@ -120,10 +120,8 @@ class DelayedData(MarketDataError):
 
 
 class SymbolsRefused(MarketDataError):
-    """A read was refused whole because a requested symbol is unknown to that route (Webull:
-    HTTP 417 INVALID_SYMBOL, seen 2026-11-14 for bars of listed-but-odd symbols such as 1ESC011
-    and 2026-11-16 for the snapshot of DJT, a symbol the provider's own screener listed). The
-    response names no symbol in a structured field, so the caller finds it by splitting."""
+    """A read was refused whole because a requested symbol is unknown to that route. The
+    refusal names no symbol in a structured field, so the caller finds it by splitting."""
 
     def __init__(self, route: str, http_status: int | None, code: str | None) -> None:
         super().__init__(f"{route}: http_status={http_status} code={code}")
@@ -151,22 +149,10 @@ def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: S
 
 
 @dataclass(frozen=True)
-class StreamNotice:
-    """A stream status notice: the provider's counters as received. Their meaning and units
-    are unproven; kept for research only."""
-
-    receipt_time: datetime
-    drop: int
-    rtt: int
-    sent: int
-
-
-@dataclass(frozen=True)
 class StreamTrade:
-    """One trade from the stream's TICK topic (probe K), as received. `provider_time` is the
-    message's epoch-millisecond timestamp; `clock_time` is its clock-only `time` field (a New
-    York time of day, no date), kept for evidence only. Whether TICK covers every venue is
-    unproven (docs/webull-facts.md K): a missing trade is never evidence."""
+    """One trade from the stream, as received. `provider_time` is the provider's timestamp;
+    `clock_time` is a clock-only time of day when the provider sends one, kept for evidence
+    only."""
 
     symbol: str
     price: Decimal
@@ -178,24 +164,10 @@ class StreamTrade:
     receipt_time: datetime
 
 
-@dataclass(frozen=True)
-class StreamAnswer:
-    """The provider's answer to one stream subscribe or unsubscribe request, for the tick probe:
-    accepted, or refused with its HTTP status and error code as received (None when absent) and
-    the exception type. The provider's message is never kept."""
-
-    accepted: bool
-    http_status: int | None = None
-    error_code: str | None = None
-    error_type: str | None = None
-
-
 class QuoteListener(Protocol):
     """Receives stream events. Called on the provider's thread; keep the work tiny."""
 
     def on_quote(self, quote: Quote) -> None: ...
-
-    def on_notice(self, notice: StreamNotice) -> None: ...
 
     def on_quote_withdrawn(self, symbol: str) -> None:
         """The provider's book of `symbol` is no longer firm (a quote marked not firm): its
@@ -228,7 +200,7 @@ class QuoteSource(Protocol):
 class MarketData(Protocol):
     @property
     def provider(self) -> str:
-        """Provider name recorded with every captured record (for example "webull")."""
+        """Provider name recorded with every captured record (for example "massive")."""
         ...
 
     def screener(self, kind: ScreenerKind,

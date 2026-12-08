@@ -344,17 +344,17 @@ def _row(kind, rank, symbol, *, security="COMMON_STOCK", price="11.00", pre_clos
 
 def _capture(cfg):
     """Two discovery passes, as the bot captures them (one read per screener)."""
-    writer = CaptureWriter.from_config(cfg, "webull")
+    writer = CaptureWriter.from_config(cfg, "massive")
     first = BAR - timedelta(minutes=20)
     g, lo, act = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
-    writer.screener([_row(g, 1, "ABCD"), _row(g, 2, "WXYZ", pre_close=None)], "webull", first)
-    writer.screener([_row(lo, 1, "EFGH", price="9.195")], "webull",
+    writer.screener([_row(g, 1, "ABCD"), _row(g, 2, "WXYZ", pre_close=None)], "massive", first)
+    writer.screener([_row(lo, 1, "EFGH", price="9.195")], "massive",
                     first + timedelta(seconds=1))
-    writer.screener([_row(act, 1, "SPY", security="ETF"), _row(act, 2, "ABCD")], "webull",
+    writer.screener([_row(act, 1, "SPY", security="ETF"), _row(act, 2, "ABCD")], "massive",
                     first + timedelta(seconds=2))
     second = first + timedelta(minutes=5)
     writer.screener([_row(g, 1, "ABCD", price="11.24"), _row(g, 2, "SPY", security="ETF")],
-                    "webull", second)
+                    "massive", second)
     writer.close()
 
 
@@ -501,14 +501,14 @@ def test_flow_reads_a_half_written_last_line_later_and_refuses_a_malformed_one(a
 def test_flow_shows_an_extended_discovery_pass_and_refuses_an_unknown_session(api, cfg):
     from tickr.data.base import ScreenerSession
 
-    writer = CaptureWriter.from_config(cfg, "webull")
+    writer = CaptureWriter.from_config(cfg, "massive")
     at = BAR - timedelta(minutes=20)
     g, act = ScreenerKind.GAINERS, ScreenerKind.TOP_ACTIVES
-    writer.screener([_row(g, 1, "ABCD")], "webull", at, session=ScreenerSession.PRE)
-    writer.screener([_row(act, 1, "SPY", security="ETF")], "webull",
+    writer.screener([_row(g, 1, "ABCD")], "massive", at, session=ScreenerSession.PRE)
+    writer.screener([_row(act, 1, "SPY", security="ETF")], "massive",
                     at + timedelta(seconds=1), session=ScreenerSession.PRE)
     # The recorder's lists are no discovery pass: they never reach the flow.
-    writer.recorded_screener([_row(g, 1, "QQQQ")], "webull", at, ScreenerSession.PRE)
+    writer.recorded_screener([_row(g, 1, "QQQQ")], "massive", at, ScreenerSession.PRE)
     writer.close()
     body = _get(api, "/flow", "flow-v1")
     assert {c["symbol"] for c in body["chips"]} == {"ABCD", "SPY"}
@@ -702,7 +702,7 @@ def test_a_hand_over_row_without_its_window_is_an_unknown_stop(tmp_path):
 
 def _capture_lines(tmp_path) -> str:
     """Six passes over a rotating set of symbols, as the bot captures them."""
-    writer = CaptureWriter(tmp_path / "w", "webull")
+    writer = CaptureWriter(tmp_path / "w", "massive")
     g, lo, act = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
     names = ["AAA", "BBB", "CCC", "DDD", "EEE", "SPY"]
     at = BAR - timedelta(minutes=30)
@@ -712,7 +712,7 @@ def _capture_lines(tmp_path) -> str:
             rows = [_row(kind, rank, symbol, security="ETF" if symbol == "SPY" else
                          "COMMON_STOCK", price=f"1{number}.0{rank}")
                     for rank, symbol in enumerate(turn[offset:offset + 3], start=1)]
-            writer.screener(rows, "webull", at + timedelta(minutes=number, seconds=offset))
+            writer.screener(rows, "massive", at + timedelta(minutes=number, seconds=offset))
     writer.close()
     (found,) = (tmp_path / "w").rglob("screener.jsonl")
     return found.read_text("utf-8")
