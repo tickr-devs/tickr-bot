@@ -345,6 +345,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if api.request_timeout_seconds <= 0:
         raise ConfigError("[api] request_timeout_seconds must be positive")
     if min(api.live_max_sockets, api.live_max_sockets_per_device, api.live_read_workers,
+           api.live_fast_read_workers,
            api.live_max_frame_bytes, api.live_max_watches, api.live_frames_per_minute) <= 0 \
             or min(api.live_beat_seconds, api.live_auth_recheck_seconds,
                    api.live_send_timeout_seconds, api.live_fast_watch_seconds,
@@ -472,7 +473,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
             max_sockets_per_device=api.live_max_sockets_per_device,
             beat_seconds=api.live_beat_seconds, silent_seconds=api.live_silent_seconds,
             auth_recheck_seconds=api.live_auth_recheck_seconds,
-            read_workers=api.live_read_workers, max_frame_bytes=api.live_max_frame_bytes,
+            read_workers=api.live_read_workers, fast_read_workers=api.live_fast_read_workers,
+            max_frame_bytes=api.live_max_frame_bytes,
             max_watches=api.live_max_watches, frames_per_minute=api.live_frames_per_minute,
             send_timeout_seconds=api.live_send_timeout_seconds,
             fast_watch_paths=api.live_fast_watch_paths,

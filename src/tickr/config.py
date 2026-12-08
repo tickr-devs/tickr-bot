@@ -341,6 +341,7 @@ class ApiConfig:
     live_silent_seconds: Decimal
     live_auth_recheck_seconds: Decimal
     live_read_workers: int
+    live_fast_read_workers: int
     live_max_frame_bytes: int
     live_max_watches: int
     live_frames_per_minute: int

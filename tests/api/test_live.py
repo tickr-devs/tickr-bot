@@ -22,6 +22,7 @@ from tickr import config
 from tickr.api import contract, live
 from tickr.api.server import (
     TOKEN_ROUTE_KIND,
+    Handler,
     make_remote_server,
     make_server,
     revoke_device,
@@ -147,6 +148,35 @@ def test_hello_then_a_watched_status_is_pushed(settings, serve):
     assert pushed["watch"] == "status" and pushed["rev"] == 1 and pushed["status"] == 200
     assert errors(schema("status-response-v1"), pushed["body"]) == []
     assert pushed["body"]["stale"] is False
+
+
+def test_a_slow_read_never_holds_back_the_fast_watches(settings, serve, monkeypatch):
+    """Reads that take long (a past day built for the first time) fill every read thread of the
+    socket; /status still builds on the fast watches' own thread."""
+    release = threading.Event()
+    call = Handler._live_call
+
+    def slow(self, method, target, key, body):
+        if target != "/status":
+            release.wait(WAIT)
+        return call(self, method, target, key, body)
+
+    monkeypatch.setattr(Handler, "_live_call", slow)
+    _, server, _ = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    slow_watches = [{"watch": f"slow{n}", "path": path, "have": None}
+                    for n, path in enumerate(["/days", "/performance", "/skipped"])]
+    assert len(slow_watches) > settings.live.read_workers
+    try:
+        with open_live(server, token) as ws:
+            send(ws, type="watch", id="w1", watches=[
+                *slow_watches, {"watch": "status", "path": "/status", "have": None}])
+            assert reply(ws, "w1")["status"] == 200
+            (pushed,) = frames(ws, "doc")
+            assert pushed["watch"] == "status" and not release.is_set()
+    finally:
+        release.set()
 
 
 def test_a_request_answers_what_http_answers(settings, serve):
