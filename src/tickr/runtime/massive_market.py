@@ -1,6 +1,8 @@
 """The bot's market data with the L1 side on Massive: `MassiveMarket` keeps the `MarketData`
-interface the loop, discovery and evaluation read, takes screeners, profiles and bars from the
-REST source it wraps, and takes every quote and stream trade from the Massive stream
+interface the loop, discovery and evaluation read, takes the screener lists from the source it
+wraps (`lists`), the instrument profiles from Massive's ticker table
+(`data.massive_profiles.MassiveProfiles`), the minute bars from the stream's bars
+(`runtime.massive_bars.StreamBars`), and takes every quote and stream trade from the Massive stream
 (`runtime.massive_feed.MassiveFeed`). There is no other quote source and no fallback: the Webull
 L1 socket and Webull snapshot reads are not used by the bot.
 
@@ -12,6 +14,11 @@ L1 socket and Webull snapshot reads are not used by the bot.
 - `snapshot` is discovery's quote read: it follows the symbols, waits at most
   `[market_data] discovery_first_book_wait_seconds` for the first book of those it has just
   followed, and returns the books there are (a symbol without one has no quote in that pass).
+- `bars` first asks the stream whether the bars received up to `[massive] bars_lane_lag_seconds`
+  ago can be read (`MassiveFeed.bars_refusal`: the bar lane failed or lags, the subscription is
+  not acknowledged, a hole is open), then whether any bar of the full market arrived within
+  `bars_stale_seconds` (a connected stream that stopped sending bars), and refuses with
+  `BarsRefused` when not. `bars_before` reads earlier sessions from REST only.
 - `poll` tells the listener of a transport change (`MassiveFeed.up`), once per change; the loop
   calls it every pass.
 
@@ -38,17 +45,20 @@ from tickr.data.base import (
     SessionBar,
     SourceRefused,
     StreamTrade,
+    SymbolsRefused,
 )
+from tickr.runtime.massive_bars import BarsRefused
 from tickr.runtime.massive_feed import MassiveFeed
 from tickr.types import Bar, Quote
 
 NO_SIDE = ""  # Massive's trade carries no aggressor side
 NO_SESSION = ""  # nor a session label; the capture keeps the provider time
 NO_CLOCK = ""
+NS_PER_SECOND = 1_000_000_000
 
 
-class RestMarketData(Protocol):
-    """The REST half of `MarketData` that `MassiveMarket` takes from its source."""
+class Lists(Protocol):
+    """The screener lists: `MarketData.screener` and the provider that names the capture."""
 
     @property
     def provider(self) -> str: ...
@@ -56,24 +66,49 @@ class RestMarketData(Protocol):
     def screener(self, kind: ScreenerKind,
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]: ...
 
+
+class Profiles(Protocol):
     def profiles(self, symbols: Sequence[str], *,
                  budget_reserve: int = 0) -> list[InstrumentProfile]: ...
 
+
+class Bars(Protocol):
     def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]: ...
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]: ...
 
+    def last_arrival_ns(self) -> int | None: ...
+
+
+def known_by(profiles: Profiles) -> Callable[[str], bool]:
+    """Whether a symbol is in the profiles' table (`StreamBars`' `known`): an unknown symbol is
+    False, a table that cannot be read raises."""
+    def known(symbol: str) -> bool:
+        try:
+            profiles.profiles([symbol])
+        except SymbolsRefused:
+            return False
+        return True
+    return known
+
 
 class MassiveMarket:
-    def __init__(self, config: Config, rest: RestMarketData, feed: MassiveFeed, *,
+    def __init__(self, config: Config, lists: Lists, profiles: Profiles, bars: Bars,
+                 feed: MassiveFeed, *,
                  now: Callable[[], datetime],
                  on_error: Callable[[str, Exception], None],
                  sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
-        self.rest = rest
+                 monotonic: Callable[[], float] = time.monotonic,
+                 clock_ns: Callable[[], int] = time.time_ns) -> None:
+        self.lists = lists
+        self.profile_source = profiles
+        self.bar_source = bars
         self.feed = feed
+        self._clock_ns = clock_ns
+        self._lag_ns = int(config.massive.bars_lane_lag_seconds * NS_PER_SECOND)
+        self._stale_ns = int(config.massive.bars_stale_seconds * NS_PER_SECOND)
         self._now = now
         self._on_error = on_error
         self._sleep = sleep
@@ -88,27 +123,39 @@ class MassiveMarket:
         self._up: bool | None = None  # the transport as last told; None before the first poll
         feed.ticks.listener = self
 
-    # --- REST reads, unchanged -------------------------------------------------------------
+    # --- lists, profiles and bars ---------------------------------------------------------
 
     @property
     def provider(self) -> str:
-        return self.rest.provider
+        return self.lists.provider
 
     def screener(self, kind: ScreenerKind,
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
-        return self.rest.screener(kind, session)
+        return self.lists.screener(kind, session)
 
     def profiles(self, symbols: Sequence[str], *,
                  budget_reserve: int = 0) -> list[InstrumentProfile]:
-        return self.rest.profiles(symbols, budget_reserve=budget_reserve)
+        return self.profile_source.profiles(symbols, budget_reserve=budget_reserve)
+
+    def _bars_readable(self) -> None:
+        now = self._clock_ns()
+        cause = self.feed.bars_refusal(now - self._lag_ns)
+        arrived = self.bar_source.last_arrival_ns()
+        if cause is None and (arrived is None or now - arrived > self._stale_ns):
+            cause = "bars_stale"
+        if cause is not None:
+            raise BarsRefused(cause, "the stream's minute bars")
 
     def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
-        return self.rest.bars(symbols, count, budget_reserve=budget_reserve, session=session)
+        self._bars_readable()
+        return self.bar_source.bars(symbols, count, budget_reserve=budget_reserve,
+                                    session=session)
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]:
-        return self.rest.bars_before(symbols, end, count, budget_reserve=budget_reserve)
+        # earlier sessions only, from REST aggregates: no stream state to vouch for
+        return self.bar_source.bars_before(symbols, end, count, budget_reserve=budget_reserve)
 
     def history_bars(self, symbol: str, span: BarSpan, end: datetime,
                      count: int) -> list[SessionBar]:
