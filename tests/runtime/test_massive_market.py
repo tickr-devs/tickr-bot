@@ -10,7 +10,8 @@ import pytest
 
 from tickr import config
 from tickr.data.base import BarSpan, SourceRefused, StreamNotice, StreamTrade
-from tickr.runtime.massive_feed import IdleFeed
+from tickr.runtime.market import StreamInbox
+from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
 from tickr.runtime.massive_market import MassiveMarket
 from tickr.types import Quote
 
@@ -41,6 +42,10 @@ class Listener:
         self.quotes: list[Quote] = []
         self.trades: list[StreamTrade] = []
         self.transport: list[bool] = []
+        self.withdrawn: list[str] = []
+
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        self.withdrawn.append(symbol)
 
     def on_quote(self, quote: Quote) -> None:
         self.quotes.append(quote)
@@ -165,3 +170,29 @@ def test_chart_bars_are_refused():
     _, _, _, _, market = rig()
     with pytest.raises(SourceRefused):
         market.history_bars("A", BarSpan.D, AT, 1)
+
+
+def test_subscribe_hands_the_book_the_stream_already_holds():
+    _, feed, _, _, market = rig()
+    market.snapshot(["A"])  # discovery followed A earlier
+    feed.ticks.subscribe(["A"], 0)
+    feed.ticks.add("quotes", [quote_row("A", 1.0)], 1, "t")
+    listener = Listener()
+    market.subscribe(["A", "B"], listener)  # B has no book yet
+    assert [q.symbol for q in listener.quotes] == ["A"]
+    market.subscribe(["A"], listener)  # already subscribed: not handed again
+    assert len(listener.quotes) == 1
+
+
+def test_a_book_that_is_not_firm_is_withdrawn_from_the_inbox():
+    _, feed, _, _, market = rig()
+    inbox = StreamInbox()
+    market.subscribe(["A"], inbox)
+    feed.ticks.subscribe(["A"], 0)
+    feed.ticks.add("quotes", [quote_row("A", 1.0)], 1, "t")
+    assert inbox.latest("A") is not None
+    not_firm = dict(quote_row("A", 1.1), indicators=str(min(QUOTE_BAD_INDICATORS)))
+    feed.ticks.add("quotes", [not_firm], 2, "t")
+    assert inbox.latest("A") is None and feed.ticks.book("A") is None
+    feed.ticks.add("quotes", [quote_row("A", 1.2)], 3, "t")
+    assert inbox.latest("A") is not None

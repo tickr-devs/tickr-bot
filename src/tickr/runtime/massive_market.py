@@ -136,11 +136,19 @@ class MassiveMarket:
         return [q for q in books if q is not None]
 
     def subscribe(self, symbols: Iterable[str], listener: QuoteListener) -> None:
+        """Follow `symbols` and hand the listener the book the stream already holds for each
+        newly subscribed one: Massive sends a quote only when the NBBO changes, so a symbol
+        followed earlier would otherwise have no quote until its next change."""
         wanted = set(symbols)
         self._follow(wanted)
         with self._lock:
             self._listener = listener
+            new = wanted - self._subscribed
             self._subscribed = self._subscribed | wanted
+        for symbol in sorted(new):
+            book = self.feed.ticks.book(symbol)
+            if book is not None:
+                self._call("quote", lambda book=book: listener.on_quote(book))
 
     def unsubscribe(self, symbols: Iterable[str]) -> None:
         gone = set(symbols)
@@ -194,6 +202,12 @@ class MassiveMarket:
             listener = self._listener if quote.symbol in self._subscribed else None
         if listener is not None:
             self._call("quote", lambda: listener.on_quote(quote))
+
+    def withdrawn(self, symbol: str) -> None:
+        with self._lock:
+            listener = self._listener if symbol in self._subscribed else None
+        if listener is not None:
+            self._call("quote", lambda: listener.on_quote_withdrawn(symbol))
 
     def trade(self, symbol: str, price: Decimal, size: Decimal, provider_time: datetime,
               receipt_time: datetime) -> None:

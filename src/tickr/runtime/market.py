@@ -78,7 +78,7 @@ PROFILE_RECORDER = "profile-recorder"  # its `what` for the profile recorder aft
 REFUSED_SYMBOLS_UNREAD = "refused-symbols-unread"
 STREAM_SUBSCRIPTIONS = "stream-subscriptions"
 STREAM_TICKS = "stream-ticks"
-STREAM_LOST_EXIT = "stream-lost"
+STREAM_LOST_EXIT = "stream-lost"  # the exit cause of a lost stream in earlier versions' journals
 DISCOVERY_THREAD = "tickr-discovery"
 
 
@@ -101,6 +101,14 @@ class StreamInbox:
                 self._latest[quote.symbol] = quote
                 if previous is not None:
                     self._previous[quote.symbol] = previous
+
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """A book that is no longer firm: `latest` serves nothing for the symbol until its
+        next quote (the previous quote stays for the price collar)."""
+        with self._lock:
+            withdrawn = self._latest.pop(symbol, None)
+            if withdrawn is not None:
+                self._previous[symbol] = withdrawn
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         with self._lock:
@@ -436,7 +444,6 @@ class MarketRuntime:
         self._sync_subscriptions()  # new candidates: on the next pass, a second later
         self._sync_ticks()
         self._flush_trades()
-        self._exit_on_stream_loss()
         if discover:
             self.discover()
             self.collect()  # a pass run in place (tests) is journaled in this same pass
@@ -706,24 +713,6 @@ class MarketRuntime:
         if rows is not None:
             self.profiles.submit(rows)  # read on their own thread: the loop never waits
         return rows
-
-    def _exit_on_stream_loss(self) -> None:
-        """Transport lost with a position open, in the regular session: market exit through
-        the normal path, after `stream_lost_exit_seconds` (spec 6)."""
-        now = self.now()
-        regular, _ = self._in_regular_session(now)
-        if not regular:
-            return
-        transport = self.health.transport
-        if transport.up:
-            return
-        since = transport.since or self._started
-        if now - since < timedelta(seconds=float(self.config.market_data.stream_lost_exit_seconds)):
-            return
-        positions = self._position_symbols()
-        for trade in self.engine.trades():
-            if trade.symbol in positions and not trade.exit_requested:
-                self.engine.request_exit(trade.trade_id, STREAM_LOST_EXIT)
 
     def discover(self) -> None:
         """Start one discovery pass on the discovery thread, in a session the active strategy

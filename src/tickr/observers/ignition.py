@@ -327,6 +327,9 @@ class Ignition:
 
     # -- the stream (QuoteListener) ----------------------------------------------------------
 
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """Paper trades read the next quote that arrives; nothing to forget here."""
+
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
             trade = self._trades.get(quote.symbol)
