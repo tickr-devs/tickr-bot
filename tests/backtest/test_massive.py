@@ -182,6 +182,19 @@ def test_an_answer_that_is_not_ok_is_refused(creds, tmp_path):
     assert len(saved) == 1 and KEY not in saved[0].read_text()
 
 
+
+def test_raw_answers_are_kept_as_received(creds, tmp_path):
+    day = date(2026, 11, 13)
+    label = ms(datetime.combine(day, time(0), NY))
+    body = {"status": "OK", "results": [{"T": "AAA", "o": 1.25, "h": 1.5, "l": 1, "c": 1.5,
+                                         "v": 10.5, "t": label}]}
+    wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": body})
+    source(wire, tmp_path).daily_bars(
+        ["AAA"], datetime.combine(day + timedelta(days=1), time(0), NY), 1)
+    (saved,) = tmp_path.glob("*-daily.json")
+    assert json.loads(saved.read_text()) == body  # numbers stay numbers
+
+
 def test_a_missing_key_is_named_never_valued(monkeypatch):
     monkeypatch.delenv(cfg().massive.api_key_variable, raising=False)
     with pytest.raises(HistoryReadFailed, match=cfg().massive.api_key_variable):

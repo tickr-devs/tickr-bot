@@ -138,28 +138,29 @@ class MassiveHistory:
             headers = {"Authorization": "Bearer " + credential(self._m.api_key_variable)}
             raw = _get(self._opener, url, headers, self._m.http_timeout_seconds)
         except ModelRefused as refused:
-            self._save(tag, {"failed": refused.cause}, failed=True)
+            self._save(tag, json.dumps({"failed": refused.cause}).encode(), failed=True)
             raise _failure(tag, refused) from None
         try:
             body = json.loads(raw, parse_float=Decimal)
         except (json.JSONDecodeError, UnicodeDecodeError):
-            self._save(tag, {"unreadable": True}, failed=True)
+            self._save(tag, raw, failed=True)
             raise HistoryReadFailed(tag, "answer is not JSON", False) from None
         ok = isinstance(body, dict) and body.get("status") == STATUS_OK \
             and isinstance(body.get("results", []), list)
-        self._save(tag, body, failed=not ok)
+        self._save(tag, raw, failed=not ok)
         if not ok:
             status = body.get("status") if isinstance(body, dict) else None
             raise HistoryReadFailed(tag, f"answer status {status!r}", False)
         return body
 
-    def _save(self, tag: str, body: Any, failed: bool) -> None:
+    def _save(self, tag: str, raw: bytes, failed: bool) -> None:
+        """The answer as received, byte for byte (numbers stay JSON numbers)."""
         if self._raw_dir is None or (tag in self._saved and not failed):
             return
         self._saved.add(tag)
         self._raw_dir.mkdir(parents=True, exist_ok=True)
         name = f"{self._started}-{self._requests:06d}-{tag}.json"
-        (self._raw_dir / name).write_text(json.dumps(body, default=str), "utf-8")
+        (self._raw_dir / name).write_bytes(raw)
 
     # ------------------------------------------------------------------------ instruments
 
