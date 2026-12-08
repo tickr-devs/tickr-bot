@@ -1441,6 +1441,18 @@ profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
 # without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
 # tickr.data.massive_profiles.
 profile_unknown_refresh_seconds = 300
+# Rows of each screener list (gainers, losers, top actives) built from Massive bars, at least 1; the model's list depth
+# (TOPN of the pinned table code), so the bot trades from the lists the model was trained on; read by
+# tickr.data.massive_lists.
+lists_size = 500
+# REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
+# snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
+# stream drop; read by tickr.data.massive_lists.
+snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
+# File under the data directory holding the model's previous closes for one trading day (computed the evening before
+# from the 20 earlier sessions' minute-bar files, before that day's splits); written by tickr.data.previous_closes.write,
+# read by tickr.data.previous_closes.read for the lists.
+previous_closes_file = "massive/previous-closes.json"
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
