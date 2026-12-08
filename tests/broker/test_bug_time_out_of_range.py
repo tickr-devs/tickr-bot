@@ -4,27 +4,25 @@ exception instead of MalformedResponse (hard rule 7, webull.py module docstring)
 `epoch_ms_to_utc` (src/tickr/broker/webull.py:740) checks only that the value is a positive
 whole number, then calls `datetime.fromtimestamp`, which raises OverflowError, ValueError or
 OSError past year 9999. `_bar_time` (webull.py:753) converts with `astimezone(UTC)`, which raises
-OverflowError at the edges of the datetime range. Snapshot `quote_time` and the stream
-`timestamp` share the first path, every bar reader the second. JSON numbers with an exponent
-reach the reader as Decimal (`parse_json`), so `1e30` on the wire is enough.
+OverflowError at the edges of the datetime range. Snapshot `quote_time` takes the first path,
+every bar reader the second. JSON numbers with an exponent reach the reader as Decimal
+(`parse_json`), so `1e30` on the wire is enough.
 
 Impact: runtime/evaluation.py catches (MarketDataError, BrokerError) around `bars`, so an
 OverflowError from a bar time passes through it; snapshot callers get a ValueError or
-OverflowError where a typed refusal is promised. (The stream path is wrapped by a catch-all in
-StreamSession.on_message.) Realistic only for a garbage body: low likelihood.
+OverflowError where a typed refusal is promised. Realistic only for a garbage body: low
+likelihood.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from types import SimpleNamespace
 
 import pytest
 
 from tickr.broker.webull import (
     MalformedResponse,
     parse_json,
-    quote_from_stream,
     read_bars,
     read_snapshot,
 )
@@ -43,16 +41,6 @@ def snapshot_body(quote_time_json: str):
 def test_snapshot_quote_time_out_of_range_is_malformed(quote_time):
     with pytest.raises(MalformedResponse):
         read_snapshot(snapshot_body(quote_time), RECEIPT)
-
-
-@pytest.mark.xfail(strict=True, reason=(
-    "bug: out-of-range times raise bare errors instead of MalformedResponse"))
-def test_stream_timestamp_out_of_range_is_malformed():
-    level = SimpleNamespace(price="10.00", size="100")
-    frame = SimpleNamespace(basic=SimpleNamespace(symbol="AAPL", timestamp="253402300800000"),
-                            bids=[level], asks=[level])
-    with pytest.raises(MalformedResponse):
-        quote_from_stream(frame, RECEIPT)
 
 
 @pytest.mark.xfail(strict=True, reason=(

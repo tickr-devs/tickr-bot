@@ -104,12 +104,9 @@ symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
 # bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
-# Seconds between REST snapshot reads of one working entry's symbol while its stream quote is older than
-# max_quote_age_seconds (a thin stock's L1 stream can stay silent for seconds while its book moves,
-# the snapshot then often shows a fresh quote; the snapshot quote passes the same age and window checks, so one as old
-# as the stream's still cancels the entry). All such symbols go in one request, so at most 60 / this many snapshot
-# requests a minute (20), and only while a working entry's stream quote is too old; they share the snapshot route
-# budget with discovery, whose pass stops early on a refusal and keeps its previous candidates; read by runtime.entries.
+# Interval between snapshot reads of a working entry's quote, in seconds. Not read any more:
+# working entries are judged by the Massive stream's quote alone. Kept only as an editable
+# setting the live-protection tests name; removed with its settings entry in the config clean-up.
 entry_snapshot_interval_seconds = 3
 # Weekly loss ceiling in USD (backlog T11): this New York week's NET realized loss after fees (Monday to today, wins
 # offset losses, as the daily rule counts a day) + open reservations + the new trade's planned loss must stay at or
@@ -963,9 +960,6 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Seconds the L1 transport may stay down with a position open, in the regular session, before the position is closed
-# through the normal exit path (spec 6: stream loss with a position = market exit); read by runtime.market.
-stream_lost_exit_seconds = 30
 # Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
 # Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
 # so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;
@@ -992,8 +986,15 @@ premarket_gainers_losers_rank_type = "PRE_MARKET"
 postmarket_gainers_losers_rank_type = "AFTER_MARKET"
 # Webull top-actives `rank_type` (RELATIVE_VOLUME_10D, as in the 2026-11-10 probe); read by broker.webull market data.
 top_actives_rank_type = "RELATIVE_VOLUME_10D"
-# Symbols per snapshot request (Webull docs: at most 100); read by data.discovery.
+# Symbols per discovery quote read from the Massive stream's books; read by data.discovery.
 snapshot_symbols_per_request = 100
+# Seconds a discovery quote read waits for the first Massive book of symbols it has just followed on the stream (a
+# symbol without one by then has no quote in that pass and is read again on the next); read by
+# runtime.massive_market. A chosen setting, not measured.
+discovery_first_book_wait_seconds = 2
+# Seconds between two looks at the stream's books during that wait; read by runtime.massive_market.
+# A chosen setting, not measured: short against the wait, long enough not to spin.
+discovery_first_book_poll_seconds = 0.05
 # Symbols per M1 bars request (Webull docs: 20; probe 2026-11-16: 21 refused with HTTP 417); read by data.discovery,
 # data.history (history pages) and runtime.evaluation.
 bars_symbols_per_request = 20

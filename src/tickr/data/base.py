@@ -214,6 +214,11 @@ class QuoteListener(Protocol):
 
     def on_notice(self, notice: StreamNotice) -> None: ...
 
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """The provider's book of `symbol` is no longer firm (a quote marked not firm): its
+        last quote must not be served as current."""
+        ...
+
     def on_trade(self, trade: StreamTrade) -> None:
         """A TICK message of a symbol subscribed for trades (`MarketData.set_ticks`)."""
         ...
@@ -306,6 +311,11 @@ class MarketData(Protocol):
     def tick_slots(self) -> frozenset[str]:
         """`held_ticks` plus the symbols a failed or raced TICK subscribe may have left at the
         provider: never delivered, but taking a slot until a `set_ticks` releases them."""
+        ...
+
+    def poll(self) -> None:
+        """Called by the loop every pass: a source that learns of transport changes by asking
+        tells the listener here (runtime.massive_market); a pushing source does nothing."""
         ...
 
 
@@ -448,3 +458,6 @@ class FakeMarketData:
 
     def tick_slots(self) -> frozenset[str]:
         return frozenset(self.ticked | self.ticks_maybe)
+
+    def poll(self) -> None:
+        """The fake pushes its transport changes (`transport`)."""

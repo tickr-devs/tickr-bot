@@ -126,9 +126,8 @@ Notes for both candidates (from the trading-core review of `strategy/simple.py`)
   free above `stream_reserved_symbols` (it shrinks at once when they need room). It changes at
   most once per `observer_resync_seconds` and not at all while a position or a working entry
   exists, except to give slots back. Its requests go through `subscribe_optional` /
-  `unsubscribe_optional` (broker/webull.py StreamSession): they wait while fewer than
-  `stream_reserved_subscribe_requests` would stay free in the route budget, and a failure is
-  journaled without a reconnect, so it never cuts the position's quotes. The quote arrives after the signal bar, so the first
+  `unsubscribe_optional` (runtime/massive_market.py): each symbol is followed once for the run on
+  the shared Massive stream, with no request budget, so it never cuts the position's quotes. The quote arrives after the signal bar, so the first
   ENTER usually comes a minute or more after it, inside `signal_valid_minutes`. A symbol left
   at WATCH (no slot, refused, or quote too late) counts as missed for no quote.
 - A valid signal can log ENTER on each of its up to `signal_valid_minutes`: count one

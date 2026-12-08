@@ -36,7 +36,6 @@ from tickr.broker.webull import (
 from tickr.data.base import (
     DelayedData,
     MarketData,
-    MarketDataError,
     ScreenerKind,
     ScreenerSession,
 )
@@ -371,10 +370,10 @@ def test_unknown_symbol_is_a_typed_symbols_refused():
         md.bars(["A", "DJT"], 5)
 
 
-def test_stream_not_implemented_is_refused():
+def test_webull_serves_no_quote_stream():
+    """Quotes and trades come from the Massive stream; the Webull adapter has no stream half."""
     md, _ = adapter()
-    with pytest.raises(MarketDataError):
-        md.subscribe(["A"], None)  # type: ignore[arg-type]
+    assert not any(hasattr(md, name) for name in ("subscribe", "unsubscribe", "set_ticks"))
 
 
 def test_from_config_uses_market_data_section():

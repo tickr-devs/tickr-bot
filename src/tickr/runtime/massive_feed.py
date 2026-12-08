@@ -31,7 +31,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Protocol
 
 from tickr.config import Config
 from tickr.model.errors import ModelRefused
@@ -85,11 +85,25 @@ def _price(value: Any) -> Decimal:
     return Decimal(str(value))
 
 
+class TickListener(Protocol):
+    """Told of every quote `BotTicks` takes as a book and every trade of a followed symbol, on
+    the stream's lane thread, outside `BotTicks`'s lock (runtime.massive_market)."""
+
+    def quote(self, quote: Quote) -> None: ...
+
+    def withdrawn(self, symbol: str) -> None: ...
+
+    def trade(self, symbol: str, price: Decimal, size: Decimal, provider_time: datetime,
+              receipt_time: datetime) -> None: ...
+
+
 class BotTicks:
     """The shared stream's trades/quotes sink for the bot (module text). Thread safe: the
-    stream's lanes call `add` and the gap methods, the bot loop the readers."""
+    stream's lanes call `add` and the gap methods, the bot loop the readers. `listener`, when
+    set, is told of each taken quote and each trade (`TickListener`)."""
 
     def __init__(self) -> None:
+        self.listener: TickListener | None = None
         self._lock = threading.Lock()
         self._books: dict[str, Quote] = {}
         self._acked: dict[str, int] = {}  # key -> receipt time (ns) of its latest acknowledgment
@@ -103,12 +117,27 @@ class BotTicks:
     # --- the stream side (model.stream.TickSink) --------------------------------------------
 
     def add(self, kind: str, rows: list[dict[str, Any]], recv_ns: int, source: str) -> int:
+        taken: list[Quote | str] = []  # a quote, or the symbol of a book withdrawn
         with self._lock:
             for row in rows:
                 if kind == "quotes":
-                    self._quote(row, recv_ns)
+                    quote = self._quote(row, recv_ns)
+                    if quote is not None:
+                        taken.append(quote)
                 else:
                     self._trade(row)
+        listener = self.listener
+        if listener is not None:
+            for quote in taken:
+                if isinstance(quote, str):
+                    listener.withdrawn(quote)
+                else:
+                    listener.quote(quote)
+            if kind != "quotes":
+                for row in rows:
+                    listener.trade(row["ticker"], _price(row["price"]),
+                                   _price(row.get("size") or 0), _time(row["sip_timestamp"]),
+                                   _time(recv_ns))
         return len(rows)
 
     def _acked_ns(self, symbol: str) -> int | None:
@@ -119,22 +148,26 @@ class BotTicks:
         own, market = self._acked.get(symbol), self._acked.get(MARKET)
         return own if own is not None else market
 
-    def _quote(self, row: Mapping[str, Any], recv_ns: int) -> None:
+    def _quote(self, row: Mapping[str, Any], recv_ns: int) -> Quote | str | None:
+        """The quote taken from `row`; the symbol when its book was withdrawn (not firm);
+        None when the row is not on a live subscription."""
         symbol = row["ticker"]
         acked = self._acked_ns(symbol)
         if acked is None or recv_ns < acked:
             self.counts["quotes_not_on_live_subscription"] += 1
-            return
+            return None
         if (_codes(row.get("indicators")) & QUOTE_BAD_INDICATORS
                 or QUOTE_BAD_CONDITION in _codes(row.get("conditions"))):
             self.counts["quotes_not_firm"] += 1
             self._books.pop(symbol, None)
-            return
+            return str(symbol)
         bid, ask = row.get("bid_price"), row.get("ask_price")
-        self._books[symbol] = Quote(
+        quote = Quote(
             symbol=symbol, bid=_price(bid or 0), ask=_price(ask or 0),
             bid_size=_price(row.get("bid_size") or 0), ask_size=_price(row.get("ask_size") or 0),
             provider_time=_time(row["sip_timestamp"]), receipt_time=_time(recv_ns))
+        self._books[symbol] = quote
+        return quote
 
     def _trade(self, row: Mapping[str, Any]) -> None:
         symbol = row["ticker"]

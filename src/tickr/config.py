@@ -393,7 +393,6 @@ class ApiConfig:
 @dataclass(frozen=True)
 class MarketDataConfig:
     discovery_interval_seconds: Decimal
-    stream_lost_exit_seconds: Decimal
     allowed_exchanges: tuple[str, ...]
     allowed_currencies: tuple[str, ...]
     screener_category: str
@@ -404,6 +403,8 @@ class MarketDataConfig:
     postmarket_gainers_losers_rank_type: str
     top_actives_rank_type: str
     snapshot_symbols_per_request: int
+    discovery_first_book_wait_seconds: Decimal
+    discovery_first_book_poll_seconds: Decimal
     bars_symbols_per_request: int
     bars_per_symbol: int
     discovery_bars_reserve_requests: int
@@ -1011,6 +1012,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
                           "stream_ticks_retry_seconds above 0")
+    if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
+        raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
+                          "and discovery_first_book_poll_seconds above 0")
     if md.refused_symbol_recheck_seconds <= 0:
         raise ConfigError("[market_data] refused_symbol_recheck_seconds must be above 0")
     if md.failure_detail_max_chars < 1:

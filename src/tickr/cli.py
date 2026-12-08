@@ -41,6 +41,7 @@ from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_feed import MassiveFeed
+from tickr.runtime.massive_market import MassiveMarket
 from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
@@ -150,7 +151,10 @@ def _webull_broker(cfg: config_module.Config) -> Broker:
 
 @dataclass(frozen=True)
 class RunAdapters:
-    """What `tickr run` talks to: the broker, market data, and the L1 stream's lifecycle."""
+    """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
+    data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
+    data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
+    without it `market` is used as it is."""
 
     broker: Broker
     market: MarketData
@@ -160,14 +164,21 @@ class RunAdapters:
     # when there is no real broker to read (the demo's simulated exchange keeps simulated time
     # and is not made for a second thread): those fields then stay null.
     display_reads: DisplayReads | None = None
+    on_feed: Callable[[MassiveFeed], MarketData] | None = None
 
 
 def _webull_run_adapters(cfg: config_module.Config,
                          on_stream_error: Callable[[str, Exception], None],
                          on_token_pending: Callable[[], None]) -> RunAdapters:
     from tickr.broker.webull import bot_adapters  # optional dependency
-    broker, market, stream = bot_adapters(cfg, on_stream_error, on_token_pending)
-    return RunAdapters(broker, market, stream.start, stream.stop, display_reads=broker)
+    broker, rest = bot_adapters(cfg, on_token_pending)
+    return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,
+                       on_feed=lambda feed: MassiveMarket(cfg, rest, feed, now=NOW,
+                                                          on_error=on_stream_error))
+
+
+def _nothing() -> None:
+    """No stream of the market data's own: the quotes come from the Massive feed."""
 
 
 def _webull_probe_adapters(cfg: config_module.Config) -> tuple[Broker, MarketData]:
@@ -1014,6 +1025,7 @@ def _run(path: Path) -> int:
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
             feed = MARKET_FEED(cfg)
+            source = adapters.market if adapters.on_feed is None else adapters.on_feed(feed)
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,
                 window_of=lambda at: current_window(calendar, cfg.session, at))
@@ -1025,7 +1037,7 @@ def _run(path: Path) -> int:
                             monotonic=MONOTONIC,
                             window_now=lambda: current_window(calendar, cfg.session, NOW()),
                             market_live=feed.up)
-            capture = CaptureWriter.from_config(cfg, adapters.market.provider)
+            capture = CaptureWriter.from_config(cfg, source.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
             try:
@@ -1040,7 +1052,7 @@ def _run(path: Path) -> int:
                 ignition = None
                 with store.transaction():
                     store.append(IGNITION_NOT_LOADED, {"cause": str(exc)}, run_id=run_id)
-            market = MarketRuntime(engine, cfg, adapters.market,
+            market = MarketRuntime(engine, cfg, source,
                                    health=StreamHealth.from_config(cfg), inbox=inbox,
                                    capture=capture, calendar=calendar, today_bars=today_bars,
                                    now=NOW, monotonic=MONOTONIC, spawn=DISCOVERY_SPAWN,
@@ -1055,7 +1067,7 @@ def _run(path: Path) -> int:
             entries_off = None
             evaluator, observers = None, None
             try:
-                wired = _evaluator(cfg, engine, adapters.market, inbox, calendar, today_bars,
+                wired = _evaluator(cfg, engine, source, inbox, calendar, today_bars,
                                    lambda: bot.last_broker_read_at, observers_refused)
             except ObserverError as exc:  # the bot still protects and exits; no entries
                 wired, entries_off = None, _entries_off(store, watch, run_id, exc)

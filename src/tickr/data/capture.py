@@ -318,6 +318,9 @@ class CaptureWriter:
             self._append(day, DISCOVERY_FILE, [line])
 
     # -- QuoteListener (stream)
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """Not captured: the capture keeps the quotes that arrived."""
+
     def on_quote(self, quote: Quote) -> None:
         self.quotes([quote], self._provider, STREAM_SOURCE)
 
