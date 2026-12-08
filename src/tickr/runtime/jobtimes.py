@@ -268,6 +268,20 @@ def chart_feed_credential_variables(config: Config) -> tuple[str, ...]:
     return (name,)
 
 
+def nightly_credential_variables(config: Config) -> tuple[str, ...]:
+    """The NAMES of the env-file variables the nightly fetch job receives: the Massive API key
+    only (`[massive] api_key_variable`), which its history reads need. Never a broker
+    credential, the account id or any other value of the env file."""
+    name = config.massive.api_key_variable
+    if not _SHELL_NAME.match(name):
+        raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got {name!r}")
+    brokers = {n for env in config.environments.values()
+               for n in (env.app_key_variable, env.app_secret_variable, env.account_variable)}
+    if name in brokers:
+        raise ConfigError("[massive] api_key_variable must not name a broker credential")
+    return (name,)
+
+
 def render_text(template: str, filled: dict[str, str]) -> str:
     names = set(_PLACEHOLDER.findall(template))
     unknown = sorted(names - set(filled))

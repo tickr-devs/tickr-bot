@@ -149,6 +149,19 @@ def test_the_chart_feed_reads_the_massive_key_only(config_path):
     assert jobtimes.chart_feed_credential_variables(off) == ()
 
 
+def test_the_nightly_fetch_reads_the_massive_key_only(config_path):
+    from dataclasses import replace
+
+    cfg = config_module.load(config_path)
+    assert jobtimes.nightly_credential_variables(cfg) == (cfg.massive.api_key_variable,)
+    env = cfg.environment
+    for bad, match in ((env.app_key_variable, "broker credential"),
+                       ("KEY; id", "shell variable name")):
+        changed = replace(cfg, massive=replace(cfg.massive, api_key_variable=bad))
+        with pytest.raises(config_module.ConfigError, match=match):
+            jobtimes.nightly_credential_variables(changed)
+
+
 def test_start_grace_must_cover_the_token_wait(config_path):
     text = re.sub(r"(?m)^watchdog_start_grace_seconds = .*$", "watchdog_start_grace_seconds = 300",
                   config_path.read_text("utf-8"))

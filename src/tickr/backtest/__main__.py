@@ -1,7 +1,7 @@
 """Command line: `python -m tickr.backtest <step> ...`. See docs/backtest.md.
 
-Fetch steps read the configured environment's market data (read-only) and need its
-credentials; `select` and `run` are offline."""
+Fetch steps read Massive's market data (read-only) and need its API key (`[massive]
+api_key_variable`); `select` and `run` are offline."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from tickr import config
-from tickr.backtest import fetch
+from tickr.backtest import fetch, massive
 from tickr.backtest.errors import BacktestError
 from tickr.backtest.sessions import sessions_before
 from tickr.backtest.settings import BacktestSettings, load_settings
@@ -31,7 +31,6 @@ from tickr.backtest.universe import (
     write_pool,
     write_refused,
 )
-from tickr.broker.base import BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import Config, ConfigError
 from tickr.data.base import MarketDataError
@@ -43,14 +42,8 @@ def _calendar(cfg: Config) -> SessionCalendar:
     return SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
 
 
-def _history(cfg: Config, out: Path) -> fetch.HistorySource:
-    return history_from_config_raw(cfg, out / "raw")
-
-
-def history_from_config_raw(cfg: Config, raw: Path) -> fetch.HistorySource:
-    from tickr.broker.webull import history_from_config
-
-    return history_from_config(cfg, raw_dir=raw)
+def _history(cfg: Config, settings: BacktestSettings, raw: Path) -> fetch.HistorySource:
+    return massive.history(cfg, settings, _calendar(cfg), raw_dir=raw)
 
 
 RULE_GAINERS = "gainers"
@@ -174,26 +167,27 @@ def main(argv: Sequence[str] | None = None) -> int:
 
             from tickr.backtest.nightly import RAW, run_nightly
 
-            history = history_from_config_raw(cfg, out / RAW)
+            history = _history(cfg, settings, out / RAW)
             outcome = run_nightly(history, _calendar(cfg), cfg, settings,
                                   replay_settings.history_sessions, out, args.seed,
                                   lambda: datetime.now(UTC))
             print(f"nightly: done, data ends {outcome.last_day}, {outcome.requests} requests")
             return 0
-        source = fetch.Steady(_history(cfg, out), settings)
+        source = fetch.Steady(_history(cfg, settings, out / "raw"), settings)
         if args.step in ("fetch-universe", "fetch-all"):
             symbols = fetch.fetch_universe(source, cfg, settings, out)
         if args.step in ("fetch-daily", "fetch-all"):
             if args.step == "fetch-daily":
                 symbols = [r["symbol"] for r in fetch.read_lines(out / fetch.UNIVERSE_FILE)]
-            fetch.fetch_daily(source, _calendar(cfg), cfg, symbols, args.first, args.last, out)
+            fetch.fetch_daily(source, _calendar(cfg), cfg, settings, symbols, args.first,
+                              args.last, out)
         if args.step == "fetch-all":
             step_select(cfg, settings, out, args.first, args.last)
         if args.step in ("fetch-minutes", "fetch-all"):
             runs = runs_from_pool(cfg, out, replay_settings.history_sessions)
             fetch.fetch_minutes(source, cfg, settings, runs, out)
         print(f"{args.step}: done, {source.requests} requests")
-    except (BacktestError, BrokerError, MarketDataError, ConfigError, CalendarRefused,
+    except (BacktestError, MarketDataError, ConfigError, CalendarRefused,
             ReplayError, SettingsError, OSError, tomllib.TOMLDecodeError) as exc:
         print(f"backtest refused: {exc}", file=sys.stderr)
         return 2
