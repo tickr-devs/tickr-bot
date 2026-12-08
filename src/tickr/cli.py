@@ -42,6 +42,7 @@ from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_feed import MassiveFeed
 from tickr.runtime.massive_market import MassiveMarket
+from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
@@ -589,6 +590,17 @@ def _webull_trade_events_source(cfg: config_module.Config) -> Any:
 TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _webull_trade_events_source
 
 
+def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventWakes | None:
+    """The account's trade events waking Detail reads, or None when `[orders]
+    trade_event_wakes` is off. The source is built on the events thread: a missing SDK or
+    credential leaves the bot to polling alone."""
+    if not cfg.orders.trade_event_wakes:
+        return None
+    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg), engine.wake_detail,
+                           connect_seconds=float(cfg.orders.event_wake_connect_seconds),
+                           reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds))
+
+
 def _bot_journal_changes(cfg: config_module.Config, since: datetime) -> list[dict[str, Any]]:
     """The running bot's `order-observed` journal rows since `since`: the time its own polling
     saw each order change, read from a read-only connection."""
@@ -1078,7 +1090,8 @@ def _run(path: Path) -> int:
                                   observers=observers, watch=watch,
                                   account_reads=account_reads, quote_file=quote_file,
                                   disk_free=DISK_FREE,
-                                  protection=LiveProtection(cfg, Path(path)))
+                                  protection=LiveProtection(cfg, Path(path)),
+                                  trade_events=_trade_event_wakes(cfg, engine))
             market.bind()
             feed.start()
             adapters.start_stream()
