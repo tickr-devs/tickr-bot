@@ -1462,6 +1462,13 @@ discovery_follow_max_lag_seconds = 5
 # Seconds between two log lines of the stream's lanes (depth, max depth, waited, max lag, handed per lane, and the
 # number of followed symbols), written by the bot loop's poll; read by tickr.runtime.massive_market.
 stream_stats_log_seconds = 60
+# Seconds a message may wait in the stream's router or trades/quotes lanes before the feed counts as down: the books are
+# then old without looking old, so the bot treats the lag as a drop (market-feed-down fence and its alert; a bot-watched
+# stop takes the drop's blind limit, [session] extended_stream_down_blind_seconds). Above
+# discovery_follow_max_lag_seconds, so discovery stops adding symbols first; below [session] extended_blind_seconds, so a
+# lag is never read as a quiet symbol. A chosen
+# bound, not measured; read by tickr.runtime.massive_feed.
+stream_lag_down_seconds = 10
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

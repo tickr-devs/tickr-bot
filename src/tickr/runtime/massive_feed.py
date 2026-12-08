@@ -41,7 +41,6 @@ from tickr.model.ticks import MARKET
 from tickr.types import Quote
 
 log = logging.getLogger(__name__)
-NS_PER_SECOND = 1_000_000_000  # unit factor
 
 NS_PER_SECOND = 10**9  # unit factor
 # Massive trade condition ids (massive.com/glossary/us/stocks/conditions-indicators, as the
@@ -262,6 +261,8 @@ class MassiveFeed:
         self._thread: threading.Thread | None = None
         self.run_failed: ModelRefused | None = None
         self._failure_logged = False
+        self._lag_down = float(cfg.massive.stream_lag_down_seconds)
+        self._lagging = False
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="massive-feed", daemon=True)
@@ -300,14 +301,29 @@ class MassiveFeed:
     def up(self) -> bool:
         """Whether the stream runs, has a live connection and every consumer of its trades and
         quotes still runs (one unreadable row ends its lane for the run: the feed is then half a
-        feed, and the bot treats it as down rather than read a frozen book or lose prints)."""
+        feed, and the bot treats it as down rather than read a frozen book or lose prints), and
+        its trades and quotes are not behind: while a message has waited in the router or a
+        trades/quotes lane longer than `[massive] stream_lag_down_seconds`, the books are old
+        without looking old, so the feed is down until the lanes catch up: the market-feed-down
+        fence and its alert, and a bot-watched stop takes the lag as a drop (its blind limit is
+        `[session] extended_stream_down_blind_seconds`, not the quiet-symbol one)."""
         if self.run_failed is not None or not self.stream.connected():
             return False
         failed = self.stream.ticks_failed()
         if failed is not None and not self._failure_logged:
             self._failure_logged = True
             log.error("massive feed: a trades/quotes consumer failed: %s", failed)
-        return failed is None
+        if failed is not None:
+            return False
+        lag = self.tick_lag_seconds(self.stream.clock())
+        lagging = lag > self._lag_down
+        if lagging != self._lagging:
+            self._lagging = lagging
+            if lagging:
+                log.error("massive feed: trades/quotes %.1f s behind, treated as down", lag)
+            else:
+                log.warning("massive feed: trades/quotes caught up")
+        return not lagging
 
 
 class IdleFeed(MassiveFeed):

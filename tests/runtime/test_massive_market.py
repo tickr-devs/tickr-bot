@@ -268,3 +268,40 @@ def test_feed_tick_lag_is_the_oldest_wait_of_the_router_and_tick_lanes():
     assert feed.tick_lag_seconds(NOW_NS) == 3.0
     feed.stream = StatsStream({"router": dict(lane), "AM": {"oldest_waiting_ns": 0}})
     assert feed.tick_lag_seconds(NOW_NS) == 0.0
+
+
+class LaggingStream(StatsStream):
+    def __init__(self):
+        super().__init__({"router": {"oldest_waiting_ns": None}, "Q": {"oldest_waiting_ns": None}})
+
+    def clock(self):
+        return NOW_NS
+
+    def connected(self):
+        return True
+
+    def ticks_failed(self):
+        return None
+
+
+def test_a_feed_whose_ticks_lag_past_the_bound_is_down_until_it_catches_up(caplog):
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    bound = float(cfg.massive.stream_lag_down_seconds)
+    assert bound > float(cfg.massive.discovery_follow_max_lag_seconds)
+    assert bound < float(cfg.session.extended_blind_seconds)
+    feed = MassiveFeed.__new__(MassiveFeed)
+    feed.run_failed, feed._failure_logged = None, False
+    feed._lag_down, feed._lagging = bound, False
+    feed.stream = stream = LaggingStream()
+    assert feed.up()
+    stream.lanes["Q"]["oldest_waiting_ns"] = NOW_NS - int(bound * NS_PER_SECOND)
+    assert feed.up()  # at the bound: up
+    stream.lanes["Q"]["oldest_waiting_ns"] = NOW_NS - int((bound + 1) * NS_PER_SECOND)
+    with caplog.at_level(logging.WARNING, logger="tickr.runtime.massive_feed"):
+        assert not feed.up()
+        assert not feed.up()
+        stream.lanes["Q"]["oldest_waiting_ns"] = None
+        assert feed.up()
+    assert [r.getMessage() for r in caplog.records] == [
+        f"massive feed: trades/quotes {bound + 1:.1f} s behind, treated as down",
+        "massive feed: trades/quotes caught up"]
