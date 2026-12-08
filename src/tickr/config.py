@@ -549,6 +549,10 @@ class MassiveConfig:
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
+    bars_backfill_settle_seconds: Decimal
+    bars_recent_minutes: int
+    bars_before_lookback_days: int
+    bars_kept_symbols: int
     calendar_lookback_days: int
     revision_poll_enabled: bool
     revision_store_dir: str
@@ -573,10 +577,6 @@ class MassiveConfig:
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal
     lists_size: int
-    bars_backfill_settle_seconds: Decimal
-    bars_recent_minutes: int
-    bars_before_lookback_days: int
-    bars_kept_symbols: int
     snapshot_path: str
 
 
