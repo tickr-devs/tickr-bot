@@ -738,6 +738,26 @@ def test_the_held_reference_is_the_pinned_ref_and_parses_a_set_again_only_when_i
     assert len(calls) == 5 and sealed.closed == later
 
 
+def test_held_records_are_the_pinned_rows_parsed_once_per_line(setup, monkeypatch):
+    _, _, _, given = setup
+    ctx = full.live_context(inputs.market_day(setup[0]))
+    assert ctx.code.bz.rows == ctx.records.rows  # the loaders and the cut read through it
+    path = str(next(p for p in sorted(Path(given.benzinga).glob("news-*"))
+                    if gzip.open(p, "rt").read().strip()))
+    pinned = list(inputs.research().feat.l1bz.rows(path))
+    parsed = []
+    loads = json.loads
+    monkeypatch.setattr(full.json, "loads", lambda text: parsed.append(text) or loads(text))
+    held = full.HeldRecords()
+    held.next_close()
+    assert list(held.rows(path)) == pinned and len(parsed) == len(pinned)
+    held.next_close()
+    assert list(held.rows(path)) == pinned and len(parsed) == len(pinned)
+    held.next_close()
+    held.next_close()
+    assert list(held.rows(path)) == pinned and len(parsed) == 2 * len(pinned)
+
+
 def test_receipts_are_required_and_the_cutoff_is_not_before_the_mark(live, tmp_path):
     today, bars, state, _, snap = live
     ctx = full.live_context(inputs.market_day(today))

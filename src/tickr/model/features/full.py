@@ -565,6 +565,8 @@ class LiveContext:
         self.session_policy = session_policy
         self.held = HeldFiles()
         self.refs = HeldReference()
+        self.records = HeldRecords()
+        code.bz.rows = self.records.rows  # the private l1bz: its loaders and l1feat's cut
 
     @property
     def names(self) -> list[str]:
@@ -635,6 +637,7 @@ class LiveContext:
             raise ModelRefused("table_rows_of_another_minute", f"minute {minute}")
         cols = ["sym", *code.names]
         with base._LOCK:
+            self.records.next_close()
             work = tempfile.mkdtemp(prefix="tickr-l1feat-")
             try:
                 held = _as_received(code, inputs, limit, Path(work) / "received", self.held)
@@ -808,6 +811,36 @@ class HeldReference:
             return out
 
         return SimpleNamespace(**{**vars(pinned), "Ref": ref})
+
+
+class HeldRecords:
+    """The Benzinga records parsed once and reused across the closes of one context. Every
+    close reads the same lines again: the captured files, their received copies, the training's
+    cut of them, then its news and earnings loaders. `rows` is the pinned `l1bz.rows` (each
+    non-blank line of the gzip file as its JSON object) with each line parsed only the first
+    time it is met; a line already met yields its parsed object again. The readers (the
+    loaders, the cut, `_held_lines`) never change a record. A close keeps the lines met at the
+    close before it and drops the rest, so the held lines are at most two closes' worth."""
+
+    def __init__(self) -> None:
+        self._now: dict[str, Any] = {}
+        self._before: dict[str, Any] = {}
+
+    def next_close(self) -> None:
+        self._before, self._now = self._now, {}
+
+    def rows(self, path: str) -> Any:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                record = self._now.get(line)
+                if record is None:
+                    record = self._before.get(line)
+                    if record is None:
+                        record = json.loads(line)
+                    self._now[line] = record
+                yield record
 
 
 def _held_lines(lines: Any, limit: int, source: str) -> tuple[list[str], bool, int]:
