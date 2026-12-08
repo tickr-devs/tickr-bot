@@ -585,6 +585,24 @@ def test_a_minute_evaluates_at_most_the_capped_candidates_best_first(tmp_path):
     assert len(rig.store.journal(evaluation.CANDIDATES_CAPPED)) == 1
 
 
+def test_a_remainder_put_aside_by_a_watch_entry_takes_only_the_capped_candidates(tmp_path):
+    rig = Rig(tmp_path)
+    cap = CFG.market_data.max_candidates_per_minute
+    symbols = [f"S{i:03d}" for i in range(cap + 30)]
+    for symbol in ["WAT", *symbols]:
+        rig.symbol(symbol)
+    rig.evaluator.watch = {"WAT"}
+    rig.strategy.verdicts["WAT"] = Verdict.ENTER
+    rig.evaluator.tick(Market(symbols))
+    (row,) = rig.store.journal(EVALUATION_STOPPED)
+    assert row.body["stage"] == "protect-first" and row.body["remaining"] == symbols[:cap]
+    (capped,) = rig.store.journal(evaluation.CANDIDATES_CAPPED)
+    assert capped.body["candidates"] == cap + 30 and capped.body["evaluated"] == cap
+    rig.strategy.seen.clear()
+    rig.evaluator.tick(Market(symbols))  # the remainder pass: the capped list only
+    assert [c.symbol for c in rig.strategy.seen] == symbols[:cap]
+
+
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
     rig = Rig(tmp_path)
     symbols = [f"S{i:02d}" for i in range(25)]
