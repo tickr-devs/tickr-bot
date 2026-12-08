@@ -251,11 +251,13 @@ wrapper and no job script:
   disabled, and writing the dispatch's end receipt from that evidence. For every ended machine with a run and a dispatch tag
   it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of its
   basis, the instance, run, token and end time, with no slack added. Basis `ec2`: EC2's
-  termination time. Basis `first_observed`: a machine that shut itself down shows only "User
-  initiated" with no date (StateReason Client.InstanceInitiatedShutdown), the normal end of a
-  pilot machine; for a machine the reaper saw live first, the end is then bounded from above by
-  the first pass that read it terminated (`<id>.seen-end`, that pass's start plus the function
-  timeout). A machine first seen already terminated without a time stays held. A 409 is retried at the
+  termination time. Basis `terminal_observed_by`: a machine that shut itself down shows only
+  "User initiated" with no date (StateReason Client.InstanceInitiatedShutdown), the normal end of
+  a pilot machine; for a machine the reaper saw live first, the end is then bounded from above by
+  the first EC2 answer that showed it terminated (`<id>.seen-end`, bound to the instance and its
+  dispatch: the clock after that answer, rounded up, plus one second). A shutting-down reading,
+  a termination request or an absent instance is no end. A machine first seen already
+  terminated without a time stays held. Readers also accept the earlier four-field receipt. A 409 is retried at the
   next pass; on a 412 the stored object is read and counts only if it is exactly that receipt
   (other bytes stay an error for a person). Until then the id stays pending with the time EC2
   showed, so the receipt is written again even after EC2 stops listing the machine. Launcher releases that read

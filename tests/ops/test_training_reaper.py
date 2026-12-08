@@ -1254,15 +1254,15 @@ def test_a_machine_that_shut_itself_down_gets_an_upper_bound_receipt(env):
     guest_end(m)
     hb = run(ec2, s3, NOW + 60)  # the first pass that reads it gone
     assert receipt(s3) == {
-        "basis": "first_observed",
+        "basis": "terminal_observed_by",
         "instance": "i-g",
         "run": RUN,
-        "terminated_at": NOW + 60 + PASS,  # the read lies inside that pass: its start + PASS
+        "terminated_at": NOW + 60 + 1,  # the read lies inside that pass: its start + PASS
         "token": TOK,
     }
     assert hb["pending"] == {} and hb["held"] == [] and hb["errors"] == []
     assert hb["confirmed"] == ["i-g"] and ec2.terminated == []
-    assert json.loads(s3.objects[OB + "i-g.seen-end"])["seen_at"] == NOW + 60 + PASS
+    assert json.loads(s3.objects[OB + "i-g.seen-end"])["seen_at"] == NOW + 60 + 1
     later = run(ec2, s3, NOW + 120)  # settled: nothing more
     assert later["pending"] == {} and later["errors"] == []
 
@@ -1275,8 +1275,8 @@ def test_the_first_terminated_reading_bounds_the_end_not_shutting_down(env):
     assert "i-g" in run(ec2, s3, NOW + 60)["pending"]
     guest_end(m)
     run(ec2, s3, NOW + 120)  # shutting-down is not the end: the first TERMINATED reading bounds it
-    assert receipt(s3)["terminated_at"] == NOW + 120 + PASS
-    assert receipt(s3)["basis"] == "first_observed"
+    assert receipt(s3)["terminated_at"] == NOW + 120 + 1
+    assert receipt(s3)["basis"] == "terminal_observed_by"
 
 
 def test_a_machine_first_seen_already_gone_without_a_time_stays_held(env):
@@ -1338,9 +1338,9 @@ def test_a_machine_held_by_the_earlier_reaper_is_settled_from_its_stored_reading
         hb["pending"]["i-g"].update(why="kill-at 1 passed", since=NOW - 900, ack=NOW - 200)
     s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
     out = run(ec2, s3)
-    bound = (NOW - 240 if field == "since" else NOW) + PASS
+    bound = NOW - 240 + PASS if field == "since" else NOW + 1
     assert receipt(s3) == json.loads(
-        reaper.end_receipt("i-g", RUN, TOK, bound, "first_observed")
+        reaper.end_receipt("i-g", RUN, TOK, bound, "terminal_observed_by")
     )
     assert out["pending"] == {} and out["confirmed"] == ["i-g"] and out["held"] == []
 
@@ -1356,7 +1356,7 @@ def test_a_first_tracking_reason_that_is_not_a_reading_of_it_gone_is_no_bound(en
     hb["pending"] = {"i-g": why}
     s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
     run(ec2, s3)
-    assert receipt(s3)["terminated_at"] == NOW + PASS  # this pass's own reading, not since
+    assert receipt(s3)["terminated_at"] == NOW + 1  # this pass's own reading, not since
 
 
 def test_a_stored_bound_still_settles_after_ec2_forgets_the_machine(env):
@@ -1368,4 +1368,31 @@ def test_a_stored_bound_still_settles_after_ec2_forgets_the_machine(env):
     ec2.hidden.add("i-g")
     s3.conflict_put.clear()
     hb = run(ec2, s3, NOW + 120)
-    assert receipt(s3)["terminated_at"] == NOW + 60 + PASS and hb["ended_unseen"] == ["i-g"]
+    assert receipt(s3)["terminated_at"] == NOW + 60 + 1 and hb["ended_unseen"] == ["i-g"]
+
+
+def test_the_terminated_reading_is_bound_to_its_instance_and_dispatch(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    run(ec2, s3, NOW + 60)
+    assert json.loads(s3.objects[OB + "i-g.seen-end"]) == {
+        "instance": "i-g",
+        "run": RUN,
+        "token": TOK,
+        "seen_at": NOW + 61,
+        "state": "terminated",
+    }
+
+
+def test_a_terminated_reading_naming_another_dispatch_is_no_end(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    other = {"instance": "i-g", "run": RUN, "token": "other", "seen_at": NOW, "state": "terminated"}
+    s3.objects[OB + "i-g.seen-end"] = (json.dumps(other, sort_keys=True) + "\n").encode()
+    hb = run(ec2, s3, NOW + 60)
+    assert RUN + "/dispatch/" + TOK + ".end" not in s3.objects and hb["held"] == ["i-g"]
+    assert any("another dispatch" in e for e in hb["errors"])

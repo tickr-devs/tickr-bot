@@ -30,13 +30,15 @@ sets both on the instance in the fleet request; the IAM policy allows terminatio
   {"basis", "instance", "run", "terminated_at", "token"} as sorted JSON and a newline: the run,
   token and instance it binds and its end time with no slack added. basis "ec2": EC2's
   termination time from StateTransitionReason; the launcher writes the same bytes from the same
-  fields, so two writers can only write equal bytes. basis "first_observed": a machine that shut
-  itself down (its job's stop, its money cutoff, its watchdog) shows only "User initiated" with
-  no date, so EC2 names no time; then, and only for a machine this reaper saw live first, the
-  end is bounded from above by the first pass that read it terminated (stored create-only as
-  <id>.seen-end: that pass's start + REAPER_PASS_SECONDS, the longest a pass runs). Only the
-  reaper writes this basis. A time EC2 names wins while no receipt is stored; a stored receipt
-  is never replaced. A machine first seen already terminated without a time stays held.
+  fields, so two writers can only write equal bytes. basis "terminal_observed_by": a machine
+  that shut itself down (its job's stop, its money cutoff, its watchdog) shows only "User
+  initiated" with no date, so EC2 names no time; then, and only for a machine this reaper saw
+  live first, the end is bounded from above by the first EC2 answer that showed it terminated
+  (stored create-only as <id>.seen-end, bound to the instance and its dispatch: the clock after
+  that answer, rounded up, plus one second). Only the reaper writes this basis. A time EC2 names
+  wins while no receipt is stored; a stored receipt is never replaced. A shutting-down reading,
+  a termination request or an absent instance is no end; a machine first seen already terminated
+  without a time stays held.
 
 An instance with the job tag but without the owner tag is listed as foreign and left alone.
 Every run ends with the heartbeat object, written conditionally on the version this pass read
@@ -70,6 +72,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 import os
 import re
 import time
@@ -90,16 +93,16 @@ def termination_time(reason: str) -> int | None:
     return calendar.timegm(time.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")) if m else None
 
 
-BASES = ("ec2", "first_observed")  # what an end receipt's time is: EC2's named time, or a bound
+BASES = ("ec2", "terminal_observed_by")  # an end receipt's time: EC2's named time, or a bound
 
 
 def end_receipt(iid: str, run: str, token: str, t: int, basis: str = "ec2") -> bytes:
     """The one definition of an end receipt (the launcher builds the same bytes for basis ec2).
     basis "ec2": t is the termination time EC2 names in StateTransitionReason. basis
-    "first_observed": EC2 named no time (a shutdown from inside the machine says only "User
-    initiated"); t is an UPPER BOUND, the latest moment at which the pass that first read the id
-    shutting-down or terminated could have made that read (its start + REAPER_PASS_SECONDS). Only
-    the reaper writes that basis."""
+    "terminal_observed_by": EC2 named no time (a shutdown from inside the machine says only "User
+    initiated"); t is an UPPER BOUND, the time taken after the successful EC2 answer that first
+    showed this exact id terminated (whole seconds, rounded up, plus one). Only the reaper writes
+    that basis."""
     assert basis in BASES
     d = {"basis": basis, "instance": iid, "run": run, "terminated_at": t, "token": token}
     return (json.dumps(d, sort_keys=True) + "\n").encode()
@@ -232,7 +235,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     later: dict = {}  # iid -> run and token tags seen after a first identity that named no dispatch
     gaps: list = []  # [from, to] of every stored gap
     gap, prev_time = cfg["gap"], cfg.get("prev_time")
-    pass_s = cfg["pass"]
+    pass_s, clock = cfg["pass"], cfg["clock"]
     seen_end: dict = {}  # iid -> upper bound of its end from the first pass that read it gone
     ob_ok = True
 
@@ -277,8 +280,8 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
                 done.add(iid)
             elif ext == "seen-end":
                 d = json.loads(get(k))
-                if type(d.get("seen_at")) is int:
-                    seen_end[iid] = d["seen_at"]
+                if type(d.get("seen_at")) is int and d.get("instance") == iid:
+                    seen_end[iid] = d  # checked against the first-seen identity when it is used
             elif ext == "later":
                 later[iid] = json.loads(get(k))
             elif name.startswith("gap-") and ext == "json":
@@ -384,24 +387,39 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             p["terminated_at"] = terms[iid]  # the heartbeat keeps the evidence until it is settled
         return False
 
-    def observe_gone(iid):
-        """This pass read the id TERMINATED (shutting-down is not yet the end): store the first
-        such reading as an upper bound of its end, create-only (<iid>.seen-end). A reading an
-        earlier pass made and kept only in its heartbeat counts as that earlier reading: its
-        unstored bound, or the time it was first tracked because it was read terminated with no
-        time. The read happened inside its pass: the bound is that pass's start + PASS seconds."""
+    def observe_gone(iid, read_at):
+        """An EC2 answer showed this exact id TERMINATED (shutting-down is not yet the end), and
+        read_at is the clock taken after that answer arrived: store the first such reading as an
+        upper bound of its end, create-only (<iid>.seen-end), bound to the instance and to the
+        dispatch of its first-seen identity. A reading an earlier pass made and kept only in its
+        heartbeat counts as that earlier reading: its unstored bound, or the time it was first
+        tracked because it was read terminated with no time (then the earlier pass's start plus
+        REAPER_PASS_SECONDS, the longest that pass could have run)."""
         if iid in seen_end:
             return
         p0 = prev_pending.get(iid) if isinstance(prev_pending.get(iid), dict) else {}
-        cands = [now]
+        cands = [math.ceil(read_at) + 1]  # whole seconds, rounded up, plus one for the rounding
         if type(p0.get("seen_at")) is int:
-            cands.append(p0["seen_at"] - pass_s)
+            cands.append(p0["seen_at"])
         if p0.get("why") == READ_TERMINATED and type(p0.get("since")) is int:
-            cands.append(p0["since"])
-        seen_at = min(cands) + pass_s
-        have = create(f"{ob}{iid}.seen-end", doc({"instance": iid, "seen_at": seen_at}), "seen-end")
-        if have is not None and type(json.loads(have).get("seen_at")) is int:
-            seen_end[iid] = json.loads(have)["seen_at"]
+            cands.append(p0["since"] + pass_s)
+        seen_at = min(cands)
+        ident = idents.get(iid, {})
+        proof = {
+            "instance": iid,
+            "run": ident.get("run", ""),
+            "token": ident.get("token", ""),
+            "seen_at": seen_at,
+            "state": "terminated",
+        }
+        have = create(f"{ob}{iid}.seen-end", doc(proof), "seen-end")
+        h_ = json.loads(have) if have is not None else {}
+        if (
+            type(h_.get("seen_at")) is int
+            and h_.get("instance") == iid
+            and (h_.get("run"), h_.get("token")) == (ident.get("run", ""), ident.get("token", ""))
+        ):
+            seen_end[iid] = h_["seen_at"]
         else:  # not durable: the heartbeat keeps it until a pass stores it
             p = pending.get(iid)
             if isinstance(p, dict):
@@ -435,10 +453,16 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             if create(f"{ob}{iid}.term", doc({"terminated_at": t}), "term") is not None:
                 terms[iid] = t
         basis = "ec2"
-        if t is None and ident.get("first_state") in LIVE and iid in seen_end:
+        se = seen_end.get(iid)
+        if isinstance(se, dict):  # a stored proof: it must name this identity's dispatch
+            ok = (se.get("run"), se.get("token")) == (run, tok)
+            se = se["seen_at"] if ok else None
+            if not ok:
+                hb["errors"].append(f"end {iid}: its terminated reading names another dispatch")
+        if t is None and ident.get("first_state") in LIVE and se is not None:
             # EC2 names no time (a shutdown from inside the machine), but this reaper saw the
-            # machine live and then read it gone: that first reading bounds its end from above
-            t, basis = seen_end[iid], "first_observed"
+            # machine live and then read it terminated: that first reading bounds its end
+            t, basis = se, "terminal_observed_by"
         if RUN_RE.fullmatch(run) and TOKEN_RE.fullmatch(tok):
             if t is None:
                 # a distinct hold: terminated, EC2 names no time, and no first reading of it gone
@@ -511,6 +535,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
 
     try:
         insts, hb["pages"] = listed(ec2, job, profile)
+        t_list = clock()  # after the whole listing answered: no reading in it is later
     except Exception as e:
         hb["errors"].append(f"listing: {code_of(e)}")
         insts = None
@@ -535,7 +560,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         lt = epoch(inst.get("LaunchTime"))
         ident = remember(iid, tags, state, lt)
         if state == "terminated":
-            observe_gone(iid)
+            observe_gone(iid, t_list)
             ended(iid, termination_time(inst.get("StateTransitionReason", "")))
         elif state == "shutting-down":
             # one-way to terminated: tracked by id from now on, whoever ended it
@@ -547,6 +572,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
     for iid in sorted(set(idents) - seen_ids - done):  # obligations the listing did not show
         try:
             inst = by_id(ec2, iid)
+            t_read = clock()
         except Exception as e:
             hb["errors"].append(f"tracked {iid}: {code_of(e)}")
             track(iid, idents[iid], "unread")
@@ -565,7 +591,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         tags = {t["Key"]: t["Value"] for t in inst.get("Tags", [])}
         state = inst["State"]["Name"]
         if state == "terminated":
-            observe_gone(iid)
+            observe_gone(iid, t_read)
             ended(iid, termination_time(inst.get("StateTransitionReason", "")))
         elif state == "shutting-down":
             p = track(iid, idents[iid], pending.get(iid, {}).get("why", "seen shutting down"))
@@ -590,6 +616,7 @@ def handler(event, context, ec2=None, s3=None, now=None):
         "max_life": int(os.environ["REAPER_MAX_LIFE_SECONDS"]),
         "gap": int(os.environ["REAPER_GAP_SECONDS"]),
         "pass": int(os.environ["REAPER_PASS_SECONDS"]),
+        "clock": (lambda: now) if now is not None else time.time,
     }
     hb_key = os.environ["REAPER_HEARTBEAT_KEY"]
     bucket = cfg["bucket"]
