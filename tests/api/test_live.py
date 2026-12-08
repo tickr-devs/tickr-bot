@@ -21,6 +21,7 @@ from websockets.sync.client import connect
 from tickr import config
 from tickr.api import contract, live
 from tickr.api.server import (
+    LIVE_READS,
     TOKEN_ROUTE_KIND,
     Handler,
     make_remote_server,
@@ -180,13 +181,53 @@ def test_a_slow_read_never_holds_back_the_fast_watches(settings, serve, monkeypa
 
 
 def test_a_request_answers_what_http_answers(settings, serve):
-    _, server, _ = serve(settings)
+    local, server, _ = serve(settings)
     contract.write_status(settings.status_path, status())
     token = paired(server, settings)
-    _, payload = remote(server, "GET", "/settings", token)
+    _, payload = request(local, "GET", "/settings")
     with open_live(server, token) as ws:
         answer = ask(ws, "r1", "GET", "/settings")
     assert answer["status"] == 200 and answer["body"] == doc(payload)
+
+
+@pytest.mark.parametrize("path", [
+    *sorted(LIVE_READS), "/days/2026-11-16", "/chart?symbol=ABCD&interval=5m&range=1d",
+    "/days/2026-11-16/trades"])
+def test_every_read_answers_the_phone_as_the_macs_port_answers_it(settings, serve, path):
+    """The socket runs its reads through the local listener's caches and sources: a route that
+    answers on the Mac's port answers the same over the phone's socket."""
+    from tickr.data.base import FakeMarketData
+
+    local, server, _ = serve(settings)
+    local.chart.use(FakeMarketData("fake"))
+    token = paired(server, settings)
+    mac, mac_body = request(local, "GET", path)
+    with open_live(server, token) as ws:
+        answer = ask(ws, "r1", "GET", path)
+    assert answer["status"] == mac.status, (path, answer)
+    if mac.status >= 400:
+        assert (answer["body"]["error"], answer["body"].get("cause")) == \
+            (doc(mac_body)["error"], doc(mac_body).get("cause")), path
+
+
+def test_the_socket_reads_the_chart_source_attached_to_the_local_listener(settings, serve):
+    """`python -m tickr.api` attaches the chart source to the local listener only: the phone's
+    listener shares it (one source), so its /chart is not left off."""
+    from tickr.api.chart import OFF_CAUSE
+    from tickr.data.base import FakeMarketData
+
+    local, server, _ = serve(settings)
+    assert server.chart is local.chart
+    token = paired(server, settings)
+    path = "/chart?symbol=ABCD&interval=5m&range=1d"
+    with open_live(server, token) as ws:
+        off = ask(ws, "r1", "GET", path)
+        assert off["status"] == 503 and off["body"]["cause"] == OFF_CAUSE
+        local.chart.use(FakeMarketData("fake"))
+        on = ask(ws, "r2", "GET", path)
+    mac, mac_body = request(local, "GET", path)
+    assert on["body"].get("cause") != OFF_CAUSE
+    assert (on["status"], on["body"]) == (mac.status, doc(mac_body))
 
 
 def test_no_token_or_a_wrong_one_is_refused_before_the_upgrade_and_counted(settings, serve):

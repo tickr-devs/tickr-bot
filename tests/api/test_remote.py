@@ -21,7 +21,9 @@ from tickr.api import __main__ as api_main
 from tickr.api import contract, devices
 from tickr.api.devices import DeviceFileError
 from tickr.api.server import (
-    GET_ROUTES,
+    LIVE_ACTIVITY,
+    LIVE_READS,
+    LIVE_WRITES,
     list_devices,
     make_remote_server,
     make_server,
@@ -39,6 +41,8 @@ from .test_server import ROOT, Clock, doc, request, schema
 REMOTE = "mac.example-tailnet.ts.net"
 NOW = T0 + timedelta(seconds=2)  # the servers' clock in these tests
 PHONE = "iPhone"  # the device name the owner pairs the phone under
+# A bearer GET that stays plain HTTP on the remote port (the apps' other reads go over GET /live).
+PROBE = LIVE_ACTIVITY
 
 
 def with_remote_hosts(cfg, *names):
@@ -137,7 +141,7 @@ def test_remote_host_with_port_allowed(tmp_path):
 
 
 def test_remote_refused_before_pairing(remote_api):
-    resp, payload = remote(remote_api, "GET", "/status", token="anything")
+    resp, payload = remote(remote_api, "GET", PROBE, token="anything")
     assert resp.status == 401
     assert doc(payload)["error"] == "unauthorized"
     assert "pair" in doc(payload)["cause"]
@@ -174,15 +178,11 @@ def test_pairing_needs_a_remote_host(tmp_path):
         pair(settings_from_config(cfg), PHONE)
 
 
-def test_paired_token_reads_status_and_queues_commands(remote_api, remote_settings):
+def test_paired_token_opens_the_remote_port(remote_api, remote_settings):
     token = paired(remote_api, remote_settings)
-    resp, _ = remote(remote_api, "GET", "/status", token=token)
+    resp, payload = remote(remote_api, "GET", PROBE, token=token)
     assert resp.status == 200
-    resp, payload = remote(remote_api, "POST", "/commands/entry-stop", token=token,
-                           body={"state": "on"})
-    assert resp.status == 202
-    assert doc(payload)["command"]["kind"] == "entry-stop-on"
-    assert contract.count_inbox(remote_settings.inbox) == 1
+    assert errors(schema("live-activity-v1"), doc(payload)) == []
 
 
 @pytest.mark.parametrize("header", [None, "Bearer wrong", "Basic abc", "bearer {token}",
@@ -200,13 +200,13 @@ def test_wrong_or_missing_token_refused_and_nothing_queued(remote_api, remote_se
 def test_repairing_revokes_the_old_token(remote_api, remote_settings):
     old = paired(remote_api, remote_settings)
     new = paired(remote_api, remote_settings)
-    assert remote(remote_api, "GET", "/status", token=old)[0].status == 401
-    assert remote(remote_api, "GET", "/status", token=new)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=old)[0].status == 401
+    assert remote(remote_api, "GET", PROBE, token=new)[0].status == 200
 
 
 def test_remote_origin_must_match(remote_api, remote_settings):
     token = paired(remote_api, remote_settings)
-    ok = remote(remote_api, "GET", "/status", token=token, headers={"Origin": f"https://{REMOTE}"})
+    ok = remote(remote_api, "GET", PROBE, token=token, headers={"Origin": f"https://{REMOTE}"})
     assert ok[0].status == 200
     resp, payload = remote(remote_api, "POST", "/commands/flatten", token=token, body={},
                            headers={"Origin": f"http://{REMOTE}"})
@@ -249,7 +249,7 @@ def test_remote_port_must_differ(tmp_path):
 def test_unreadable_hash_file_refuses_with_a_cause(remote_api, remote_settings):
     remote_settings.token_hash_path.parent.mkdir(parents=True, exist_ok=True)
     remote_settings.token_hash_path.write_bytes(b"\xff\xfe")
-    resp, payload = remote(remote_api, "GET", "/status", token="x")
+    resp, payload = remote(remote_api, "GET", PROBE, token="x")
     assert resp.status == 503
     assert "unreadable" in doc(payload)["cause"]
 
@@ -272,8 +272,8 @@ def test_a_pairing_code_buys_one_token_only(remote_api, remote_settings):
     token = doc(redeem(remote_api, code)[1])["token"]
     resp, payload = redeem(remote_api, code)
     assert resp.status == 401 and doc(payload)["error"] == "unauthorized"
-    assert remote(remote_api, "GET", "/status", token=code)[0].status == 401
-    assert remote(remote_api, "GET", "/status", token=token)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=code)[0].status == 401
+    assert remote(remote_api, "GET", PROBE, token=token)[0].status == 200
 
 
 def test_an_expired_pairing_code_is_refused_and_burnt(local_api, remote_settings):
@@ -296,10 +296,10 @@ def test_pairing_a_device_again_keeps_its_token_until_the_code_is_redeemed(remot
                                                                           remote_settings):
     token = paired(remote_api, remote_settings)
     code = link_code(pair(remote_settings, PHONE, now=NOW))
-    assert remote(remote_api, "GET", "/status", token=token)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=token)[0].status == 200
     new = doc(redeem(remote_api, code)[1])["token"]
-    assert remote(remote_api, "GET", "/status", token=token)[0].status == 401
-    assert remote(remote_api, "GET", "/status", token=new)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=token)[0].status == 401
+    assert remote(remote_api, "GET", PROBE, token=new)[0].status == 200
     assert [d.name for d in list_devices(remote_settings)] == [PHONE]
 
 
@@ -307,13 +307,13 @@ def test_two_devices_both_authenticate_and_revoking_one_keeps_the_other(remote_a
                                                                         remote_settings):
     phone = paired(remote_api, remote_settings)
     mac = paired(remote_api, remote_settings, "Mac")
-    assert remote(remote_api, "GET", "/status", token=phone)[0].status == 200
-    assert remote(remote_api, "GET", "/status", token=mac)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=phone)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=mac)[0].status == 200
     assert [d.name for d in list_devices(remote_settings)] == [PHONE, "Mac"]
     assert revoke_device(remote_settings, PHONE)
-    resp, payload = remote(remote_api, "GET", "/status", token=phone)
+    resp, payload = remote(remote_api, "GET", PROBE, token=phone)
     assert resp.status == 401 and doc(payload)["error"] == "unauthorized"
-    assert remote(remote_api, "GET", "/status", token=mac)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=mac)[0].status == 200
     assert not revoke_device(remote_settings, PHONE)
     assert [d.name for d in list_devices(remote_settings)] == ["Mac"]
 
@@ -324,7 +324,7 @@ def test_a_device_records_when_it_was_last_used_to_the_minute(local_api, remote_
         token = paired(server, remote_settings)
         used_at = NOW + timedelta(minutes=3, seconds=17)
         server.clock = Clock(used_at)
-        assert remote(server, "GET", "/status", token=token)[0].status == 200
+        assert remote(server, "GET", PROBE, token=token)[0].status == 200
         (device,) = list_devices(remote_settings)
         assert device.last_used_at == used_at.replace(second=0, microsecond=0)
         assert device.created_at == NOW
@@ -339,13 +339,13 @@ def test_the_old_single_token_file_migrates_as_device_default(remote_api, remote
     token = "a-token-paired-before-devices"
     remote_settings.token_hash_path.parent.mkdir(parents=True, exist_ok=True)
     remote_settings.token_hash_path.write_text(hashlib.sha256(token.encode()).hexdigest() + "\n")
-    assert remote(remote_api, "GET", "/status", token="wrong")[0].status == 401
-    assert remote(remote_api, "GET", "/status", token=token)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token="wrong")[0].status == 401
+    assert remote(remote_api, "GET", PROBE, token=token)[0].status == 200
     assert not remote_settings.token_hash_path.exists()
     assert [d.name for d in list_devices(remote_settings)] == ["default"]
     other = paired(remote_api, remote_settings)
-    assert remote(remote_api, "GET", "/status", token=token)[0].status == 200
-    assert remote(remote_api, "GET", "/status", token=other)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=token)[0].status == 200
+    assert remote(remote_api, "GET", PROBE, token=other)[0].status == 200
 
 
 def test_migration_finishes_after_a_crash_and_refuses_a_different_old_token(remote_settings):
@@ -379,7 +379,7 @@ def test_a_wrong_token_is_compared_against_every_device_in_constant_time(monkeyp
 def test_an_unreadable_device_list_refuses_with_a_cause(remote_api, remote_settings, text):
     remote_settings.devices_path.parent.mkdir(parents=True, exist_ok=True)
     remote_settings.devices_path.write_text(text, "latin-1")
-    resp, payload = remote(remote_api, "GET", "/status", token="x")
+    resp, payload = remote(remote_api, "GET", PROBE, token="x")
     assert resp.status == 503
     assert "unreadable" in doc(payload)["cause"]
 
@@ -400,7 +400,7 @@ def test_an_unreadable_device_file_never_leaks_its_path(remote_api, remote_setti
         return real(self, *args, **kwargs)
 
     monkeypatch.setattr(type(remote_settings.devices_path), "read_text", read_text)
-    resp, payload = remote(remote_api, "GET", "/status")  # unauthenticated
+    resp, payload = remote(remote_api, "GET", PROBE)  # unauthenticated
     assert resp.status == 503
     body = payload.decode() if isinstance(payload, bytes) else str(payload)
     assert doc(payload)["cause"] == f"device_list_unreadable:{type(fails).__name__}"
@@ -522,14 +522,12 @@ def test_idempotency_key_does_not_replace_the_token(remote_api, remote_settings)
     headers = {"Idempotency-Key": "phone:1"}
     resp, _ = remote(remote_api, "POST", "/commands/emergency", body={}, headers=headers)
     assert resp.status == 401
+    # With the token it is still no command: commands go over GET /live (test_live.py).
+    resp, _ = remote(remote_api, "POST", "/commands/emergency", token=token, body={},
+                     headers=headers)
+    assert resp.status == 404
     assert not remote_settings.idempotency.exists()
-    resp, first = remote(remote_api, "POST", "/commands/emergency", token=token, body={},
-                         headers=headers)
-    assert resp.status == 202
-    resp, again = remote(remote_api, "POST", "/commands/emergency", token=token, body={},
-                         headers=headers)
-    assert resp.status == 202 and again == first
-    assert contract.count_inbox(remote_settings.inbox) == 1
+    assert contract.count_inbox(remote_settings.inbox) == 0
 
 
 def test_idle_connection_on_the_remote_port_is_closed_before_any_token(remote_settings):
@@ -615,18 +613,18 @@ def test_the_simulator_has_a_token_of_its_own_beside_the_phone(remote_api, remot
     assert resp.status == 401
     # Each token opens its own Host only: a copy of the Simulator's file opens nothing from the
     # tailnet, and the phone's token is not the Simulator's.
-    resp, _ = remote(remote_api, "GET", "/status", token=token)
+    resp, _ = remote(remote_api, "GET", PROBE, token=token)
     assert resp.status == 401
     resp, _ = simulator(remote_api, "GET", "/status", token=phone)
     assert resp.status == 401
     # The phone keeps working: pairing the Simulator never revokes it.
-    resp, _ = remote(remote_api, "GET", "/status", token=phone)
+    resp, _ = remote(remote_api, "GET", PROBE, token=phone)
     assert resp.status == 200
     # A new Simulator token revokes the Simulator's old one only.
     pair_simulator(remote_settings)
     resp, _ = simulator(remote_api, "GET", "/status", token=token)
     assert resp.status == 401
-    resp, _ = remote(remote_api, "GET", "/status", token=phone)
+    resp, _ = remote(remote_api, "GET", PROBE, token=phone)
     assert resp.status == 200
 
 
@@ -638,7 +636,7 @@ def test_unpair_simulator_revokes_its_token_only(remote_api, remote_settings):
     assert not remote_settings.simulator_token_hash_path.exists()
     resp, _ = simulator(remote_api, "GET", "/status", token=token)
     assert resp.status == 403  # the loopback Host is closed again
-    resp, _ = remote(remote_api, "GET", "/status", token=phone)
+    resp, _ = remote(remote_api, "GET", PROBE, token=phone)
     assert resp.status == 200
 
 
@@ -653,43 +651,18 @@ def test_a_forwarded_request_never_gets_the_simulator_host(remote_api, remote_se
     assert resp.status == 403
 
 
-def test_the_phone_reads_the_chart_source_attached_to_the_local_listener(local_api, remote_api,
-                                                                        remote_settings):
-    """`python -m tickr.api` attaches the chart source to the local listener only: the phone's
-    listener shares it (one source), so its GET /chart is not left off."""
-    from tickr.api.chart import OFF_CAUSE
-    from tickr.data.base import FakeMarketData
-
-    assert remote_api.chart is local_api.chart
+@pytest.mark.parametrize(("method", "path"), [
+    *[("GET", route) for route in sorted(LIVE_READS) if route != PROBE],
+    ("GET", "/days/2026-11-16"),
+    ("GET", "/chart?symbol=ABCD&interval=5m&range=1d"), *sorted(LIVE_WRITES)])
+def test_the_apps_reads_and_commands_are_not_plain_http(remote_api, remote_settings, method, path):
+    """On the remote port the apps read and command over GET /live only (test_live.py): the
+    same request as plain HTTP, with a valid token, is a 404 and changes nothing."""
     token = paired(remote_api, remote_settings)
-    path = "/chart?symbol=ABCD&interval=5m&range=1d"
-    resp, payload = remote(remote_api, "GET", path, token=token)
-    assert resp.status == 503 and doc(payload)["cause"] == OFF_CAUSE
-    local_api.chart.use(FakeMarketData("fake"))
-    resp, payload = remote(remote_api, "GET", path, token=token)
-    local, served_locally = request(local_api, "GET", path)
-    # Both listeners now answer from the same source (here without a calendar to read it by).
-    assert doc(payload).get("cause") != OFF_CAUSE
-    assert (resp.status, payload) == (local.status, served_locally)
-
-
-@pytest.mark.parametrize("path", [
-    *[route for route in GET_ROUTES if route != "/"], "/days/2026-11-16",
-    "/chart?symbol=ABCD&interval=5m&range=1d", "/days/2026-11-16/trades"])
-def test_every_get_route_answers_the_phone_as_it_answers_the_mac(local_api, remote_api,
-                                                                 remote_settings, path):
-    """The phone's listener reads through the local one's caches and sources: a route that
-    answers on the Mac's port answers the same on the phone's (#668: /chart was off there)."""
-    from tickr.data.base import FakeMarketData
-
-    local_api.chart.use(FakeMarketData("fake"))
-    token = paired(remote_api, remote_settings)
-    mac, mac_body = request(local_api, "GET", path)
-    phone, phone_body = remote(remote_api, "GET", path, token=token)
-    assert phone.status == mac.status, (path, phone_body)
-    if mac.status >= 400:
-        assert (doc(phone_body)["error"], doc(phone_body).get("cause")) == \
-            (doc(mac_body)["error"], doc(mac_body).get("cause")), path
+    resp, payload = remote(remote_api, method, path, token=token,
+                           body=None if method == "GET" else {})
+    assert resp.status == 404 and doc(payload)["error"] == "not_found", path
+    assert contract.count_inbox(remote_settings.inbox) == 0
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [
