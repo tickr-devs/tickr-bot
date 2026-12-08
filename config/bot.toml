@@ -1454,6 +1454,14 @@ snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
 # from the 20 earlier sessions' minute-bar files, before that day's splits); written by tickr.data.previous_closes.write,
 # read by tickr.data.previous_closes.read for the lists.
 previous_closes_file = "massive/previous-closes.json"
+# Seconds the oldest message waiting in the stream's router or trades/quotes lanes may have waited for discovery to
+# follow new symbols on the stream; above it a discovery pass follows none and reads only the books of symbols already
+# followed, so the stops of open trades keep reading a stream that catches up. A chosen bound, not measured (the lanes'
+# lag at the open is what stream_stats_log_seconds measures); read by tickr.runtime.massive_market.
+discovery_follow_max_lag_seconds = 5
+# Seconds between two log lines of the stream's lanes (depth, max depth, waited, max lag, handed per lane, and the
+# number of followed symbols), written by the bot loop's poll; read by tickr.runtime.massive_market.
+stream_stats_log_seconds = 60
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

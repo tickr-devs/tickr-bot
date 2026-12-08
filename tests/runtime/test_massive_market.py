@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from decimal import Decimal as D
 from pathlib import Path
@@ -11,8 +12,8 @@ import pytest
 from tickr import config
 from tickr.data.base import BarSpan, SourceRefused, StreamNotice, StreamTrade
 from tickr.runtime.market import StreamInbox
-from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
-from tickr.runtime.massive_market import MassiveMarket
+from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed, MassiveFeed
+from tickr.runtime.massive_market import NS_PER_SECOND, MassiveMarket
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +33,12 @@ class Feed(IdleFeed):
     def __init__(self) -> None:
         super().__init__()
         self.connected = True
+        self.waiting_since: dict[str, int | None] = {}  # lane -> oldest waiting receipt ns
+
+    def stats(self):
+        return {name: {"depth": 0 if at is None else 1, "max_depth": 1, "handed": 0,
+                       "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
+                       "failed": None} for name, at in self.waiting_since.items()}
 
     def up(self) -> bool:
         return self.connected
@@ -196,3 +203,68 @@ def test_a_book_that_is_not_firm_is_withdrawn_from_the_inbox():
     assert inbox.latest("A") is None and feed.ticks.book("A") is None
     feed.ticks.add("quotes", [quote_row("A", 1.2)], 3, "t")
     assert inbox.latest("A") is not None
+
+
+# --- the stream's load: lanes logged, discovery follows nothing new while they lag -----------
+
+NOW_NS = 1_000 * NS_PER_SECOND
+
+
+def lagging_rig():
+    cfg, feed, clock, errors, market = rig()
+    market._clock_ns = lambda: NOW_NS
+    return cfg, feed, clock, market
+
+
+def test_a_lagging_stream_follows_no_new_discovery_symbol_and_keeps_the_followed_books():
+    cfg, feed, _clock, market = lagging_rig()
+    feed.ticks.subscribe(["A"], 0)
+    feed.ticks.add("quotes", [quote_row("A", 1.0)], 1, "t")
+    market.snapshot(["A"])
+    limit = float(cfg.massive.discovery_follow_max_lag_seconds)
+    feed.waiting_since = {"Q": NOW_NS - int((limit + 1) * NS_PER_SECOND), "AM": None}
+    quotes = market.snapshot(["A", "B"])
+    assert [q.symbol for q in quotes] == ["A"]
+    assert feed.followed == {"A"}  # B is not followed while the lanes lag
+    feed.waiting_since = {"Q": NOW_NS - int(limit * NS_PER_SECOND)}  # at the bound: follows
+    market.snapshot(["A", "B"])
+    assert feed.followed == {"A", "B"}
+
+
+def test_a_lagging_bar_lane_alone_does_not_stop_following():
+    _cfg, feed, _clock, market = lagging_rig()
+    feed.waiting_since = {"AM": NOW_NS - 3_600 * NS_PER_SECOND, "T": None}
+    market.snapshot(["B"])
+    assert feed.followed == {"B"}
+
+
+def test_the_lanes_are_logged_once_per_interval(caplog):
+    cfg, feed, clock, market = lagging_rig()
+    feed.waiting_since = {"router": None, "Q": NOW_NS - 2 * NS_PER_SECOND}
+    with caplog.at_level(logging.WARNING, logger="tickr.runtime.massive_market"):
+        market.poll()
+        market.poll()
+        clock.t += float(cfg.massive.stream_stats_log_seconds)
+        market.poll()
+    lines = [r.getMessage() for r in caplog.records if "stream lanes" in r.getMessage()]
+    assert len(lines) == 2
+    assert "Q depth=1 max_depth=1 waited=2.0s" in lines[0] and "router depth=0" in lines[0]
+
+
+class StatsStream:
+    def __init__(self, lanes):
+        self.lanes = lanes
+
+    def stats(self):
+        return self.lanes
+
+
+def test_feed_tick_lag_is_the_oldest_wait_of_the_router_and_tick_lanes():
+    feed = MassiveFeed.__new__(MassiveFeed)
+    lane = {"oldest_waiting_ns": None}
+    feed.stream = StatsStream({"router": dict(lane), "AM": {"oldest_waiting_ns": 0},
+                               "T": {"oldest_waiting_ns": NOW_NS - 3 * NS_PER_SECOND},
+                               "Q": {"oldest_waiting_ns": NOW_NS - NS_PER_SECOND}})
+    assert feed.tick_lag_seconds(NOW_NS) == 3.0
+    feed.stream = StatsStream({"router": dict(lane), "AM": {"oldest_waiting_ns": 0}})
+    assert feed.tick_lag_seconds(NOW_NS) == 0.0

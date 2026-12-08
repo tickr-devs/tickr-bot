@@ -12,7 +12,11 @@ L1 socket and Webull snapshot reads are not used by the bot.
 - `snapshot` is discovery's quote read: it follows the symbols, waits at most
   `[market_data] discovery_first_book_wait_seconds` for the first book of those it has just
   followed, and returns the books there are (a symbol without one has no quote in that pass).
-- `poll` tells the listener of a transport change (`MassiveFeed.up`), once per change; the loop
+  While the stream's router or trades/quotes lanes lag more than `[massive]
+  discovery_follow_max_lag_seconds`, it follows nothing new and returns the books of symbols
+  already followed: the open trades' stops read the same stream, and they come first.
+- `poll` logs the stream's lanes every `[massive] stream_stats_log_seconds` and tells the
+  listener of a transport change (`MassiveFeed.up`), once per change; the loop
   calls it every pass.
 
 The listener is called on the stream's lane thread; a listener failure is caught here and
@@ -20,6 +24,7 @@ handed to `on_error`, so it never ends the lane."""
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -45,6 +50,9 @@ from tickr.types import Bar, Quote
 NO_SIDE = ""  # Massive's trade carries no aggressor side
 NO_SESSION = ""  # nor a session label; the capture keeps the provider time
 NO_CLOCK = ""
+NS_PER_SECOND = 1_000_000_000  # unit factor
+
+log = logging.getLogger(__name__)
 
 
 class RestMarketData(Protocol):
@@ -71,8 +79,13 @@ class MassiveMarket:
                  now: Callable[[], datetime],
                  on_error: Callable[[str, Exception], None],
                  sleep: Callable[[float], None] = time.sleep,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 monotonic: Callable[[], float] = time.monotonic,
+                 clock_ns: Callable[[], int] = time.time_ns) -> None:
         self.rest = rest
+        self._clock_ns = clock_ns
+        self._max_lag = float(config.massive.discovery_follow_max_lag_seconds)
+        self._stats_every = float(config.massive.stream_stats_log_seconds)
+        self._stats_at: float | None = None  # monotonic time of the last stats line
         self.feed = feed
         self._now = now
         self._on_error = on_error
@@ -126,6 +139,18 @@ class MassiveMarket:
         return new
 
     def snapshot(self, symbols: Sequence[str]) -> list[Quote]:
+        """Discovery's quotes (module text). While the stream's trades and quotes lag more than
+        `[massive] discovery_follow_max_lag_seconds`, no symbol is newly followed: the pass gets
+        the books of symbols already followed only, so discovery never adds load to a stream
+        the open trades' stops read their quotes from."""
+        lag = self.feed.tick_lag_seconds(self._clock_ns())
+        if lag > self._max_lag:
+            unfollowed = sorted(set(symbols) - self._followed)
+            if unfollowed:
+                log.warning("massive stream lags %.1f s: %d discovery symbols not followed",
+                            lag, len(unfollowed))
+            return [q for q in (self.feed.ticks.book(s) for s in symbols if s in self._followed)
+                    if q is not None]
         new = self._follow(symbols)
         deadline = self._monotonic() + self._wait
         while new and self._monotonic() < deadline:
@@ -179,7 +204,10 @@ class MassiveMarket:
         return self.held_ticks()
 
     def poll(self) -> None:
-        """Tell the listener when the stream went up or down since the last poll."""
+        """Tell the listener when the stream went up or down since the last poll, and log the
+        stream's lanes every `[massive] stream_stats_log_seconds` (depth and lag per lane: the
+        measurement of what the followed symbols cost)."""
+        self._log_stats()
         up = self.feed.up()
         with self._lock:
             listener, changed = self._listener, up != self._up
@@ -188,6 +216,26 @@ class MassiveMarket:
             self._up = up
         detail = "massive stream up" if up else "massive stream not connected"
         self._call("transport", lambda: listener.on_transport(up, self._now(), detail))
+
+    def _log_stats(self) -> None:
+        now = self._monotonic()
+        if self._stats_at is not None and now - self._stats_at < self._stats_every:
+            return
+        self._stats_at = now
+        lanes = self.feed.stats()
+        if not lanes:
+            return
+        at_ns = self._clock_ns()
+        parts = []
+        for name, lane in lanes.items():
+            oldest = lane["oldest_waiting_ns"]
+            waited = 0.0 if oldest is None else max(0, at_ns - oldest) / NS_PER_SECOND
+            parts.append(f"{name} depth={lane['depth']} max_depth={lane['max_depth']} "
+                         f"waited={waited:.1f}s max_lag={lane['max_lag_ns'] / NS_PER_SECOND:.1f}s "
+                         f"handed={lane['handed']}")
+        # warning level: the run configures no logging, so Python's default handler prints only
+        # warnings and above (to stderr, the container log)
+        log.warning("massive stream lanes: followed=%d %s", len(self._followed), "; ".join(parts))
 
     # --- the stream's lane thread (runtime.massive_feed.TickListener) ---------------------
 

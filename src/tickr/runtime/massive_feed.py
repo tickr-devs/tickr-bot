@@ -36,11 +36,12 @@ from typing import Any, Protocol
 from tickr.config import Config
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import credential
-from tickr.model.stream import SharedStream
+from tickr.model.stream import BARS, SharedStream
 from tickr.model.ticks import MARKET
 from tickr.types import Quote
 
 log = logging.getLogger(__name__)
+NS_PER_SECOND = 1_000_000_000  # unit factor
 
 NS_PER_SECOND = 10**9  # unit factor
 # Massive trade condition ids (massive.com/glossary/us/stocks/conditions-indicators, as the
@@ -283,6 +284,19 @@ class MassiveFeed:
         for symbol in sorted(symbols):
             self.stream.add(symbol)
 
+    def stats(self) -> dict[str, dict[str, Any]]:
+        """Per lane of the stream (router, AM, T, Q): depth, lag and the oldest waiting
+        message's receipt (`SharedStream.stats`)."""
+        return self.stream.stats()
+
+    def tick_lag_seconds(self, now_ns: int) -> float:
+        """How long the oldest message waiting in the router or a trades/quotes lane has
+        waited, in seconds; 0 when none waits. The bar lane is left out: its lag refuses the
+        bars on its own (`bars_refusal`)."""
+        waiting = [lane["oldest_waiting_ns"] for name, lane in self.stats().items()
+                   if name != BARS and lane["oldest_waiting_ns"] is not None]
+        return max(0, now_ns - min(waiting)) / NS_PER_SECOND if waiting else 0.0
+
     def up(self) -> bool:
         """Whether the stream runs, has a live connection and every consumer of its trades and
         quotes still runs (one unreadable row ends its lane for the run: the feed is then half a
@@ -313,6 +327,9 @@ class IdleFeed(MassiveFeed):
 
     def follow(self, symbols: frozenset[str]) -> None:
         self.followed |= symbols
+
+    def stats(self) -> dict[str, dict[str, Any]]:
+        return {}
 
     def up(self) -> bool:
         return True
