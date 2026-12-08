@@ -55,7 +55,7 @@ class Feed(IdleFeed):
 
     def stats(self):
         return {name: {"depth": 0 if at is None else 1, "max_depth": 1, "handed": 0,
-                       "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
+                       "replaced": 0, "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
                        "failed": None} for name, at in self.waiting_since.items()}
 
     def up(self) -> bool:
@@ -319,6 +319,7 @@ def test_the_lanes_are_logged_once_per_interval(caplog):
     lines = [r.getMessage() for r in caplog.records if "stream lanes" in r.getMessage()]
     assert len(lines) == 2
     assert "Q depth=1 max_depth=1 waited=2.0s" in lines[0] and "router depth=0" in lines[0]
+    assert "replaced=0" in lines[0]
 
 
 class StatsStream:

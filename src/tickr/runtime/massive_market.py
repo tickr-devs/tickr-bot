@@ -415,7 +415,7 @@ class MassiveMarket:
             waited = 0.0 if oldest is None else max(0, at_ns - oldest) / NS_PER_SECOND
             parts.append(f"{name} depth={lane['depth']} max_depth={lane['max_depth']} "
                          f"waited={waited:.1f}s max_lag={lane['max_lag_ns'] / NS_PER_SECOND:.1f}s "
-                         f"handed={lane['handed']}")
+                         f"handed={lane['handed']} replaced={lane['replaced']}")
         # warning level: the run configures no logging, so Python's default handler prints only
         # warnings and above (to stderr, the container log)
         log.warning("massive stream lanes: followed=%d %s", len(self._followed), "; ".join(parts))

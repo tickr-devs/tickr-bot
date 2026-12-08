@@ -368,7 +368,8 @@ class SharedStream:
                 return False
             self.symbols.add(symbol)
             if self._ws is not None and not self.market:
-                self._send(self._ws, self._tick_params([symbol]))
+                ws = self._ws
+                self._caller_send(ws, lambda: self._send(ws, self._tick_params([symbol])))
             return True
 
     def remove(self, symbol: str) -> bool:
@@ -389,9 +390,27 @@ class SharedStream:
             self._open.pop(symbol, None)
             self.ticks.down([symbol], now, UNFOLLOWED, now_mono)
             if self._ws is not None and not self.market:
+                ws = self._ws
                 self.requests.append((self._conn, now, tuple(params), "unsubscribe"))
-                self._ws.send(json.dumps({"action": "unsubscribe", "params": ",".join(params)}))
+                self._caller_send(ws, lambda: ws.send(json.dumps(
+                    {"action": "unsubscribe", "params": ",".join(params)})))
             return True
+
+    def _caller_send(self, ws: Any, send: Callable[[], None]) -> None:
+        """A request sent from a caller's thread (`add`, `remove`), not the socket's. A failed
+        send (the socket closing under it) must not end the caller's loop: it is counted and
+        logged, and the connection is closed, so the next login sends the followed set as it
+        is now (a symbol removed is not in it, one added is)."""
+        try:
+            send()
+        except Exception as exc:  # noqa: BLE001 - any transport failure ends this connection
+            self.counts["caller_send_failed"] += 1
+            log.warning("stream: a request from the bot failed on connection %d (%s); "
+                        "reconnecting", self._conn, type(exc).__name__)
+            try:
+                ws.close()
+            except Exception:  # noqa: BLE001 - already closing; the reader sees the end
+                pass
 
     def _login(self, ws: Any) -> None:
         with self._lock:
@@ -399,8 +418,11 @@ class SharedStream:
 
     def _acked(self, param: str, recv_ns: int, recv_mono: int) -> None:
         with self._lock:
+            # Not an entry dropped by `remove` (a late answer would make the symbol live
+            # again), nor one sent after this acknowledgment arrived (it answers an older one).
             entry = next((e for e in reversed(self.acks.get(param, []))
-                          if e.conn == self._conn and e.acked_ns is None), None)
+                          if e.conn == self._conn and e.acked_ns is None
+                          and e.dropped_ns is None and e.sent_ns <= recv_ns), None)
             if entry is None:
                 self.counts["unexpected_ack"] += 1
                 return

@@ -547,3 +547,44 @@ def test_the_bot_stream_keeps_one_waiting_quote_per_symbol_the_model_stream_all(
     bot = SharedStream(CFG0, DayBars(DAY), ticks.TickStore(DAY), lambda *a, **k: None,
                        latest_quotes=True)
     assert bot.lanes["Q"].latest_by is not None and bot.lanes["T"].latest_by is None
+
+
+class Wire:
+    """A logged-in socket as `add`/`remove` see it: records requests, or fails every send."""
+
+    def __init__(self, fail=False):
+        self.fail, self.sent, self.closed = fail, [], False
+
+    def send(self, text):
+        if self.fail:
+            raise ConnectionError("closed under the send")
+        self.sent.append(json.loads(text))
+
+    def close(self):
+        self.closed = True
+
+
+def test_a_failed_request_from_the_bot_ends_the_connection_not_the_caller(make):
+    stream, *_ = make([])
+    stream._ws = Wire(fail=True)
+    assert stream.add("AAPL") and stream.remove("AAPL")  # neither raises into the bot's loop
+    assert stream.counts["caller_send_failed"] == 2 and stream._ws.closed
+    assert "AAPL" not in stream.symbols  # the next login sends the followed set as it is
+
+
+def test_an_acknowledgment_answers_no_removed_or_later_request(make):
+    now = [START]
+    stream, *_ = make([], clock=lambda: now[0])
+    stream._ws = Wire()
+    stream.add("AAPL")
+    now[0] += 10
+    stream.remove("AAPL")
+    stream._acked("T.AAPL", now[0], 0)  # a late answer to the removed request
+    assert stream.counts["unexpected_ack"] == 1
+    now[0] += 10
+    stream.add("AAPL")
+    stream._acked("T.AAPL", now[0] - 5, 0)  # arrived before the new request was sent
+    assert stream.counts["unexpected_ack"] == 2
+    stream._acked("T.AAPL", now[0], 0)
+    assert stream.counts["unexpected_ack"] == 2
+    assert stream.acks["T.AAPL"][-1].acked_ns == now[0]
