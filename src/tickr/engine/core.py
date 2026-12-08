@@ -2485,8 +2485,10 @@ class Engine:
                 "stop_price": shown, "by": TRAIL_BY,
                 "broker_order_id": detail.broker_order_id}, key=cid, run_id=self.run_id)
             return
+        # The row of the old price: within a cent of it, whatever way Webull rounds a half cent
+        # (the targets, whole cents above the cent the old stop shows, were matched first).
         if (pending is not None and detail.stop_price is not None and row.stop_price is not None
-                and detail.stop_price == shown_price(row.stop_price)
+                and abs(detail.stop_price - row.stop_price) < CENT
                 and self.monotonic() - pending[1]
                 >= float(self.config.session.regular_trail_confirm_seconds)):
             self._trailing.pop(cid)
