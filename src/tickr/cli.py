@@ -185,9 +185,14 @@ def _webull_run_adapters(cfg: config_module.Config,
         bars.append(StreamBars(cfg, calendar, known_by(profiles)))
         return bars[-1]
 
+    def on_feed(feed: MassiveFeed) -> MarketData:
+        if len(bars) != 1:  # run builds exactly one bars sink, before it builds the feed
+            raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(bars)}")
+        return MassiveMarket(cfg, rest, profiles, bars[0], feed, now=NOW,
+                             on_error=on_stream_error)
+
     return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,
-                       on_feed=lambda feed: MassiveMarket(cfg, rest, profiles, bars[-1], feed,
-                                                          now=NOW, on_error=on_stream_error),
+                       on_feed=on_feed,
                        stream_bars=stream_bars)
 
 

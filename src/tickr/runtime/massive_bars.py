@@ -124,6 +124,7 @@ class StreamBars:
         self._recent: dict[int, dict[str, Bar]] = {}  # minute start ms -> symbol -> bar
         self._kept: dict[str, dict[int, Bar]] = {}  # symbol -> minute start ms -> bar
         self._latest_ms: int | None = None
+        self._arrived_ns: int | None = None  # receipt of the latest bar of any symbol
         # the bot starts mid-day: everything before the first bar it receives is a hole
         self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
@@ -160,6 +161,7 @@ class StreamBars:
             if day != self._day:  # an earlier day, or one ahead of the clock: never served
                 self.counts["bars_not_today"] += 1
                 return
+            self._arrived_ns = arrived
             self._recent.setdefault(start_ms, {})[symbol] = bar
             if symbol in self._kept:
                 self._kept[symbol][start_ms] = bar
@@ -208,6 +210,11 @@ class StreamBars:
             for hole in self._holes:
                 if hole.down_ns == down and hole.up_ns is None:
                     hole.up_ns = up
+
+    def last_arrival_ns(self) -> int | None:
+        """When the latest bar of today (of any symbol) was received, None before the first."""
+        with self._lock:
+            return self._arrived_ns
 
     def refusal(self, cutoff: Any) -> str | None:
         """`bars_gap` while a hole has no known last minute (the stream is down or has sent no

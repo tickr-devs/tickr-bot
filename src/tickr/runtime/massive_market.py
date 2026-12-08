@@ -14,11 +14,11 @@ L1 socket and Webull snapshot reads are not used by the bot.
 - `snapshot` is discovery's quote read: it follows the symbols, waits at most
   `[market_data] discovery_first_book_wait_seconds` for the first book of those it has just
   followed, and returns the books there are (a symbol without one has no quote in that pass).
-- `bars` / `bars_before` first ask the stream whether the bars received up to
-  `[massive] bars_backfill_settle_seconds` ago can be read (`MassiveFeed.bars_refusal`: the bar
-  lane failed or lags, the subscription is not acknowledged, a hole is open) and refuse with
-  `BarsRefused` when not, so a stream that stopped sending bars never serves bars that stand
-  still.
+- `bars` first asks the stream whether the bars received up to `[massive] bars_lane_lag_seconds`
+  ago can be read (`MassiveFeed.bars_refusal`: the bar lane failed or lags, the subscription is
+  not acknowledged, a hole is open), then whether any bar of the full market arrived within
+  `bars_stale_seconds` (a connected stream that stopped sending bars), and refuses with
+  `BarsRefused` when not. `bars_before` reads earlier sessions from REST only.
 - `poll` tells the listener of a transport change (`MassiveFeed.up`), once per change; the loop
   calls it every pass.
 
@@ -79,6 +79,8 @@ class Bars(Protocol):
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]: ...
 
+    def last_arrival_ns(self) -> int | None: ...
+
 
 def known_by(profiles: Profiles) -> Callable[[str], bool]:
     """Whether a symbol is in the profiles' table (`StreamBars`' `known`): an unknown symbol is
@@ -105,7 +107,8 @@ class MassiveMarket:
         self.bar_source = bars
         self.feed = feed
         self._clock_ns = clock_ns
-        self._settle_ns = int(config.massive.bars_backfill_settle_seconds * NS_PER_SECOND)
+        self._lag_ns = int(config.massive.bars_lane_lag_seconds * NS_PER_SECOND)
+        self._stale_ns = int(config.massive.bars_stale_seconds * NS_PER_SECOND)
         self._now = now
         self._on_error = on_error
         self._sleep = sleep
@@ -135,7 +138,11 @@ class MassiveMarket:
         return self.profile_source.profiles(symbols, budget_reserve=budget_reserve)
 
     def _bars_readable(self) -> None:
-        cause = self.feed.bars_refusal(self._clock_ns() - self._settle_ns)
+        now = self._clock_ns()
+        cause = self.feed.bars_refusal(now - self._lag_ns)
+        arrived = self.bar_source.last_arrival_ns()
+        if cause is None and (arrived is None or now - arrived > self._stale_ns):
+            cause = "bars_stale"
         if cause is not None:
             raise BarsRefused(cause, "the stream's minute bars")
 
@@ -147,6 +154,7 @@ class MassiveMarket:
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
                     budget_reserve: int = 0) -> list[Bar]:
+        # earlier sessions only, from REST aggregates: no stream state to vouch for
         return self.bar_source.bars_before(symbols, end, count, budget_reserve=budget_reserve)
 
     def history_bars(self, symbol: str, span: BarSpan, end: datetime,
