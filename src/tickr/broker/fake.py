@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 
 from tickr.broker.base import (
     AccountBalance,
@@ -22,6 +22,7 @@ from tickr.broker.base import (
     ReplaceAck,
 )
 from tickr.broker.enrollment import BrokerAccount, TokenState
+from tickr.risk.ticks import CENT
 from tickr.types import (
     ComboRole,
     OrderDetail,
@@ -46,7 +47,10 @@ class FakeBroker:
     Scripted outcomes for `replace_stop_price` (`replace_outcomes`): "ack" (default: same id,
     new stop price), "new-id" (the old order is CANCELLED and a new one with id
     `<old>-r` carries the new price), "refuse", "unknown" (changed, reply lost),
-    "unknown-lost" (not changed), "rate-limited", "not-found"."""
+    "unknown-lost" (not changed), "rate-limited", "not-found".
+
+    With `cent_rows`, the order rows it returns show stop and limit prices rounded to the cent,
+    half up, as Webull's do for sub-dollar prices (docs/webull-facts.md)."""
 
     account_present: bool = True
     trading_permitted: bool = True
@@ -73,6 +77,7 @@ class FakeBroker:
     # What tradability(symbol) returns per symbol; a symbol not listed raises BrokerError.
     tradable: dict[str, Tradability] = field(default_factory=dict)
     tradability_reads: int = 0
+    cent_rows: bool = False
     tradability_budget: bool = True  # what can_read_tradability() answers
 
     def script(self, *outcomes: str) -> None:
@@ -108,8 +113,18 @@ class FakeBroker:
     def positions(self) -> list[Position]:
         return [p for p in self.holdings.values() if p.quantity != 0]
 
+    def _row(self, order: OrderDetail) -> OrderDetail:
+        if not self.cent_rows:
+            return order
+
+        def cents(price: Decimal | None) -> Decimal | None:
+            return None if price is None else price.quantize(CENT, rounding=ROUND_HALF_UP)
+
+        return replace(order, stop_price=cents(order.stop_price),
+                       limit_price=cents(order.limit_price))
+
     def open_orders(self) -> list[OrderDetail]:
-        return [o for o in self.orders.values() if not o.state.terminal]
+        return [self._row(o) for o in self.orders.values() if not o.state.terminal]
 
     def order_history(self, wanted: Collection[str], max_pages: int) -> list[OrderDetail]:  # noqa: ARG002 - one page
         """Every order, as Detail shows it, but those in `history_hidden` (not listed yet);
@@ -117,9 +132,12 @@ class FakeBroker:
         self.history_reads += 1
         if self.history_down:
             raise BrokerError("history down")
-        return [o for cid, o in self.orders.items() if cid not in self.history_hidden]
+        return [self._row(o) for cid, o in self.orders.items() if cid not in self.history_hidden]
 
     def order_detail(self, client_order_id: str) -> OrderDetail:
+        return self._row(self._stored(client_order_id))
+
+    def _stored(self, client_order_id: str) -> OrderDetail:
         try:
             return self.orders[client_order_id]
         except KeyError as exc:
@@ -199,7 +217,7 @@ class FakeBroker:
             raise OrderNotFound(client_order_id)
         if outcome == "unknown-lost":
             raise OutcomeUnknown("scripted: request lost")
-        order = self.order_detail(client_order_id)
+        order = self._stored(client_order_id)
         if outcome == "new-id":
             self.orders[client_order_id] = replace(order, state=OrderState.CANCELLED,
                                                    raw_status="CANCELLED")
@@ -216,7 +234,7 @@ class FakeBroker:
         return self.place_budget is None or count <= self.place_budget
 
     def cancel(self, client_order_id: str) -> None:
-        order = self.order_detail(client_order_id)
+        order = self._stored(client_order_id)
         if order.state.terminal:
             raise Refused("TERMINAL", "order already terminal")
         self.orders[client_order_id] = replace(order, state=OrderState.CANCELLED,
@@ -230,7 +248,7 @@ class FakeBroker:
 
     def fill(self, client_order_id: str, quantity: Decimal, price: Decimal) -> None:
         """Fill `quantity` more at `price`, updating the position."""
-        order = self.order_detail(client_order_id)
+        order = self._stored(client_order_id)
         if order.state.terminal:
             raise ValueError("cannot fill a terminal order")
         filled = order.filled_quantity + quantity

@@ -1389,6 +1389,12 @@ stream_stats_log_seconds = 60
 # lag is never read as a quiet symbol. A chosen
 # bound, not measured; read by tickr.runtime.massive_feed.
 stream_lag_down_seconds = 10
+# Seconds a symbol stays followed on the stream after the last read that asked for it (a discovery pass, the extended
+# watch); then its trades and quotes are unsubscribed unless it is an open position, a working entry, a WATCH symbol, a
+# candidate or an observer symbol. Keeps the followed set to what the lists hold now: a set that only grew reached 2,944
+# symbols by the regular open and its quotes outran the process. Three discovery passes; a chosen bound, not measured;
+# read by tickr.runtime.massive_market.
+unfollow_after_seconds = 180
 # REST path of Massive's grouped daily bars (the session's date is appended): which tickers traded that session; read by
 # tickr.data.previous_closes.
 grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"

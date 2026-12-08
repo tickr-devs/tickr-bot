@@ -7,9 +7,12 @@ through `BarSinks`), the instrument profiles from Massive's ticker table
 (`runtime.massive_feed.MassiveFeed`). There is no other quote source and no fallback: the Webull
 L1 socket and Webull snapshot reads are not used by the bot.
 
-- `subscribe*` follow the symbols on the stream (Massive keeps no per-connection symbol cap, and a
-  followed symbol stays on the connection for the run); the listener hears quotes and trades
-  only of the symbols subscribed now, so the loop's subscription set keeps its meaning.
+- `subscribe*` follow the symbols on the stream (Massive keeps no per-connection symbol cap); the
+  listener hears quotes and trades only of the symbols subscribed now, so the loop's subscription
+  set keeps its meaning. A followed symbol that is not subscribed and that no read asked for
+  within `[massive] unfollow_after_seconds` is unsubscribed from the stream at the next `poll`
+  (`MassiveFeed.unfollow_idle`), so the followed set is what the lists and the loop hold now,
+  not everything a list ever held that day.
 - `set_ticks` names the symbols whose trades the listener hears (`StreamTrade`, with no side or
   session: Massive's trade carries neither).
 - `snapshot` is discovery's quote read: it follows the symbols, waits at most
@@ -312,11 +315,14 @@ class MassiveMarket:
     # --- quotes from the stream ------------------------------------------------------------
 
     def _follow(self, symbols: Iterable[str]) -> set[str]:
-        """Follow `symbols` on the stream; the ones not followed before."""
-        new = set(symbols) - self._followed
-        if new:
-            self.feed.follow(frozenset(new))
+        """Follow `symbols` on the stream (each marked as asked for now); the ones not followed
+        before."""
+        wanted = frozenset(symbols)
+        with self._lock:
+            new = set(wanted) - self._followed
             self._followed |= new
+        if wanted:
+            self.feed.follow(wanted)
         return new
 
     def snapshot(self, symbols: Sequence[str]) -> list[Quote]:
@@ -378,6 +384,13 @@ class MassiveMarket:
         stream's lanes every `[massive] stream_stats_log_seconds` (depth and lag per lane: the
         measurement of what the followed symbols cost)."""
         self._log_stats()
+        with self._lock:
+            keep = self._subscribed
+        gone = self.feed.unfollow_idle(keep)
+        if gone:
+            with self._lock:
+                self._followed -= set(gone)
+            log.info("massive stream: %d symbols no longer asked for, unfollowed", len(gone))
         up = self.feed.up()
         with self._lock:
             listener, changed = self._listener, up != self._up
@@ -402,7 +415,7 @@ class MassiveMarket:
             waited = 0.0 if oldest is None else max(0, at_ns - oldest) / NS_PER_SECOND
             parts.append(f"{name} depth={lane['depth']} max_depth={lane['max_depth']} "
                          f"waited={waited:.1f}s max_lag={lane['max_lag_ns'] / NS_PER_SECOND:.1f}s "
-                         f"handed={lane['handed']}")
+                         f"handed={lane['handed']} replaced={lane['replaced']}")
         # warning level: the run configures no logging, so Python's default handler prints only
         # warnings and above (to stderr, the container log)
         log.warning("massive stream lanes: followed=%d %s", len(self._followed), "; ".join(parts))

@@ -28,7 +28,11 @@ WebSocket connection?").
   delays the bars. No queue limit is invented: each lane measures its depth and its lag (receipt
   to handed to the consumer) (`stats`). A decision refuses (`stream_backlog`) while a message
   received by its cutoff still waits in the router or its channel's lane, so a snapshot never
-  silently misses what had arrived.
+  silently misses what had arrived. One exception, for a consumer that keeps only each symbol's
+  latest book (the bot's, `latest_quotes`): its quotes lane holds one waiting quote per symbol,
+  the newest replacing the one before it, so a backlog at a busy open never grows past the
+  followed symbols (an unbounded quotes queue grew to 537,000 messages and the process was
+  killed for memory on 2026-12-08). Trades and bars stay first in, first out.
 - **Disconnects.** Subscriptions do not carry over a reconnect. A drop opens a gap at once on
   every channel it carries: `DayBars.down` for the bars, `TickStore.down` for every tick key.
   The stream waits `[massive] stream_release_pause_seconds` (Massive's documented release
@@ -159,17 +163,46 @@ class TickSink(Protocol):
     def up(self, up_ns: int, mono_ns: int, keys: list[str] | None = None) -> None: ...
 
 
+QUOTES = "quotes"
+UNFOLLOWED = "unfollowed"  # the TickSink.down cause of a symbol no longer followed
+
+
+def _quote_key(message: Any) -> Any:
+    """A quote's symbol, the key of a `latest_quotes` lane; a message without one keeps a slot of
+    its own (the consumer refuses it as unreadable)."""
+    symbol = message.get("sym") if isinstance(message, dict) else None
+    return symbol if isinstance(symbol, str) and symbol else object()
+
+
+@dataclass(frozen=True)
+class _Slot:
+    """A waiting place in a `latest_by` lane; the item it hands is the newest of its key."""
+
+    key: Any
+
+
 class Lane:
     """One FIFO of received items handed to one consumer on its own thread, with its depth and
     lag measured. Items enter in receipt order, so `caught_up(cutoff)` proves every item received
-    by `cutoff` was handed."""
+    by `cutoff` was handed.
+
+    With `latest_by`, an item whose key (`latest_by(item)`) already waits replaces the waiting
+    one in its place: the consumer gets the newest item of each key, and the lane holds at most
+    one waiting item per key, however far behind the consumer is. The slot keeps the receipt of
+    the first item it held, so the lag and `caught_up` never look younger than the oldest
+    receipt still waiting; the handed item carries its own receipt."""
 
     def __init__(self, name: str, handle: Callable[[Any, int], None],
-                 mono: Callable[[], int]) -> None:
+                 mono: Callable[[], int],
+                 latest_by: Callable[[Any], Any] | None = None) -> None:
         self.name = name
         self.handle = handle
         self.mono = mono
+        self.latest_by = latest_by
+        # (item or the key's slot, first receipt ns, first receipt mono)
         self._items: collections.deque[tuple[Any, int, int]] = collections.deque()
+        self._latest: dict[Any, tuple[Any, int]] = {}  # key -> (newest item, its receipt ns)
+        self.replaced = 0
         self._busy: int | None = None  # receipt of the item being handled
         self._closed = False
         self._cond = threading.Condition()
@@ -183,7 +216,16 @@ class Lane:
     def put(self, item: Any, recv_ns: int, recv_mono: int) -> None:
         """`recv_ns` is the wall-clock receipt (cutoffs), `recv_mono` the monotonic one (lag)."""
         with self._cond:
-            self._items.append((item, recv_ns, recv_mono))
+            if self.latest_by is not None:
+                key = self.latest_by(item)
+                if key in self._latest:
+                    self._latest[key] = (item, recv_ns)
+                    self.replaced += 1
+                    return
+                self._latest[key] = (item, recv_ns)
+                self._items.append((_Slot(key), recv_ns, recv_mono))
+            else:
+                self._items.append((item, recv_ns, recv_mono))
             self.max_depth = max(self.max_depth, len(self._items))
             self._cond.notify_all()
 
@@ -196,8 +238,11 @@ class Lane:
                     return
                 item, recv_ns, recv_mono = self._items.popleft()
                 self._busy = recv_ns
+                handed_ns = recv_ns
+                if isinstance(item, _Slot):
+                    item, handed_ns = self._latest.pop(item.key)
             try:
-                self.handle(item, recv_ns)
+                self.handle(item, handed_ns)
             except ModelRefused as exc:
                 failed: ModelRefused | None = exc
             except Exception as exc:  # noqa: BLE001 - a consumer bug refuses its channel, typed
@@ -233,6 +278,7 @@ class Lane:
         with self._cond:
             return {"depth": len(self._items) + (self._busy is not None),
                     "max_depth": self.max_depth, "handed": self.handed,
+                    "replaced": self.replaced,
                     "last_lag_ns": self.last_lag_ns, "max_lag_ns": self.max_lag_ns,
                     "oldest_waiting_ns": self._busy if self._busy is not None else (
                         self._items[0][1] if self._items else None),
@@ -249,7 +295,8 @@ class SharedStream:
                  connect: Callable[..., Any] | None = None,
                  clock: Callable[[], int] = time.time_ns,
                  mono: Callable[[], int] = time.monotonic_ns,
-                 offset: Callable[[], int | None] = lambda: None) -> None:
+                 offset: Callable[[], int | None] = lambda: None,
+                 latest_quotes: bool = False) -> None:
         self.m = cfg.massive
         self.market = self.m.tick_subscription == "market"
         self.bars = bars
@@ -278,7 +325,9 @@ class SharedStream:
         self.router = Lane("router", self._route, mono)
         self.lanes = {
             BARS: Lane(BARS, lambda msg, recv: self.bars.add(msg, recv), mono),
-            **{CHANNELS[kind]: Lane(CHANNELS[kind], self._tick_handler(kind), mono)
+            **{CHANNELS[kind]: Lane(CHANNELS[kind], self._tick_handler(kind), mono,
+                                    latest_by=_quote_key if latest_quotes and kind == QUOTES
+                                    else None)
                for kind in KINDS}}
 
     def _tick_handler(self, kind: str) -> Callable[[Any, int], None]:
@@ -319,8 +368,56 @@ class SharedStream:
                 return False
             self.symbols.add(symbol)
             if self._ws is not None and not self.market:
-                self._send(self._ws, self._tick_params([symbol]))
+                ws = self._ws
+                self._caller_send(ws, lambda: self._send(ws, self._tick_params([symbol])))
             return True
+
+    def remove(self, symbol: str) -> bool:
+        """Unsubscribes `symbol`'s trades and quotes now if logged in (else it is simply not
+        sent at the next login); True when it was followed. Its parameters no longer wait for
+        an acknowledgment, and its book is dropped (`TickSink.down`), so a quote still queued
+        for it is not taken; following it again needs a new acknowledgment."""
+        with self._lock:
+            if symbol not in self.symbols:
+                return False
+            self.symbols.discard(symbol)
+            params = self._tick_params([symbol])
+            now, now_mono = self.clock(), self.mono()
+            for param in params:
+                for entry in self.acks.get(param, []):
+                    if entry.dropped_ns is None:
+                        entry.dropped_ns = now
+            self._open.pop(symbol, None)
+            self.ticks.down([symbol], now, UNFOLLOWED, now_mono)
+            if self._ws is not None and not self.market:
+                ws = self._ws
+                self.requests.append((self._conn, now, tuple(params), "unsubscribe"))
+                self._caller_send(ws, lambda: ws.send(json.dumps(
+                    {"action": "unsubscribe", "params": ",".join(params)})))
+            return True
+
+    def _caller_send(self, ws: Any, send: Callable[[], None]) -> None:
+        """A request sent from a caller's thread (`add`, `remove`), not the socket's. A failed
+        send (the socket closing under it) must not end the caller's loop: it is counted and
+        logged, and the connection is closed, so the next login sends the followed set as it
+        is now (a symbol removed is not in it, one added is). The close runs on a thread of its
+        own: on a half-open socket it can wait for the library's close timeout, and the caller
+        (the bot's loop, holding the stream lock) must not."""
+        try:
+            send()
+        except Exception as exc:  # noqa: BLE001 - any transport failure ends this connection
+            self.counts["caller_send_failed"] += 1
+            log.warning("stream: a request from the bot failed on connection %d (%s); "
+                        "reconnecting", self._conn, type(exc).__name__)
+            threading.Thread(target=self._close_quietly, args=(ws,), name="stream-close",
+                             daemon=True).start()
+
+    @staticmethod
+    def _close_quietly(ws: Any) -> None:
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001 - already closing; the reader sees the end
+            pass
 
     def _login(self, ws: Any) -> None:
         with self._lock:
@@ -328,8 +425,11 @@ class SharedStream:
 
     def _acked(self, param: str, recv_ns: int, recv_mono: int) -> None:
         with self._lock:
+            # Not an entry dropped by `remove` (a late answer would make the symbol live
+            # again), nor one sent after this acknowledgment arrived (it answers an older one).
             entry = next((e for e in reversed(self.acks.get(param, []))
-                          if e.conn == self._conn and e.acked_ns is None), None)
+                          if e.conn == self._conn and e.acked_ns is None
+                          and e.dropped_ns is None and e.sent_ns <= recv_ns), None)
             if entry is None:
                 self.counts["unexpected_ack"] += 1
                 return

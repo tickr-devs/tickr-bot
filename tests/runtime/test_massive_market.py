@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -54,7 +55,7 @@ class Feed(IdleFeed):
 
     def stats(self):
         return {name: {"depth": 0 if at is None else 1, "max_depth": 1, "handed": 0,
-                       "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
+                       "replaced": 0, "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
                        "failed": None} for name, at in self.waiting_since.items()}
 
     def up(self) -> bool:
@@ -318,6 +319,7 @@ def test_the_lanes_are_logged_once_per_interval(caplog):
     lines = [r.getMessage() for r in caplog.records if "stream lanes" in r.getMessage()]
     assert len(lines) == 2
     assert "Q depth=1 max_depth=1 waited=2.0s" in lines[0] and "router depth=0" in lines[0]
+    assert "replaced=0" in lines[0]
 
 
 class StatsStream:
@@ -593,3 +595,53 @@ def test_a_failed_totals_sink_refuses_the_lists_and_never_the_bars():
     assert sinks.refusal(0) is None
     with pytest.raises(ListsRefused, match="totals_failed: OverflowError"):
         totals.totals()
+
+
+class FollowStream:
+    def __init__(self):
+        self.added: list[str] = []
+        self.removed: list[str] = []
+
+    def add(self, symbol: str) -> bool:
+        self.added.append(symbol)
+        return True
+
+    def remove(self, symbol: str) -> bool:
+        self.removed.append(symbol)
+        return True
+
+
+def test_a_followed_symbol_no_read_asked_for_is_unfollowed_unless_kept():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    after = float(cfg.massive.unfollow_after_seconds)
+    clock = Clock()
+    feed = MassiveFeed.__new__(MassiveFeed)
+    feed._unfollow_after, feed._monotonic, feed._asked = after, clock.monotonic, {}
+    feed._follow_lock = threading.Lock()
+    feed.stream = stream = FollowStream()
+    feed.follow(frozenset({"AAPL", "MSFT", "SPY"}))
+    clock.t = after - 1
+    feed.follow(frozenset({"MSFT"}))  # asked for again: its time starts over
+    assert feed.unfollow_idle(frozenset()) == []
+    clock.t = after + 1
+    assert feed.unfollow_idle(frozenset({"SPY"})) == ["AAPL"]  # SPY is a loop subscription
+    assert stream.removed == ["AAPL"]
+    clock.t = 2 * after
+    assert feed.unfollow_idle(frozenset({"SPY"})) == ["MSFT"]
+    feed.follow(frozenset({"AAPL"}))  # followed again later: subscribed anew
+    assert stream.added.count("AAPL") == 2
+
+
+def test_poll_unfollows_what_the_feed_drops_and_keeps_the_loop_subscriptions():
+    cfg, feed, _, _, market = rig()
+    kept: list[frozenset[str]] = []
+
+    def unfollow_idle(keep: frozenset[str]) -> list[str]:
+        kept.append(keep)
+        return ["OLD"]
+    feed.unfollow_idle = unfollow_idle  # type: ignore[method-assign]
+    market.snapshot(["OLD", "NEW"])
+    market.subscribe(["NEW"], Listener())
+    market.poll()
+    assert kept == [frozenset({"NEW"})]
+    assert "OLD" not in market._followed and "NEW" in market._followed

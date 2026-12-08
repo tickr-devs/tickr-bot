@@ -27,6 +27,7 @@ from __future__ import annotations
 import collections
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -253,7 +254,9 @@ class MassiveFeed:
 
     def __init__(self, cfg: Config, bars: GapBarSink | None = None,
                  make_stream: Callable[[Config, GapBarSink, BotTicks], SharedStream] = (
-                     lambda cfg, bars, ticks: SharedStream(cfg, bars, ticks))) -> None:
+                     lambda cfg, bars, ticks: SharedStream(cfg, bars, ticks,
+                                                           latest_quotes=True)),
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
         credential(cfg.massive.api_key_variable)  # refuses at start when the key is missing
         self.ticks = BotTicks()
         self.stream = make_stream(cfg, bars if bars is not None else NoBars(), self.ticks)
@@ -263,6 +266,10 @@ class MassiveFeed:
         self._failure_logged = False
         self._lag_down = float(cfg.massive.stream_lag_down_seconds)
         self._lagging = False
+        self._unfollow_after = float(cfg.massive.unfollow_after_seconds)
+        self._monotonic = monotonic
+        self._asked: dict[str, float] = {}  # followed symbol -> monotonic time last asked for
+        self._follow_lock = threading.Lock()
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="massive-feed", daemon=True)
@@ -281,9 +288,25 @@ class MassiveFeed:
             self._thread.join(timeout_seconds)
 
     def follow(self, symbols: frozenset[str]) -> None:
-        """Subscribe the trades and quotes of `symbols` (each once for the run)."""
-        for symbol in sorted(symbols):
-            self.stream.add(symbol)
+        """Subscribe the trades and quotes of `symbols` not followed yet, and mark every one of
+        them as asked for now (`unfollow_idle`)."""
+        now = self._monotonic()
+        with self._follow_lock:
+            for symbol in sorted(symbols):
+                self.stream.add(symbol)
+                self._asked[symbol] = now
+
+    def unfollow_idle(self, keep: frozenset[str]) -> list[str]:
+        """Unsubscribe every followed symbol that no `follow` asked for within `[massive]
+        unfollow_after_seconds` and is not in `keep` (the loop's own quote subscriptions);
+        the symbols unsubscribed."""
+        limit = self._monotonic() - self._unfollow_after
+        with self._follow_lock:
+            gone = sorted(s for s, at in self._asked.items() if at < limit and s not in keep)
+            for symbol in gone:
+                self.stream.remove(symbol)
+                del self._asked[symbol]
+        return gone
 
     def stats(self) -> dict[str, dict[str, Any]]:
         """Per lane of the stream (router, AM, T, Q): depth, lag and the oldest waiting
@@ -350,6 +373,9 @@ class IdleFeed(MassiveFeed):
 
     def follow(self, symbols: frozenset[str]) -> None:
         self.followed |= symbols
+
+    def unfollow_idle(self, keep: frozenset[str]) -> list[str]:
+        return []
 
     def stats(self) -> dict[str, dict[str, Any]]:
         return {}
