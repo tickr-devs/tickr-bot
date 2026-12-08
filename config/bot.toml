@@ -982,11 +982,12 @@ history_max_lookback_days = 14
 # read by runtime.evaluation.
 history_sessions = 5
 # Most symbols' prior-session histories the bot keeps in memory, the most recently asked; the others are read again
-# from their cache file under history_dir, with no request (one 5-session history is about 2 MB, so 150 hold about
-# 300 MB of the 2 GB server; three minutes of max_candidates_per_minute plus positions and WATCH symbols; the pre-open
-# preload reads several hundred, which wait on disk); a minute that reads histories back from disk is journaled as
-# history-reloaded (raise this when those rows appear every minute); count; read by data.history.
-history_memory_symbols = 150
+# from their cache file under history_dir, with no request (one 5-session history is about 2-3 MB, so 100 hold about
+# 250 MB of the 2 GB server, where 150 took the bot from 570 to 770 MB in the regular session and still grew; two
+# minutes of max_candidates_per_minute plus positions and WATCH symbols; the pre-open preload reads several hundred,
+# which wait on disk); a minute that reads histories back from disk is journaled as history-reloaded (raise this when
+# those rows appear every minute and memory allows); count; read by data.history.
+history_memory_symbols = 100
 # Prior-session bar cache folder relative to [run] data_dir; files go to <history_dir>/<environment>/<NY date asked
 # on>/<symbol>-<sessions>.jsonl (replay bar format); read by data.history.
 history_dir = "history"
