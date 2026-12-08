@@ -610,7 +610,6 @@ _PROSE = _shapes(
     ("chart_client_failed",
      r"chart market data unavailable: client build failed \((?P<error>\w+)\)"),
     ("chart_client_failed", r"chart market data unavailable: (?P<error>\w+): (?P<detail>.*)"),
-    ("chart_read_budget", r"chart read budget: (?P<detail>.*)"),
     ("chart_data_delayed", r"market data is delayed: data delayed by (?P<minutes>" + _NUM
      + r") min for (?P<symbols>.+)"),
     ("chart_data_delayed", r"market data is delayed: (?P<detail>.*)"),

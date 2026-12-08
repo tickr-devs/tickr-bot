@@ -81,8 +81,8 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
                _pass(0, candidates=("ABCD", "THIN"),
                      rejections=(_refused("SPY", "screener", "SECURITY_TYPE_NOT_ALLOWED",
                                           "ETF", "COMMON_STOCK"),),
-                     not_reached=("SLOW",), stopped={"stage": "bars", "cause": "budget",
-                                                     "detail": "bars route window full"}),
+                     not_reached=("SLOW",), stopped={"stage": "bars", "cause": "delayed data",
+                                                     "detail": "bars delayed by 15 min"}),
                _pass(10, candidates=("ABCD",),
                      rejections=(_refused("SPY", "screener", "SECURITY_TYPE_NOT_ALLOWED",
                                           "ETF", "COMMON_STOCK"),
@@ -111,8 +111,8 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
     # Reached the strategy (and risk refused it) earlier; the newer pass dropped it at bars.
     assert where("THIN") == ("strategy", "bars", "dropped", "STRATEGY_LIQUIDITY")
     assert rows["THIN"]["check"]["measured"] == "812345.1234"  # rounded like every check
-    assert where("SLOW") == ("bars", "bars", "not_reached", "REQUEST_BUDGET")
-    assert rows["SLOW"]["detail"] is None  # the route's own text never reaches a screen
+    assert where("SLOW") == ("bars", "bars", "not_reached", "DELAYED_DATA")
+    assert rows["SLOW"]["detail"] is None  # the provider's own text never reaches a screen
     assert where("LATE") == ("quote", "quote", "dropped", "QUOTE_STALE")
     # An age to a tenth of a second, the signs as signs.
     assert rows["LATE"]["detail"] == "7.2 s (needs \u2264 5.0 s)"
@@ -130,6 +130,19 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
     counts = [(s["stage"], s["count"]) for s in body["stages"]]
     assert [stage for stage, _ in counts] == [s.value for s in contract.SymbolStage]
     assert dict(counts)["screeners"] == 7 and dict(counts)["strategy"] == 2
+
+
+def test_an_older_record_stopped_by_a_request_budget_is_not_reached_without_a_code():
+    folded = symbols.DiscoveryFolded()
+    folded.fold(_pass(0, not_reached=("SLOW",), stopped={"stage": "bars", "cause": "budget",
+                                                        "detail": "bars route window full"}))
+    document = symbols.symbols_document(DAY, folded, (), (), (), 4)
+    [row] = [r for r in document.rows if r.symbol == "SLOW"]
+    assert (row.stage, row.state, row.cause) == (
+        contract.SymbolStage.BARS, contract.SymbolState.NOT_REACHED, None)
+    with pytest.raises(symbols.RowRefused, match="unknown stop cause"):
+        symbols.DiscoveryFolded().fold(_pass(0, not_reached=("X",), stopped={
+            "stage": "bars", "cause": "something new", "detail": ""}))
 
 
 def test_risk_refusal_and_ignore_are_drops_with_their_cause(cfg):

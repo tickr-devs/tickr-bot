@@ -1,5 +1,5 @@
-"""GET /chart: aggregation, session edges and extended flags from the calendar, the cache, the
-chart's own budget, validation, the demo world and the HTTP contract (fake sources only)."""
+"""GET /chart: aggregation, session edges and extended flags from the calendar, the cache,
+failed reads, validation, the demo world and the HTTP contract (fake sources only)."""
 
 from __future__ import annotations
 
@@ -25,10 +25,8 @@ from tickr.api.chart import (
     parse_query,
     place,
 )
-from tickr.api.contract import ChartInterval, ChartPendingV1, ChartRange
+from tickr.api.contract import ChartInterval, ChartRange
 from tickr.api.server import make_server, settings_from_config
-from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted
 from tickr.broker.webull import Route, WireResponse
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.base import BarSpan, FakeMarketData, SessionBar
@@ -227,7 +225,7 @@ def test_live_day_is_read_again_only_after_the_ttl(tmp_path):
 
 def test_a_running_day_says_how_many_after_hours_candles_the_session_before_had(tmp_path):
     """Mockup v113: today's after-hours is reserved as wide as yesterday's was, in candles of
-    the asked interval; nothing after the session, and nothing when the budget is spent."""
+    the asked interval; nothing after the session."""
     fake = FakeMarketData("fake")
     fake.add_history_bars(BarSpan.M1, [
         m1(FRIDAY, "15:59", "RTH"), m1(FRIDAY, "16:00", "ATH"), m1(FRIDAY, "16:04", "ATH"),
@@ -241,16 +239,6 @@ def test_a_running_day_says_how_many_after_hours_candles_the_session_before_had(
     assert chart.answer("ABCD", IV.M5, R.D5, running).previous_after_candles is None
     over = ny(MONDAY, "20:30")
     assert chart.answer("ABCD", IV.M5, R.D1, over).previous_after_candles is None
-
-
-def test_the_after_hours_count_never_spends_the_answer(tmp_path):
-    fake = FakeMarketData("fake")
-    fake.add_history_bars(BarSpan.M1, [m1(MONDAY, "09:30", "RTH")])
-    chart = Chart(settings(tmp_path), fake)
-    fake.fail_after("history_bars", 1, RateLimited("fake budget"))  # 2nd read (Friday) refused
-    answer = chart.answer("ABCD", IV.M5, R.D1, ny(MONDAY, "10:00"))
-    assert len(answer.bars) == 1 and answer.pending is None
-    assert answer.previous_after_candles is None
 
 
 def test_a_day_is_written_only_after_it_settles(tmp_path):
@@ -397,31 +385,13 @@ def test_two_daily_bars_on_one_date_are_refused(tmp_path):
         Chart(settings(tmp_path), fake).answer("ABCD", IV.D1, R.M1, ny(MONDAY, "12:00"))
 
 
-def test_budget_refusal_is_rate_limited_and_nothing_is_cached(tmp_path):
+def test_a_failed_read_is_unavailable_and_nothing_is_cached(tmp_path):
     fake, chart = a_day(tmp_path)
-    fake.fail_after("history_bars", 0, RateLimited("fake budget"))
+    fake.fail_after("history_bars", 0)
     with pytest.raises(ChartRefused) as refused:
         chart.answer("ABCD", IV.M1, R.D1, ny(MONDAY, "21:00"))
-    assert refused.value.error == "rate_limited"
+    assert refused.value.error == "unavailable"
     assert not (tmp_path / "chart").exists()
-
-
-class Budgeted(FakeMarketData):
-    """A source behind a chart-like budget: `allowed` more history reads, then BudgetExhausted
-    with `retry_after` seconds until the test refills it. Keeps each read's end time."""
-
-    def __init__(self, allowed: int, retry_after: float = 37.25) -> None:
-        super().__init__("fake")
-        self.allowed = allowed
-        self.retry_after = retry_after
-        self.ends: list[datetime] = []
-
-    def history_bars(self, symbol, span, end, count):
-        if self.allowed == 0:
-            raise BudgetExhausted("history_bars", "window full", self.retry_after)
-        self.allowed -= 1
-        self.ends.append(end)
-        return super().history_bars(symbol, span, end, count)
 
 
 WEEK = [date(2026, 11, d) for d in (10, 11, 12, 13, 16)]  # the five sessions up to MONDAY
@@ -432,87 +402,18 @@ def five_days(source: FakeMarketData) -> FakeMarketData:
     return source
 
 
-def test_a_cold_five_days_fills_newest_first_within_the_budget(tmp_path):
-    """Four reads left of five sessions: the four newest are drawn, pending says 4 of 5 and the
-    budget's wait; after the wait the next ask reads only what is not cached yet."""
-    source = five_days(Budgeted(4))
-    chart = Chart(settings(tmp_path), source)
-    now = ny(MONDAY, "12:00")  # Monday's session is running: it stays in memory only
-    first = chart.answer("ABCD", IV.H1, R.D5, now)
-    assert source.ends == [now, *(ny(d, "20:00") for d in reversed(WEEK[1:-1]))]  # newest first
-    assert [c.start for c in first.bars] == [ny(d, "09:30") for d in WEEK[1:]]  # oldest first
-    assert first.pending == ChartPendingV1(4, 5, D("37.250"))
-    assert first.cause is None and first.cached_at == now
-    source.allowed = 4  # the budget refilled
-    later = now + timedelta(seconds=60)
-    second = chart.answer("ABCD", IV.H1, R.D5, later)
-    assert second.pending is None and second.cause is None
-    assert [c.start for c in second.bars] == [ny(d, "09:30") for d in WEEK]
-    # Monday again (its live TTL ran out) and the missing oldest day; the rest from disk.
-    assert source.ends[4:] == [later, ny(WEEK[0], "20:00")]
-    assert second.cached_at == now
-
-
-def test_a_cold_five_days_after_the_close_completes_with_one_more_read(tmp_path):
-    source = five_days(Budgeted(4))
-    chart = Chart(settings(tmp_path), source)
-    now = ny(MONDAY, "21:00")  # every session settled: each read goes to disk
-    assert chart.answer("ABCD", IV.M5, R.D5, now).pending == ChartPendingV1(4, 5, D("37.250"))
-    source.allowed = 4
-    again = chart.answer("ABCD", IV.M5, R.D5, now + timedelta(seconds=60))
-    assert again.pending is None and len(again.bars) == len(WEEK)
-    assert source.ends[4:] == [ny(WEEK[0], "20:00")]
-
-
-def test_reading_stops_at_the_refused_session_even_with_an_older_one_cached(tmp_path):
-    """The answer stays one contiguous run up to the latest session: a cached session older
-    than the refused one is not added (it would leave a gap), and costs nothing next time."""
-    source = five_days(Budgeted(1))
-    chart = Chart(settings(tmp_path), source)
-    chart.answer("ABCD", IV.H1, R.D1, ny(WEEK[0], "21:00"))  # 2026-11-10 now on disk
-    source.allowed = 2
-    now = ny(MONDAY, "21:00")
-    answer = chart.answer("ABCD", IV.H1, R.D5, now)
-    assert [c.start for c in answer.bars] == [ny(d, "09:30") for d in WEEK[-2:]]
-    assert answer.pending == ChartPendingV1(2, 5, D("37.250"))
-    assert source.ends[1:] == [ny(d, "20:00") for d in (MONDAY, FRIDAY)]
-
-
-def test_one_day_with_the_budget_spent_is_empty_and_pending(tmp_path):
-    source = five_days(Budgeted(0, retry_after=12.0001))
-    now = ny(MONDAY, "12:00")
-    answer = Chart(settings(tmp_path), source).answer("ABCD", IV.M1, R.D1, now)
-    assert answer.bars == () and answer.cause is None and answer.cached_at == now
-    # Rounded up to the millisecond: the apps never ask again too early.
-    assert answer.pending == ChartPendingV1(0, 1, D("12.001"))
-    assert not (tmp_path / "chart").exists()
-
-
-def test_a_daily_range_with_the_budget_spent_is_empty_and_pending(tmp_path):
-    source = Budgeted(0)
-    now = ny(MONDAY, "12:00")
-    chart = Chart(settings(tmp_path), source)
-    answer = chart.answer("ABCD", IV.W1, R.Y1, now)
-    assert answer.bars == () and answer.cause is None and answer.cached_at == now
-    assert answer.pending == ChartPendingV1(0, 1, D("37.250"))
-    source.add_history_bars(BarSpan.D, [daily(date(2026, 11, 13), "1", "2", "1", "2")])
-    source.allowed = 1
-    done = chart.answer("ABCD", IV.D1, R.M1, now + timedelta(seconds=60))
-    assert done.pending is None and len(done.bars) == 1
-
-
-def test_a_partial_five_days_without_a_retry_after_is_rate_limited(tmp_path):
-    """A refusal that cannot say when the budget refills stays 429 (the apps could not know
-    when to ask again); the sessions read before it are still cached."""
+def test_a_failed_session_fails_the_five_days_and_keeps_the_sessions_read(tmp_path):
+    """No chart with a gap: one failed session read refuses the answer; the settled sessions
+    read before it are cached, so the next ask reads only the missing one."""
     fake = five_days(FakeMarketData("fake"))
-    fake.fail_after("history_bars", 4, RateLimited("fake budget"))
+    fake.fail_after("history_bars", 4)
     chart = Chart(settings(tmp_path), fake)
     now = ny(MONDAY, "21:00")
     with pytest.raises(ChartRefused) as refused:
         chart.answer("ABCD", IV.H1, R.D5, now)
-    assert refused.value.error == "rate_limited" and refused.value.retry_after is None
+    assert refused.value.error == "unavailable"
     assert sorted(p.stem for p in (tmp_path / "chart" / "ABCD").iterdir()) == [
-        d.isoformat() for d in WEEK[1:]]
+        d.isoformat() for d in WEEK[:-1]]
 
 
 def test_no_source_is_unavailable_with_the_cause(tmp_path):
@@ -600,12 +501,12 @@ def test_http_chart_matches_the_schema(served, tmp_path):
     assert resp.status == 405
 
 
-def test_http_budget_refusal_without_a_wait_is_429(served, tmp_path):
+def test_http_failed_read_is_503_without_a_retry_after(served, tmp_path):
     fake, _ = a_day(tmp_path)
-    fake.fail_after("history_bars", 0, RateLimited("fake budget"))
+    fake.fail_after("history_bars", 0)
     served.chart.use(fake)
     resp, payload = request(served, "GET", "/chart?symbol=ABCD&interval=1m&range=1d")
-    assert resp.status == 429 and doc(payload)["error"] == "rate_limited"
+    assert resp.status == 503 and doc(payload)["error"] == "unavailable"
     assert resp.getheader("Retry-After") is None
 
 

@@ -25,19 +25,11 @@ How an answer is built:
   `[chart] live_ttl_seconds`. The daily series stays in memory for the live TTL while today's
   session is not over, then until the next session's pre-market opens. `tickr maintain`
   deletes day files older than `[chart] cache_max_age_days`.
-- Spent budget: a source that limits its requests (it raises RateLimited) can refuse before the
-  sessions of a cold 5d range are read. When it refuses a read and says when it refills, the answer
-  is what was read so far plus `pending` {read, total, retry_after_seconds}: for 1d/5d the newest
-  sessions that were read (reading stops at the first refused session, so the bars are one
-  contiguous run up to the latest session; an older session behind it is not added even when it is
-  cached, because the refused one would leave a gap), for a daily range nothing (0 of 1). Every
-  session read is cached as usual, so asking again after the wait reads only what is missing. A
-  refusal that cannot say when the budget refills stays `rate_limited`.
 - 1d while its session runs also says how many after-hours candles the session before had
-  (`previous_after_candles`), read after the answer's own session and only if the budget allows.
+  (`previous_after_candles`), read after the answer's own session.
 - Concurrency: the provider is read outside the shared state lock. Answers for one symbol run one
   at a time (a per-symbol lock), so a second request for the same symbol waits and then finds the
-  first one's cache instead of spending budget twice; other symbols are not held up. A symbol's
+  first one's cache instead of reading twice; other symbols are not held up. A symbol's
   lock lives only while an answer for it runs or waits (weak map), so the map stays small.
 """
 
@@ -45,14 +37,13 @@ from __future__ import annotations
 
 import calendar as gregorian
 import json
-import math
 import re
 import threading
 import weakref
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from decimal import ROUND_CEILING, Decimal
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -61,12 +52,11 @@ from tickr.api.causes import safe_cause
 from tickr.api.contract import (
     ChartBarV1,
     ChartInterval,
-    ChartPendingV1,
     ChartRange,
     ChartSession,
     ChartV1,
 )
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import BrokerError
 from tickr.calendar import (
     NEW_YORK,
     CalendarCause,
@@ -100,28 +90,16 @@ PRE, REGULAR, POST = "PRE", "RTH", "ATH"
 CHART_SESSIONS = {PRE: ChartSession.PRE, REGULAR: ChartSession.REGULAR, POST: ChartSession.AFTER}
 ONE_DAY = timedelta(days=1)
 SKIPPED_DAYS = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
-MILLISECOND = Decimal("0.001")  # unit factor: retry_after_seconds is given to the millisecond
 OFF_CAUSE = "chart market data is off ([chart] massive_enabled = false)"
 
 
-def pending_after(refused: RateLimited, read: int, total: int) -> ChartPendingV1 | None:
-    """`pending` for a budget refusal after `read` of `total` parts, or None when the refusal
-    does not say when the budget refills (then the apps could not know when to ask again, so the
-    answer stays rate_limited). The wait is rounded up, never asking again too early."""
-    seconds = getattr(refused, "retry_after_seconds", None)
-    if seconds is None or not math.isfinite(seconds) or seconds < 0:
-        return None
-    return ChartPendingV1(read, total, Decimal(seconds).quantize(MILLISECOND, ROUND_CEILING))
-
-
 class ChartRefused(Exception):
-    """One typed answer: `error` is an ErrorV1 code (bad_request, rate_limited, unavailable)."""
+    """One typed answer: `error` is an ErrorV1 code (bad_request, unavailable)."""
 
-    def __init__(self, error: str, cause: str, retry_after: float | None = None) -> None:
+    def __init__(self, error: str, cause: str) -> None:
         super().__init__(cause)
         self.error = error
         self.cause = cause
-        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -291,7 +269,7 @@ class Chart:
 
     def answer(self, symbol: str, interval: ChartInterval, span: ChartRange,
                now: datetime) -> ChartV1:
-        """The chart document, or ChartRefused (rate_limited, unavailable)."""
+        """The chart document, or ChartRefused (unavailable)."""
         with self._lock:
             source = self._source
             off_cause = self._off_cause
@@ -304,16 +282,13 @@ class Chart:
             previous_after: int | None = None
             try:
                 if interval in INTRADAY_MINUTES:
-                    read_at, bars, pending = self._intraday(source, symbol, interval,
-                                                            RANGE_SESSIONS[span], now)
-                    if span is ChartRange.D1 and pending is None:
+                    read_at, bars = self._intraday(source, symbol, interval,
+                                                   RANGE_SESSIONS[span], now)
+                    if span is ChartRange.D1:
                         previous_after = self._previous_after(source, symbol, interval, now)
                 else:
-                    read_at, bars, pending = self._daily_or_pending(source, symbol, interval,
-                                                                    RANGE_MONTHS[span], now)
-            except RateLimited as exc:
-                raise ChartRefused("rate_limited", f"chart read budget: {safe_cause(exc)}",
-                                   getattr(exc, "retry_after_seconds", None)) from None
+                    read_at, bars = self._daily(source, symbol, interval, RANGE_MONTHS[span],
+                                                now)
             except SourceRefused as exc:
                 raise ChartRefused("unavailable", exc.cause) from None
             except DelayedData as exc:
@@ -325,10 +300,10 @@ class Chart:
                                    f"{type(exc).__name__}: {safe_cause(exc)}") from None
             except CalendarRefused as exc:
                 raise ChartRefused("unavailable", f"calendar: {safe_cause(exc)}") from None
-        cause = None if bars or pending else (f"no {interval.value} bars from {source.provider} "
+        cause = None if bars else (f"no {interval.value} bars from {source.provider} "
                                               f"for {symbol} in range {span.value}")
         return ChartV1(symbol, interval, span, source.provider, read_at, cause, tuple(bars),
-                       pending, previous_after)
+                       previous_after)
 
     # ------------------------------------------------------------ intraday
 
@@ -364,41 +339,25 @@ class Chart:
                            f"{ny_date_of(now).isoformat()} ([chart] session_lookback_days)")
 
     def _intraday(self, source: MarketData, symbol: str, interval: ChartInterval, sessions: int,
-                  now: datetime) -> tuple[datetime, list[ChartBarV1], ChartPendingV1 | None]:
-        """Sessions newest first, so a spent budget still leaves the latest ones on the chart;
-        reading stops at the first refused session (an older one, even cached, would leave a
-        gap). RateLimited propagates when the budget cannot say when it refills."""
-        days = self._sessions(now, sessions)
-        read: list[tuple[MarketDay, datetime, list[SessionBar]]] = []
-        pending: ChartPendingV1 | None = None
-        for day in reversed(days):
-            try:
-                read_at, rows = self._minutes(source, symbol, day, now)
-            except RateLimited as exc:
-                pending = pending_after(exc, len(read), len(days))
-                if pending is None:
-                    raise
-                break
-            read.append((day, read_at, rows))
-        read.reverse()
+                  now: datetime) -> tuple[datetime, list[ChartBarV1]]:
+        """The sessions' M1 bars, oldest first, as candles of `interval`; a failed read of any
+        session fails the answer (no chart with a gap)."""
+        read = [(day, *self._minutes(source, symbol, day, now))
+                for day in self._sessions(now, sessions)]
         placed = [place(day, row) for day, _, rows in read for row in rows]
         oldest = min((read_at for _, read_at, _ in read), default=now)
-        return oldest, aggregate_intraday(placed, INTRADAY_MINUTES[interval]), pending
+        return oldest, aggregate_intraday(placed, INTRADAY_MINUTES[interval])
 
     def _previous_after(self, source: MarketData, symbol: str, interval: ChartInterval,
                         now: datetime) -> int | None:
         """While the latest session runs: how many after-hours candles of `interval` the session
         before it had, for the apps to reserve as many slots for today's after-hours (they are
         sparse, so the whole 16:00-20:00 would leave a wide empty band). Read after today's
-        session, from the disk cache once settled; None after the session, or when the budget
-        refuses the read (the answer itself never waits for it)."""
+        session, from the disk cache once settled; None after the session."""
         before, latest = self._sessions(now, 2)
         if now >= latest.extended_close:
             return None
-        try:
-            _, rows = self._minutes(source, symbol, before, now)
-        except RateLimited:
-            return None
+        _, rows = self._minutes(source, symbol, before, now)
         candles = aggregate_intraday([place(before, row) for row in rows],
                                      INTRADAY_MINUTES[interval])
         return sum(1 for candle in candles if candle.session is ChartSession.AFTER)
@@ -441,19 +400,6 @@ class Chart:
             self._live[key] = _Live(expires, read_at, rows)
 
     # ------------------------------------------------------------ daily
-
-    def _daily_or_pending(self, source: MarketData, symbol: str, interval: ChartInterval,
-                          months: int, now: datetime
-                          ) -> tuple[datetime, list[ChartBarV1], ChartPendingV1 | None]:
-        """A daily range is one request: refused, nothing is drawn yet (0 of 1)."""
-        try:
-            read_at, bars = self._daily(source, symbol, interval, months, now)
-        except RateLimited as exc:
-            pending = pending_after(exc, 0, 1)
-            if pending is None:
-                raise
-            return now, [], pending
-        return read_at, bars, None
 
     def _daily(self, source: MarketData, symbol: str, interval: ChartInterval, months: int,
                now: datetime) -> tuple[datetime, list[ChartBarV1]]:

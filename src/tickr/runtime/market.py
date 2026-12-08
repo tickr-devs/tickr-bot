@@ -838,10 +838,10 @@ class MarketRuntime:
             self.engine.store.append(DISCOVERY_FAILED, body, run_id=self.engine.run_id)
 
     def _with_earlier(self, result: DiscoveryResult) -> tuple[tuple[Candidate, ...], list[str]]:
-        """A pass that stopped early (bars budget, delayed data, a screener or snapshot
-        budget) never shrinks the candidate list by what it did not reach: the previous
-        pass's candidates whose symbol this pass neither accepted nor refused stay, after this
-        pass's own. Returns the candidates and the symbols kept from before."""
+        """A pass that stopped early (delayed data) never shrinks the candidate list by what it
+        did not reach: the previous pass's candidates whose symbol this pass neither accepted
+        nor refused stay, after this pass's own. Returns the candidates and the symbols kept
+        from before."""
         if result.stopped is None or self.discovery is None:
             return result.candidates, []
         reached = ({c.instrument.symbol for c in result.candidates}

@@ -30,7 +30,6 @@ import hmac
 import io
 import ipaddress
 import json
-import math
 import os
 import re
 import secrets
@@ -653,7 +652,7 @@ class ApiServer(ThreadingHTTPServer):
             self.warmer = shared.warmer
             self.settled = shared.settled
             self.code_key = shared.code_key
-            # One chart source and one request budget for both listeners: the source is
+            # One chart source for both listeners: the source is
             # attached to the local listener (python -m tickr.api), and the phone reads it too.
             self.chart = shared.chart
         else:
@@ -1161,7 +1160,7 @@ _ERROR_CODES = {
     "method_not_allowed": 405, "length_required": 411, "payload_too_large": 413,
     "unsupported_media_type": 415, "bad_request": 400, "too_many_pending": 429,
     "internal": 500, "unavailable": 503, "unauthorized": 401, "conflict": 409,
-    "rate_limited": 429, "auth_rate_limited": 429, "biometric_required": 403,
+    "auth_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
 }
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
@@ -2887,10 +2886,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         except ChartRefused as exc:
             self.log_message("GET /chart refused: %s: %s", exc.error, exc.cause)
-            extra = {}
-            if exc.retry_after is not None and math.isfinite(exc.retry_after):
-                extra["Retry-After"] = str(math.ceil(exc.retry_after))
-            self._error(exc.error, exc.cause, extra)
+            self._error(exc.error, exc.cause)
             return
         self._json(200, document)
 

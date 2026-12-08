@@ -383,7 +383,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
-| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data (`pending` while its budget lets it read only part); `400`, `429` `rate_limited` (only when the budget cannot say when it refills), `503` `unavailable`. |
+| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data; `400`, `503` `unavailable`. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
@@ -429,7 +429,7 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 `unauthorized` 401 (remote request without the paired token),
 `biometric_required` 403 (a settings change that loosens protection without `biometric_confirmed`),
 `length_required` 411, `payload_too_large` 413, `unsupported_media_type` 415, `bad_request` 400,
-`too_many_pending` 429, `rate_limited` 429 (GET /chart: its request budget is spent and cannot say when it refills),
+`too_many_pending` 429,
 `auth_rate_limited` 429 with `Retry-After` (remote port: too many failed authentications from this address, see
 "Failed authentication limit"),
 `conflict` 409 (an `Idempotency-Key` already used for another command; a Lab replay that cannot
@@ -606,7 +606,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
 - latest size: `binding_not_proven`; chart: `no_chart_bars` {interval, source, symbol, range};
 - GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] massive_enabled = false`),
   `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
-  a read's `chart_read_budget` {detail} (429), `chart_data_delayed` {minutes, symbols, or
+  a read's `chart_data_delayed` {minutes, symbols, or
   detail}, `chart_symbol_unknown` {detail}, `chart_read_failed` {error, detail}, a calendar's
   `calendar_error` {detail}; the query's `chart_symbol_invalid` {symbol},
   `chart_interval_invalid` {allowed}, `chart_range_invalid` {allowed}, `chart_pair_not_served`
@@ -1769,24 +1769,18 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   each bar `{start, open, high, low, close, volume, extended, session}`, oldest first; `session`
   (added after version 1 shipped) is the part of the day by the calendar, `pre`, `regular` or
   `after`, for 1m/5m/30m/1h candles and null for daily ones. `source` names the
-  provider (`webull`, or the demo's own). `cached_at` is when the oldest data in the answer was read
+  provider (`massive`, or the demo's own). `cached_at` is when the oldest data in the answer was read
   from it (the answer's time when nothing was read). `cause` is null, or says why `bars` is empty
-  (no data for that symbol and range); it is null while `pending`.
+  (no data for that symbol and range).
 - `previous_after_candles` (added after version 1 shipped; absent = null): on a `1d` range while
   its session runs, how many after-hours candles of the asked interval the session before it had,
   so the apps reserve as many slots for today's after-hours (mockup v113: those prints are sparse,
   the whole 16:00-20:00 would leave a wide empty band). Read after the answer's own session, from
-  the disk cache once that day has settled; null after the session, on other ranges, or when the
-  budget refused that one read (the answer itself is never held back for it).
-- `pending` (added after version 1 shipped; absent in older documents = null): null when the
-  answer is complete, else `{read, total, retry_after_seconds}`: the chart's budget let it read
-  only `read` of `total` parts, and asking again after `retry_after_seconds` (a decimal string,
-  the budget's own wait, rounded up to the millisecond) reads more. For `1d`/`5d` the parts are
-  the range's sessions (1 or 5) and `bars` holds the newest `read` of them; for `1m`/`3m`/`1y` the
-  one daily-series request, so `read` 0 of `total` 1 and `bars` empty. The apps draw what is there
-  with a progress line ("Loading 3 of 5 days") and ask again after the wait.
+  the disk cache once that day has settled; null after the session or on other ranges.
+- `pending` was removed: the chart's source has no request budget, so an answer is complete or
+  refused. Older apps that decode it read null.
 - Sessions: a session is the calendar's day from the pre-market open (04:00) to the extended close
-  (20:00; 17:00 on half days); a 1d/5d range counts sessions whose pre-market has begun and reads them newest first, one
+  (20:00; 17:00 on half days); a 1d/5d range counts sessions whose pre-market has begun and reads them, one
   request per uncached session. Pre- and
   post-market bars are included and `extended: true`, decided by the session calendar; a bar the
   provider labels differently from the calendar, or one outside the day's sessions, refuses the
@@ -1811,10 +1805,8 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
   (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
   per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
-  daily bars. A source that refuses for its own request limit stops reading: the answer is `200`
-  with what was read so far and `pending` (above); for 1d/5d that is the newest sessions up to
-  the refused one, one contiguous run. Only a refusal that cannot say when to ask again is
-  `429 rate_limited`; nothing is queued or retried.
+  daily bars. A failed read of any session refuses the answer (`503 unavailable`, no chart with
+  a gap); the sessions read before it stay cached. Nothing is queued or retried.
 - Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
   Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
   `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
@@ -2262,9 +2254,7 @@ Each row:
   - `decided_at`, `strategy` (`name@version`) and `checks`: the active strategy's latest decision
     on it and every check of that decision, rounded like `check`.
   - `checked_at`: when a discovery pass last decided it past the screeners this session (refused
-    at the quote or bars stage, or kept as a candidate); `null` when none has. Under a lasting
-    request-budget deficit each pass reads the least recently decided symbols first, so a
-    `not_reached` row's `checked_at` says how old its last check is.
+    at the quote or bars stage, or kept as a candidate); `null` when none has.
 
 `as_of` is the end of the latest pass; `null` with `as_of_cause` when none is recorded for the
 day. A malformed capture line is `503 unavailable`.

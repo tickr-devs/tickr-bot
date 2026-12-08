@@ -67,6 +67,7 @@ def test_one_request_per_symbol_with_the_key_in_the_header_only():
 @pytest.mark.parametrize(("body", "cause"), [
     (nbbo(p=0), "no two-sided book"),
     (nbbo(P=0), "no two-sided book"),
+    (nbbo(p=10.03, P=10.02), "crossed book"),
     (nbbo(s=None), "no s"),
     (nbbo(S="x"), "S not a number"),
     (nbbo(p="NaN"), "p not a number"),

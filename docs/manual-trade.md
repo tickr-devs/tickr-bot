@@ -454,6 +454,10 @@ tickr check-quote SYM 2>&1 | tee -i data/probe-2026-11-16/0-check-quote.txt
 ```
 
 It reads one Massive last quote through the same path as `probe-replace-stop` and sends no orders.
+Outside liquid hours the last NBBO is often older than the quote-age limit, so the probes refuse
+more often than they did with the Webull snapshot; that is the safe side. The quote's field
+mapping (bid/ask, sizes) comes from Massive's documentation: compare one `check-quote` with the
+stream's book before a probe that sends an order relies on it.
 It prints `SYM: bid B ask A, provider time T, age N s, limit 5 s`, then:
 
 - `OK: quote is N s old (limit 5 s)` (exit 0): quotes are fresh enough; go on.

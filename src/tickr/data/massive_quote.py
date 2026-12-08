@@ -3,8 +3,10 @@
 (`[massive] last_quote_path`). The bot itself takes every quote from the Massive stream
 (runtime.massive_market); nothing here runs in `tickr run`.
 
-A quote without a positive bid and ask, a size or a time is refused (`MarketDataError`), never
-filled in. Sizes are kept as Massive gives them. The API key goes in the request header only.
+A quote without a positive bid and ask, a size or a time, or with the bid above the ask, is
+refused (`MarketDataError`), never filled in. The field names (`p`/`P` bid/ask, `s`/`S` sizes)
+are read from Massive's documentation; no answer has been recorded yet. Sizes are kept as
+Massive gives them. The API key goes in the request header only.
 """
 
 from __future__ import annotations
@@ -67,6 +69,8 @@ def quote_of(symbol: str, row: Mapping[str, Any], received: datetime) -> Quote:
     bid, ask = _number(symbol, row, "p"), _number(symbol, row, "P")
     if bid <= 0 or ask <= 0:
         raise MarketDataError(f"last quote of {symbol}: no two-sided book")
+    if bid > ask:
+        raise MarketDataError(f"last quote of {symbol}: crossed book (bid above ask)")
     stamp = row.get("t")
     if isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0:
         raise MarketDataError(f"last quote of {symbol}: no time")
