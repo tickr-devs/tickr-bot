@@ -573,6 +573,7 @@ class MassiveConfig:
     bars_recent_minutes: int
     bars_before_lookback_days: int
     bars_kept_symbols: int
+    snapshot_path: str
 
 
 @dataclass(frozen=True)

@@ -25,7 +25,8 @@ today): per ticker the close of its last regular-session minute bar on the last 
 (else that day's last bar), carried across the 20 history sessions and put on today's scale by
 the splits up to and including today. `load` takes them as built for the model, so a list and the
 model's features measure change from the same price. Today's running values come from a
-`DayTotals` source (the stream's minute bars) that names its New York day; totals of another day
+`DayTotals` source that names its New York day (`StreamTotals`, fed by the stream's `AM.*`
+minute aggregates of the whole market); totals of another day
 than the loaded one are refused. This module never opens a connection of its own and never
 reads another provider: a list it cannot build is refused with one cause.
 
@@ -34,12 +35,17 @@ Only reads: nothing here decides, places or asks anything of the broker.
 
 from __future__ import annotations
 
+import collections
 import datetime
+import json
 import math
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.model import massive
@@ -47,6 +53,11 @@ from tickr.model.errors import ModelRefused
 
 PROVIDER = "massive"
 TICKERS_PATH = "/v3/reference/tickers"
+NS_PER_S = 10**9  # unit factor
+MS_PER_S = 1000  # unit factor
+# Minutes of stream bars kept per symbol for a repair: the snapshot is read after them, so only
+# the minute in progress and the one before it can be newer than its minute bar (structural).
+KEPT_MINUTES = 2
 
 
 class ListsRefused(MarketDataError):
@@ -179,3 +190,234 @@ class MassiveScreeners:
             rows.append(ScreenerRow(kind, rank, symbol, symbol, instrument.exchange_code,
                                     instrument.currency, instrument.security_type, fields))
         return rows
+
+
+# --- today's whole-market running values from the stream's minute aggregates -------------------
+
+
+@dataclass
+class _Run:
+    last: float
+    last_ms: int
+    last_volume: float
+    volume: float
+    regular_close: float | None = None
+    regular_ms: int = -1
+    post_traded: bool = False
+    floor_ms: int = -1  # bars of earlier minutes are inside a snapshot's volume: not added
+
+
+def read_snapshot(cfg: Config, opener: massive.Opener | None = None) -> list[dict[str, Any]]:
+    """Massive's full-market snapshot (`[massive] snapshot_path`): one row per ticker. The key
+    goes in the request header only, as every Massive read of the bot does."""
+    m = cfg.massive
+    headers = {"Authorization": "Bearer " + massive.credential(m.api_key_variable)}
+    body = massive._get(opener or massive._open, f"https://{m.api_host}{m.snapshot_path}",
+                        headers, m.http_timeout_seconds)
+    try:
+        page = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ModelRefused("snapshot_unreadable", m.snapshot_path) from exc
+    rows = page.get("tickers") if isinstance(page, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ModelRefused("snapshot_unreadable", "no tickers")
+    return rows
+
+
+def _snapshot_number(row: Mapping[str, Any], bar: str, key: str) -> float | None:
+    part = row.get(bar)
+    value = part.get(key) if isinstance(part, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+class StreamTotals:
+    """`DayTotals` from the shared stream's `AM.*` messages, for every symbol of the market: a
+    bar sink (`model.stream.GapBarSink`: `add`, `down`, `gap`, `refusal`) that keeps per symbol
+    only the running values `SymbolDay` holds, so the whole market fits in a few megabytes.
+
+    A minute received again replaces that minute's volume (a repeat after a reconnect is the
+    same minute). A bar of an earlier minute than the symbol's latest adds its volume and
+    leaves the price (`counts["late"]`). The day is the clock's New York day, turned when the
+    clock turns; a bar of another day or before 04:00 is dropped (`counts["not_today"]`).
+
+    Repair. A start after the day's 04:00 or a connection drop loses bars. Then `totals`
+    refuses (`totals_gap`) until one read of Massive's full-market snapshot
+    (`read_snapshot`) succeeds after the stream is back; the read is made by `totals` itself
+    and a failed one is tried again by the next call. Per ticker the snapshot gives:
+    - `min.t` / `min.c` / `min.v`: its latest minute bar (start ms, close, volume): the price and
+      the minute the stream continues from (a stream bar of that minute replaces `min.v`, a
+      bar of an earlier minute is already counted and is dropped, `counts["before_repair"]`);
+    - `min.av`: the volume since the snapshot's daily reset. Massive resets it before the
+      overnight session (21:00 New York the evening before), so after a repair the volume
+      includes the overnight session's shares, which the stream's own count from 04:00 leaves
+      out; the top actives can rank a little differently from the model's until the next day;
+    - `day.c`: the close of the regular-session day bar (zero before the first regular trade),
+      taken as the regular close when `min.t` is at or after the regular open. Massive's day
+      bar can end on the official closing print rather than the last regular minute bar's close;
+    - the post-market flag: `min.t` at or after the regular close.
+    The snapshot is read only once the stream has delivered a bar since the gap opened, so it
+    covers every minute before the one the stream continues from. The bars received since then
+    are kept per symbol for its latest `KEPT_MINUTES` minutes only (bounded by the number of
+    symbols however long the repair fails) and applied on top of the snapshot. `repaired` says
+    that today's values came through a repair, so a reader can tell them apart."""
+
+    def __init__(self, cfg: Config, calendar: SessionCalendar,
+                 clock: Callable[[], int] = time.time_ns,
+                 snapshot: Callable[[], list[dict[str, Any]]] | None = None) -> None:
+        self.calendar = calendar
+        self.clock = clock
+        self.snapshot = snapshot if snapshot is not None else (lambda: read_snapshot(cfg))
+        self.counts: collections.Counter[str] = collections.Counter()
+        self._lock = threading.Lock()
+        self._day = self._today()
+        self._runs: dict[str, _Run] = {}
+        self._gap: str | None = None
+        self._open_drop = False
+        # per symbol the bars of its latest KEPT_MINUTES minutes since the gap opened (start ms ->
+        # close, volume): the snapshot read after them covers every earlier minute
+        self._since_gap: dict[str, dict[int, tuple[float, float]]] = {}
+        self.repaired = False  # today's values came through a snapshot repair (class text)
+        if self._now() >= self._bounds()[0]:
+            self._gap = "started_after_day_start"
+
+    def _now(self) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self.clock() / NS_PER_S, datetime.UTC)
+
+    def _today(self) -> datetime.date:
+        return ny_date_of(self._now())
+
+    def _bounds(self) -> tuple[datetime.datetime, datetime.datetime, datetime.datetime]:
+        """The day's 04:00, regular open and regular close; a day without sessions has none
+        (its start is the end of time, so no bar of it is counted)."""
+        try:
+            hours = self.calendar.day(self._day)
+        except CalendarRefused:
+            never = datetime.datetime.max.replace(tzinfo=datetime.UTC)
+            return never, never, never
+        return hours.premarket_open, hours.regular_open, hours.regular_close
+
+    def _follow_clock(self) -> None:
+        """Under the lock: turn the day with the clock; a drop open at or after the day's 04:00
+        makes the day incomplete (one before 04:00 that ended in time loses no bar of it)."""
+        today = self._today()
+        if today > self._day:
+            self._day, self._runs, self._since_gap, self._gap = today, {}, {}, None
+            self.repaired = False
+        if self._open_drop and self._gap is None and self._now() >= self._bounds()[0]:
+            self._gap, self._since_gap = "stream_down", {}
+
+    def add(self, message: Mapping[str, Any], arrived: Any) -> None:
+        """One AM message (`sym`, `s` start in ms, `c` close, `v` volume)."""
+        try:
+            symbol, start_ms = str(message["sym"]), int(message["s"])
+            close, volume = float(message["c"]), float(message["v"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModelRefused("stream_message_unreadable", "an AM message") from exc
+        with self._lock:
+            self._follow_clock()
+            if self._gap is not None and not self._open_drop:
+                kept = self._since_gap.setdefault(symbol, {})
+                kept[start_ms] = (close, volume)
+                if len(kept) > KEPT_MINUTES:
+                    del kept[min(kept)]
+            self._apply(symbol, start_ms, close, volume)
+
+    def _apply(self, symbol: str, start_ms: int, close: float, volume: float) -> None:
+        start = datetime.datetime.fromtimestamp(start_ms / MS_PER_S, datetime.UTC)
+        day_start, regular_open, regular_close = self._bounds()
+        if ny_date_of(start) != self._day or start < day_start:
+            self.counts["not_today"] += 1
+            return
+        run = self._runs.get(symbol)
+        if run is None:
+            run = self._runs[symbol] = _Run(close, start_ms, volume, volume)
+        elif start_ms < run.floor_ms:
+            self.counts["before_repair"] += 1
+            return
+        elif start_ms == run.last_ms:
+            run.volume += volume - run.last_volume
+            run.last, run.last_volume = close, volume
+        elif start_ms > run.last_ms:
+            run.volume += volume
+            run.last, run.last_ms, run.last_volume = close, start_ms, volume
+        else:
+            run.volume += volume
+            self.counts["late"] += 1
+        if regular_open <= start < regular_close and start_ms >= run.regular_ms:
+            run.regular_close, run.regular_ms = close, start_ms
+        if start >= regular_close:
+            run.post_traded = True
+
+    def down(self, down: Any, cause: str) -> None:
+        """The connection dropped: bars are lost until it is back and the snapshot is read."""
+        with self._lock:
+            self._open_drop = True
+            self._since_gap = {}
+            self._follow_clock()
+
+    def gap(self, down: Any, up: Any, cause: str) -> None:
+        """The bars are subscribed again: the next `totals` reads the snapshot."""
+        with self._lock:
+            self._follow_clock()
+            self._open_drop = False
+
+    def refusal(self, cutoff: Any) -> str | None:
+        with self._lock:
+            self._follow_clock()
+            return None if self._gap is None else "totals_gap"
+
+    def _repair(self) -> None:
+        """Read the snapshot (outside the lock) and rebuild the day from it plus the bars
+        received since the gap opened; a failed read leaves the gap for the next call."""
+        with self._lock:
+            if self._open_drop or not self._since_gap:
+                # the snapshot is read only after the stream delivered a bar since the gap
+                # opened, so it covers every minute before the one the stream continues from
+                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}, stream not back")
+            day = self._day
+        try:
+            rows = self.snapshot()
+        except ModelRefused as exc:
+            raise ListsRefused("totals_gap", f"snapshot: {exc.cause}") from exc
+        day_start, regular_open, regular_close = self._bounds()
+        runs: dict[str, _Run] = {}
+        for row in rows:
+            ticker = row.get("ticker") if isinstance(row, dict) else None
+            start, close = _snapshot_number(row, "min", "t"), _snapshot_number(row, "min", "c")
+            if not isinstance(ticker, str) or start is None or close is None:
+                continue  # no minute bar since the reset: not traded, not ranked
+            minute_ms = int(start)
+            at = datetime.datetime.fromtimestamp(minute_ms / MS_PER_S, datetime.UTC)
+            if ny_date_of(at) != day or at < day_start:
+                continue
+            day_close = _snapshot_number(row, "day", "c")
+            regular = day_close if day_close and at >= regular_open else None
+            runs[ticker] = _Run(close, minute_ms, _snapshot_number(row, "min", "v") or 0.0,
+                                _snapshot_number(row, "min", "av") or 0.0, regular,
+                                minute_ms if regular is not None else -1,
+                                at >= regular_close, floor_ms=minute_ms)
+        with self._lock:
+            if self._day != day or self._open_drop:
+                raise ListsRefused("totals_gap", f"{self._day}: changed during the repair")
+            self._runs = runs
+            for symbol, kept in self._since_gap.items():
+                for start_ms in sorted(kept):
+                    self._apply(symbol, start_ms, *kept[start_ms])
+            self._gap, self._since_gap, self.repaired = None, {}, True
+            self.counts["repairs"] += 1
+
+    def totals(self) -> tuple[datetime.date, Mapping[str, SymbolDay]]:
+        with self._lock:
+            self._follow_clock()
+            pending = self._gap is not None
+        if pending:
+            self._repair()
+        with self._lock:
+            self._follow_clock()
+            if self._gap is not None:
+                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}")
+            return self._day, {s: SymbolDay(r.last, r.volume, r.regular_close, r.post_traded)
+                               for s, r in self._runs.items()}

@@ -1412,6 +1412,10 @@ bars_before_lookback_days = 10
 # symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
 # full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
 bars_kept_symbols = 200
+# REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
+# snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
+# stream drop; read by tickr.data.massive_lists.
+snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
