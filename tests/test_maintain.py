@@ -57,12 +57,12 @@ def setup(tmp_path, monkeypatch):
     path.write_text(text.replace("maintain_keep_sessions = 20", "maintain_keep_sessions = 2"))
     cfg = config.load(path)
     monkeypatch.setattr(cli, "NOW", lambda: NOW)
-    capture, log = CaptureWriter.from_config(cfg, "webull"), DecisionLog.from_config(cfg)
+    capture, log = CaptureWriter.from_config(cfg, "massive"), DecisionLog.from_config(cfg)
     store = Store.open(data_paths(cfg)[0], busy_timeout_seconds=1, now=lambda: NOW)
     run_id = store.start_run(environment=cfg.environment_name, config_digest="d",
                              strategy="s", strategy_version="1", code_version="c")
     for day in (OLD, NO_DAY_END, RECENT, *KEPT):
-        capture.bars([_bar(day)], "webull", _at(day))
+        capture.bars([_bar(day)], "massive", _at(day))
         log.append(_record(day))
         if day != NO_DAY_END:
             with store.transaction():

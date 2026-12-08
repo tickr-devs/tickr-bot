@@ -30,9 +30,8 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
 
 
 def test_the_shipped_config_keeps_twenty_slots_and_six_working_entries():
-    """20 slots since 2026-11-27 (as many as Webull's limits allow, probe H2d
-    recorded; docs/decisions.md), and as many entries working at once as the fills-together
-    bound allows."""
+    """20 slots, the trading rule's position cap (docs/decisions.md), and as many entries
+    working at once as the fills-together bound allows."""
     risk = config.load(BOT).risk
     assert (risk.max_open_positions, risk.max_working_entries) == (20, 6)
 
@@ -634,19 +633,10 @@ def test_cli_status_refuses_schema_mismatch(tmp_path, capsys):
     db.close()
 
 
-def test_candidates_must_leave_the_reserved_stream_slots(tmp_path):
-    text = BOT.read_text("utf-8").replace("candidate_subscriptions = 5",
-                                          "candidate_subscriptions = 81")
-    path = _copy(tmp_path, text)
-    with pytest.raises(config.ConfigError, match="stream_reserved_symbols"):
-        config.load(path)
-
-
 @pytest.mark.parametrize("old,new", [
     ("stream_ticks_buffer = 50000", "stream_ticks_buffer = 0"),
-    ("stream_ticks_retry_seconds = 60", "stream_ticks_retry_seconds = 0"),
 ])
-def test_stream_ticks_buffer_and_retry_must_be_positive(tmp_path, old, new):
+def test_stream_ticks_buffer_must_be_positive(tmp_path, old, new):
     text = BOT.read_text("utf-8")
     assert old in text
     path = _copy(tmp_path, text.replace(old, new))
@@ -698,11 +688,6 @@ def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
         config.load(_copy_in(tmp_path, "zero", zero))
 
 
-def test_bars_route_constant_is_the_adapter_route():
-    from tickr.broker.webull import Route
-    assert Route.BARS.path == config.BARS_ROUTE
-
-
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
     text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',
@@ -739,14 +724,6 @@ def test_current_bot_toml_uses_no_old_key_names():
     with warnings.catch_warnings():
         warnings.simplefilter("error", config.RenamedKeyWarning)
         assert config.load(BOT).renamed_keys == ()
-
-
-@pytest.mark.parametrize("reserve", ["-1", "30", "31"])
-def test_discovery_bars_reserve_must_leave_discovery_some_requests(tmp_path, reserve):
-    text = re.sub(r"(?m)^discovery_bars_reserve_requests = \d+",
-                  f"discovery_bars_reserve_requests = {reserve}", BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match="discovery_bars_reserve_requests"):
-        config.load(_copy(tmp_path, text))
 
 
 @pytest.mark.parametrize("key, value, match", [

@@ -5,7 +5,7 @@ have happened under conservative fill assumptions. Every output row and the summ
 label `simulated`. A replay is an evaluation tool, never an acceptance gate (decisions.md,
 2026-11-14), and it proves nothing about real fill quality.
 
-Fetching history from Webull is out of scope here; the tool reads files.
+Fetching history is out of scope here; the tool reads files.
 
 ## Run
 

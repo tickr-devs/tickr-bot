@@ -16,7 +16,7 @@ NOW = OPEN + timedelta(minutes=30, seconds=10)
 
 
 def row(kind: ScreenerKind, rank: int, symbol: str, iid: str | None = None, *,
-        exchange: str = "NSQ", currency: str = "USD",
+        exchange: str = "XNAS", currency: str = "USD",
         security_type: str | None = "COMMON_STOCK") -> ScreenerRow:
     return ScreenerRow(kind, rank, iid or f"id-{symbol}", symbol, exchange, currency,
                        security_type, {"symbol": symbol, "close": "10.00"})
@@ -54,16 +54,13 @@ class Screen:
 
 def settings(**overrides: object) -> DiscoverySettings:
     values: dict[str, object] = dict(
-        allowed_exchanges=frozenset({"NMS", "NAS", "NSQ", "NYS", "ASE"}),
+        allowed_exchanges=frozenset({"XNAS", "XNYS", "XASE", "ARCX", "BATS"}),
         allowed_currencies=frozenset({"USD"}),
         allowed_security_types=frozenset({"COMMON_STOCK"}),
         max_quote_age=timedelta(seconds=5),
         max_clock_skew=timedelta(seconds=1),
-        snapshot_symbols_per_request=100,
-        bars_symbols_per_request=20,
         bars_per_symbol=390,
         refused_symbol_recheck=timedelta(seconds=900),
-        bars_budget_reserve=3,
     )
     values.update(overrides)
     return DiscoverySettings(**values)  # type: ignore[arg-type]

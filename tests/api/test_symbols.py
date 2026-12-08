@@ -56,7 +56,7 @@ DV_CHECK = {"rule": "dollar_volume_usd", "measured": "812345.123456", "operator"
 
 
 def _discovery(cfg, *passes):
-    writer = CaptureWriter.from_config(cfg, "webull")
+    writer = CaptureWriter.from_config(cfg, "massive")
     for record in passes:
         writer.discovery(record, symbols._time(record["finished_at"], "t"))
     writer.close()
@@ -81,8 +81,8 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
                _pass(0, candidates=("ABCD", "THIN"),
                      rejections=(_refused("SPY", "screener", "SECURITY_TYPE_NOT_ALLOWED",
                                           "ETF", "COMMON_STOCK"),),
-                     not_reached=("SLOW",), stopped={"stage": "bars", "cause": "budget",
-                                                     "detail": "bars route window full"}),
+                     not_reached=("SLOW",), stopped={"stage": "bars", "cause": "delayed data",
+                                                     "detail": "bars delayed by 15 min"}),
                _pass(10, candidates=("ABCD",),
                      rejections=(_refused("SPY", "screener", "SECURITY_TYPE_NOT_ALLOWED",
                                           "ETF", "COMMON_STOCK"),
@@ -111,8 +111,8 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
     # Reached the strategy (and risk refused it) earlier; the newer pass dropped it at bars.
     assert where("THIN") == ("strategy", "bars", "dropped", "STRATEGY_LIQUIDITY")
     assert rows["THIN"]["check"]["measured"] == "812345.1234"  # rounded like every check
-    assert where("SLOW") == ("bars", "bars", "not_reached", "REQUEST_BUDGET")
-    assert rows["SLOW"]["detail"] is None  # the route's own text never reaches a screen
+    assert where("SLOW") == ("bars", "bars", "not_reached", "DELAYED_DATA")
+    assert rows["SLOW"]["detail"] is None  # the provider's own text never reaches a screen
     assert where("LATE") == ("quote", "quote", "dropped", "QUOTE_STALE")
     # An age to a tenth of a second, the signs as signs.
     assert rows["LATE"]["detail"] == "7.2 s (needs \u2264 5.0 s)"
@@ -130,6 +130,19 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
     counts = [(s["stage"], s["count"]) for s in body["stages"]]
     assert [stage for stage, _ in counts] == [s.value for s in contract.SymbolStage]
     assert dict(counts)["screeners"] == 7 and dict(counts)["strategy"] == 2
+
+
+def test_an_older_record_stopped_by_a_request_budget_is_not_reached_without_a_code():
+    folded = symbols.DiscoveryFolded()
+    folded.fold(_pass(0, not_reached=("SLOW",), stopped={"stage": "bars", "cause": "budget",
+                                                        "detail": "bars route window full"}))
+    document = symbols.symbols_document(DAY, folded, (), (), (), 4)
+    [row] = [r for r in document.rows if r.symbol == "SLOW"]
+    assert (row.stage, row.state, row.cause) == (
+        contract.SymbolStage.BARS, contract.SymbolState.NOT_REACHED, None)
+    with pytest.raises(symbols.RowRefused, match="unknown stop cause"):
+        symbols.DiscoveryFolded().fold(_pass(0, not_reached=("X",), stopped={
+            "stage": "bars", "cause": "something new", "detail": ""}))
 
 
 def test_risk_refusal_and_ignore_are_drops_with_their_cause(cfg):
@@ -258,7 +271,7 @@ def test_rules_come_from_the_strategy_spike_section():
 
 def test_the_capture_is_read_incrementally(cfg):
     day = symbols.DiscoveryDay()
-    path = CaptureWriter.from_config(cfg, "webull").path(DAY, "discovery.jsonl")
+    path = CaptureWriter.from_config(cfg, "massive").path(DAY, "discovery.jsonl")
     _discovery(cfg, _pass(0, candidates=("ABCD",)))
     assert day.read(path, open_tail=True).latest["ABCD"].state is contract.SymbolState.WAITING
     _discovery(cfg, _pass(1, rejections=(_refused("ABCD", "snapshot", "NO_QUOTE"),)))
@@ -286,7 +299,7 @@ def test_an_unknown_stop_cause_is_a_clean_refusal(api, cfg):
 
 def test_a_read_hands_out_a_snapshot_a_later_fold_leaves_alone(cfg):
     day = symbols.DiscoveryDay()
-    path = CaptureWriter.from_config(cfg, "webull").path(DAY, "discovery.jsonl")
+    path = CaptureWriter.from_config(cfg, "massive").path(DAY, "discovery.jsonl")
     _discovery(cfg, _pass(0, candidates=("ABCD",), movers=(_mover("ABCD", 0),)))
     first = day.read(path, open_tail=True)
     _discovery(cfg, _pass(1, rejections=(_refused("ABCD", "snapshot", "NO_QUOTE"),),

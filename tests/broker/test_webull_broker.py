@@ -86,7 +86,7 @@ def err(status: int, code: str, message: str = "") -> WireResponse:
 
 def limit_buy(cid="ap-1", qty="1", price="10.01") -> OrderRequest:
     return OrderRequest(cid, "AAPL", Side.BUY, OrderType.LIMIT, D(qty), TimeInForce.DAY,
-                        TradingSession.CORE, limit_price=D(price))
+                        TradingSession.REGULAR, limit_price=D(price))
 
 
 NON_TRADING = err(417, "OPENAPI_CAN_NOT_TRADING_FOR_NON_TRADING_HOURS", "non trading hours")
@@ -133,7 +133,7 @@ def test_place_doubt_is_outcome_unknown_and_never_resent(outcome):
 
 def stop_only_combo() -> list[tuple[ComboRole, OrderRequest]]:
     stop = OrderRequest("ap-2", "AAPL", Side.SELL, OrderType.STOP_LOSS, D(1), TimeInForce.DAY,
-                        TradingSession.CORE, stop_price=D("9.81"))
+                        TradingSession.REGULAR, stop_price=D("9.81"))
     return [(ComboRole.MASTER, limit_buy()), (ComboRole.STOP_LOSS, stop)]
 
 
@@ -198,9 +198,9 @@ def test_place_refused_by_budget_sends_nothing():
         (limit_buy(qty="1.5"), "LOCAL_QUANTITY"),
         (limit_buy(price="0"), "LOCAL_PRICE"),
         (OrderRequest("ap-1", "AAPL", Side.SELL, OrderType.STOP_LOSS, D(1), TimeInForce.DAY,
-                      TradingSession.CORE), "LOCAL_STOP_PRICE"),
+                      TradingSession.REGULAR), "LOCAL_STOP_PRICE"),
         (OrderRequest("ap-1", "AAPL", Side.SELL, OrderType.MARKET, D(1), TimeInForce.DAY,
-                      TradingSession.CORE, limit_price=D(1)), "LOCAL_LIMIT_PRICE"),
+                      TradingSession.REGULAR, limit_price=D(1)), "LOCAL_LIMIT_PRICE"),
     ],
 )
 def test_invalid_requests_refused_locally(request_, code):
@@ -214,7 +214,7 @@ def test_invalid_requests_refused_locally(request_, code):
 def test_stop_body():
     body = build_order_body(
         OrderRequest("ap-s", "AAPL", Side.SELL, OrderType.STOP_LOSS, D("3"), TimeInForce.DAY,
-                     TradingSession.CORE, stop_price=D("9.80")),
+                     TradingSession.REGULAR, stop_price=D("9.80")),
         MAX_CID,
     )
     assert body["order_type"] == "STOP_LOSS" and body["stop_price"] == "9.80"

@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from tickr.config import Config
-from tickr.data.base import QuoteListener, StreamNotice, StreamTrade
+from tickr.data.base import QuoteListener, StreamTrade
 from tickr.types import Quote
 
 
@@ -89,9 +89,6 @@ class StreamHealth:
             self._last.clear()
             self._transport = TransportStatus(up, at, detail)
 
-    def on_notice(self, notice: StreamNotice) -> None:
-        """Notice counters are captured for research; they never decide health."""
-
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades are captured for research; they never decide health."""
 
@@ -146,9 +143,6 @@ class FanOut:
 
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         self._each("transport", lambda listener: listener.on_transport(up, at, detail))
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        self._each("notice", lambda listener: listener.on_notice(notice))
 
     def on_trade(self, trade: StreamTrade) -> None:
         self._each("trade", lambda listener: listener.on_trade(trade))

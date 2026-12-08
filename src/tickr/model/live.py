@@ -16,7 +16,7 @@ uses only what had arrived by that instant (a minute closed before its end refus
   later minute are left out, the prefix rule), and the 20-session `DayState`; the table code's
   rows of m (`incremental.DayTable`: the rows of `LiveContext.table_rows`, bit for bit, without
   rebuilding the whole market's day at every minute) are the COHORT: the training's row rule
-  decides which symbols get a row. Webull's lists (what the bot may trade) stay apart: a symbol
+  decides which symbols get a row. The screener lists (what the bot may trade) stay apart: a symbol
   the caller wants that has no row is refused `not_in_cohort`.
 - ticks: `TickStream` / `TickStore` (every version of each trade and quote as flat-file rows)
   and `TickBackfill`. Each close reads the store's decision snapshot as of its cutoff
@@ -227,7 +227,7 @@ class LiveFeatures:
     def close(self, minute: int, wanted: Iterable[str] = ()) -> MinuteResult:
         """Close table minute `minute` (from 04:00 New York): every minute after the last close
         up to it is converted; the rows of `minute` are computed. `wanted`: symbols the caller
-        asks about (e.g. Webull's lists), refused `not_in_cohort` without a row."""
+        asks about (e.g. the screener lists), refused `not_in_cohort` without a row."""
         import pandas as pd
 
         if self.lost is not None:

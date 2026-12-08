@@ -223,7 +223,7 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   by the shared feature code. Covers: top-500 lists built from the live Massive full-market stream
   (not Webull screener lists); SPY and QQQ; 20-day history loaded before the open from Massive
   grouped daily bars (today the bot keeps only `[market_data] history_sessions` = 5 for its own
-  candidates, from Webull); live trades and quotes for the 59 tick numbers; Benzinga news and
+  candidates); live trades and quotes for the 59 tick numbers; Benzinga news and
   earnings if those groups stay; SEC shares and float. Webull stays for orders and positions only.
   Ongoing cost: Massive Advanced 199 USD a month, plus 99 USD a month per Benzinga add-on kept; a
   paid group stays in the final model only if its measured gain clearly exceeds its monthly price.
@@ -482,7 +482,7 @@ every stage: income goes up AND losses go down, on both validation periods.
   predictions were computed; no targets were read), with a date-guard test. Status: in progress
   (model plan thread).
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
-  against Webull's gainer list. Status: proposed, low priority.
+  against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, next touch: check the Eastern trading date on every
   contributing record, including range queries and cached summaries; the operations path reads only
   the bot's own execution records; research and replay refuse to ingest its outputs; an

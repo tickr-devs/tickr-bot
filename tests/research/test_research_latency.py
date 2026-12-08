@@ -9,7 +9,6 @@ import pytest
 from research_helpers import HERE
 
 from tickr.archive import compress
-from tickr.data.base import StreamNotice
 from tickr.data.capture import CaptureWriter
 from tickr.research.__main__ import main
 from tickr.research.latency import stats
@@ -37,20 +36,17 @@ def test_stats_median_nearest_rank_p90_and_skew():
 
 
 def test_latency_from_capture_files_end_to_end(tmp_path, capsys):
-    w = CaptureWriter(tmp_path / "cap", "webull")
+    w = CaptureWriter(tmp_path / "cap", "massive")
     for ms in (10, 20, 30, 400):
         w.on_quote(quote("AAA", T0, ms))
     w.on_quote(quote("BBB", T0 + timedelta(hours=1), -5))  # receipt before provider: skew
-    w.quotes([quote("AAA", T0, 9999)], "webull", "snapshot")  # other source: not counted
-    w.on_notice(StreamNotice(T0, 0, 40, 3))
-    w.on_notice(StreamNotice(T0 + timedelta(minutes=1), 2, 45, 4))
+    w.quotes([quote("AAA", T0, 9999)], "massive", "snapshot")  # other source: not counted
     w.close()
     day = tmp_path / "cap" / DAY
     with open(day / "quotes.jsonl", "a") as handle:
         handle.write('{"symbol": "AAA", "half written')  # the bot is appending right now
 
-    assert main(["latency", "--quotes", str(day / "quotes.jsonl"),
-                 "--notices", str(day / "notices.jsonl"), *SETTINGS,
+    assert main(["latency", "--quotes", str(day / "quotes.jsonl"), *SETTINGS,
                  "--out", str(tmp_path / "out")]) == 0
     rows = {(r["group"], r["key"]): r for r in _rows(tmp_path / "out" / "latency.csv")}
     aaa = rows[("symbol", "AAA")]
@@ -59,46 +55,36 @@ def test_latency_from_capture_files_end_to_end(tmp_path, capsys):
     bbb = rows[("hour", "2026-11-13 11:00")]
     assert (bbb["count"], bbb["min_ms"], bbb["clock_skew"]) == ("1", "-5.0000", "1")
     assert rows[("hour", "2026-11-13 10:00")]["count"] == "4"
-    (notices,) = _rows(tmp_path / "out" / "notices.csv")
-    assert notices == {"hour": "2026-11-13 10:00", "notices": "2", "drop_sum": "2",
-                       "drop_max": "2", "sent_sum": "7", "sent_max": "4",
-                       "rtt_median": "42.5000", "rtt_max": "45"}
     summary = json.loads((tmp_path / "out" / "latency_summary.json").read_text())
     assert summary == {"source": "stream", "quotes": 5, "symbols": 2, "hours": 2,
-                       "clock_skew_quotes": 1, "min_latency_ms": "-5.0000", "notices": 2,
+                       "clock_skew_quotes": 1, "min_latency_ms": "-5.0000",
                        "partial_last_lines": 1}
 
 
 def test_latency_reads_archived_capture_files(tmp_path):
-    w = CaptureWriter(tmp_path / "cap", "webull")
+    w = CaptureWriter(tmp_path / "cap", "massive")
     w.on_quote(quote("AAA", T0, 10))
-    w.on_notice(StreamNotice(T0, 0, 40, 3))
     w.close()
     day = tmp_path / "cap" / DAY
     compress(day / "quotes.jsonl")
-    compress(day / "notices.jsonl")
     assert main(["latency", "--quotes", str(day / "quotes.jsonl"),  # plain name, .gz on disk
-                 "--notices", str(day / "notices.jsonl.gz"), *SETTINGS,
+                 *SETTINGS,
                  "--out", str(tmp_path / "out")]) == 0
     rows = {(r["group"], r["key"]): r for r in _rows(tmp_path / "out" / "latency.csv")}
     assert rows[("symbol", "AAA")]["count"] == "1"
-    assert len(_rows(tmp_path / "out" / "notices.csv")) == 1
 
 
 @pytest.mark.parametrize("name, line, cause", [
     ("quotes.jsonl", "not json\n", "invalid JSON"),
     ("quotes.jsonl", '{"symbol": "AAA"}\n', "not a captured record"),
-    ("notices.jsonl", '{"type": "1001", "drop": -1, "rtt": 1, "sent": 0, "provider": "w",'
-                      ' "receipt_time": "2026-11-13T15:00:00+00:00"}\n', "drop is not"),
-    ("notices.jsonl", '{"type": "1001", "drop": 0, "rtt": 1, "sent": 0, "provider": "w",'
-                      ' "receipt_time": "2026-11-13T15:00:00"}\n', "not an aware"),
+    ("quotes.jsonl", '{"symbol": "AAA", "bid": "1", "ask": "1.01", "bid_size": "1",'
+                     ' "ask_size": "1", "provider_time": "2026-11-13T15:00:00+00:00",'
+                     ' "receipt_time": "2026-11-13T15:00:00", "provider": "w",'
+                     ' "source": "stream"}\n', "not an aware"),
 ])
 def test_malformed_capture_lines_are_refused(tmp_path, capsys, name, line, cause):
-    quotes = tmp_path / "quotes.jsonl"
-    quotes.write_text("")
     (tmp_path / name).write_text(line)
-    assert main(["latency", "--quotes", str(quotes), "--notices",
-                 str(tmp_path / "notices.jsonl") if name == "notices.jsonl" else str(quotes),
+    assert main(["latency", "--quotes", str(tmp_path / name),
                  *SETTINGS, "--out", str(tmp_path / "out")]) == 2
     err = capsys.readouterr().err
     assert f"{name}:1: " in err and cause in err

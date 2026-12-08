@@ -8,8 +8,7 @@ Evaluation of the minute starting at M uses a symbol's kept bars only when that 
 at or after M + 1 minute by our clock; otherwise it reads the symbol itself. This is the same
 completeness check as a direct read at that moment, and it has the same limit: it trusts the
 local clock, and a bar the provider publishes late is simply absent from the read, so the
-strategy then decides on the previous bar (as it did before this cache existed). Discovery's
-reserve rule (`[market_data] discovery_bars_reserve_requests`) is unchanged.
+strategy then decides on the previous bar (as it did before this cache existed).
 
 Keyed by the open of the session being decided in (the regular session's, or an extended
 window's: 04:00 or 16:00 ET): the first use for another session drops everything. A put
@@ -98,6 +97,6 @@ def reaches_open(read: Sequence[Bar], session_open: datetime, requested: int) ->
     """True when one symbol's bars read (`requested` bars, newest last) proves that it holds
     every bar of the session from `session_open` on: it reaches back to the open or earlier,
     or it returned fewer bars than asked, so the provider had no older one. Minutes without
-    trades have no bar, in the regular session too (docs/webull-facts.md), so a missing 09:30
+    trades have no bar, in the regular session too, so a missing 09:30
     bar alone proves nothing either way."""
     return len(read) < requested or min(b.start for b in read) <= session_open

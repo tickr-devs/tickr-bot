@@ -4,7 +4,7 @@ aggregates (`[chart] massive_enabled`, tickr.data.massive_history, never a WebSo
 The API is the internet-facing process, so it holds no market-data credential: a process that
 took it over could otherwise use the Massive key. The chart's client lives here instead, in a
 process that listens on no port. The API's chart (api/chart.py) keeps its whole logic (sessions,
-aggregation, cache, pending) and reads raw bars through `FeedSource`, which hands each
+aggregation, cache) and reads raw bars through `FeedSource`, which hands each
 `history_bars` read to this process through files in `[chart] feed_dir` under the data folder:
 
 - The API writes `requests/<id>.json` {symbol, span, end, count} (id: 32 hex digits) and waits
@@ -13,7 +13,7 @@ aggregation, cache, pending) and reads raw bars through `FeedSource`, which hand
   retried; its request file is deleted.
 - The feed takes requests oldest first, one at a time, checks every field strictly (a request it
   cannot read is answered `refused`, never guessed), reads its source once, and writes the
-  answer: bars, `rate_limited` with the source's wait, or `unavailable` with a cause free of
+  answer: bars, or `unavailable` with a cause free of
   secrets. A request older than the answer timeout is dropped unread: the API has stopped
   waiting, so reading it would be a request for nobody.
 - `state.json` says whether the feed serves (`ready` with its provider) or not (`off` with the
@@ -47,7 +47,6 @@ from typing import Any
 from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.causes import safe_cause
-from tickr.broker.base import RateLimited
 from tickr.data.base import (
     BarSpan,
     DelayedData,
@@ -70,7 +69,7 @@ REQUEST_KEYS = {"symbol", "span", "end", "count"}
 READY, OFF = "ready", "off"
 # The chart's `source` while the feed does not state its provider (never sent with bars).
 PROVIDER_UNKNOWN = "chart-feed"
-RATE_LIMITED, UNAVAILABLE, REFUSED = "rate_limited", "unavailable", "refused"
+UNAVAILABLE, REFUSED = "unavailable", "refused"
 # While the feed has written no state yet (it starts, or builds its client): the API's long-
 # standing wording, which the apps know (api/reasons.py chart_starting).
 FEED_NOT_READY = "chart market data is starting: its client is still being built"
@@ -80,14 +79,6 @@ CHART_OFF = "chart market data is off ([chart] massive_enabled = false)"
 # without removing it (api/reasons.py chart_client_failed).
 FEED_SILENT = ("chart market data unavailable: FeedSilent: the chart feed has not shown it is "
                "serving within [chart] feed_answer_timeout_seconds")
-
-
-class FeedRateLimited(RateLimited):
-    """The feed's chart budget refused the read; `retry_after_seconds` as the budget said."""
-
-    def __init__(self, cause: str, retry_after_seconds: float | None) -> None:
-        super().__init__(cause)
-        self.retry_after_seconds = retry_after_seconds
 
 
 class FeedUnavailable(MarketDataError):
@@ -213,10 +204,6 @@ def read_answer(text: str, symbol: str) -> list[SessionBar]:
             raise TypeError("cause")
     except (ValueError, KeyError, TypeError, ArithmeticError, contract.ContractError) as exc:
         raise FeedUnavailable(f"chart feed: answer not readable ({type(exc).__name__})") from None
-    if kind == RATE_LIMITED:
-        wait = raw.get("retry_after_seconds")
-        seconds = float(wait) if isinstance(wait, (int, float)) else None
-        raise FeedRateLimited(cause, seconds)
     if kind == UNAVAILABLE:  # worded as api/chart.py words its own reads
         raise SourceRefused(cause)
     raise FeedUnavailable(f"chart feed: {cause}")
@@ -387,11 +374,6 @@ def _serve_in(requests: int, answers: int, name: str, source: MarketData,
         done = f"{symbol} {span.value} {len(body['bars'])} bars"
     # The causes as api/chart.py words them for a read of its own (api/reasons.py knows them);
     # the API answers them as given.
-    except RateLimited as exc:
-        wait = getattr(exc, "retry_after_seconds", None)
-        body = {"kind": RATE_LIMITED, "cause": safe_cause(exc),
-                "retry_after_seconds": wait if isinstance(wait, (int, float)) else None}
-        done = f"{symbol} {span.value} rate limited"
     except DelayedData as exc:
         body = {"kind": UNAVAILABLE, "cause": f"market data is delayed: {safe_cause(exc)}"}
         done = f"{symbol} {span.value} delayed"

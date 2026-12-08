@@ -656,7 +656,7 @@ def test_a_forwarded_request_never_gets_the_simulator_host(remote_api, remote_se
 def test_the_phone_reads_the_chart_source_attached_to_the_local_listener(local_api, remote_api,
                                                                         remote_settings):
     """`python -m tickr.api` attaches the chart source to the local listener only: the phone's
-    listener shares it (one source, one request budget), so its GET /chart is not left off."""
+    listener shares it (one source), so its GET /chart is not left off."""
     from tickr.api.chart import OFF_CAUSE
     from tickr.data.base import FakeMarketData
 

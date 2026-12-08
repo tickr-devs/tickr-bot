@@ -190,16 +190,14 @@ for that pass.
 
 | Code | What it means | You do |
 | --- | --- | --- |
-| `budget` | The request budget ran out, so the pass ended before all symbols were judged. | Nothing. |
 | `delayed data` | The data provider answered with delayed data, which the bot does not trade on. | Check the data subscription. |
 
 ### Symbol not reached: `tickr.api.contract.NotReachedCause`
 
-The same two reasons as above, as the apps show them for a symbol that was not judged.
+The same reason as above, as the apps show it for a symbol that was not judged. Rows from older records stopped by a request budget carry no code.
 
 | Code | What it means | You do |
 | --- | --- | --- |
-| `REQUEST_BUDGET` | A request budget was used up before this symbol was judged. | Nothing. |
 | `DELAYED_DATA` | The data provider answered with delayed data. | Check the data subscription. |
 
 ### Price history: `tickr.data.history.HistoryCause`
@@ -213,7 +211,6 @@ traded that day.
 | `LOOKBACK` | There are not enough earlier sessions. | Nothing. |
 | `NO_PROGRESS` | The data provider returned nothing new. | Nothing. |
 | `INCOMPLETE` | The history has gaps. | Nothing. |
-| `PAGE_LIMIT` | More pages were needed than allowed. | Nothing. |
 | `EMPTY_SESSION` | A session that should have trading has no bars. | Nothing. |
 | `OUTSIDE_SESSION` | Bars arrived outside the regular session. | Nothing. |
 | `CONFLICT` | Cached and fresh data disagree. | Clear the cache if it repeats. |

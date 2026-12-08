@@ -27,20 +27,17 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   them) and the post-market (runtime.screeners). Together the two files hold every screener
   list the bot received.
 - profiles.jsonl: instrument profile rows as read (`instrument_id`, `symbol`, the complete
-  provider row `fields`: shortable, easy_to_borrow, the margin requirements ...), for the
-  screeners' instruments (runtime.profiles): when first listed that day and again, at most every
-  `[market_data] profile_refresh_seconds`, for the losers and the big gainers.
+  provider row `fields`), for the
+  screeners' instruments (runtime.profiles): once a day, when first listed.
 - events.jsonl: what the screener files cannot show by themselves: `screener-skipped` (a kind
-  not read: `kind`, `cause` such as "budget" or the error type, `source`), `profiles-skipped`
-  (profiles due and not read: the refused request's `symbols`, `cause`, `waiting`), `bot-start` and
-  `bot-stop` (with the run's end `cause`), so a gap in the lists is either marked or is a time
-  the bot was not running.
+  not read: `kind`, `cause` = the error type, `source`; older files may say "budget"),
+  `profiles-skipped` (profiles due and not read: the failed read's `symbols`, `cause`, `waiting`
+  = 0), `bot-start` and `bot-stop` (with the run's end `cause`), so a gap in the lists is either
+  marked or is a time the bot was not running.
 - discovery.jsonl: one line per discovery pass (`tickr.data.discovery.pass_record`): every
   instrument's outcome (candidate, refused with cause and measured value, or not reached) and
   the active strategy's fast movers, with `provider` and `receipt_time` (the pass's end). Read
   by the api server for the funnel stages, the symbols screen and the fast-movers list.
-- notices.jsonl: stream status notices: `type` ("1001"), the integer counters `drop`, `rtt`,
-  `sent` as received, `provider` and `receipt_time`. Read by `tickr.research latency`.
 
 Bulk market data never enters the trading database (spec section 3). A write failure raises
 `CaptureError`; the caller decides what that means for trading.
@@ -67,7 +64,6 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
-    StreamNotice,
     StreamTrade,
 )
 from tickr.replay.bars import BAR_KEYS, bar_from_record
@@ -81,7 +77,6 @@ QUOTES_FILE = "quotes.jsonl"
 TICKS_FILE = "ticks.jsonl"
 TICKS_DROPPED = "ticks-dropped"
 TICKS_REFUSED = "ticks-refused"
-NOTICES_FILE = "notices.jsonl"
 DISCOVERY_FILE = "discovery.jsonl"
 SCREENER_RECORDED_FILE = "screener-recorded.jsonl"
 EVENTS_FILE = "events.jsonl"
@@ -90,7 +85,6 @@ PROFILES_FILE = "profiles.jsonl"
 PROFILES_SKIPPED = "profiles-skipped"
 BOT_START = "bot-start"
 BOT_STOP = "bot-stop"
-NOTICE_STATUS_TYPE = "1001"
 STREAM_SOURCE = "stream"
 CAPTURE_KEYS = frozenset({"provider", "receipt_time"})
 # A record of bars-extended.jsonl also names its session: PRE or POST.
@@ -323,14 +317,6 @@ class CaptureWriter:
 
     def on_quote(self, quote: Quote) -> None:
         self.quotes([quote], self._provider, STREAM_SOURCE)
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        record = {"type": NOTICE_STATUS_TYPE, "drop": notice.drop, "rtt": notice.rtt,
-                  "sent": notice.sent, "provider": self._provider,
-                  "receipt_time": _time(notice.receipt_time)}
-        day = _day(notice.receipt_time)
-        with self._lock:
-            self._append(day, NOTICES_FILE, [record])
 
     def on_trade(self, trade: StreamTrade) -> None:
         if self._ticks_buffer is None:

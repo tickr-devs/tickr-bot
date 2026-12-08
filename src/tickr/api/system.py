@@ -1,13 +1,13 @@
 """GET /system: the apps' System card (read-only).
 
-Portable parts, which a bot on any machine has: the link to Webull (the status file's last
-broker read and quote stream), the latest preflight (its record file, written by the preflight
-and bot launchd jobs) and model training (the training job's own progress file). Then `host`:
-the machine's own services, behind `[api] system_services` so a server without launchd or
-caffeinate reports none instead of guessing. On a Mac: the watchdog job's journal and restarts,
-and caffeinate's no-sleep hold read from the power assertions. `model`: the trained model's switch
-and bundle from `[model]`, and its state only where the API can know it. Nothing here is
-written, and the bot neither reads nor writes anything for it.
+Portable parts, which a bot on any machine has: the links (the status file's last broker read,
+from Webull, and the Massive stream's health), the latest preflight (its record file, written by
+the preflight and bot launchd jobs) and model training (the training job's own progress file).
+Then `host`: the machine's own services, behind `[api] system_services` so a server without
+launchd or caffeinate reports none instead of guessing. On a Mac: the watchdog job's journal and
+restarts, and caffeinate's no-sleep hold read from the power assertions. `model`: the trained
+model's switch and bundle from `[model]`, and its state only where the API can know it. Nothing
+here is written, and the bot neither reads nor writes anything for it.
 """
 
 from __future__ import annotations

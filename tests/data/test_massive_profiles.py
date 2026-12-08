@@ -86,7 +86,7 @@ def test_the_table_is_downloaded_once_per_new_york_day_and_cached(tmp_path):
     assert source.provider == PROVIDER
     source.profiles(["AAPL"])
     clock.at = LATE
-    source.profiles(["NIO"], budget_reserve=3)
+    source.profiles(["NIO"])
     assert len(ref.calls) == 1
     assert (folder(cfg) / "2026-12-07.json").is_file()
     # a new process the same day reads the file, not Massive

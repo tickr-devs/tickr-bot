@@ -115,19 +115,15 @@ Notes for both candidates (from the trading-core review of `strategy/simple.py`)
   tick rounding of the stop can refuse an entry whose loss-based size binds (fails closed).
 - Both refuse a session whose bars do not start at 09:30 (`session_from_open`), which holds
   while `[market_data] bars_per_symbol` covers the whole session. A thin stock with no trade
-  at 09:30 has no 09:30 bar and is refused all day (docs/webull-facts.md); strategies built
+  at 09:30 has no 09:30 bar and is refused all day (minutes without trades have no bar); strategies built
   from blocks use the platform's proof of the session instead (docs/strategy-blocks.md).
 - The previous close is the last bar of the latest fetched prior session, not the official
   close.
 - Observers' WATCH and ENTER symbols (for `[observers] watching_seconds` after the bar they
-  were decided on) get L1 quotes as the lowest stream tier (`ObserverSet.watching`, `runtime/market._sync_subscriptions`): after the position, the
-  active strategy's WATCH symbols and the discovery candidates, up to
-  `[market_data] observer_subscriptions` and never more than the slots the higher tiers leave
-  free above `stream_reserved_symbols` (it shrinks at once when they need room). It changes at
-  most once per `observer_resync_seconds` and not at all while a position or a working entry
-  exists, except to give slots back. Its requests go through `subscribe_optional` /
-  `unsubscribe_optional` (runtime/massive_market.py): each symbol is followed once for the run on
-  the shared Massive stream, with no request budget, so it never cuts the position's quotes. The quote arrives after the signal bar, so the first
+  were decided on) get quotes from the stream (`ObserverSet.watching`, `runtime/market._sync_subscriptions`) like the position, the
+  active strategy's WATCH symbols and the discovery candidates, with no count cap, no order and no
+  pause: on the one Massive connection following a symbol is bookkeeping, so it never touches the
+  position's quotes. The quote arrives after the signal bar, so the first
   ENTER usually comes a minute or more after it, inside `signal_valid_minutes`. A symbol left
   at WATCH (no slot, refused, or quote too late) counts as missed for no quote.
 - A valid signal can log ENTER on each of its up to `signal_valid_minutes`: count one
@@ -154,9 +150,8 @@ Switched off on 2026-11-25 (`ignition = ""` in `config/bot.toml`); the code and 
   sizes, so tighter thresholds are chosen later on records with no survivorship bias.
 - **Paper entry** at the ask of the same pass's snapshot quote. A signal with no valid quote, or
   while the symbol's main paper trade is open, is recorded with its outcome and dies.
-- **Paper exit** on the bid: the symbol joins the L1 stream's observer tier first (open paper
-  trades are trimmed last within the tier; the tier keeps its cap, its priority below the
-  position, WATCH symbols and candidates, and its freeze while the bot trades), and each later
+- **Paper exit** on the bid: the symbol is followed on the stream with the observers' symbols,
+  and each later
   pass's snapshot quote is used too. Each trail (`trail_percent`, and `variant_trail_percents`
   recorded for the same entry) exits at the first bid that far below the highest bid since
   entry; the first quote at or after `flat_minutes_before_close` before the close ends the rest

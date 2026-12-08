@@ -51,7 +51,7 @@ from tickr.risk.ticks import round_to_tick
 from tickr.risk.timers import trading_windows, window_at
 from tickr.settings_version import SettingsVersion
 from tickr.strategy.base import Decision, Role, Verdict
-from tickr.types import Bar, Quote, Tradability
+from tickr.types import Bar, Quote, Tradability, TradabilityState
 
 ZERO = Decimal(0)
 # A strategy's partial EXIT the engine did not take (trade not open, entry still working, an
@@ -412,7 +412,7 @@ class EntryDesk:
         """Check 7: the budget admits the tradability reads (only asked when the check is on;
         a broker that cannot read tradability is left to the tradability check's refusal)."""
         broker = self.engine.broker
-        if self.limits.tradability is None or not isinstance(broker, TradabilityReader):
+        if not self.limits.tradability_check or not isinstance(broker, TradabilityReader):
             return True
         return broker.can_read_tradability()
 
@@ -422,11 +422,12 @@ class EntryDesk:
         read error, which admission refuses. Never retried."""
         broker = self.engine.broker
         if not isinstance(broker, TradabilityReader):
-            return Tradability(symbol, None, None, None, "this broker cannot read tradability")
+            return Tradability(symbol, TradabilityState.UNKNOWN,
+                               "this broker cannot read tradability")
         try:
             return broker.tradability(symbol)
         except BrokerError as exc:
-            return Tradability(symbol, None, None, None, f"{type(exc).__name__}: {exc}")
+            return Tradability(symbol, TradabilityState.UNKNOWN, f"{type(exc).__name__}: {exc}")
 
     # --- admission -------------------------------------------------------------------------
 
@@ -497,7 +498,7 @@ class EntryDesk:
             # Tradability (when on) and then the balance are read only for an entry every
             # check before them admits.
             refused = refusal_before_broker_reads(inputs, self.limits)
-            if refused is None and self.limits.tradability is not None:
+            if refused is None and self.limits.tradability_check:
                 inputs = replace(inputs, tradability=self._read_tradability(decision.symbol))
                 refused = refusal_before_buying_power(inputs, self.limits)
             if refused is None:

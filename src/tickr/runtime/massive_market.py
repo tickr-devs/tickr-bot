@@ -82,16 +82,14 @@ class Lists(Protocol):
 
 
 class Profiles(Protocol):
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]: ...
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]: ...
 
 
 class Bars(Protocol):
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]: ...
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]: ...
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]: ...
 
     def last_arrival_ns(self) -> int | None: ...
 
@@ -285,9 +283,8 @@ class MassiveMarket:
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
         return self.lists.screener(kind, session)
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
-        return self.profile_source.profiles(symbols, budget_reserve=budget_reserve)
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
+        return self.profile_source.profiles(symbols)
 
     def _bars_readable(self) -> None:
         now = self._clock_ns()
@@ -298,20 +295,18 @@ class MassiveMarket:
         if cause is not None:
             raise BarsRefused(cause, "the stream's minute bars")
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0,
+    def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._bars_readable()
-        return self.bar_source.bars(symbols, count, budget_reserve=budget_reserve,
-                                    session=session)
+        return self.bar_source.bars(symbols, count, session=session)
 
-    def bars_before(self, symbols: Sequence[str], end: datetime, count: int, *,
-                    budget_reserve: int = 0) -> list[Bar]:
+    def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         # earlier sessions only, from REST aggregates: no stream state to vouch for
-        return self.bar_source.bars_before(symbols, end, count, budget_reserve=budget_reserve)
+        return self.bar_source.bars_before(symbols, end, count)
 
     def history_bars(self, symbol: str, span: BarSpan, end: datetime,
                      count: int) -> list[SessionBar]:
-        # Chart bars belong to the chart feed's own client and budget, never the trading loop.
+        # Chart bars belong to the chart feed's own process, never the trading loop.
         raise SourceRefused("history_bars is not served by the trading loop's market data")
 
     # --- quotes from the stream ------------------------------------------------------------
@@ -367,15 +362,7 @@ class MassiveMarket:
             self._subscribed = self._subscribed - gone
             self._ticked = self._ticked - gone
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener,
-                           budget_reserve: int) -> None:
-        self.subscribe(symbols, listener)
-
-    def unsubscribe_optional(self, symbols: Iterable[str], budget_reserve: int) -> None:
-        self.unsubscribe(symbols)
-
-    def set_ticks(self, symbols: Iterable[str],
-                  budget_reserve: int) -> tuple[list[str], list[str]]:
+    def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
         with self._lock:
             wanted = frozenset(symbols) & self._subscribed
             added, removed = sorted(wanted - self._ticked), sorted(self._ticked - wanted)
@@ -385,9 +372,6 @@ class MassiveMarket:
     def held_ticks(self) -> frozenset[str]:
         with self._lock:
             return self._ticked
-
-    def tick_slots(self) -> frozenset[str]:
-        return self.held_ticks()
 
     def poll(self) -> None:
         """Tell the listener when the stream went up or down since the last poll, and log the

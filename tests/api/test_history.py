@@ -85,7 +85,7 @@ def _bar(symbol: str, minute: int, close: str = "12.40", end: str = "\n", day: d
     start = OPEN + timedelta(days=(day - DAY).days, minutes=minute)
     return json.dumps({"symbol": symbol, "start": start.isoformat(), "open": "12.30",
                        "high": "12.50", "low": "12.20", "close": close, "volume": "1000",
-                       "provider": "webull", "receipt_time": start.isoformat()}) + end
+                       "provider": "massive", "receipt_time": start.isoformat()}) + end
 
 
 @pytest.fixture
@@ -178,7 +178,7 @@ def _range_bar(minute: int, low: str, high: str) -> str:
     start = OPEN + timedelta(minutes=minute)
     return json.dumps({"symbol": "ABCD", "start": start.isoformat(), "open": "12.34",
                        "high": high, "low": low, "close": "12.34", "volume": "1000",
-                       "provider": "webull", "receipt_time": start.isoformat()}) + "\n"
+                       "provider": "massive", "receipt_time": start.isoformat()}) + "\n"
 
 
 def _journaled_trade(paths: HistoryPaths) -> None:

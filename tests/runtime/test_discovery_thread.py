@@ -8,9 +8,9 @@ import threading
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 
-from tickr.broker.webull import MalformedResponse
 from tickr.calendar import NEW_YORK
 from tickr.data.base import FakeMarketData, ScreenerKind, ScreenerRow, ScreenerSession
+from tickr.data.massive_lists import ListsRefused
 from tickr.engine.core import Leg
 from tickr.runtime import service
 from tickr.runtime.evaluation import EVALUATION_STOPPED
@@ -133,7 +133,7 @@ def test_protection_never_starts_a_pass_but_lets_one_in_flight_finish(tmp_path):
 
 
 def test_a_failed_pass_is_journaled_by_the_loop_and_never_raised(tmp_path):
-    for error, name in ((MalformedResponse("screener: missing field"), "MalformedResponse"),
+    for error, name in ((ListsRefused("screener", "missing field"), "ListsRefused"),
                         (KeyError("bug"), "KeyError")):
         rig, source, threads = threaded(tmp_path / name)
         source.error = error
@@ -245,7 +245,7 @@ def test_candidates_are_evaluated_from_the_collected_pass_without_reading_bars_a
     rig = EvalRig(tmp_path)
     rig.symbol("CAN")
     rig.source.set_screener(ScreenerKind.GAINERS, [ScreenerRow(
-        ScreenerKind.GAINERS, 1, "id-CAN", "CAN", "NSQ", "USD", "COMMON_STOCK", {})])
+        ScreenerKind.GAINERS, 1, "id-CAN", "CAN", "XNAS", "USD", "COMMON_STOCK", {})])
     rig.source.set_quote(Quote("CAN", D("10.04"), D("10.05"), D(100), D(100), rig.now, rig.now))
     gate, threads = GateOver(rig.source), Threads()
     market = MarketRuntime(rig.engine, CFG, gate, health=StreamHealth.from_config(CFG),  # type: ignore[arg-type]

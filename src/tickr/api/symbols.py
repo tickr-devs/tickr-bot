@@ -100,11 +100,15 @@ def _detail(measured: Any, threshold: Any) -> str:
 
 # Why a pass stopped before deciding a symbol (`data.discovery.StopCause`), as the code a row's
 # `cause` carries; the stage is the row's own.
-_STOP_CAUSES = {StopCause.BUDGET.value: api.NotReachedCause.REQUEST_BUDGET,
-                StopCause.DELAYED_DATA.value: api.NotReachedCause.DELAYED_DATA}
+_STOP_CAUSES = {StopCause.DELAYED_DATA.value: api.NotReachedCause.DELAYED_DATA}
+# Stop causes of records written by older versions, whose cause no longer exists (a request
+# budget of the old market-data provider): the row says not reached, with no cause code.
+_RETIRED_STOP_CAUSES = frozenset({"budget"})
 
 
-def _stop_cause(raw: Any) -> api.NotReachedCause:
+def _stop_cause(raw: Any) -> api.NotReachedCause | None:
+    if isinstance(raw, str) and raw in _RETIRED_STOP_CAUSES:
+        return None
     try:
         return _STOP_CAUSES[raw]
     except (KeyError, TypeError):

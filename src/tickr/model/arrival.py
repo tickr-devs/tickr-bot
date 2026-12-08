@@ -1,23 +1,19 @@
-"""Feed-arrival measurement: when do Massive's minute bars and Webull's
-three lists actually reach the bot? Nothing here trades, scores or decides.
+"""Feed-arrival measurement: when do Massive's minute bars actually reach the bot? Nothing here
+trades, scores or decides.
 
-`record` runs one trading day (`tickr probe-feed-arrival`): it subscribes to Massive's
-full-market minute aggregates through the model's own `MinuteStream` and takes the three Webull
-lists through the bot's own `MarketData.screener` reads, at the bot's cadence (`[market_data]
-discovery_interval_seconds` in the regular session, `screener_record_seconds` in the pre-market
-and post-market, counted from the start of the minute as the bot does) and inside the same
-request budget. Everything goes, as received, to one gzip JSONL capture per run under `[run]
-data_dir` / `[massive] arrival_dir` / <New York date>/. Every record carries the local wall
-clock (`w`, ns since the epoch) and the monotonic clock (`m`, ns) of its receipt:
+`record` runs one trading day (`tickr probe-feed-arrival`): it subscribes to Massive's full-market
+minute aggregates through the model's own `MinuteStream`. Everything goes, as received, to one gzip
+JSONL capture per run under `[run] data_dir` / `[massive] arrival_dir` / <New York date>/. Every
+record carries the local wall clock (`w`, ns since the epoch) and the monotonic clock (`m`, ns) of
+its receipt:
 
 - `start` / `stop`: the run's ends; `refused` / `failed`: why the stream ended the run.
 - `bar`: one AM message exactly as the stream sent it (`msg`), stamped with the receipt of its
   batch. A later message for the same symbol and minute is a correction and is kept too.
 - `gap`: the stream connection dropped (`down`) and the next connection started (`up`), both
   monotonic ns, with what ended it. Bars sent while it was down are lost.
-- `list`: one screener read: `kind`, `session`, request start (`w0`, `m0`), response receipt
-  (`w1`, `m1`) and the members `[rank, symbol, instrument_id]`; `list_skipped`: kinds not read
-  this round (`budget` or the error type), as the bot's own recorder marks them.
+- `list` / `list_skipped`: in captures written before the lists came from Massive, one read
+  of a broker list; read back and ignored.
 
 `report` reads the captures of a day with the day's flat file (the later reference) and answers,
 per session, for each report point (`[massive] arrival_report_points_seconds` after a minute's
@@ -40,14 +36,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from tickr.broker.base import BrokerError, RateLimited
 from tickr.calendar import MarketDay
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerSession
-from tickr.data.discovery import SKIPPED_BUDGET
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import NEW_YORK, MinuteStream, credential
-from tickr.runtime.screeners import extended_session
 
 NS = 10**9
 NS_PER_MS = 10**6
@@ -116,53 +108,7 @@ class StreamRecorder:
         self.capture.write("gap", {"down": down, "up": up, "cause": cause})
 
 
-def list_session(day: MarketDay, now: datetime.datetime) -> ScreenerSession | None:
-    """The session whose lists the bot reads at `now`: REGULAR in the regular session (its
-    discovery), PRE or POST outside it (its screener recorder), None outside the day."""
-    if day.in_regular_session(now):
-        return ScreenerSession.REGULAR
-    return extended_session(day, now)
-
-
-class ListPoller:
-    """The bot's three screener reads, at its own cadence: a round in the first loop pass of a
-    minute, then the next one interval later counted from that minute's start."""
-
-    def __init__(self, cfg: Config, market: MarketData, capture: Capture) -> None:
-        md = cfg.market_data
-        self.regular = datetime.timedelta(seconds=float(md.discovery_interval_seconds))
-        self.extended = datetime.timedelta(seconds=float(md.screener_record_seconds))
-        self.market = market
-        self.capture = capture
-        self._next: datetime.datetime | None = None
-
-    def tick(self, day: MarketDay, now: datetime.datetime) -> bool:
-        """One round when due; True when a round was started."""
-        session = list_session(day, now)
-        if session is None or (self._next is not None and now < self._next):
-            return False
-        interval = self.regular if session is ScreenerSession.REGULAR else self.extended
-        self._next = now.replace(second=0, microsecond=0) + interval
-        kinds = list(ScreenerKind)
-        for number, kind in enumerate(kinds):
-            w0, m0 = self.capture.wall_ns(), self.capture.mono_ns()
-            try:
-                rows = self.market.screener(kind, session)
-            except (RateLimited, MarketDataError, BrokerError) as exc:
-                cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
-                self.capture.write("list_skipped", {
-                    "kinds": [k.value for k in kinds[number:]], "session": session.value,
-                    "cause": cause, "w0": w0, "m0": m0})
-                break
-            m1 = self.capture.mono_ns()
-            self.capture.write("list", {
-                "kind": kind.value, "session": session.value, "w0": w0, "m0": m0,
-                "w1": self.capture.wall_ns(), "m1": m1,
-                "rows": [[r.rank, r.symbol, r.instrument_id] for r in rows]}, mono=m1)
-        return True
-
-
-def record(cfg: Config, day: MarketDay, market: MarketData, stop: threading.Event,
+def record(cfg: Config, day: MarketDay, stop: threading.Event,
            say: Callable[[str], None], *, connect: Callable[..., Any] | None = None,
            wall_ns: Callable[[], int] = time.time_ns,
            mono_ns: Callable[[], int] = time.monotonic_ns,
@@ -178,7 +124,7 @@ def record(cfg: Config, day: MarketDay, market: MarketData, stop: threading.Even
     capture = Capture(folder / f"arrival-{start:%H%M%S}.jsonl.gz",
                       float(m.arrival_flush_seconds), wall_ns, mono_ns)
     end = day.extended_close + datetime.timedelta(seconds=m.arrival_tail_seconds)
-    capture.write("start", {"day": day.ny_date.isoformat(), "provider": market.provider,
+    capture.write("start", {"day": day.ny_date.isoformat(), "provider": "massive",
                             "stream": f"{m.stream_host}{m.stream_path}", "until": end.isoformat()})
     say(f"probe-feed-arrival {day.ny_date.isoformat()}: capture {capture.path}; "
         f"ends {end.isoformat()} or on Ctrl-C")
@@ -197,7 +143,6 @@ def record(cfg: Config, day: MarketDay, market: MarketData, stop: threading.Even
 
     thread = threading.Thread(target=run_stream, name="feed-arrival-stream", daemon=True)
     thread.start()
-    polls = ListPoller(cfg, market, capture)
     reached_end = False
     try:
         while not stop.is_set():
@@ -205,7 +150,6 @@ def record(cfg: Config, day: MarketDay, market: MarketData, stop: threading.Even
             if now >= end:
                 reached_end = True
                 break
-            polls.tick(day, now)
             wait(float(m.arrival_loop_seconds))
     finally:
         stop.set()
@@ -215,8 +159,7 @@ def record(cfg: Config, day: MarketDay, market: MarketData, stop: threading.Even
         capture.write("stop", {"cause": outcome[0][0] if outcome else "end"})
         capture.close()
     counts = capture.counts
-    say(f"recorded {counts.get('bar', 0)} bar messages, {counts.get('list', 0)} list reads "
-        f"({counts.get('list_skipped', 0)} rounds cut short), {counts.get('gap', 0)} "
+    say(f"recorded {counts.get('bar', 0)} bar messages, {counts.get('gap', 0)} "
         f"connection gaps: {capture.path}")
     for kind, cause, detail in outcome:
         say(f"stream {kind}: {cause}" + (f" ({detail})" if detail else ""))
@@ -248,8 +191,6 @@ class Captured:
         default_factory=lambda: {k: array("d") for k in PRICE_KEYS})
     spans: list[tuple[int, int]] = field(default_factory=list)  # each run's (start, stop)
     outages: list[tuple[int, int, str]] = field(default_factory=list)  # (from, to, cause)
-    lists: list[dict[str, Any]] = field(default_factory=list)
-    skipped: list[dict[str, Any]] = field(default_factory=list)
     unreadable: int = 0  # bar messages without the fields the report reads
     truncated: int = 0  # captures that end without a stop record (the run was killed)
     ends: list[str] = field(default_factory=list)  # each run's stop cause
@@ -298,10 +239,6 @@ def read_captures(paths: Sequence[Path]) -> Captured:
                     out.values[k].append(v)
             elif kind == "gap":
                 gaps.append((w - (m - rec["down"]), w - (m - rec["up"]), rec["cause"]))
-            elif kind == "list":
-                out.lists.append(rec)
-            elif kind == "list_skipped":
-                out.skipped.append(rec)
             elif kind == "stop":
                 stopped = True
                 out.ends.append(rec["cause"])
@@ -447,48 +384,10 @@ def report(cap: Captured, flat: Any, day: MarketDay,
             "lost_in_gaps": int((inside & ~got & s_lost).sum()),
             "stream_only": int((got & ~in_file).sum()),
             "gaps": len(gaps), "gap_seconds": sum((b - a) for a, b, _ in gaps) / NS,
-            "lists": _lists(cap, name, bounds, streamed, ref),
         }
     return {"day": day.ny_date.isoformat(), "sessions": sessions, "other_day": other_day,
             "unreadable": cap.unreadable, "truncated": cap.truncated, "runs": len(cap.spans),
             "outages": [(a, b, c) for a, b, c in cap.outages]}
-
-
-def _lists(cap: Captured, name: str, bounds: Mapping[str, tuple[int, int]], streamed: Any,
-           ref: Any) -> dict[str, Any]:
-    """Snapshot latency and cohort coverage of the Webull lists read in session `name`. Each
-    member is looked up at the snapshot's decision minute: the last minute that ended before
-    the request was sent."""
-    import pandas as pd
-
-    lo, hi = bounds[name]
-    reads = [r for r in cap.lists if lo <= r["w0"] < hi]
-    skipped: dict[str, int] = {}
-    for r in cap.skipped:
-        if lo <= r["w0"] < hi:
-            skipped[r["cause"]] = skipped.get(r["cause"], 0) + 1
-    members = pd.DataFrame(
-        [(i, row[1], (r["w0"] // MINUTE_NS - 1) * MINUTE_NS // NS_PER_MS, r["w1"])
-         for i, r in enumerate(reads) for row in r["rows"]],
-        columns=["read", "sym", "s", "w1"])
-    out: dict[str, Any] = {
-        "reads": len(reads), "skipped": skipped,
-        "latency": _stats([(r["w1"] - r["w0"]) / NS for r in reads]),
-        "members": int(len(members)), "symbols": int(members.sym.nunique())}
-    if members.empty:
-        return out | {k: 0 for k in ("present", "late", "never", "untraded", "not_in_file")}
-    m = members.merge(streamed[["sym", "s", "w"]], on=["sym", "s"], how="left")
-    m = m.merge(ref[["sym", "s"]].assign(in_file=True), on=["sym", "s"], how="left")
-    known = m.sym.isin(set(ref.sym))
-    has = m.w.notna()
-    in_file = m.in_file.notna()
-    return out | {
-        "present": int((has & (m.w <= m.w1)).sum()),
-        "late": int((has & (m.w > m.w1)).sum()),
-        "never": int((~has & in_file).sum()),
-        "untraded": int((~has & ~in_file & known).sum()),
-        "not_in_file": int((~has & ~known).sum()),
-    }
 
 
 def _fmt(stats: Mapping[str, Any], unit: str = "s") -> str:
@@ -523,15 +422,6 @@ def render(result: Mapping[str, Any]) -> list[str]:
             f"{s['never_streamed']}, lost in gaps {s['lost_in_gaps']}; streamed but not in the "
             f"file {s['stream_only']}",
             f"  connection gaps: {s['gaps']} ({s['gap_seconds']:.1f} s)"]
-        li = s["lists"]
-        lines.append(f"  webull lists: {li['reads']} reads, skipped {li['skipped'] or 'none'}, "
-                     f"latency {_fmt(li['latency'])}")
-        if li["members"]:
-            lines.append(
-                f"  list members ({li['members']} member-reads, {li['symbols']} symbols) at the "
-                f"decision minute: bar received by the list's receipt {li['present']}, later "
-                f"{li['late']}, never streamed {li['never']}, no trade that minute "
-                f"{li['untraded']}, symbol not in the file {li['not_in_file']}")
     for a, b, cause in result["outages"]:
         lines.append(f"gap {_wall(a)} .. {_wall(b)} ({(b - a) / NS:.1f} s): {cause}")
     return lines

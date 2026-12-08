@@ -169,8 +169,8 @@ def test_shutdown_and_flatten_cover_every_trade(tmp_path):
     assert sorted((o.symbol, o.quantity) for o in exits) == [("AAA", D(10)), ("BBB", D(10))]
 
 
-@pytest.mark.parametrize("value", [0, CFG.market_data.stream_reserved_symbols + 1])
-def test_config_refuses_a_slot_count_outside_1_to_the_reserved_stream_slots(tmp_path, value):
+@pytest.mark.parametrize("value", [0])
+def test_config_refuses_a_slot_count_below_1(tmp_path, value):
     text = (ROOT / "config" / "bot.toml").read_text("utf-8")
     text = re.sub(r"(?m)^max_open_positions = \d+", f"max_open_positions = {value}", text)
     (tmp_path / "config").mkdir()
@@ -180,7 +180,7 @@ def test_config_refuses_a_slot_count_outside_1_to_the_reserved_stream_slots(tmp_
         config.load(path, ROOT)
 
 
-MAX = CFG.market_data.stream_reserved_symbols  # the most slots config allows
+MAX = config.load(ROOT / "config" / "bot.toml").risk.max_open_positions  # the shipped slots
 POLL = float(CFG.orders.detail_poll_seconds)
 SYMBOLS = [f"S{n:02d}" for n in range(MAX)]
 

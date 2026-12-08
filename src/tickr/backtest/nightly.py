@@ -75,7 +75,7 @@ class Outcome:
 
 class Deadline:
     """Stops the night once the next session's pre-market open minus the margin is reached:
-    checked before every request and around every wait for the request budget."""
+    checked before every request and around every wait between reads."""
 
     def __init__(self, at: datetime, now: Callable[[], datetime],
                  sleep: Callable[[float], None]) -> None:
