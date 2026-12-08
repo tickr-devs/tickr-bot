@@ -33,6 +33,13 @@ WebSocket connection?").
   the newest replacing the one before it, so a backlog at a busy open never grows past the
   followed symbols (an unbounded quotes queue grew to 537,000 messages and the process was
   killed for memory on 2026-12-08). Trades and bars stay first in, first out.
+- **Trades only where asked (`all_trades=False`, the bot's).** Quotes are subscribed for every
+  followed symbol, trades only for the symbols `set_trades` names among them (the bot keeps
+  prints only for positions, entries and watched symbols; following the trades of about 1,400
+  listed symbols filled the trades lane without bound at the close on 2026-12-08). A symbol is
+  then live once its quotes are acknowledged; its trades join or leave with `set_trades` while
+  it is followed, each by its own subscribe or unsubscribe. The model's stream keeps trades and
+  quotes for every symbol, and a symbol is live once both are acknowledged.
 - **Disconnects.** Subscriptions do not carry over a reconnect. A drop opens a gap at once on
   every channel it carries: `DayBars.down` for the bars, `TickStore.down` for every tick key.
   The stream waits `[massive] stream_release_pause_seconds` (Massive's documented release
@@ -69,7 +76,7 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
@@ -164,6 +171,7 @@ class TickSink(Protocol):
 
 
 QUOTES = "quotes"
+TRADES = "trades"
 UNFOLLOWED = "unfollowed"  # the TickSink.down cause of a symbol no longer followed
 
 
@@ -296,7 +304,7 @@ class SharedStream:
                  clock: Callable[[], int] = time.time_ns,
                  mono: Callable[[], int] = time.monotonic_ns,
                  offset: Callable[[], int | None] = lambda: None,
-                 latest_quotes: bool = False) -> None:
+                 latest_quotes: bool = False, all_trades: bool = True) -> None:
         self.m = cfg.massive
         self.market = self.m.tick_subscription == "market"
         self.bars = bars
@@ -310,6 +318,8 @@ class SharedStream:
             connect = ws_connect
         self.connect = connect
         self.symbols: set[str] = set()
+        # Symbols whose trades are wanted (module text); None: every followed symbol's.
+        self.trades: set[str] | None = None if all_trades else set()
         self.acks: dict[str, list[Ack]] = {}  # param -> one entry per connection it was sent on
         # (connection, sent wall ns, params, "subscribe" or "resend")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
@@ -340,9 +350,16 @@ class SharedStream:
     def _tick_keys(self) -> list[str]:
         return [MARKET] if self.market else sorted(self.symbols)
 
-    @staticmethod
-    def _tick_params(keys: list[str]) -> list[str]:
-        return [f"{CHANNELS[kind]}.{key}" for key in keys for kind in KINDS]
+    def _tick_params(self, keys: list[str]) -> list[str]:
+        return [f"{CHANNELS[kind]}.{key}" for key in keys for kind in KINDS
+                if kind != TRADES or self.trades is None or key == MARKET
+                or key in self.trades]
+
+    def _live_params(self, key: str) -> list[str]:
+        """The parameters whose acknowledgment makes `key` live (module text)."""
+        if self.trades is None or key == MARKET:
+            return [f"{CHANNELS[kind]}.{key}" for kind in KINDS]
+        return [f"{CHANNELS[QUOTES]}.{key}"]
 
     def _send(self, ws: Any, params: list[str], resend: list[Ack] | None = None) -> None:
         """One subscribe request, recorded before it is sent; `resend` names the entries whose
@@ -396,6 +413,35 @@ class SharedStream:
                     {"action": "unsubscribe", "params": ",".join(params)})))
             return True
 
+    def set_trades(self, symbols: Iterable[str]) -> None:
+        """With `all_trades=False`: the symbols whose trades are wanted from now on. A followed
+        symbol that joins is subscribed to its trades, one that leaves is unsubscribed (its
+        acknowledgments dropped); one not followed takes them when it is (`add`). Nothing with
+        `all_trades` (every followed symbol's trades already come)."""
+        wanted = set(symbols)
+        with self._lock:
+            if self.trades is None:
+                return
+            joined = sorted((wanted - self.trades) & self.symbols)
+            left = sorted((self.trades - wanted) & self.symbols)
+            self.trades = wanted
+            if self.market or self._ws is None:
+                return  # sent at the next login
+            ws = self._ws
+            if joined:
+                params = [f"{CHANNELS[TRADES]}.{s}" for s in joined]
+                self._caller_send(ws, lambda: self._send(ws, params))
+            if left:
+                gone = [f"{CHANNELS[TRADES]}.{s}" for s in left]
+                now = self.clock()
+                for param in gone:
+                    for entry in self.acks.get(param, []):
+                        if entry.dropped_ns is None:
+                            entry.dropped_ns = now
+                self.requests.append((self._conn, now, tuple(gone), "unsubscribe"))
+                self._caller_send(ws, lambda: ws.send(json.dumps(
+                    {"action": "unsubscribe", "params": ",".join(gone)})))
+
     def _caller_send(self, ws: Any, send: Callable[[], None]) -> None:
         """A request sent from a caller's thread (`add`, `remove`), not the socket's. A failed
         send (the socket closing under it) must not end the caller's loop: it is counted and
@@ -441,7 +487,9 @@ class SharedStream:
                     self._backfill.append((BARS, MARKET, down, recv_ns))
                 return
             key = param.split(".", 1)[1]
-            params = self._tick_params([key])
+            params = self._live_params(key)
+            if param not in params:
+                return  # trades joining a symbol already live on its quotes
             if not all(self._acked_at(p, recv_ns) for p in params):
                 return  # the key is complete once both its trades and its quotes took
             self.ticks.subscribe([key], recv_ns)

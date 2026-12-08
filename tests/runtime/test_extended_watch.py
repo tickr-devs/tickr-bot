@@ -44,6 +44,10 @@ class Feed(IdleFeed):
     def __init__(self) -> None:
         super().__init__()
         self.connected = True
+        self.trades_wanted: dict[str, frozenset[str]] = {}
+
+    def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
+        self.trades_wanted[asker] = symbols
 
     def up(self) -> bool:
         return self.connected
@@ -86,6 +90,15 @@ def rig(tmp_path: Path):
     r = Rig(tmp_path)
     yield r
     r.store.close()
+
+
+def test_the_stream_follows_trades_of_the_watched_symbols_and_quotes_of_the_rest(
+        rig: Rig) -> None:
+    rig.feed.refresh(["ABC"], books=["XYZ"])
+    assert rig.market.followed == {"ABC", "XYZ"}
+    assert rig.market.trades_wanted == {"watched-stops": frozenset({"ABC"})}
+    rig.feed.refresh([])
+    assert rig.market.trades_wanted == {"watched-stops": frozenset()}
 
 
 def test_the_book_is_served_once_the_symbol_is_acknowledged(rig: Rig) -> None:

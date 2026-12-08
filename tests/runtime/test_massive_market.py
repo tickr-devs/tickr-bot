@@ -52,6 +52,10 @@ class Feed(IdleFeed):
         super().__init__()
         self.connected = True
         self.waiting_since: dict[str, int | None] = {}  # lane -> oldest waiting receipt ns
+        self.trades_wanted: dict[str, frozenset[str]] = {}
+
+    def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
+        self.trades_wanted[asker] = symbols
 
     def stats(self):
         return {name: {"depth": 0 if at is None else 1, "max_depth": 1, "handed": 0,
@@ -159,6 +163,15 @@ def test_set_ticks_reports_added_and_removed():
     market.subscribe(["A", "B"], Listener())
     assert market.set_ticks(["A"]) == (["A"], [])
     assert market.set_ticks(["B"]) == (["B"], ["A"])
+
+
+def test_the_stream_follows_trades_only_of_the_ticked_symbols():
+    _, feed, _, _, market = rig()
+    market.subscribe(["A", "B"], Listener())
+    market.set_ticks(["A", "C"])  # C is not subscribed
+    assert feed.trades_wanted == {"loop-ticks": frozenset({"A"})}
+    market.unsubscribe(["A"])
+    assert feed.trades_wanted == {"loop-ticks": frozenset()}
 
 
 def test_poll_reports_each_transport_change_once():

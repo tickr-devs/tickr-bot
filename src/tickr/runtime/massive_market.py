@@ -68,6 +68,7 @@ from tickr.types import Bar, Quote
 NO_SIDE = ""  # Massive's trade carries no aggressor side
 NO_SESSION = ""  # nor a session label; the capture keeps the provider time
 NO_CLOCK = ""
+LOOP_TICKS = "loop-ticks"  # the feed's name for the loop's trade subscriptions (`set_ticks`)
 TOTALS_ERROR = "massive-totals"  # the `on_error` name of a failed lists totals sink
 NS_PER_SECOND = 1_000_000_000  # unit factor
 
@@ -367,12 +368,15 @@ class MassiveMarket:
         with self._lock:
             self._subscribed = self._subscribed - gone
             self._ticked = self._ticked - gone
+            ticked = self._ticked
+        self.feed.want_trades(LOOP_TICKS, ticked)
 
     def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
         with self._lock:
             wanted = frozenset(symbols) & self._subscribed
             added, removed = sorted(wanted - self._ticked), sorted(self._ticked - wanted)
             self._ticked = wanted
+        self.feed.want_trades(LOOP_TICKS, wanted)
         return added, removed
 
     def held_ticks(self) -> frozenset[str]:

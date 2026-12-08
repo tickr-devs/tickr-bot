@@ -589,3 +589,66 @@ def test_an_acknowledgment_answers_no_removed_or_later_request(make):
     stream._acked("T.AAPL", now[0], 0)
     assert stream.counts["unexpected_ack"] == 2
     assert stream.acks["T.AAPL"][-1].acked_ns == now[0]
+
+
+class Subscribed:
+    """A tick sink that records which keys went live (`subscribe`) and which went down."""
+
+    def __init__(self):
+        self.live, self.gone = [], []
+
+    def subscribe(self, keys, at_ns):
+        self.live.extend(keys)
+
+    def down(self, keys, down_ns, cause, mono_ns):
+        self.gone.extend(keys)
+
+    def up(self, up_ns, mono_ns, keys=None):
+        pass
+
+    def add(self, kind, rows, recv_ns, source):
+        return len(rows)
+
+
+def test_the_bot_stream_follows_trades_only_of_the_symbols_asked_for(monkeypatch):
+    monkeypatch.setenv(CFG.massive.api_key_variable, KEY)
+    now = [START]
+    sink = Subscribed()
+    stream = SharedStream(CFG0, DayBars(DAY), sink, lambda *a, **k: None,
+                          clock=lambda: now[0], mono=MONO, latest_quotes=True, all_trades=False)
+    stream._ws = Wire()
+    stream.add("AAPL")
+    stream.add("MSFT")
+    assert stream._ws.sent == [{"action": "subscribe", "params": "Q.AAPL"},
+                               {"action": "subscribe", "params": "Q.MSFT"}]
+    now[0] += 10
+    stream._acked("Q.AAPL", now[0], 0)
+    assert sink.live == ["AAPL"]  # live on its quotes alone
+    stream.set_trades({"AAPL", "NVDA"})  # NVDA is not followed: nothing sent for it yet
+    assert stream._ws.sent[-1] == {"action": "subscribe", "params": "T.AAPL"}
+    now[0] += 10
+    stream._acked("T.AAPL", now[0], 0)
+    assert sink.live == ["AAPL"] and stream.counts["unexpected_ack"] == 0
+    stream.add("NVDA")
+    assert stream._ws.sent[-1] == {"action": "subscribe", "params": "T.NVDA,Q.NVDA"}
+    now[0] += 10
+    stream.set_trades({"NVDA"})
+    assert stream._ws.sent[-1] == {"action": "unsubscribe", "params": "T.AAPL"}
+    assert all(e.dropped_ns is not None for e in stream.acks["T.AAPL"])
+    assert all(e.dropped_ns is None for e in stream.acks["Q.AAPL"])
+    assert stream.remove("NVDA") and stream.remove("AAPL")
+    assert stream._ws.sent[-2:] == [{"action": "unsubscribe", "params": "T.NVDA,Q.NVDA"},
+                                    {"action": "unsubscribe", "params": "Q.AAPL"}]
+    stream.add("NVDA")
+    stream.set_trades(set())
+    login = Wire()
+    stream._login(login)
+    assert login.sent == [{"action": "subscribe", "params": "AM.*,Q.MSFT,Q.NVDA"}]
+
+
+def test_the_model_stream_ignores_trade_asks_and_follows_every_symbols_trades(make):
+    stream, *_ = make([])
+    stream._ws = Wire()
+    stream.add("AAPL")
+    stream.set_trades(set())
+    assert stream._ws.sent == [{"action": "subscribe", "params": "T.AAPL,Q.AAPL"}]

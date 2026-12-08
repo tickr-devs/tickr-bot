@@ -255,7 +255,8 @@ class MassiveFeed:
     def __init__(self, cfg: Config, bars: GapBarSink | None = None,
                  make_stream: Callable[[Config, GapBarSink, BotTicks], SharedStream] = (
                      lambda cfg, bars, ticks: SharedStream(cfg, bars, ticks,
-                                                           latest_quotes=True)),
+                                                           latest_quotes=True,
+                                                           all_trades=False)),
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         credential(cfg.massive.api_key_variable)  # refuses at start when the key is missing
         self.ticks = BotTicks()
@@ -270,6 +271,7 @@ class MassiveFeed:
         self._monotonic = monotonic
         self._asked: dict[str, float] = {}  # followed symbol -> monotonic time last asked for
         self._follow_lock = threading.Lock()
+        self._trade_wants: dict[str, frozenset[str]] = {}  # asker -> symbols whose prints it uses
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, name="massive-feed", daemon=True)
@@ -288,13 +290,22 @@ class MassiveFeed:
             self._thread.join(timeout_seconds)
 
     def follow(self, symbols: frozenset[str]) -> None:
-        """Subscribe the trades and quotes of `symbols` not followed yet, and mark every one of
-        them as asked for now (`unfollow_idle`)."""
+        """Subscribe the quotes of `symbols` not followed yet (their trades too when asked for,
+        `want_trades`), and mark every one of them as asked for now (`unfollow_idle`)."""
         now = self._monotonic()
         with self._follow_lock:
             for symbol in sorted(symbols):
                 self.stream.add(symbol)
                 self._asked[symbol] = now
+
+    def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
+        """The symbols whose trades `asker` uses from now on (the watched stops' prints, the
+        loop's ticks). The stream follows the trades of their union only (`SharedStream.
+        set_trades`): every other followed symbol brings its quotes alone."""
+        with self._follow_lock:
+            self._trade_wants[asker] = frozenset(symbols)
+            wanted = frozenset().union(*self._trade_wants.values())
+            self.stream.set_trades(wanted)
 
     def unfollow_idle(self, keep: frozenset[str]) -> list[str]:
         """Unsubscribe every followed symbol that no `follow` asked for within `[massive]
@@ -373,6 +384,9 @@ class IdleFeed(MassiveFeed):
 
     def follow(self, symbols: frozenset[str]) -> None:
         self.followed |= symbols
+
+    def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
+        """Nothing to subscribe."""
 
     def unfollow_idle(self, keep: frozenset[str]) -> list[str]:
         return []

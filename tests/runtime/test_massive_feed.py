@@ -97,6 +97,9 @@ class FakeStream:
         self.added.append(symbol)
         return True
 
+    def set_trades(self, symbols: object) -> None:
+        self.trades = set(symbols)  # type: ignore[call-overload]
+
     def connected(self) -> bool:
         return self.open
 
@@ -108,6 +111,24 @@ class FakeStream:
 
     def stats(self) -> dict[str, dict[str, object]]:
         return {"router": {"oldest_waiting_ns": None}}  # nothing waits
+
+
+def test_trades_are_followed_for_the_union_of_what_each_asker_uses(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = FakeStream()
+    feed = MassiveFeed(CFG, make_stream=lambda cfg, bars, ticks: stream)  # type: ignore[arg-type,return-value]
+    feed.want_trades("stops", frozenset({"A"}))
+    feed.want_trades("loop", frozenset({"B", "A"}))
+    assert stream.trades == {"A", "B"}
+    feed.want_trades("loop", frozenset())
+    assert stream.trades == {"A"}
+
+
+def test_the_bot_feed_asks_its_stream_for_trades_only_where_used(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    assert MassiveFeed(CFG).stream.trades == set()
 
 
 def test_the_key_is_required_at_construction(monkeypatch: pytest.MonkeyPatch) -> None:
