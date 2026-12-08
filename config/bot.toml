@@ -831,6 +831,9 @@ live_silent_seconds = 30
 live_auth_recheck_seconds = 5
 # Threads per socket that run its reads (watch builds and GET requests), so a long read never holds back a command.
 live_read_workers = 2
+# Threads per socket that build only the live_fast_watch_paths watches, so a slow read (a past day built
+# for the first time) never holds back the status and the quotes.
+live_fast_read_workers = 1
 # Largest frame an app may send, bytes; a larger one closes the socket (1009).
 live_max_frame_bytes = 65536
 # Most GET routes one socket may watch at once; a larger watch frame is refused.
