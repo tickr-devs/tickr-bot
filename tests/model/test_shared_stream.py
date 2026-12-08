@@ -506,3 +506,44 @@ def test_events_before_login_are_counted_not_kept(make):
     stream.run(stop)
     assert not bars.rows and stream.counts["stale_or_early_events"] == 1
 
+
+
+def test_a_latest_lane_hands_the_newest_item_of_each_key_and_holds_one_per_key():
+    from tickr.model.stream import Lane
+
+    handed = []
+    lane = Lane("Q", lambda item, recv: handed.append((item["sym"], item["n"], recv)),
+                MONO, latest_by=lambda item: item["sym"])
+    for recv, (sym, n) in enumerate([("AAPL", 1), ("MSFT", 1), ("AAPL", 2), ("AAPL", 3)],
+                                    start=10):
+        lane.put({"sym": sym, "n": n}, recv, recv)
+    stats = lane.stats()
+    assert (stats["depth"], stats["max_depth"], stats["replaced"]) == (2, 2, 2)
+    assert stats["oldest_waiting_ns"] == 10  # the slot keeps its first receipt
+    assert not lane.caught_up(10)
+    lane.thread.start()
+    until(lambda: lane.caught_up(ALL))
+    lane.close()
+    assert handed == [("AAPL", 3, 13), ("MSFT", 1, 11)]  # each item with its own receipt
+
+
+def test_a_removed_symbol_is_unsubscribed_and_no_longer_awaited(make):
+    server = Server([[AUTH]])
+    stream, stop, _, store, _ = make([server])
+    stream.add("AAPL")
+
+    def remove():
+        assert stream.remove("AAPL") and not stream.remove("AAPL")
+    server.at_end = remove
+    stream.run(stop)
+    assert server.sent[-1] == {"action": "unsubscribe", "params": "T.AAPL,Q.AAPL"}
+    assert "AAPL" not in stream.symbols and stream.requests[-1][3] == "unsubscribe"
+    assert all(e.dropped_ns is not None for p in ("T.AAPL", "Q.AAPL") for e in stream.acks[p])
+
+
+def test_the_bot_stream_keeps_one_waiting_quote_per_symbol_the_model_stream_all(make):
+    stream, *_ = make([Server([[AUTH]])])
+    assert stream.lanes["Q"].latest_by is None and stream.lanes["T"].latest_by is None
+    bot = SharedStream(CFG0, DayBars(DAY), ticks.TickStore(DAY), lambda *a, **k: None,
+                       latest_quotes=True)
+    assert bot.lanes["Q"].latest_by is not None and bot.lanes["T"].latest_by is None

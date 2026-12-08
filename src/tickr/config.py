@@ -561,6 +561,7 @@ class MassiveConfig:
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
+    unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
 
@@ -1046,7 +1047,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.lists_size < 1 or massive.previous_closes_workers < 1
             or massive.lists_load_retry_seconds <= 0
             or massive.discovery_follow_max_lag_seconds <= 0
-            or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0):
+            or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
+            or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
@@ -1058,8 +1060,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "settle plus "
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
                           "previous_closes_workers at least 1, lists_load_retry_seconds, "
-                          "discovery_follow_max_lag_seconds, stream_stats_log_seconds and "
-                          "stream_lag_down_seconds above 0")
+                          "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
+                          "stream_lag_down_seconds and unfollow_after_seconds above 0")
     if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
         raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
                           "history_max_lookback_days: one history read covers the whole window")
