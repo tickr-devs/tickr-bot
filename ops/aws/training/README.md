@@ -116,7 +116,9 @@ The boot wrapper (`user-data.sh`) runs the job script and:
   paid run;
 - before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
   <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
-  job-finished, failure-limit);
+  job-finished, failure-limit, boot-mismatch, job-failed);
+- checks `until` and `done` again right after the job script is fetched, so a deadline that
+  passed or a done marker set during the download stops the machine before the job starts;
 - on exit 0 writes `jobs/<job>/done` and sets the group to 0, so a finished job never restarts
   (with several machines, exit 0 must mean the whole job is done, not only this machine's share:
   setting 0 stops every machine of the group);
@@ -221,6 +223,98 @@ the 24-hour power-off can be dropped). Those rest on:
 The research user can read the output of any SSM command run in the account
 (`ssm:GetCommandInvocation` cannot be limited by resource). While this user exists, no SSM command
 on the bot server may print anything secret.
+
+## Reaper and pilot template (`reaper.tf`)
+
+A launcher that sends a fleet request with `tickr-train-pilot` tags each instance in that same
+request with `tickr:job=train`, `tickr:owner=<reaper_owner>`, `tickr:kill-at` (epoch seconds: its
+money cutoff plus grace), `tickr:run` and `tickr:dispatch`. Two bounds then hold with no Mac, no
+wrapper and no job script:
+
+- the Lambda `tickr-training-reaper` runs every minute. It lists every machine tagged
+  `tickr:job=train` and every machine of the pilot template's instance profile
+  `tickr-training-pilot` (so a machine whose tags were removed before the first pass is still
+  seen), each once. It acts on a machine first seen with `tickr:owner=<reaper_owner>` or with that
+  profile, and on every machine it has stored an obligation for; IAM allows termination of a
+  machine whose current tags carry `tickr:job=train` and the owner, or which has that profile.
+  Other train machines are listed as foreign and left alone. It terminates such a machine past its
+  `tickr:kill-at`. Without a valid kill-at the machine is a fault: it is listed as unbounded and
+  terminated `reaper_fallback_seconds` (3600) after its EC2 launch time. A requested or failed
+  termination stays in the heartbeat's `pending` by instance id, and is sent again each pass,
+  until EC2 shows that machine terminated and its end receipt is durable. Only EC2 showing that
+  exact id terminated, with its time, ends it: an id that EC2 no longer lists (even one it had
+  acknowledged as shutting-down, for example after a long outage of the reaper) is reported under
+  `vanished` and stays pending, so its dispatch keeps its full reservation and the launcher
+  refuses; only a person clears it,
+  after finding positive evidence of its end (CloudTrail's TerminateInstances answer for that id,
+  or the console), by removing the id from the heartbeat's `pending` while the schedule is
+  disabled, and writing the dispatch's end receipt from that evidence. For every ended machine with a run and a dispatch tag
+  it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of its
+  basis, the instance, run, token and end time, with no slack added. Basis `ec2`: EC2's
+  termination time. Basis `terminal_observed_by`: a machine that shut itself down shows only
+  "User initiated" with no date (StateReason Client.InstanceInitiatedShutdown), the normal end of
+  a pilot machine; for a machine the reaper saw live first, the end is then bounded from above by
+  the first EC2 answer that showed it terminated (`<id>.seen-end`, bound to the instance and its
+  dispatch: the clock after that answer, rounded up, plus one second). A shutting-down reading,
+  a termination request or an absent instance is no end. A machine first seen already
+  terminated without a time stays held. Readers also accept the earlier four-field receipt. A 409 is retried at the
+  next pass; on a 412 the stored object is read and counts only if it is exactly that receipt
+  (other bytes stay an error for a person). Until then the id stays pending with the time EC2
+  showed, so the receipt is written again even after EC2 stops listing the machine. Launcher releases that read
+  a bare number there must not be used with this reaper: they cannot compute their ledger from a
+  receipt, and they do not set the owner tag, so the reaper would leave their machines alone. The heartbeat
+  (`jobs/train/reaper-heartbeat`) says whether the listing of every page succeeded (`complete`).
+  A pass that cannot read the last heartbeat writes none, so the tracked ids are never dropped
+  and the heartbeat grows stale. The heartbeat is written conditionally on the version the pass
+  read (If-Match), so of two overlapping passes the later writer writes nothing. Overlap is safe
+  without reserved concurrency (`reaper_reserved_concurrency`, default null; 1 reserves one run,
+  which an account with a concurrency limit of 10 cannot do): every other write is create-only and
+  adopts the stored bytes, and a throttled minute leaves a stale heartbeat or a stored gap, which
+  the launcher refuses;
+- `tickr-train-pilot` is the train template whose wrapper powers the machine off
+  `pilot_boot_minutes` after boot (default 45) unless the job script has already replaced that
+  shutdown with the launch's cutoff. Its wrapper (`dispatch_boot = "required"`) never runs the
+  shared job script: it reads its own `tickr:dispatch` and `tickr:boot-md5` tags from the metadata
+  service, fetches `<job script without .sh>-<dispatch>.sh` (written create-only by the launcher
+  for that dispatch) and runs it only when its MD5 equals the tag. Missing or unreadable tags, a
+  malformed token or digest, a script that cannot be fetched (three tries) or a different MD5 stop
+  the machine with `boot-mismatch`, so a script another start wrote meanwhile never runs under
+  this dispatch. A pilot machine is never a group member: it never sets the group's capacity and
+  never counts in the shared failure counter (a failed job is recorded as `job-failed` and ends
+  only that machine).
+
+**Held machines.** The reaper never guesses an end. It puts a machine under `held` (in the
+heartbeat, with an entry in `errors`) and leaves it to a person, or to the machine's own shutdown
+timer and the launcher's kill-at bound, when:
+- its termination is refused by the role's ownership condition (`UnauthorizedOperation` or
+  `AccessDenied`: its tags were removed or changed after it was first seen); the machine still
+  ends by its own shutdown, and the first-seen identity in `<obligations>/<id>.json` keeps the
+  obligation, so the end receipt is written once EC2 shows it terminated;
+- its first stored identity named no dispatch while a later pass saw run and dispatch tags (kept
+  in `<id>.later`), so the end belongs to a dispatch that the identity does not prove;
+- EC2 shows it terminated with no time.
+A pass with no readable heartbeat whose obligation listing also fails writes no heartbeat at all:
+it holds every id rather than dropping one, and the stale heartbeat makes the launcher refuse.
+
+**No lifecycle resource.** S3 keeps one lifecycle configuration per bucket and a Terraform
+lifecycle resource replaces it whole. The research bucket already has a rule made outside
+Terraform that aborts unfinished multipart uploads after 7 days across the whole bucket, so this
+stack creates none and never touches the bucket's lifecycle. The read-only `s3-lifecycle-read.sh`
+(this folder) prints the configuration and says whether an enabled abort rule covers the pilot's
+prefixes (`l1/search/`, `scripts/l1/`, `jobs/train/`); the launcher checks the same at every paste.
+Cost: the reaper is about 43,800 short invocations a month, inside the Lambda free tier and
+otherwise about $0.10 a month; each pass lists the heartbeat key and writes the heartbeat, one S3
+LIST and one PUT a minute, each 43,800 x $0.005 per 1000 = about $0.22 a month, plus one GET a
+minute (about $0.02); plus a few MB of logs kept `reaper_log_days`. About $0.55 a month in all. The
+template costs nothing.
+
+After apply, as the owner:
+
+```sh
+aws events describe-rule --name tickr-training-reaper --query State --output text   # ENABLED
+aws lambda get-function-configuration --function-name tickr-training-reaper --query State --output text   # Active
+aws s3 cp s3://tickr-research-<account>/jobs/train/reaper-heartbeat - | head -c 300   # time within the last minute or two
+```
 
 ## Check after apply
 
