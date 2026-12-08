@@ -580,6 +580,7 @@ class MassiveConfig:
     profile_unknown_refresh_seconds: Decimal
     lists_size: int
     snapshot_path: str
+    previous_closes_file: str
 
 
 @dataclass(frozen=True)

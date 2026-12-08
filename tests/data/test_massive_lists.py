@@ -31,8 +31,9 @@ TODAY = datetime.date(2026, 12, 7)
 class Listing:
     """Massive's REST listings by path; `refuse` names a path that refuses."""
 
-    def __init__(self, tickers: dict[str, list[str]], refuse: bool = False) -> None:
-        self.tickers, self.refuse = tickers, refuse
+    def __init__(self, tickers: dict[str, list[str]], refuse: bool = False,
+                 splits: dict[str, list[tuple[str, float]]] | None = None) -> None:
+        self.tickers, self.refuse, self.split_rows = tickers, refuse, splits or {}
         self.calls: list[tuple[str, dict[str, str]]] = []
 
     def listing(self, path, query):
@@ -42,6 +43,10 @@ class Listing:
             raise ModelRefused("reference_unreadable", path)
         return [{"ticker": t, "type": query["type"], "primary_exchange": "XNAS",
                  "currency_name": "usd"} for t in self.tickers.get(query["type"], [])]
+
+    def splits(self, first, last):
+        self.calls.append(("splits", {"first": first, "last": last}))
+        return {d: rows for d, rows in self.split_rows.items() if first <= d <= last}
 
 
 class Totals:
@@ -129,7 +134,7 @@ def test_the_universe_is_read_once_at_load():
     for kind in ScreenerKind:
         lists.screener(kind)
     assert len(lists.reference.calls) == calls
-    assert [q["type"] for _p, q in lists.reference.calls] == ["CS", "ADRC"]
+    assert [q.get("type", p) for p, q in lists.reference.calls] == ["CS", "ADRC", "splits"]
 
 
 def test_a_failed_load_refuses_every_list():
@@ -146,6 +151,23 @@ def test_empty_previous_closes_or_universe_refuse():
         screeners({}, {"CS": ["AAA"]}, {})
     with pytest.raises(ListsRefused, match="universe_empty"):
         screeners({}, {}, {"AAA": 1.0})
+
+
+def test_a_split_executing_today_puts_yesterday_s_close_on_today_s_scale():
+    """A 1-for-10 reverse split this morning: yesterday's close of 2.00 is 20.00 today, so a
+    price of 21.00 is +5%, not +950%; a split of another day is not applied."""
+    days = {"REV": day(21.0, 10), "FWD": day(5.2, 10), "OLD": day(11.0, 10)}
+    lists = MassiveScreeners(CFG, Totals(days), Listing(
+        {"CS": list(days)}, splits={TODAY.isoformat(): [("REV", 10.0), ("FWD", 0.5)],
+                                    "2026-12-04": [("OLD", 0.1)]}))
+    lists.load(TODAY, {"REV": 2.0, "FWD": 10.0, "OLD": 10.0})
+    rows = {r.symbol: r for r in lists.screener(ScreenerKind.GAINERS)}
+    assert float(rows["REV"].fields["base_close"]) == 20.0
+    assert float(rows["REV"].fields["change_ratio"]) == pytest.approx(0.05)
+    assert float(rows["FWD"].fields["base_close"]) == 5.0
+    assert float(rows["OLD"].fields["base_close"]) == 10.0
+    assert ("splits", {"first": TODAY.isoformat(), "last": TODAY.isoformat()}) in (
+        lists.reference.calls)
 
 
 def test_totals_of_another_day_than_the_loaded_one_refuse():
@@ -421,3 +443,41 @@ def test_read_snapshot_sends_the_key_in_the_header_only_and_refuses_an_empty_ans
     body = {"tickers": []}
     with pytest.raises(ModelRefused, match="snapshot_unreadable"):
         read_snapshot(CFG, opener)
+
+
+def test_read_and_load_run_without_the_model_libraries(tmp_path):
+    """The bot image has no numpy or pandas (`model` extra): reading the closes file and
+    loading the lists with a split of the day must not import them."""
+    import subprocess
+    import sys
+
+    script = f"""
+import sys, datetime, json
+from pathlib import Path
+for name in ("numpy", "pandas"):
+    sys.modules[name] = None  # any import of them raises ImportError
+from tickr import config
+from tickr.data import previous_closes
+from tickr.data.massive_lists import MassiveScreeners, ScreenerKind, SymbolDay
+cfg = config.load(Path({str(ROOT)!r}) / "config" / "bot.toml", root=Path({str(tmp_path)!r}))
+today = datetime.date(2026, 12, 7)
+target = previous_closes.path(cfg)
+target.parent.mkdir(parents=True)
+target.write_text(json.dumps({{"format": 1, "day": "2026-12-07", "closes": {{"AAA": 2.0}}}}))
+closes = previous_closes.read(cfg, today)
+class Ref:
+    def listing(self, path, query):
+        return [{{"ticker": "AAA", "type": "CS"}}] if query["type"] == "CS" else []
+    def splits(self, first, last):
+        return {{"2026-12-07": [("AAA", 10.0)]}}
+class Totals:
+    def totals(self):
+        return today, {{"AAA": SymbolDay(21.0, 1.0, None, False)}}
+lists = MassiveScreeners(cfg, Totals(), Ref())
+lists.load(today, closes)
+row = lists.screener(ScreenerKind.GAINERS)[0]
+assert float(row.fields["base_close"]) == 20.0, row.fields
+"""
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                          check=False)
+    assert done.returncode == 0, done.stderr[-2000:]
