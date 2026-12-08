@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from tickr.broker.base import OutcomeUnknown
-from tickr.engine.core import Fence
+from tickr.engine.core import Fence, Leg
 from tickr.risk.timers import WindowKind
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_feed import IdleFeed
@@ -62,6 +62,49 @@ def test_the_broker_stop_rises_behind_the_bid_once_detail_shows_it(rig: Rig) -> 
     assert (stop.stop_price, rig.engine.trade(t).stop_price) == (D("10.30"), D("10.30"))
     assert kinds(rig, t) == ["replace-intent", "replace-attempted", "replace-acknowledged",
                              "replace-confirmed"]
+    assert not rig.engine.fences()
+
+
+def sub_dollar(rig: Rig) -> str:
+    """377 shares filled at 0.52, broker stop sent at 0.3967 (risk distance 0.1233); the broker's
+    rows show prices rounded to the cent, as Webull's do."""
+    rig.broker.cent_rows = True
+    rig.bid = D("0.52")
+    rig.engine.recover()
+    t = rig.engine.open_trade("ABC", D(377), D("0.5263"), D("0.3967"), D(50))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(377), D("0.52"))
+    rig.run(3)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    return t
+
+
+def test_a_sub_dollar_stop_trails_in_cents_and_its_rounded_row_confirms_it(rig: Rig) -> None:
+    t = sub_dollar(rig)
+    [stop] = stops(rig, t)
+    rig.bid = D("0.5287")  # 0.4054 is the cent 0.41 rounds from, but down in cents 0.40: as shown
+    rig.run(2)
+    assert rig.broker.replaced == []
+    rig.bid = D("0.54")  # 0.4167: sent as 0.41, the row shows 0.41
+    rig.run()
+    assert rig.broker.replaced == [(stop.client_order_id, D(377), D("0.41"))]
+    rig.run(2)
+    [stop] = stops(rig, t)
+    assert (stop.stop_price, rig.engine.trade(t).stop_price) == (D("0.41"), D("0.41"))
+    assert kinds(rig, t)[-1] == "replace-confirmed"
+    assert rig.engine.protects(stop) and not rig.engine.fences()
+
+
+def test_a_sub_dollar_replace_not_taken_is_told_by_the_rounded_old_price(rig: Rig) -> None:
+    t = sub_dollar(rig)
+    rig.broker.replace_outcomes.append("unknown-lost")  # the row keeps showing 0.40
+    rig.bid = D("0.54")
+    rig.run()
+    rig.run(int(CONFIRM / POLL) + 1)
+    assert kinds(rig, t)[:4] == ["replace-intent", "replace-attempted", "replace-unknown",
+                                 "replace-not-taken"]
     assert not rig.engine.fences()
 
 

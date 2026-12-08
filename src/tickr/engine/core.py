@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, Decimal
+from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -357,6 +357,12 @@ class TradeRow:
     @property
     def reducing(self) -> bool:
         return self.reduce_state in (ReduceState.REQUESTED, ReduceState.SENT)
+
+
+def shown_price(price: Decimal) -> Decimal:
+    """A price as Webull's order rows show it: rounded to the cent, half up (a sub-dollar stop
+    sent at 0.4054 reads back 0.41; docs/webull-facts.md)."""
+    return price.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -2395,7 +2401,11 @@ class Engine:
             return
         bid = seen.quote.bid
         target = watched_stop.trailed_stop(stop.stop_price, bid, distance)
-        if target is None or (target - stop.stop_price) * HUNDRED < (
+        # Detail and the open-orders list show a stop rounded to the cent: a target in cents,
+        # down, and on another cent than the stop shows, so a read tells the two prices apart.
+        target = None if target is None else target.quantize(CENT, rounding=ROUND_DOWN)
+        if target is None or target <= shown_price(stop.stop_price) or (
+                target - stop.stop_price) * HUNDRED < (
                 stop.stop_price * session.regular_trail_min_step_percent):
             return
         self._trail_last[tid] = mono
@@ -2475,7 +2485,8 @@ class Engine:
                 "stop_price": shown, "by": TRAIL_BY,
                 "broker_order_id": detail.broker_order_id}, key=cid, run_id=self.run_id)
             return
-        if (pending is not None and detail.stop_price == row.stop_price
+        if (pending is not None and detail.stop_price is not None and row.stop_price is not None
+                and detail.stop_price == shown_price(row.stop_price)
                 and self.monotonic() - pending[1]
                 >= float(self.config.session.regular_trail_confirm_seconds)):
             self._trailing.pop(cid)
