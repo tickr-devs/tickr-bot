@@ -110,14 +110,35 @@ def test_daily_bars_are_adjusted_and_unlabelled():
     assert "/range/1/day/" in path and query["adjusted"] == "true"
 
 
-def test_a_daily_bar_not_at_new_york_midnight_is_left_out():
-    # Massive stamps the day in progress 21:00 ET of the day before (Monday's at Sunday 02:00Z):
-    # it names no date, so it is never shown as Sunday's bar.
-    settled = [datetime(2026, 12, d, 5, 0, tzinfo=UTC) for d in (3, 4)]
-    in_progress = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
-    ref = FakeReference([row(d) for d in [*settled, in_progress]])
-    got = source(ref).history_bars("ABCD", BarSpan.D, END, 400)
-    assert [r.bar.start for r in got] == settled
+SETTLED = [datetime(2026, 12, d, 5, 0, tzinfo=UTC) for d in (3, 4)]
+# Massive stamps the day in progress 21:00 ET of the day before: Monday's at Sunday 02:00Z.
+OPEN_DAY = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
+MONDAY_MIDNIGHT = datetime(2026, 12, 7, 5, 0, tzinfo=UTC)
+
+
+def daily(rows, end=END):
+    return [r.bar.start for r in source(FakeReference(rows)).history_bars("ABCD", BarSpan.D, end,
+                                                                          400)]
+
+
+def test_the_open_days_bar_is_moved_to_todays_midnight():
+    assert daily([row(d) for d in [*SETTLED, OPEN_DAY]]) == [*SETTLED, MONDAY_MIDNIGHT]
+
+
+@pytest.mark.parametrize(("rows", "end", "kept"), [
+    # before Monday's pre-market opens (03:59 ET)
+    ([*SETTLED, OPEN_DAY], datetime(2026, 12, 7, 8, 59, tzinfo=UTC), SETTLED),
+    # end on Sunday: not a trading day
+    ([*SETTLED, datetime(2026, 12, 6, 2, 0, tzinfo=UTC)], datetime(2026, 12, 6, 15, 0, tzinfo=UTC),
+     SETTLED),
+    # stamped two days back, not in the day before
+    ([*SETTLED, datetime(2026, 12, 5, 2, 0, tzinfo=UTC)], END, SETTLED),
+    # not the newest bar: today's own bar at midnight came after it
+    ([SETTLED[0], OPEN_DAY, MONDAY_MIDNIGHT], END, [SETTLED[0], MONDAY_MIDNIGHT]),
+])
+def test_a_daily_bar_not_at_new_york_midnight_is_otherwise_left_out(rows, end, kept):
+    assert daily([row(d) for d in rows], end) == kept
+
 
 
 @pytest.mark.parametrize("bad", [{"t": 1}, {"t": "x", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},
