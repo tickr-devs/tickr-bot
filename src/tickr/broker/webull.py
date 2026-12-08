@@ -33,13 +33,11 @@ import os
 import sys
 import threading
 import time
-import uuid
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from pathlib import Path
 from typing import Any, Protocol
 
 from tickr.broker.base import (
@@ -62,12 +60,10 @@ from tickr.config import BARS_ROUTE, Config, GateResult, trading_gate
 from tickr.data.base import (
     DelayedData,
     InstrumentProfile,
-    MarketDataError,
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
     SourceRead,
-    StreamAnswer,
     SymbolsRefused,
 )
 from tickr.types import (
@@ -1634,346 +1630,6 @@ class WebullMarketData:
 
 
 # --------------------------------------------------------------------------------------------
-# The L1 stream (MQTT) for the manual tick probe only; the bot's quotes come from Massive.
-# --------------------------------------------------------------------------------------------
-
-STREAM_TOPIC_QUOTE = "quote"
-STREAM_TOPIC_NOTICE = "notice"
-NOTICE_KEYS = ("type", "drop", "rtt", "sent")  # notice 1001/1002 keys seen (probe M3)
-STREAM_TOPIC_TICK = "tick"
-
-
-# --------------------------------------------------------------------------------------------
-# Offline history for the backtest (python -m tickr.backtest). Never used by the bot.
-# --------------------------------------------------------------------------------------------
-
-BARS_TIMESPAN_DAY = "D"
-# Top-level keys of an instrument-profile page: rows, and the key of the next page (SDK
-# list_instruments docstring: "not returned on the last page"). Anything else is refused.
-INSTRUMENT_PAGE_KEYS = frozenset({"data", "pagination_key"})
-
-
-@dataclass(frozen=True)
-class InstrumentRow:
-    instrument_id: str
-    symbol: str
-    exchange_code: str
-    currency: str
-    security_type: str | None
-    status: str | None
-
-
-@dataclass(frozen=True)
-class InstrumentPage:
-    rows: tuple[InstrumentRow, ...]
-    next_key: str | None
-
-
-def read_instrument_page(body: Any) -> InstrumentPage:
-    """One page of `/trading/instruments/stocks/profiles/list` without symbols (the full list).
-
-    The page shape beyond `data` is unproven: an unknown top-level key is refused so that a
-    differently named pagination key can never end the listing early unnoticed."""
-    if not isinstance(body, Mapping):
-        raise MalformedResponse("instruments: expected an object")
-    unknown = sorted(set(body) - INSTRUMENT_PAGE_KEYS)
-    if unknown:
-        raise MalformedResponse(f"instruments: unknown top-level keys {unknown}")
-    rows: list[InstrumentRow] = []
-    for index, item in enumerate(_unwrap_list(body, "instruments")):
-        where = f"instruments[{index}]"
-        rows.append(InstrumentRow(
-            instrument_id=str(_require(item, "instrument_id", where)),
-            symbol=str(_require(item, "symbol", where)),
-            exchange_code=str(_require(item, "exchange_code", where)),
-            currency=str(_require(item, "currency", where)),
-            security_type=(None if _optional(item, SECURITY_TYPE_KEY) is None
-                           else str(item[SECURITY_TYPE_KEY])),
-            status=None if _optional(item, "status") is None else str(item["status"]),
-        ))
-    key = _optional(body, "pagination_key")
-    return InstrumentPage(tuple(rows), None if key is None else str(key))
-
-
-@dataclass(frozen=True)
-class DailyBar:
-    """One daily bar as Webull labels it. `time` is the provider's label, never interpreted
-    here: the backtest maps it to a New York session date and refuses one that is not a session.
-    Daily bars are forward-adjusted (SDK docstring); minute bars are not."""
-
-    symbol: str
-    time: datetime
-    open: Decimal
-    high: Decimal
-    low: Decimal
-    close: Decimal
-    volume: Decimal
-
-
-def _bar_series(body: Any) -> list[tuple[str, list[Any]]]:
-    """(symbol, rows) per series of a bars body; DelayedData if any series is delayed."""
-    if not isinstance(body, Mapping):
-        raise MalformedResponse("bars: expected an object with 'result'")
-    series = body.get("result")
-    if not isinstance(series, list):
-        raise MalformedResponse("bars: missing list 'result'")
-    out: list[tuple[str, list[Any]]] = []
-    delayed: list[str] = []
-    delay = Decimal(0)
-    for index, entry in enumerate(series):
-        where = f"bars.result[{index}]"
-        symbol = str(_require(entry, "symbol", where))
-        minutes = to_decimal(_require_present(entry, "delay_minutes", where),
-                             f"{where}.delay_minutes")
-        if minutes != 0:
-            delayed.append(symbol)
-            delay = max(delay, minutes)
-            continue
-        rows = entry.get("result")
-        if not isinstance(rows, list):
-            raise MalformedResponse(f"{where}: missing list 'result'")
-        out.append((symbol, rows))
-    if delayed:
-        raise DelayedData(delayed, delay)
-    return out
-
-
-def read_daily_bars(body: Any) -> list[DailyBar]:
-    """Daily bars body (same envelope as M1 bars) -> bars, oldest first per symbol."""
-    bars: list[DailyBar] = []
-    for symbol, rows in _bar_series(body):
-        own = []
-        for number, row in enumerate(rows):
-            at = f"daily[{symbol}][{number}]"
-            own.append(DailyBar(
-                symbol=symbol,
-                time=_bar_time(_require(row, "time", at), f"{at}.time"),
-                open=_decimal_field(row, "open", at),
-                high=_decimal_field(row, "high", at),
-                low=_decimal_field(row, "low", at),
-                close=_decimal_field(row, "close", at),
-                volume=_decimal_field(row, "volume", at),
-            ))
-        bars.extend(sorted(own, key=lambda b: b.time))
-    return bars
-
-
-class WebullHistory:
-    """Read-only history reads for the offline backtest: the full common-stock list, daily bars
-    and regular-session M1 bars of several symbols before an end time. Takes request budget per
-    route like the bot; `BudgetExhausted`/`RateLimited` propagate (the caller waits).
-
-    With `raw_dir`, the first response of each kind and every failed one are written there as
-    JSON before parsing (market data only: these routes carry no account id), so the real shape
-    can be inspected and recorded as a fixture."""
-
-    def __init__(self, transport: Transport, budget: RequestBudget, category: str,
-                 clock: Callable[[], float] = time.monotonic,
-                 raw_dir: Path | None = None) -> None:
-        self._transport = transport
-        self._budget = budget
-        self._category = category
-        self._clock = clock
-        self._raw_dir = raw_dir
-        self._requests = 0
-        self._saved: set[str] = set()
-        # Raw file names carry the start of this process, so a rerun never overwrites them.
-        self._started = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-
-    @property
-    def requests(self) -> int:
-        """Requests sent so far."""
-        return self._requests
-
-    def _read(self, route: Route, params: Mapping[str, Any], tag: str) -> Any:
-        response = send_once(self._transport, self._budget, route, params, self._clock)
-        self._requests += 1
-        if self._raw_dir is not None and (tag not in self._saved or not response.ok):
-            self._saved.add(tag)
-            self._raw_dir.mkdir(parents=True, exist_ok=True)
-            name = f"{self._started}-{self._requests:06d}-{tag}.json"
-            (self._raw_dir / name).write_text(
-                json.dumps({"status": response.status, "body": response.body}), "utf-8")
-        if not response.ok:
-            if response.error_code == CODE_INVALID_SYMBOL:
-                raise SymbolsRefused(route.name, response.status, response.error_code)
-            raise BrokerReadFailed(route.name, response.status, response.error_code)
-        return response.body
-
-    def instruments(self, sub_category: str, pagination_key: str | None) -> InstrumentPage:
-        params: dict[str, Any] = {"category": self._category, "sub_category": sub_category}
-        if pagination_key is not None:
-            params["pagination_key"] = pagination_key
-        return read_instrument_page(self._read(Route.PROFILES, params, "instruments"))
-
-    def daily_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[DailyBar]:
-        bars = read_daily_bars(self._read(Route.BARS, self._bars_params(
-            symbols, BARS_TIMESPAN_DAY, end, count), "daily"))
-        self._only(symbols, {b.symbol for b in bars})
-        return [b for b in bars if b.time < end]
-
-    def minute_bars(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
-        """Up to `count` regular-session M1 bars per symbol starting before `end` (probe M4:
-        end_time is exclusive; probe 2026-11-16: `count` applies per symbol). The caller pages
-        until each symbol reaches its window."""
-        bars = read_bars(self._read(Route.BARS, self._bars_params(
-            symbols, BARS_TIMESPAN_M1, end, count), "minutes"))
-        self._only(symbols, {b.symbol for b in bars})
-        return [b for b in bars if b.start < end]
-
-    def _bars_params(self, symbols: Sequence[str], timespan: str, end: datetime,
-                     count: int) -> dict[str, Any]:
-        if end.tzinfo is None or end.utcoffset() is None:
-            raise ValueError(f"naive end time {end!r}")
-        return {
-            "symbols": list(symbols),
-            "category": self._category,
-            "timespan": timespan,
-            "count": str(count),
-            "end_time": int(end.timestamp() * MILLISECONDS_PER_SECOND),
-        }
-
-    @staticmethod
-    def _only(asked: Sequence[str], got: set[str]) -> None:
-        stray = sorted(got - set(asked))
-        if stray:
-            raise MalformedResponse(f"bars: symbols not requested: {', '.join(stray)}")
-
-
-@dataclass(frozen=True)
-class StreamSettings:
-    """What the SDK stream needs; built from the active environment's config."""
-
-    mqtt_host: str
-    mqtt_port: int
-    http_host: str
-    allowed_hosts: frozenset[str]
-    region_id: str
-    token_dir: str
-    app_key_env: str
-    app_secret_env: str
-    category: str
-    reconnect_delay_seconds: float
-    max_symbols: int
-
-
-def _new_stream_client(settings: StreamSettings) -> Any:
-    """The SDK's DataStreamingClient on the allowlisted hosts, with the configured token
-    folder; credentials are read by variable name only."""
-    for host in (settings.mqtt_host, settings.http_host):
-        if host not in settings.allowed_hosts:
-            raise AdapterConfigError("stream host is not on the host allowlist")
-    app_key = _read_credential(settings.app_key_env)
-    app_secret = _read_credential(settings.app_secret_env)
-    silence_sdk_loggers()
-    from webull.data.data_streaming_client import DataStreamingClient
-
-    silence_sdk_loggers()
-    client = DataStreamingClient(
-        app_key, app_secret, settings.region_id, uuid.uuid4().hex,
-        http_host=settings.http_host, mqtt_host=settings.mqtt_host,
-        mqtt_port=settings.mqtt_port,
-    )
-    client.set_token_dir(settings.token_dir)
-    return client
-
-
-def _as_text(value: Any) -> str | None:
-    return None if value is None else str(value)
-
-
-def tick_probe_event(topic: str, payload: Any) -> dict[str, Any]:
-    """One stream message as a record for the tick probe: a tick's fields as received (SDK
-    3.0.3 `TickResult`: basic{symbol, timestamp ms, trading_session}, time, price, volume, side),
-    the symbol of a quote, a notice's fields, else the topic. Nothing is decided on them."""
-    basic = getattr(payload, "basic", None)
-    if topic == STREAM_TOPIC_TICK:
-        return {"kind": "tick", "symbol": _as_text(getattr(basic, "symbol", None)),
-                "timestamp": _as_text(getattr(basic, "timestamp", None)),
-                "session": _as_text(getattr(basic, "trading_session", None)),
-                "time": _as_text(getattr(payload, "time", None)),
-                "price": _as_text(getattr(payload, "price", None)),
-                "volume": _as_text(getattr(payload, "volume", None)),
-                "side": _as_text(getattr(payload, "side", None))}
-    if topic == STREAM_TOPIC_QUOTE:
-        return {"kind": "quote", "symbol": _as_text(getattr(basic, "symbol", None))}
-    if topic == STREAM_TOPIC_NOTICE and isinstance(payload, Mapping):
-        # Only the known notice keys go to the evidence (it is pasted into the project chat);
-        # other keys are counted, never kept.
-        kept = {k: _as_text(payload[k]) for k in NOTICE_KEYS if k in payload}
-        return {"kind": "notice", "fields": kept,
-                "other_keys": sum(1 for k in payload if k not in NOTICE_KEYS)}
-    return {"kind": "other", "topic": str(topic)}
-
-
-def _stream_answer(call: Callable[[], Any]) -> StreamAnswer:
-    try:
-        call()
-    except Exception as exc:  # noqa: BLE001 - the SDK raises ServerException and bare ones
-        status = getattr(exc, "http_status", None)
-        code = getattr(exc, "error_code", None)
-        return StreamAnswer(False, status if isinstance(status, int) else None,
-                            _as_text(code), type(exc).__name__)
-    return StreamAnswer(True)
-
-
-class SdkTickProbeStream:
-    """Probe-only stream for `python -m tickr.probes tick`: one MQTT connection on which the
-    probe itself sends TICK and QUOTE subscribe requests, each once; every message is handed to
-    `on_event` (on the SDK's thread) as a `tick_probe_event` record. No reconnect, no
-    resubscribe. Never used by the bot."""
-
-    def __init__(self, settings: StreamSettings,
-                 on_event: Callable[[dict[str, Any]], None]) -> None:
-        client = _new_stream_client(settings)
-        self._connected = threading.Event()
-        self._on_event = on_event
-        client.on_connect_success = lambda _c, _api, _sid: self._connected.set()
-        client.on_quotes_message = (
-            lambda _c, topic, payload: on_event(tick_probe_event(topic, payload)))
-        client.on_disconnect = (
-            lambda _c, _u, rc: on_event({"kind": "disconnected", "rc": _as_text(rc)}))
-        silence_sdk_loggers()
-        self._client = client
-        self._category = settings.category
-        self._thread: threading.Thread | None = None
-
-    def _run(self) -> None:
-        try:
-            self._client.connect_and_loop_forever(logger_enable=False)
-            detail = "ended"
-        except Exception as exc:  # noqa: BLE001 - the SDK raises bare Exceptions
-            detail = type(exc).__name__
-        self._on_event({"kind": "loop-ended", "detail": detail})
-
-    def start(self) -> None:
-        if self._thread is not None:
-            raise MarketDataError("tick probe stream already started")
-        self._thread = threading.Thread(target=self._run, name="tickr-tick-probe", daemon=True)
-        self._thread.start()
-
-    def wait_connected(self, seconds: float) -> bool:
-        return self._connected.wait(seconds)
-
-    def subscribe(self, symbols: Sequence[str], sub_type: str) -> StreamAnswer:
-        return _stream_answer(
-            lambda: self._client.subscribe(list(symbols), self._category, [sub_type]))
-
-    def unsubscribe_all(self) -> StreamAnswer:
-        return _stream_answer(lambda: self._client.unsubscribe(unsubscribe_all=True))
-
-    def stop(self) -> None:
-        # SDK 3.0.3 (paho 1.6.1): see SdkQuoteStream.stop.
-        self._client._thread_terminate = True
-        self._client.disconnect()
-
-
-def tick_probe_stream_from_config(
-        config: Config, on_event: Callable[[dict[str, Any]], None]) -> SdkTickProbeStream:
-    return SdkTickProbeStream(stream_settings_from_config(config), on_event)
-
-
-# --------------------------------------------------------------------------------------------
 # gRPC trade events (probe M3, and the bot's Detail wake-ups: runtime/trade_events.py)
 # --------------------------------------------------------------------------------------------
 
@@ -2364,23 +2020,6 @@ def budget_from_config(
     return RequestBudget(default, limits, clock=clock)
 
 
-def stream_settings_from_config(config: Config) -> StreamSettings:
-    env = config.environment
-    return StreamSettings(
-        mqtt_host=env.mqtt_host,
-        mqtt_port=env.mqtt_port,
-        http_host=env.http_host,
-        allowed_hosts=env.hosts,
-        region_id=env.region_id,
-        token_dir=str(config.root / config.run.data_dir / env.token_dir),
-        app_key_env=env.app_key_variable,
-        app_secret_env=env.app_secret_variable,
-        category=config.market_data.screener_category,
-        reconnect_delay_seconds=float(config.market_data.stream_reconnect_delay_seconds),
-        max_symbols=config.market_data.stream_max_symbols,
-    )
-
-
 def market_data_from_config(
     config: Config,
     transport: Transport | None = None,
@@ -2401,15 +2040,6 @@ def market_data_from_config(
         extended_rank_types={ScreenerSession.PRE: md.premarket_gainers_losers_rank_type,
                              ScreenerSession.POST: md.postmarket_gainers_losers_rank_type},
     )
-
-
-def probe_market_data_from_config(config: Config) -> WebullMarketData:
-    """Market data for `python -m tickr.probes tick` (its screener reads): its own
-    market-data-only SDK transport (no account id) and the environment's own route limits. The
-    probe refuses while a bot runs."""
-    return market_data_from_config(
-        config, SdkTransport(settings_from_config(config), market_data_only=True),
-        budget_from_config(config))
 
 
 def check_token(config: Config, on_token_pending: Callable[[], None]) -> None:
@@ -2454,9 +2084,3 @@ def bot_adapters(
     and quotes come from Massive (runtime.massive_market)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
     return broker_from_config(config, transport, budget_from_config(config))
-
-
-def history_from_config(config: Config, raw_dir: Path | None = None) -> WebullHistory:
-    """History reads for the active environment's market data (the backtest tool only)."""
-    return WebullHistory(SdkTransport(settings_from_config(config)), budget_from_config(config),
-                         config.market_data.screener_category, raw_dir=raw_dir)

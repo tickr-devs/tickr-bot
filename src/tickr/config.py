@@ -235,10 +235,6 @@ class ProbeConfig:
     listing_stops: int
     listing_far_percent: Decimal
     listing_wait_seconds: int
-    tick_connect_wait_seconds: int
-    tick_flow_wait_seconds: int
-    tick_cap_steps: tuple[int, ...]
-    tick_step_wait_seconds: int
     history_max_pages: int
     paging_orders: int
     paging_far_percent: Decimal
@@ -424,8 +420,6 @@ class MarketDataConfig:
     profile_refresh_seconds: Decimal
     profile_refresh_gainer_move_percent: Decimal
     history_preload_retry_seconds: Decimal
-    stream_reconnect_delay_seconds: Decimal
-    stream_max_symbols: int
     stream_ticks_enabled: bool
     stream_ticks_buffer: int
     stream_ticks_retry_seconds: Decimal
@@ -689,8 +683,6 @@ class EnvironmentConfig:
     authorization_file: str
     http_host: str
     http_port: int
-    mqtt_host: str
-    mqtt_port: int
     events_host: str
     events_port: int
     app_key_variable: str
@@ -719,7 +711,7 @@ class EnvironmentConfig:
     @property
     def hosts(self) -> frozenset[str]:
         """Every host this environment may contact (the outbound allowlist)."""
-        return frozenset({self.http_host, self.mqtt_host, self.events_host})
+        return frozenset({self.http_host, self.events_host})
 
 
 @dataclass(frozen=True)
@@ -1125,11 +1117,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "above 0 and trailing_unit_factor above 1")
     if max(probe.trailing_tight_percents) >= probe.trailing_wide_percent:
         raise ConfigError("[probe] trailing_tight_percents must be below trailing_wide_percent")
-    if (probe.tick_connect_wait_seconds <= 0 or probe.tick_flow_wait_seconds <= 0
-            or probe.tick_step_wait_seconds < 0 or not probe.tick_cap_steps
-            or min(probe.tick_cap_steps) < 1):
-        raise ConfigError("[probe] tick_* waits must be above 0 (tick_step_wait_seconds at "
-                          "least 0) and tick_cap_steps at least 1")
     if probe.history_max_pages < 1:
         raise ConfigError("[probe] history_max_pages must be at least 1")
     if (probe.paging_orders < 1 or probe.open_orders_paging_orders < 1
@@ -1141,8 +1128,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "must be above "
                           "0 and paging_far_percent between 0 and 100")
     for name, values in (("trailing_tight_percents", probe.trailing_tight_percents),
-                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd),
-                         ("tick_cap_steps", probe.tick_cap_steps)):
+                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd)):
         if list(values) != sorted(set(values)):
             raise ConfigError(f"[probe] {name} must be ascending, without repeats")
     if (probe.prev_day_poll_seconds < 1 or not probe.prev_day_tick_prefixes

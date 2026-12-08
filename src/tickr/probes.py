@@ -3,14 +3,6 @@
 They answer open facts of docs/webull-facts.md (no order; only the history probes read the
 account, and the account id is never read by them).
 
-Section K, on the L1 stream:
-
-- `tick SYMBOL...` (K): does the stream deliver trade-by-trade TICK messages on our
-  entitlement, and how many symbols may one connection hold for TICK? See
-  tickr/engine/tick_probe.py. Only one device may hold the market-data entitlement, so it
-  REFUSES while a bot process is recorded in the lock (the bot's own stream would be taken).
-  The cap ramp takes its symbols from the three screeners after the given ones.
-
 Section H, account read only (the adapter reads the account id itself; it is never printed):
 
 - `history` (H2): how many rows one order-history page holds and in which order they come, read
@@ -29,7 +21,6 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from datetime import time as dt_time
@@ -38,12 +29,9 @@ from typing import Any
 
 from tickr import config as config_module
 from tickr.api import contract as api
-from tickr.api.chart import CHART_SYMBOL
 from tickr.broker.base import BrokerError
 from tickr.broker.webull import (
     broker_from_config,
-    probe_market_data_from_config,
-    tick_probe_stream_from_config,
 )
 from tickr.calendar import (
     NEW_YORK,
@@ -51,9 +39,7 @@ from tickr.calendar import (
 )
 from tickr.cli import data_paths
 from tickr.config import Config, ConfigError
-from tickr.data.base import MarketData, MarketDataError, ScreenerKind
-from tickr.engine import tick_probe
-from tickr.lock import AlreadyRunning, SingleInstanceLock, recorded_holder
+from tickr.lock import recorded_holder
 
 MICROSECONDS_PER_MILLISECOND = 1000  # unit factor: the history window's milliseconds
 
@@ -67,7 +53,6 @@ EXIT_REFUSED = 3
 EXIT_NO_ANSWER = 4
 
 Clock = Callable[[], datetime]
-Sleep = Callable[[float], None]
 
 
 class ProbeRefused(Exception):
@@ -90,11 +75,6 @@ def evidence_folder(cfg: Config, probe: str, at: datetime) -> Path:
               / f"{probe}-{at.astimezone(UTC):%H%M%S}")
     folder.mkdir(parents=True, exist_ok=False)
     return folder
-
-
-def _require_symbol(symbol: str) -> None:
-    if not CHART_SYMBOL.match(symbol):
-        raise ProbeRefused(f"{symbol!r} is not a ticker")
 
 
 # --------------------------------------------------------------------------------------------
@@ -134,48 +114,6 @@ def _refuse_while_exposed(cfg: Config, at: datetime) -> None:
     if account.positions or any(order.ours for order in account.orders):
         raise ProbeRefused("the broker shows a position or a working order of the bot's; run "
                            "this probe while it is flat")
-
-
-# --------------------------------------------------------------------------------------------
-# tick (K)
-# --------------------------------------------------------------------------------------------
-
-
-def tick(cfg: Config, symbols: Sequence[str], *, now: Clock, sleep: Sleep,
-         market: Callable[[Config], MarketData],
-         stream: Callable[[Config, Callable[[dict[str, Any]], None]], tick_probe.TickStream],
-         out: Callable[[str], None] = print) -> tuple[int, Path]:
-    for symbol in symbols:
-        _require_symbol(symbol)
-    _, lock_path = data_paths(cfg)
-    pid = recorded_holder(lock_path)
-    if pid is not None:
-        raise ProbeRefused(f"a bot process (pid {pid}) is recorded in the lock; this probe "
-                           "takes the market-data entitlement its stream holds")
-    universe, reads = list(symbols), market(cfg)
-    for kind in (ScreenerKind.TOP_ACTIVES, ScreenerKind.GAINERS, ScreenerKind.LOSERS):
-        try:
-            universe += [row.symbol for row in reads.screener(kind)]
-        except (BrokerError, MarketDataError) as exc:
-            out(f"screener {kind} not read ({type(exc).__name__}); the cap ramp has fewer "
-                "symbols")
-    probe = cfg.probe
-    settings = tick_probe.TickSettings(
-        float(probe.tick_connect_wait_seconds), float(probe.tick_flow_wait_seconds),
-        probe.tick_cap_steps, float(probe.tick_step_wait_seconds),
-        cfg.market_data.stream_max_symbols)
-    try:
-        # Held for the whole run, as the trading probes do: a bot job starting meanwhile is
-        # refused instead of sharing the one market-data entitlement with this stream.
-        with SingleInstanceLock(lock_path):
-            folder = evidence_folder(cfg, "tick", now())
-            out(f"tick {' '.join(symbols)}; evidence in {folder}")
-            code = tick_probe.run(lambda on_event: stream(cfg, on_event), symbols, universe,
-                                  settings, folder, now=now, sleep=sleep, out=out,
-                                  environment=cfg.environment_name)
-    except AlreadyRunning as exc:
-        raise ProbeRefused("another tickr process holds the lock") from exc
-    return code, folder
 
 
 # --------------------------------------------------------------------------------------------
@@ -311,10 +249,6 @@ def history_since(cfg: Config, *, now: Clock, broker: Callable[[Config], Any],
 
 # Replaced in tests with fakes.
 NOW: Clock = lambda: datetime.now(UTC)  # noqa: E731
-SLEEP: Sleep = time.sleep
-LIMIT_MARKET: Callable[[Config], MarketData] = probe_market_data_from_config
-TICK_STREAM: Callable[[Config, Callable[[dict[str, Any]], None]],
-                      tick_probe.TickStream] = tick_probe_stream_from_config
 HISTORY_BROKER: Callable[[Config], Any] = broker_from_config
 
 
@@ -328,8 +262,6 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("history-since", help="H2b: does the order history take start_time, "
                    "and in which format (read only; next to a running bot only while it is "
                    "flat)")
-    sub.add_parser("tick", help="K: trade-by-trade stream and its symbol cap. Only with the "
-                   "bot stopped").add_argument("symbols", nargs="+")
     args = parser.parse_args(argv)
     try:
         cfg = config_module.load(args.config)
@@ -341,11 +273,6 @@ def main(argv: list[str] | None = None) -> int:
             verdict, folder = history_since(cfg, now=NOW, broker=HISTORY_BROKER)
             print(f"history-since: {verdict}; evidence in {folder}")
             return EXIT_ANSWERED if verdict == PASSED else EXIT_NO_ANSWER
-        if args.command == "tick":
-            code, folder = tick(cfg, args.symbols, now=NOW, sleep=SLEEP, market=LIMIT_MARKET,
-                                stream=TICK_STREAM)
-            print(f"tick: evidence in {folder}")
-            return code
     except ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
         return EXIT_CONFIG

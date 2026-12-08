@@ -18,7 +18,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
   (`/app/ops/docker/compose.yaml`). `.dockerignore` is an allowlist: no data, env file, token or authorization file
   can enter the image.
 - `ops/docker/entrypoint.sh`: sources the env file when `TICKR_ENV_FILE` is set, then `exec`.
-  With `TICKR_ENV_ONLY` (the chart feed) it exports only the comma-separated names listed
+  With `TICKR_ENV_ONLY` (the chart feed, the nightly fetch) it exports only the comma-separated names listed
   there, each read in a subshell that prints that one variable, never the whole file.
 - `ops/docker/compose.yaml`: project `tickr` (top-level `name:`, so containers are `tickr-bot-1`
   and so on whatever folder compose runs from), `api` (always on, `restart: unless-stopped`) and,

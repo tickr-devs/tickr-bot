@@ -1,9 +1,8 @@
 """Read-only history fetch for the backtest: instrument list, daily bars, M1 bars.
 
-Runs on the owner's Mac against the configured environment's market data (docs/backtest.md).
-Every step writes files and can be rerun: finished files are skipped, so an interrupted fetch
-continues where it stopped. Requests take the bot's request budget; when the budget refuses,
-the step waits for the time the budget names and asks again (reads only, never orders).
+Reads Massive's market data (`backtest.massive`, docs/backtest.md), never the broker. Every
+step writes files and can be rerun: finished files are skipped, so an interrupted fetch
+continues where it stopped.
 
 Refusals stop the step with one cause (`BacktestError`); a symbol whose bars are incomplete is
 recorded with its cause in the status file and later skipped by the run, never filled in.
@@ -22,14 +21,11 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from tickr.backtest.errors import BacktestError
+from tickr.backtest.massive import ACTIVE, HistoryReadFailed
 from tickr.backtest.sessions import ONE_DAY, sessions_before, sessions_between
 from tickr.backtest.settings import BacktestSettings
-from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted
-from tickr.broker.webull import BrokerReadFailed
 from tickr.calendar import NEW_YORK, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.data.base import SymbolsRefused
 from tickr.data.capture import bar_record
 from tickr.types import Bar
 
@@ -38,7 +34,6 @@ UNIVERSE_REFUSED_FILE = "universe_refused.jsonl"
 DAILY_DIR = "daily"
 MINUTES_DIR = "minutes"
 MINUTES_STATUS_FILE = "minutes_status.jsonl"
-REFUSED_CAUSE = "REFUSED: unknown symbol"
 
 
 class InstrumentLike(Protocol):
@@ -69,7 +64,7 @@ class DailyLike(Protocol):
 
 
 class HistorySource(Protocol):
-    """What the fetch needs; `broker.webull.WebullHistory` implements it."""
+    """What the fetch needs; `backtest.massive.MassiveHistory` implements it."""
 
     @property
     def requests(self) -> int: ...
@@ -85,34 +80,12 @@ Sleep = Callable[[float], None]
 Log = Callable[[str], None]
 
 
-def patiently[T](call: Callable[[], T], sleep: Sleep, log: Log) -> T:
-    """Call; while the request budget refuses, wait the time it names and call again. After a
-    provider 429 the budget pauses the route, so the next attempt waits for that pause."""
-    while True:
-        try:
-            return call()
-        except BudgetExhausted as refused:
-            sleep(refused.retry_after_seconds)
-        except RateLimited as limited:
-            log(f"provider rate limit: {limited}; waiting for the budget pause")
-
-
-HTTP_SERVER_ERROR_MIN = 500  # protocol constant: 5xx is the server's failure, not the request's
-
-
-def _transient(failure: BrokerReadFailed) -> bool:
-    """No answer at all (transport failure) or a server error: the same read may succeed."""
-    return failure.http_status is None or failure.http_status >= HTTP_SERVER_ERROR_MIN
-
-
 class Steady:
-    """A HistorySource whose reads survive a short outage: a read that got no answer or a
-    server error is read again after `[backtest] read_failure_wait_seconds`, up to
+    """A HistorySource whose reads survive a short outage: a read that got no answer, an HTTP
+    429 or a server error is read again after `[backtest] read_failure_wait_seconds`, up to
     `read_failures_in_a_row` failures of the same read; then the last failure is raised.
-    Reads only (market data), so a repeat changes nothing at the broker. It also waits out the
-    request budget and a 429 itself (as `patiently` does), so the count of one read survives
-    those waits: a budget refusal sent nothing and neither resets nor adds to it. Any other
-    refusal (unknown symbol, 4xx) passes through at once."""
+    Reads only (market data), so a repeat changes nothing anywhere. Any other refusal passes
+    through at once."""
 
     def __init__(self, source: HistorySource, settings: BacktestSettings,
                  sleep: Sleep = time.sleep, log: Log = print) -> None:
@@ -136,12 +109,8 @@ class Steady:
         while True:
             try:
                 return read()
-            except BudgetExhausted as refused:
-                self._sleep(refused.retry_after_seconds)
-            except RateLimited as limited:
-                self._log(f"provider rate limit: {limited}; waiting for the budget pause")
-            except BrokerReadFailed as failure:
-                if not _transient(failure):
+            except HistoryReadFailed as failure:
+                if not failure.transient:
                     raise
                 failures += 1
                 if failures >= self._settings.read_failures_in_a_row:
@@ -173,31 +142,32 @@ def read_lines(path: Path) -> list[dict[str, Any]]:
 
 
 def universe_cause(row: InstrumentLike, cfg: Config, settings: BacktestSettings) -> str | None:
-    md = cfg.market_data
+    """Massive's ticker types the model trades (`[massive] stock_types`), the listing exchanges
+    of `[backtest] exchanges`, the bot's currencies, active tickers only."""
     if row.security_type is None:
         return "SECURITY_TYPE_UNKNOWN"
-    if row.security_type not in md.allowed_security_types:
+    if row.security_type not in cfg.massive.stock_types:
         return "SECURITY_TYPE_NOT_ALLOWED"
-    if row.exchange_code not in md.allowed_exchanges:
+    if row.exchange_code not in settings.exchanges:
         return "EXCHANGE_NOT_ALLOWED"
-    if row.currency not in md.allowed_currencies:
+    if row.currency not in cfg.market_data.allowed_currencies:
         return "CURRENCY_NOT_ALLOWED"
-    if row.status not in settings.instrument_statuses:
+    if row.status != ACTIVE:
         return "STATUS_NOT_ALLOWED"
     return None
 
 
 def fetch_universe(source: HistorySource, cfg: Config, settings: BacktestSettings, out: Path,
-                   sleep: Sleep = time.sleep, log: Log = print) -> list[str]:
-    """All instruments of the allowed security types, filtered like discovery's universe
-    (exchange, currency, type from the instrument profile). A symbol listed under two instrument
-    ids is refused (`DUPLICATE_SYMBOL`), never resolved by picking one. Returns kept symbols."""
+                   log: Log = print) -> list[str]:
+    """All active tickers of the model's Massive types, filtered by `universe_cause`. A symbol
+    listed under two instrument ids is refused (`DUPLICATE_SYMBOL`), never resolved by picking
+    one. Returns kept symbols."""
     path = out / UNIVERSE_FILE
     if path.exists():
         log(f"{path} exists: skipped")
         return [r["symbol"] for r in read_lines(path)]
     rows: list[InstrumentLike] = []
-    for sub_category in cfg.market_data.allowed_security_types:
+    for sub_category in cfg.massive.stock_types:
         seen_keys: set[str] = set()
         seen_ids: set[str] = set()
         key: str | None = None
@@ -207,7 +177,7 @@ def fetch_universe(source: HistorySource, cfg: Config, settings: BacktestSetting
         while True:
             page_number += 1
             current = key
-            page = patiently(lambda t=sub_category, k=current: source.instruments(t, k), sleep, log)
+            page = source.instruments(sub_category, current)
             log(f"instruments {sub_category} page {page_number}: {len(page.rows)} rows")
             new_ids = {r.instrument_id for r in page.rows} - seen_ids
             rows.extend(page.rows)
@@ -286,13 +256,13 @@ def daily_records(bars: Sequence[DailyLike], sessions: Sequence[MarketDay]) -> l
 
 
 def fetch_daily(source: HistorySource, calendar: SessionCalendar, cfg: Config,
-                symbols: Sequence[str], first: date, last: date, out: Path,
-                sleep: Sleep = time.sleep, log: Log = print) -> Path:
-    """Daily bars of every symbol for the window, in chunks of `bars_symbols_per_request`,
+                settings: BacktestSettings, symbols: Sequence[str], first: date, last: date,
+                out: Path, log: Log = print) -> Path:
+    """Daily bars of every symbol for the window, in chunks of `[backtest] symbols_per_read`,
     one file per chunk under `daily/` (a rerun skips written chunks)."""
     sessions = daily_window(calendar, first, last, cfg.market_data.history_max_lookback_days)
     end = datetime.combine(last + ONE_DAY, wall_time(0), NEW_YORK)
-    size = cfg.market_data.bars_symbols_per_request
+    size = settings.symbols_per_read
     ordered = sorted(set(symbols))
     directory = out / DAILY_DIR
     chunks = [ordered[i:i + size] for i in range(0, len(ordered), size)]
@@ -300,37 +270,12 @@ def fetch_daily(source: HistorySource, calendar: SessionCalendar, cfg: Config,
         path = directory / f"{number:05d}.jsonl"
         if path.exists():
             continue
-        bars, refused = _daily_without_refused(source, chunk, end, len(sessions), sleep, log)
-        _write_lines(directory / f"{number:05d}.refused", ({"symbol": s} for s in refused))
+        bars = source.daily_bars(chunk, end, len(sessions))
         _write_lines(path, daily_records(bars, sessions))
         if number % 25 == 0:
             log(f"daily: chunk {number + 1} of {len(chunks)}, {source.requests} requests")
     log(f"daily: {len(chunks)} chunks in {directory}")
     return directory
-
-
-def _daily_without_refused(source: HistorySource, symbols: Sequence[str], end: datetime,
-                           count: int, sleep: Sleep, log: Log) -> tuple[list[Any], list[str]]:
-    """Daily bars of `symbols` without the symbols the route refuses (see `_without_refused`)."""
-    return _without_refused(lambda s: source.daily_bars(s, end, count), symbols, "daily",
-                            sleep, log)
-
-
-def _without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: Sequence[str],
-                        what: str, sleep: Sleep, log: Log) -> tuple[list[T], list[str]]:
-    """`read(symbols)`; when the route refuses the request for an unknown symbol, the chunk is
-    split in halves until each refused symbol is alone, and those symbols are returned as
-    refused (recorded, never fetched). Reads only; each split is a new request."""
-    try:
-        return patiently(lambda: read(symbols), sleep, log), []
-    except SymbolsRefused:
-        if len(symbols) == 1:
-            log(f"{what}: {symbols[0]} refused as an unknown symbol")
-            return [], list(symbols)
-    middle = len(symbols) // 2
-    left = _without_refused(read, symbols[:middle], what, sleep, log)
-    right = _without_refused(read, symbols[middle:], what, sleep, log)
-    return left[0] + right[0], left[1] + right[1]
 
 
 def load_daily(directory: Path) -> list[dict[str, Any]]:
@@ -434,15 +379,15 @@ def _status(cursor: _Cursor) -> RunStatus:
 
 def fetch_minutes(source: HistorySource, cfg: Config, settings: BacktestSettings,
                   runs_by_symbol: dict[str, list[tuple[MarketDay, ...]]], out: Path,
-                  sleep: Sleep = time.sleep, log: Log = print) -> None:
+                  log: Log = print) -> None:
     """Regular-session M1 bars for every symbol's runs. Symbols are fetched in waves; within a
-    wave every request carries up to `bars_symbols_per_request` symbols that page from the same
+    wave every read carries up to `[backtest] symbols_per_read` symbols that page from the same
     end time. Per symbol: `minutes/<SYMBOL>.jsonl` (replay bar format) and one status line per
     run in `minutes_status.jsonl`. A rerun skips symbols whose file exists."""
     directory = out / MINUTES_DIR
     status_path = out / MINUTES_STATUS_FILE
-    per_request = cfg.market_data.history_bars_per_request
-    size = cfg.market_data.bars_symbols_per_request
+    per_request = settings.minute_bars_per_page
+    size = settings.symbols_per_read
     todo = [s for s in sorted(runs_by_symbol) if not (directory / f"{s}.jsonl").exists()]
     log(f"minutes: {len(todo)} of {len(runs_by_symbol)} symbols to fetch")
     for start in range(0, len(todo), settings.symbols_per_wave):
@@ -459,13 +404,8 @@ def fetch_minutes(source: HistorySource, cfg: Config, settings: BacktestSettings
             for end, group in sorted(by_end.items(), reverse=True):
                 for chunk in _unique_chunks(group, size):
                     symbols = [c.symbol for c in chunk]
-                    page, refused = _without_refused(
-                        lambda s, e=end: source.minute_bars(s, e, per_request), symbols,
-                        "minutes", sleep, log)
+                    page = source.minute_bars(symbols, end, per_request)
                     for cursor in chunk:
-                        if cursor.symbol in refused:
-                            cursor.done, cursor.cause = True, REFUSED_CAUSE
-                            continue
                         own = [b for b in page if b.symbol == cursor.symbol]
                         _accept(cursor, own, settings.minute_max_pages_per_run)
         statuses: list[RunStatus] = []

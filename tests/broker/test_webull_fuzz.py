@@ -54,7 +54,6 @@ from tickr.broker.webull import (
     read_accounts,
     read_acknowledgement,
     read_bars,
-    read_daily_bars,
     read_order_detail,
     read_order_rows,
     read_positions,
@@ -1052,7 +1051,7 @@ def test_bars_random_mutations():
     rng = random.Random(2468)
     starts = recorded_starts()
     readers: tuple[Callable[[Any], list], ...] = (
-        read_bars, read_daily_bars)
+        read_bars,)
     bases = [recorded_bars(name) for name in BAR_FIXTURES]
     for _ in range(400):
         body = random_mutation(rng.choice(bases), rng, TIME_MUTANTS)

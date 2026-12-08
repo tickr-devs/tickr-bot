@@ -256,7 +256,8 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
     """The values compose.yaml interpolates: from [runtime] (the bot's stop_grace_period is its
     exit timeout; the API's memory limit; the env-file variable NAMES the chart feed may read,
     as on the Mac; every environment's token folder, hidden from the API; the nightly fetch's
-    folders), the host data folder and the image."""
+    folders and the one env-file variable NAME it may read), the host data folder and the
+    image."""
     runtime = config.runtime
     return {"TICKR_BOT_EXIT_TIMEOUT": str(runtime.bot_exit_timeout_seconds),
             "TICKR_API_MEMORY_LIMIT_MB": str(runtime.api_memory_limit_mb),
@@ -265,6 +266,8 @@ def compose_values(config: Config, data_host: str, image: str) -> dict[str, str]
             **_token_dirs(config),
             "TICKR_NIGHTLY_OUT": _safe("nightly_fetch_out", runtime.nightly_fetch_out),
             "TICKR_NIGHTLY_SEED": _safe("nightly_fetch_seed", runtime.nightly_fetch_seed),
+            "TICKR_NIGHTLY_ENV_VARIABLES": ",".join(
+                jobtimes.nightly_credential_variables(config)),
             "TICKR_DATA_HOST": _safe("data", data_host),
             **_auth_sync_mount(config),
             "TICKR_IMAGE": check_image(image)}
