@@ -135,6 +135,11 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     assert ("TICKR_ENV_ONLY: ${TICKR_CHART_FEED_ENV_VARIABLES?run render-systemd and load its "
             "limits.env}\n") in feed
     assert "TICKR_ENV_FILE: /run/tickr/env\n" in feed
+    # The nightly fetch reads Massive only: it gets the Massive key and no broker credential.
+    nightly = _service_block(repo, "nightly-fetch")
+    assert ("TICKR_ENV_ONLY: ${TICKR_NIGHTLY_ENV_VARIABLES?run render-systemd and load its "
+            "limits.env}\n") in nightly
+    assert "TICKR_ENV_FILE: /run/tickr/env\n" in nightly
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
@@ -854,6 +859,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
+                        f"TICKR_NIGHTLY_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
                         f"TICKR_AUTH_SYNC_HOST={cfg.api.auth_sync_host_dir}\n"
                         "TICKR_AUTH_SYNC_MOUNT=/run/tickr-auth-sync\n"
@@ -1231,6 +1237,7 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
+                  "TICKR_NIGHTLY_ENV_VARIABLES": "M",
                   "TICKR_DATA_HOST": "/srv/tickr/data",
                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync",
                   "TICKR_AUTH_SYNC_MOUNT": "/run/tickr-auth-sync"}

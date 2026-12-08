@@ -28,8 +28,11 @@ a rerun resumes. The first response of each kind and every failed one are kept i
    exchanges of `[backtest] exchanges` and bot.toml `allowed_currencies`. No symbol lists
    (`universe_refused.jsonl` has every refused row and its cause).
 2. **Daily bars** (`daily/*.jsonl`): the window's sessions plus the one before, from one
-   whole-market grouped read per session (`/v2/aggs/grouped/...`, split- and dividend-adjusted as
-   of the read), written in chunks of `symbols_per_read`. A bar label whose New York date is not
+   whole-market grouped read per session (`/v2/aggs/grouped/...`, split-adjusted as
+   of the read), written in chunks of `symbols_per_read`. Daily files written on different days carry
+   the adjustment of their own read: after a split, older files are on another scale than newer
+   ones (`run.py` compares each pool day with its own previous session, and
+   `split_tolerance_percent` skips a day whose scales disagree). A bar label whose New York date is not
    a session of the window stops the step.
 3. **Pool** (`pool.csv`): per session, symbols whose daily high reached `gainer_change_percent`
    above the previous close and whose whole day passes the active strategy's session liquidity

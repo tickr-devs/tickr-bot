@@ -215,9 +215,14 @@ services:
   # only, never trades. The output and seed folders are [runtime] nightly_fetch_out and
   # nightly_fetch_seed, relative to the repo root (/app); render-systemd writes them into
   # limits.env as TICKR_NIGHTLY_OUT and TICKR_NIGHTLY_SEED. The container starts in /app/data.
+  # From the env file the entrypoint exports only the names in TICKR_NIGHTLY_ENV_VARIABLES: the
+  # Massive API key, never a broker credential (jobtimes.nightly_credential_variables).
   nightly-fetch:
     <<: [*with-env, *tickr]
     profiles: ["jobs"]
+    environment:
+      TICKR_ENV_FILE: /run/tickr/env
+      TICKR_ENV_ONLY: ${TICKR_NIGHTLY_ENV_VARIABLES?run render-systemd and load its limits.env}
     command: ["python", "-m", "tickr.backtest", "--config", "/app/config/bot.toml", "nightly",
               "--out", "/app/${TICKR_NIGHTLY_OUT:?run render-systemd and load its limits.env}",
               "--seed", "/app/${TICKR_NIGHTLY_SEED:?run render-systemd and load its limits.env}"]

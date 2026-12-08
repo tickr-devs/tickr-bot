@@ -4,8 +4,8 @@ Implements `fetch.HistorySource` for `fetch-*` and `nightly`:
 
 - `instruments`: one page of `/v3/reference/tickers` (active tickers of one Massive type);
 - `daily_bars`: `/v2/aggs/grouped/locale/us/market/stocks/<date>`, one request per session for
-  the whole market, kept in memory for the process, adjusted for splits and dividends as of the
-  read (the forward-adjusted daily scale `run.py` expects);
+  the whole market, kept in memory for the process, split-adjusted as of the read (the
+  adjusted daily scale `run.py` expects; it rescales the previous close to the minute bars);
 - `minute_bars`: `/v2/aggs/ticker/<symbol>/range/1/minute/<from>/<to>`, unadjusted, newest
   first; only bars inside a regular session of the bot's calendar are kept, as the replay reads.
 
