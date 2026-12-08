@@ -45,6 +45,7 @@ REGULAR = frozenset({WindowKind.REGULAR})
 # Journal rows: the Massive stream went down while symbols are watched, and came back (once per
 # streak); trades of a watched symbol lost to the bound between two passes (each time); prints
 # ahead of our clock left out (once per streak per symbol).
+WATCH_TRADES = "watched-stops"  # the feed's name for the watched stops' trade subscriptions
 WATCH_STREAM_DOWN = "watch-stream-down"
 WATCH_STREAM_UP = "watch-stream-up"
 WATCH_PRINTS_LOST = "watch-prints-lost"
@@ -115,6 +116,7 @@ class ExtendedWatchFeed:
         session = self.config.session
         self.feed.follow(wanted | frozenset(books))
         self.feed.ticks.watch(wanted, session.watch_prints_max)
+        self.feed.want_trades(WATCH_TRADES, wanted)
         for gone in set(self._newest) - wanted:
             del self._newest[gone]
         self._ahead &= wanted
