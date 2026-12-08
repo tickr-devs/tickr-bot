@@ -345,6 +345,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if api.request_timeout_seconds <= 0:
         raise ConfigError("[api] request_timeout_seconds must be positive")
     if min(api.live_max_sockets, api.live_max_sockets_per_device, api.live_read_workers,
+           api.live_fast_read_workers,
            api.live_max_frame_bytes, api.live_max_watches, api.live_frames_per_minute) <= 0 \
             or min(api.live_beat_seconds, api.live_auth_recheck_seconds,
                    api.live_send_timeout_seconds, api.live_fast_watch_seconds,
@@ -472,7 +473,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
             max_sockets_per_device=api.live_max_sockets_per_device,
             beat_seconds=api.live_beat_seconds, silent_seconds=api.live_silent_seconds,
             auth_recheck_seconds=api.live_auth_recheck_seconds,
-            read_workers=api.live_read_workers, max_frame_bytes=api.live_max_frame_bytes,
+            read_workers=api.live_read_workers, fast_read_workers=api.live_fast_read_workers,
+            max_frame_bytes=api.live_max_frame_bytes,
             max_watches=api.live_max_watches, frames_per_minute=api.live_frames_per_minute,
             send_timeout_seconds=api.live_send_timeout_seconds,
             fast_watch_paths=api.live_fast_watch_paths,
@@ -1162,13 +1164,14 @@ _ERROR_CODES = {
     "rate_limited": 429, "auth_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
 }
+LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
               "/settings", APP_SUPPORT,
               "/explain", "/observers", "/decisions", "/skipped", "/account", "/flow",
               "/watching", "/performance", "/chart", "/jobs", "/system", "/journal", "/config",
               "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
-              LIVE_ACTIVITY,
+              LIVE_ACTIVITY, LAB_REPLAY,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -1182,7 +1185,6 @@ PAGE_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
-LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 START_BOT = "/commands/start-bot"  # POST only; runs the start command, outside the command inbox
 TRADE_WHATIF = "/trades/whatif"  # GET: another version on one trade's day, simulated
 # A strategy folder name: one path segment, never "." or "..".

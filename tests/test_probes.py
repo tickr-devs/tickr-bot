@@ -1,4 +1,4 @@
-"""`python -m tickr.probes`: the tick and history probes against fakes. No Webull, no SDK."""
+"""`python -m tickr.probes`: the history probes against fakes. No Webull, no SDK."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import pytest
 from tickr import config, probes
 from tickr.api import contract as api
 from tickr.cli import data_paths
-from tickr.data.base import FakeMarketData
 
 ROOT = Path(__file__).resolve().parents[1]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -53,13 +52,6 @@ def live_bot(cfg: config.Config) -> Path:
     return lock
 
 
-def test_a_symbol_that_is_not_a_ticker_is_refused(tmp_path):
-    with pytest.raises(probes.ProbeRefused, match="not a ticker"):
-        probes.tick(cfg_in(tmp_path), ["abc; rm"], now=Clock().now, sleep=Clock().sleep,
-                    market=lambda c: pytest.fail("built a client"),
-                    stream=lambda c, e: pytest.fail("built a stream"))
-
-
 # --- a bot next to the probes ------------------------------------------------------------------
 
 
@@ -95,102 +87,6 @@ class Bot:
         api.write_status(self.path, replace(
             shown.get(self.exposed, flat), written_at=at, fences=fences,
             freshness=replace(self.example.freshness, last_broker_read_at=read_at)))
-
-
-# --- tick (K) ----------------------------------------------------------------------------------
-
-
-def test_tick_refuses_next_to_a_bot_and_builds_nothing(tmp_path):
-    cfg = cfg_in(tmp_path)
-    live_bot(cfg)
-    with pytest.raises(probes.ProbeRefused, match="entitlement"):
-        probes.tick(cfg, ["SOFI"], now=Clock().now, sleep=Clock().sleep,
-                    market=lambda c: pytest.fail("built a client"),
-                    stream=lambda c, e: pytest.fail("built a stream"))
-    assert not (tmp_path / CFG.run.data_dir / CFG.probe.evidence_dir).exists()
-
-
-def test_tick_takes_the_cap_symbols_from_the_screeners(tmp_path, monkeypatch, capsys):
-    from tickr.data.base import ScreenerKind, ScreenerRow, StreamAnswer
-    from tickr.engine import tick_probe
-
-    market = FakeMarketData()
-    for kind, names in ((ScreenerKind.TOP_ACTIVES, ["SOFI", "NIO"]),
-                        (ScreenerKind.GAINERS, ["ABC"]), (ScreenerKind.LOSERS, ["XYZ"])):
-        market.set_screener(kind, [ScreenerRow(kind, n, f"id-{s}", s, "NAS", "USD", "CS")
-                                   for n, s in enumerate(names, start=1)])
-    sent: list[tuple[str, list[str]]] = []
-
-    class Stream:
-        def __init__(self, on_event):
-            self.on_event = on_event
-
-        def start(self):
-            pass
-
-        def wait_connected(self, seconds):
-            return True
-
-        def subscribe(self, symbols, sub_type):
-            sent.append((sub_type, list(symbols)))
-            if sub_type == tick_probe.TICK:
-                self.on_event({"kind": "tick", "symbol": symbols[0]})
-            return StreamAnswer(True)
-
-        def unsubscribe_all(self):
-            return StreamAnswer(True)
-
-        def stop(self):
-            pass
-
-    clock = Clock()
-    monkeypatch.setattr(probes.config_module, "load", lambda path: cfg_in(tmp_path))
-    monkeypatch.setattr(probes, "LIMIT_MARKET", lambda cfg: market)
-    monkeypatch.setattr(probes, "TICK_STREAM", lambda cfg, on_event: Stream(on_event))
-    monkeypatch.setattr(probes, "NOW", clock.now)
-    monkeypatch.setattr(probes, "SLEEP", clock.sleep)
-    # Four distinct symbols cannot reach the first cap step: all four are sent, and with no
-    # refusal q2 stays unanswered.
-    assert probes.main(["tick", "SOFI"]) == probes.EXIT_NO_ANSWER
-    assert sent[0] == (tick_probe.TICK, ["SOFI"]) and sent[1] == (tick_probe.QUOTE, ["SOFI"])
-    out = capsys.readouterr().out
-    assert "q1_tick_streams: streams" in out and "universe-too-small: 4 symbol(s) held of 4" in out
-
-
-def test_tick_holds_the_lock_for_its_run(tmp_path):
-    from tickr.data.base import StreamAnswer
-    from tickr.lock import SingleInstanceLock
-
-    cfg = cfg_in(tmp_path)
-    _, lock_path = data_paths(cfg)
-    seen = []
-
-    class Stream:
-        def start(self):
-            try:  # a bot job starting during the probe is refused
-                SingleInstanceLock(lock_path).acquire()
-                seen.append("bot started")
-            except Exception as exc:  # noqa: BLE001
-                seen.append(type(exc).__name__)
-
-        def wait_connected(self, seconds):
-            return False
-
-        def stop(self):
-            pass
-
-        def subscribe(self, symbols, sub_type):
-            return StreamAnswer(True)
-
-        def unsubscribe_all(self):
-            return StreamAnswer(True)
-
-    probes.tick(cfg, ["SOFI"], now=Clock().now, sleep=Clock().sleep,
-                market=lambda c: FakeMarketData(), stream=lambda c, e: Stream(),
-                out=lambda line: None)
-    assert seen == ["AlreadyRunning"]
-    with SingleInstanceLock(lock_path):  # released after the run
-        pass
 
 
 # --- history (H2) -------------------------------------------------------------------------

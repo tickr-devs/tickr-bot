@@ -10,6 +10,7 @@ import pytest
 
 from tickr.backtest import fetch
 from tickr.backtest.errors import BacktestError
+from tickr.backtest.massive import HistoryReadFailed, InstrumentPage
 from tickr.backtest.settings import load_settings
 from tickr.backtest.universe import (
     active_screen,
@@ -20,9 +21,6 @@ from tickr.backtest.universe import (
     select_pool,
     write_pool,
 )
-from tickr.broker.base import RateLimited
-from tickr.broker.budget import BudgetExhausted, RequestBudget, RouteLimit
-from tickr.broker.webull import BrokerReadFailed, InstrumentPage
 from tickr.strategy.price_action_v1 import dollar_volume_check
 
 from .helpers import ROOT, UTC, FakeHistory, calendar, cfg, daily_bar, flat_bars, row
@@ -43,23 +41,19 @@ class Floor:
 SHIPPED = active_screen(cfg())  # the active strategy's own [liquidity] floor
 
 
-def no_sleep(_seconds: float) -> None:
-    return None
-
-
 def quiet(_text: str) -> None:
     return None
 
 
-def test_universe_filters_like_discovery_and_refuses_duplicates(tmp_path):
+def test_universe_keeps_the_models_types_and_refuses_duplicates(tmp_path):
     pages = {
         None: InstrumentPage((row("AAA"), row("ETF1", sub="ETF"), row("OTC1", exchange="OTC"),
                               row("EUR1", currency="EUR")), "k2"),
         "k2": InstrumentPage((row("DUP", iid="1"), row("DUP", iid="2"), row("BBB"),
-                              row("GONE", status="NT")), None),
+                              row("GONE", status=None)), None),
     }
     source = FakeHistory(pages, {}, {})
-    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, no_sleep, quiet)
+    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, quiet)
     assert kept == ["AAA", "BBB"]
     causes = {(r["symbol"], r["cause"])
               for r in fetch.read_lines(tmp_path / fetch.UNIVERSE_REFUSED_FILE)}
@@ -68,7 +62,7 @@ def test_universe_filters_like_discovery_and_refuses_duplicates(tmp_path):
                       ("GONE", "STATUS_NOT_ALLOWED")}
     # A rerun reads the file and sends nothing.
     again = FakeHistory({}, {}, {})
-    assert fetch.fetch_universe(again, cfg(), SETTINGS, tmp_path, no_sleep, quiet) == kept
+    assert fetch.fetch_universe(again, cfg(), SETTINGS, tmp_path, quiet) == kept
     assert again.requests == 0
 
 
@@ -76,7 +70,7 @@ def test_universe_refuses_a_repeated_pagination_key(tmp_path):
     pages = {None: InstrumentPage((row("AAA"),), "k"), "k": InstrumentPage((), "k")}
     with pytest.raises(BacktestError, match="repeated"):
         fetch.fetch_universe(FakeHistory(pages, {}, {}), cfg(), SETTINGS, tmp_path,
-                             no_sleep, quiet)
+                             quiet)
 
 
 def test_universe_pages_to_the_end_of_a_long_list(tmp_path):
@@ -84,8 +78,8 @@ def test_universe_pages_to_the_end_of_a_long_list(tmp_path):
     pages = {None if i == 0 else f"k{i}": InstrumentPage(
         (row(f"S{i:03d}"),), f"k{i + 1}" if i + 1 < count else None) for i in range(count)}
     source = FakeHistory(pages, {}, {})
-    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, no_sleep, quiet)
-    assert source.requests == count
+    kept = fetch.fetch_universe(source, cfg(), SETTINGS, tmp_path, quiet)
+    assert source.requests == count * len(cfg().massive.stock_types)  # each type is listed
     assert len(kept) == count
 
 
@@ -94,11 +88,11 @@ def test_universe_refuses_a_list_that_brings_nothing_new(tmp_path):
              "k2": InstrumentPage((row("BBB"),), None)}
     with pytest.raises(BacktestError, match="not advancing"):
         fetch.fetch_universe(FakeHistory(pages, {}, {}), cfg(), SETTINGS, tmp_path,
-                             no_sleep, quiet)
+                             quiet)
     empty = {None: InstrumentPage((), "k1"), "k1": InstrumentPage((row("AAA"),), None)}
     with pytest.raises(BacktestError, match="not advancing"):
         fetch.fetch_universe(FakeHistory(empty, {}, {}), cfg(), SETTINGS, tmp_path,
-                             no_sleep, quiet)
+                             quiet)
 
 
 class _Failing(FakeHistory):
@@ -111,8 +105,7 @@ class _Failing(FakeHistory):
     def minute_bars(self, symbols, end, count):
         if self.failures:
             failure = self.failures.pop(0)
-            if not isinstance(failure, BudgetExhausted):
-                self.requests += 1  # a budget refusal sends nothing
+            self.requests += 1
             raise failure
         self.requests += 1
         return []
@@ -121,9 +114,9 @@ class _Failing(FakeHistory):
 END = datetime(2026, 11, 13, 21, 0, tzinfo=UTC)
 
 
-def test_steady_reads_again_after_no_answer_or_a_server_error():
-    source = _Failing([BrokerReadFailed("BARS", None, "SDK.HttpError"),
-                       BrokerReadFailed("BARS", 503, None)])
+def test_steady_reads_again_after_no_answer_a_429_or_a_server_error():
+    source = _Failing([HistoryReadFailed("minutes", "no answer", True),
+                       HistoryReadFailed("minutes", "HTTP 503", True)])
     waits: list[float] = []
     assert fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1) == []
     assert source.requests == 3
@@ -132,47 +125,20 @@ def test_steady_reads_again_after_no_answer_or_a_server_error():
 
 def test_steady_refuses_after_failures_in_a_row():
     limit = SETTINGS.read_failures_in_a_row
-    source = _Failing([BrokerReadFailed("BARS", None, "SDK.HttpError")] * limit)
+    source = _Failing([HistoryReadFailed("minutes", "no answer", True)] * limit)
     waits: list[float] = []
-    with pytest.raises(BrokerReadFailed):
+    with pytest.raises(HistoryReadFailed):
         fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
     assert source.requests == limit
     assert len(waits) == limit - 1
 
 
-def test_steady_keeps_the_count_across_a_budget_wait():
-    limit = SETTINGS.read_failures_in_a_row
-    no_answer = BrokerReadFailed("BARS", None, "SDK.HttpError")
-    source = _Failing([no_answer, BudgetExhausted("/bars", "window full", 7.0),
-                       RateLimited("HTTP 429"), *[no_answer] * limit])
-    waits: list[float] = []
-    with pytest.raises(BrokerReadFailed):
-        fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
-    assert source.requests == limit + 1  # the reads that failed, plus the one answered by 429
-    assert waits.count(7.0) == 1
-    assert waits.count(SETTINGS.read_failure_wait_seconds) == limit - 1
-
-
 def test_steady_passes_a_request_error_through_at_once():
-    source = _Failing([BrokerReadFailed("BARS", 400, "BAD_REQUEST")])
+    source = _Failing([HistoryReadFailed("minutes", "HTTP 400", False)])
     waits: list[float] = []
-    with pytest.raises(BrokerReadFailed):
+    with pytest.raises(HistoryReadFailed):
         fetch.Steady(source, SETTINGS, waits.append, quiet).minute_bars(["AAA"], END, 1)
     assert source.requests == 1 and waits == []
-
-
-def test_patiently_waits_for_the_budget():
-    waits: list[float] = []
-    calls = iter([BudgetExhausted("/bars", "window full", 2.5), "ok"])
-
-    def call():
-        item = next(calls)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    assert fetch.patiently(call, waits.append, quiet) == "ok"
-    assert waits == [2.5]
 
 
 DAYS = [date(2026, 11, d) for d in (9, 10, 11, 12, 13)]
@@ -189,8 +155,8 @@ def test_daily_maps_labels_to_sessions_and_pool_selects_gainers(tmp_path):
         "FLAT": [daily_bar("FLAT", d, "10", "10.1", "10", "10", "1000000") for d in DAYS],
     }
     source = FakeHistory({}, daily, {})
-    directory = fetch.fetch_daily(source, calendar(), cfg(), ["UP", "THIN", "FLAT"],
-                                  DAYS[1], DAYS[-1], tmp_path, no_sleep, quiet)
+    directory = fetch.fetch_daily(source, calendar(), cfg(), SETTINGS, ["UP", "THIN", "FLAT"],
+                                  DAYS[1], DAYS[-1], tmp_path, quiet)
     rows = fetch.load_daily(directory)
     assert {(r["symbol"], r["date"]) for r in rows} >= {("UP", "2026-11-09")}
     window = [d.ny_date for d in fetch.daily_window(calendar(), DAYS[1], DAYS[-1], 14)]
@@ -227,7 +193,7 @@ def test_minutes_page_back_in_batches_and_record_status(tmp_path):
     history["NEW"] = flat_bars("NEW", DAYS[-1])  # listed on the last day only
     source = FakeHistory({}, {}, history)
     runs = {s: fetch.needed_runs([DAYS[-1]], window, 4) for s in history}
-    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, no_sleep, quiet)
+    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
     statuses = {s["symbol"]: s for s in fetch.load_statuses(tmp_path)}
     assert statuses["AAA"]["complete"] and statuses["AAA"]["bars"] == 5 * 390
     assert not statuses["NEW"]["complete"]
@@ -240,21 +206,8 @@ def test_minutes_page_back_in_batches_and_record_status(tmp_path):
     assert len(lines) == 5 * 390 and json.loads(lines[0])["symbol"] == "AAA"
     # A rerun sends nothing.
     again = FakeHistory({}, {}, history)
-    fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, no_sleep, quiet)
+    fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
     assert again.requests == 0
-
-
-def test_minutes_skip_a_symbol_the_route_refuses_and_keep_the_others(tmp_path):
-    window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
-    history = {s: [b for d in DAYS for b in flat_bars(s, d)] for s in ("AAA", "BBB")}
-    source = FakeHistory({}, {}, history, invalid=frozenset({"ODD"}))
-    runs = {s: fetch.needed_runs([DAYS[-1]], window, 4) for s in ("AAA", "BBB", "ODD")}
-    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, no_sleep, quiet)
-    statuses = {s["symbol"]: s for s in fetch.load_statuses(tmp_path)}
-    assert statuses["AAA"]["complete"] and statuses["BBB"]["complete"]
-    assert not statuses["ODD"]["complete"]
-    assert statuses["ODD"]["cause"] == fetch.REFUSED_CAUSE
-    assert (tmp_path / "minutes" / "ODD.jsonl").read_text() == ""
 
 
 def test_minutes_ignore_bars_outside_the_run(tmp_path):
@@ -262,22 +215,10 @@ def test_minutes_ignore_bars_outside_the_run(tmp_path):
     bars = [b for d in DAYS for b in flat_bars("AAA", d)]
     source = FakeHistory({}, {}, {"AAA": bars})
     runs = {"AAA": fetch.needed_runs([DAYS[2]], window, 1)}  # 10th and 11th only
-    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, no_sleep, quiet)
+    fetch.fetch_minutes(source, cfg(), SETTINGS, runs, tmp_path, quiet)
     lines = (tmp_path / "minutes" / "AAA.jsonl").read_text().splitlines()
     starts = {json.loads(x)["start"][:10] for x in lines}
     assert starts == {"2026-11-10", "2026-11-11"} and len(lines) == 2 * 390
-
-
-def test_daily_splits_a_chunk_to_isolate_refused_symbols(tmp_path):
-    symbols = [f"S{i:02d}" for i in range(8)]
-    daily = {s: [daily_bar(s, d, "10", "10", "10", "10", "1") for d in DAYS] for s in symbols}
-    source = FakeHistory({}, daily, {}, invalid=frozenset({"S02", "S05"}))
-    directory = fetch.fetch_daily(source, calendar(), cfg(), symbols, DAYS[1], DAYS[-1],
-                                  tmp_path, no_sleep, quiet)
-    got = {r["symbol"] for r in fetch.load_daily(directory)}
-    assert got == set(symbols) - {"S02", "S05"}
-    refused = [r["symbol"] for r in fetch.read_lines(directory / "00000.refused")]
-    assert sorted(refused) == ["S02", "S05"]
 
 
 def test_pool_cap_records_dropped_candidates():
@@ -330,28 +271,6 @@ def test_all_keeps_every_symbol_above_the_price_floor_whatever_its_move():
     pool, caps = select_all(rows, [date(2026, 11, 12), date(2026, 11, 13)], Decimal("0.30"))
     assert [(e.rank, e.symbol) for e in pool] == [(1, "B"), (2, "A")]
     assert (caps[0].candidates, caps[0].kept, caps[0].dropped) == (3, 2, 1)
-
-
-def test_patiently_after_a_provider_429_waits_for_the_budget_pause():
-    clock = [0.0]
-    budget = RequestBudget(RouteLimit(30, 60, 60), clock=lambda: clock[0])
-    waits: list[float] = []
-    answers = iter(["429", "ok"])
-
-    def call():
-        budget.take("/bars")
-        answer = next(answers)
-        if answer == "429":
-            budget.pause("/bars")
-            raise RateLimited("HTTP 429")
-        return answer
-
-    def sleep(seconds: float) -> None:
-        waits.append(seconds)
-        clock[0] += seconds
-
-    assert fetch.patiently(call, sleep, quiet) == "ok"
-    assert len(waits) == 1 and waits[0] > 0
 
 
 def test_previous_close_on_minute_scale_undoes_split_and_dividend_adjustment():

@@ -30,7 +30,10 @@ KEYS = frozenset({
     "price_bucket_edges_usd",
     "split_tolerance_percent",
     "holdout_percent",
-    "instrument_statuses",
+    "exchanges",
+    "symbols_per_read",
+    "minute_bars_per_page",
+    "minute_page_limit",
     "liquid_top_count",
     "liquid_min_price_usd",
     "all_min_price_usd",
@@ -56,7 +59,10 @@ class BacktestSettings:
     price_bucket_edges_usd: tuple[Decimal, ...]
     split_tolerance_percent: Decimal
     holdout_percent: Decimal
-    instrument_statuses: tuple[str, ...]
+    exchanges: tuple[str, ...]
+    symbols_per_read: int
+    minute_bars_per_page: int
+    minute_page_limit: int
     liquid_top_count: int
     liquid_min_price_usd: Decimal
     all_min_price_usd: Decimal
@@ -109,7 +115,10 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
         split_tolerance_percent=_number("split_tolerance_percent",
                                         table["split_tolerance_percent"]),
         holdout_percent=_percent("holdout_percent", table["holdout_percent"]),
-        instrument_statuses=_texts("instrument_statuses", table["instrument_statuses"]),
+        exchanges=_texts("exchanges", table["exchanges"]),
+        symbols_per_read=_count("symbols_per_read", table["symbols_per_read"], 1),
+        minute_bars_per_page=_count("minute_bars_per_page", table["minute_bars_per_page"], 1),
+        minute_page_limit=_count("minute_page_limit", table["minute_page_limit"], 1),
         liquid_top_count=_count("liquid_top_count", table["liquid_top_count"], 1),
         liquid_min_price_usd=_number("liquid_min_price_usd", table["liquid_min_price_usd"]),
         all_min_price_usd=_number("all_min_price_usd", table["all_min_price_usd"]),

@@ -515,18 +515,6 @@ listing_far_percent = 20
 # probe-trailing (L2): seconds the open orders are read (once per [orders] detail_poll_seconds) until every stop placed
 # together is listed, before all are cancelled; read by the probe-trailing command.
 listing_wait_seconds = 30
-# probe tick (python -m tickr.probes tick): seconds to wait for the stream connection before the probe gives up; read by
-# tickr.engine.tick_probe.
-tick_connect_wait_seconds = 30
-# probe tick: seconds TICK and QUOTE messages are counted after both are subscribed for the given symbols (question 1:
-# does TICK stream on our entitlement?); read by tickr.engine.tick_probe.
-tick_flow_wait_seconds = 60
-# probe tick: cumulative TICK symbol counts the cap ramp subscribes, ascending, one step after another, until a request
-# is refused (question 2: how many symbols one connection may hold for TICK; QUOTE allows 100, probe M3); count; read by
-# tickr.engine.tick_probe.
-tick_cap_steps = [20, 50, 100, 101, 150, 200]
-# probe tick: seconds between two cap steps, so ticks of the new symbols can arrive; read by tickr.engine.tick_probe.
-tick_step_wait_seconds = 10
 # Probe H2 (python -m tickr.probes history): most order-history pages read to see a page's size and the rows' order
 # (each a request of the order-history route, sent once, within its budget); read by the history probe.
 history_max_pages = 5
@@ -831,6 +819,9 @@ live_silent_seconds = 30
 live_auth_recheck_seconds = 5
 # Threads per socket that run its reads (watch builds and GET requests), so a long read never holds back a command.
 live_read_workers = 2
+# Threads per socket that build only the live_fast_watch_paths watches, so a slow read (a past day built
+# for the first time) never holds back the status and the quotes.
+live_fast_read_workers = 1
 # Largest frame an app may send, bytes; a larger one closes the socket (1009).
 live_max_frame_bytes = 65536
 # Most GET routes one socket may watch at once; a larger watch frame is refused.
@@ -1089,8 +1080,6 @@ refused_symbol_recheck_seconds = 900
 # Most characters of an error's text kept in a `discovery-failed` journal row's `detail` (longer text is cut, and the
 # row says how long the whole text was); read by runtime.market.
 failure_detail_max_chars = 300
-# Seconds before the L1 stream connects again after its loop ended (failed resubscribe or SDK gave up); read by broker.webull stream.
-stream_reconnect_delay_seconds = 10
 # Most symbols on the L1 stream connection, count. Webull's limit is 100 per connection, cumulative (probe M3: the
 # subscribe past it is refused with HTTP 417 TOO_MANY_SYMBOLS_SUBSCRIPTION); never set above 100. A subscribe that would
 # pass it is refused before sending (SubscriptionLimit); read by broker.webull stream.
@@ -1897,10 +1886,6 @@ authorization_file = ""
 http_host = "api.sandbox.webull.com"
 # HTTPS port; read by the broker adapter.
 http_port = 443
-# MQTT quote-stream host; read by the market-data stream and the host allowlist.
-mqtt_host = "data-api.sandbox.webull.com"
-# MQTT port (TLS); read by the market-data stream.
-mqtt_port = 1883
 # gRPC order-event host (the bot does not subscribe; only probe M3 does); read by the host allowlist and the trade-events probe.
 events_host = "events-api.sandbox.webull.com"
 # gRPC order-event port (docs/webull-facts.md: gRPC 443); read by the trade-events probe (probe M3).
@@ -1957,10 +1942,6 @@ authorization_file = "authorization/production.toml"
 http_host = "api.webull.com"
 # HTTPS port; read by the broker adapter.
 http_port = 443
-# MQTT quote-stream host; read by the market-data stream and the host allowlist.
-mqtt_host = "data-api.webull.com"
-# MQTT port (TLS); read by the market-data stream.
-mqtt_port = 1883
 # gRPC order-event host (the bot does not subscribe; only probe M3 does); read by the host allowlist and the trade-events probe.
 events_host = "events-api.webull.com"
 # gRPC order-event port (docs/webull-facts.md: gRPC 443); read by the trade-events probe (probe M3).

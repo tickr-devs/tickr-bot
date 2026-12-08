@@ -128,6 +128,7 @@ jobs:
       TICKR_OTHER_TOKEN_DIR: webull-token-production
       TICKR_NIGHTLY_OUT: data/nightly
       TICKR_NIGHTLY_SEED: data/nightly-seed
+      TICKR_NIGHTLY_ENV_VARIABLES: MASSIVE_API_KEY
       TICKR_DATA_HOST: /srv/tickr/data
       TICKR_AUTH_SYNC_HOST: /srv/tickr/auth/sync
       TICKR_AUTH_SYNC_MOUNT: /run/tickr-auth-sync

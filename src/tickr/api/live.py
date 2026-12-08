@@ -87,6 +87,7 @@ class LiveSettings:
     silent_seconds: Decimal
     auth_recheck_seconds: Decimal
     read_workers: int
+    fast_read_workers: int
     max_frame_bytes: int
     max_watches: int
     frames_per_minute: int
@@ -95,11 +96,13 @@ class LiveSettings:
     fast_watch_seconds: Decimal
     watch_seconds: Decimal
 
+    def fast(self, path: str) -> bool:
+        """Whether the watched route `path` (its query left out) is one of `fast_watch_paths`."""
+        return path.split("?", 1)[0] in self.fast_watch_paths
+
     def pace(self, path: str) -> float:
-        """Seconds between two builds of the watched route `path` (its query left out)."""
-        route = path.split("?", 1)[0]
-        return float(self.fast_watch_seconds if route in self.fast_watch_paths
-                     else self.watch_seconds)
+        """Seconds between two builds of the watched route `path`."""
+        return float(self.fast_watch_seconds if self.fast(path) else self.watch_seconds)
 
 
 @dataclass(frozen=True)
@@ -221,6 +224,10 @@ class Connection:
         self._waker_read, self._waker_write = socket.socketpair()
         self._pool = ThreadPoolExecutor(max_workers=settings.read_workers,
                                         thread_name_prefix="api-live")
+        # The fast watches' own threads: a read that takes long (a past day's first build waits
+        # for the one build lock) never holds back the status and the quotes.
+        self._fast_pool = ThreadPoolExecutor(max_workers=settings.fast_read_workers,
+                                             thread_name_prefix="api-live-fast")
 
     # ------------------------------------------------------------ writing
 
@@ -313,6 +320,7 @@ class Connection:
         finally:
             self._closed = True
             self._pool.shutdown(wait=False, cancel_futures=True)
+            self._fast_pool.shutdown(wait=False, cancel_futures=True)
             self._waker_read.close()
             self._waker_write.close()
 
@@ -454,7 +462,8 @@ class Connection:
             for watch in due:
                 watch.running = True
         for watch in due:
-            self._pool.submit(self._build, watch)
+            pool = self._fast_pool if self.settings.fast(watch.path) else self._pool
+            pool.submit(self._build, watch)
 
     def _build(self, watch: _Watch) -> None:
         try:

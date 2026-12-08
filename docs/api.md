@@ -335,7 +335,9 @@ not a JSON object closes the socket (1008), as does a binary frame (1003) and mo
 A request runs through the same handler code as over HTTP, with the socket's device: same
 validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
 the first answer; the other writes have no remembered answer and are never re-sent on their own).
-Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read.
+Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read;
+the watches of `live_fast_watch_paths` build on `live_fast_read_workers` threads of their own, so a
+slow read (a past day built for the first time) never holds back the status and the quotes.
 
 **Watches.** Each watched route is built again every `live_fast_watch_seconds` (the routes of
 `live_fast_watch_paths`) or `live_watch_seconds`, whatever its files say, so an answer that depends
