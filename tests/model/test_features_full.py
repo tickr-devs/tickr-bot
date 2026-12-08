@@ -745,17 +745,23 @@ def test_held_records_are_the_pinned_rows_parsed_once_per_line(setup, monkeypatc
     path = str(next(p for p in sorted(Path(given.benzinga).glob("news-*"))
                     if gzip.open(p, "rt").read().strip()))
     pinned = list(inputs.research().feat.l1bz.rows(path))
+    held = full.HeldRecords(inputs.research().feat.l1bz.rows)
     parsed = []
     loads = json.loads
-    monkeypatch.setattr(full.json, "loads", lambda text: parsed.append(text) or loads(text))
-    held = full.HeldRecords()
+    monkeypatch.setattr(full.json, "loads",
+                        lambda text, **kw: parsed.append(text) or loads(text, **kw))
+    n = len(pinned)
+    held.next_close()  # a name met the first time: parsed as it streams, nothing kept
+    assert list(held.rows(path)) == pinned and len(parsed) == n
+    assert list(held.rows(path)) == pinned and len(parsed) == 2 * n  # now kept
+    held.end_close()
     held.next_close()
-    assert list(held.rows(path)) == pinned and len(parsed) == len(pinned)
+    assert list(held.rows(path)) == pinned and len(parsed) == 2 * n  # reused
+    held.end_close()
     held.next_close()
-    assert list(held.rows(path)) == pinned and len(parsed) == len(pinned)
-    held.next_close()
-    held.next_close()
-    assert list(held.rows(path)) == pinned and len(parsed) == 2 * len(pinned)
+    held.end_close()
+    held.next_close()  # a close that did not meet them dropped them
+    assert list(held.rows(path)) == pinned and len(parsed) == 3 * n
 
 
 def test_receipts_are_required_and_the_cutoff_is_not_before_the_mark(live, tmp_path):

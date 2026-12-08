@@ -565,7 +565,7 @@ class LiveContext:
         self.session_policy = session_policy
         self.held = HeldFiles()
         self.refs = HeldReference()
-        self.records = HeldRecords()
+        self.records = HeldRecords(code.bz.rows)
         code.bz.rows = self.records.rows  # the private l1bz: its loaders and l1feat's cut
 
     @property
@@ -655,6 +655,7 @@ class LiveContext:
                                                 str(held.fl_facts), code.settings, work,
                                                 code.w, self.refs.module(code.ref), code.tk)
             finally:
+                self.records.end_close()
                 shutil.rmtree(work, ignore_errors=True)
         return out[cols].reset_index(drop=True)
 
@@ -815,21 +816,34 @@ class HeldReference:
 
 class HeldRecords:
     """The Benzinga records parsed once and reused across the closes of one context. Every
-    close reads the same lines again: the captured files, their received copies, the training's
-    cut of them, then its news and earnings loaders. `rows` is the pinned `l1bz.rows` (each
-    non-blank line of the gzip file as its JSON object) with each line parsed only the first
-    time it is met; a line already met yields its parsed object again. The readers (the
-    loaders, the cut, `_held_lines`) never change a record. A close keeps the lines met at the
-    close before it and drops the rest, so the held lines are at most two closes' worth."""
+    close reads most lines again: the growing captured file, the received copies, the
+    training's cut of them, then its news and earnings loaders. `rows` is the pinned
+    `l1bz.rows` (each non-blank line of the gzip file as its JSON object). A file whose name
+    was read before (at this close or an earlier one) has each line parsed only the first time
+    it is met; a line already met yields its parsed object again. A file read for the first
+    time is parsed as it streams and nothing of it is kept: the files held whole after the
+    first close (the archive months) are never read again, so keeping them would only hold
+    memory. The readers (the loaders, the cut, `_held_lines`) never change a record. The lines
+    met at a close are kept for the next one; the rest are dropped when the close ends."""
 
-    def __init__(self) -> None:
+    def __init__(self, pinned: Any) -> None:
+        self._pinned = pinned
+        self._names: set[str] = set()
         self._now: dict[str, Any] = {}
         self._before: dict[str, Any] = {}
 
     def next_close(self) -> None:
         self._before, self._now = self._now, {}
 
+    def end_close(self) -> None:
+        self._before = {}
+
     def rows(self, path: str) -> Any:
+        name = os.path.basename(path)
+        if name not in self._names:
+            self._names.add(name)
+            yield from self._pinned(path)
+            return
         with gzip.open(path, "rt", encoding="utf-8") as f:
             for line in f:
                 if not line.strip():
