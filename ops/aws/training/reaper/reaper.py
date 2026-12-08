@@ -108,6 +108,21 @@ def end_receipt(iid: str, run: str, token: str, t: int, basis: str = "ec2") -> b
     return (json.dumps(d, sort_keys=True) + "\n").encode()
 
 
+def earlier_receipt(b: bytes, iid: str, run: str, token: str) -> bool:
+    """A receipt of the earlier four-field layout (no basis; its time was EC2's named time) for
+    this instance and dispatch: it stays the receipt and is never rewritten."""
+    try:
+        d = json.loads(b)
+    except ValueError:
+        return False
+    return (
+        isinstance(d, dict)
+        and set(d) == {"instance", "run", "terminated_at", "token"}
+        and (d["instance"], d["run"], d["token"]) == (iid, run, token)
+        and type(d["terminated_at"]) is int
+    )
+
+
 def code_of(e: Exception) -> str:
     return getattr(e, "response", {}).get("Error", {}).get("Code") or type(e).__name__
 
@@ -311,7 +326,10 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
                 "kill_at": p.get("kill_at", ""),
                 "launch": p.get("launch"),
                 "first_seen": p.get("since", now),
-                "first_state": "tracked",
+                # the state the first sighting saw, kept in the heartbeat while the identity
+                # object could not be stored; "tracked" when an older heartbeat kept none
+                "first_state": p.get("first_state") if p.get("first_state") in LIVE + GONE
+                else "tracked",
             }
             unstored.add(iid)
         if type(p.get("terminated_at")) is int:
@@ -373,7 +391,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
 
     def track(iid, ident, why):
         p = pending.setdefault(iid, {"why": why, "since": now})
-        p.update({k: ident.get(k) for k in ("run", "token", "kill_at", "launch")})
+        p.update({k: ident.get(k) for k in ("run", "token", "kill_at", "launch", "first_state")})
         return p
 
     def settle(iid):
@@ -387,7 +405,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             p["terminated_at"] = terms[iid]  # the heartbeat keeps the evidence until it is settled
         return False
 
-    def observe_gone(iid, read_at):
+    def observe_gone(iid, read_at=None):
         """An EC2 answer showed this exact id TERMINATED (shutting-down is not yet the end), and
         read_at is the clock taken after that answer arrived: store the first such reading as an
         upper bound of its end, create-only (<iid>.seen-end), bound to the instance and to the
@@ -398,11 +416,14 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
         if iid in seen_end:
             return
         p0 = prev_pending.get(iid) if isinstance(prev_pending.get(iid), dict) else {}
-        cands = [math.ceil(read_at) + 1]  # whole seconds, rounded up, plus one for the rounding
+        # whole seconds, rounded up, plus one for the rounding; None: no fresh reading this pass
+        cands = [] if read_at is None else [math.ceil(read_at) + 1]
         if type(p0.get("seen_at")) is int:
             cands.append(p0["seen_at"])
         if p0.get("why") == READ_TERMINATED and type(p0.get("since")) is int:
             cands.append(p0["since"] + pass_s)
+        if not cands:
+            return
         seen_at = min(cands)
         ident = idents.get(iid, {})
         proof = {
@@ -474,6 +495,8 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             key = f"{run}/dispatch/{tok}.end"
             body = end_receipt(iid, run, tok, t, basis)
             have = create(key, body, "end")
+            if have is not None and have != body and earlier_receipt(have, iid, run, tok):
+                have = body  # the earlier four-field layout, same instance and dispatch: it stands
             if have != body:
                 if have is not None:
                     hb["errors"].append(f"end {key}: exists with other bytes")
@@ -578,6 +601,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             track(iid, idents[iid], "unread")
             continue
         if inst is None:
+            observe_gone(iid)  # a terminated reading an earlier pass kept in its heartbeat
             if iid in terms or (iid in seen_end and idents[iid].get("first_state") in LIVE):
                 # EC2 showed this exact id terminated at an earlier pass (stored); only its
                 # receipt or settle record was not durable then: written from that evidence

@@ -1396,3 +1396,64 @@ def test_a_terminated_reading_naming_another_dispatch_is_no_end(env):
     hb = run(ec2, s3, NOW + 60)
     assert RUN + "/dispatch/" + TOK + ".end" not in s3.objects and hb["held"] == ["i-g"]
     assert any("another dispatch" in e for e in hb["errors"])
+
+
+def test_a_normal_end_settles_though_the_first_identity_write_failed(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3(fail_put=(OB + "i-g.json",))
+    hb = run(ec2, s3)  # identity not durable: the heartbeat keeps it, with the state first seen
+    assert hb["pending"]["i-g"]["first_state"] == "running"
+    s3.fail_put.clear()
+    guest_end(m)
+    hb = run(ec2, s3, NOW + 60)
+    assert receipt(s3)["basis"] == "terminal_observed_by" and hb["pending"] == {}
+    assert json.loads(s3.objects[OB + "i-g.json"])["first_state"] == "running"
+
+
+def test_a_machine_held_by_the_earlier_reaper_settles_after_ec2_unlists_it(env):
+    # today's machine: the earlier reaper stored its identity live, then read it terminated with
+    # no time and kept that reading (why, since) in its heartbeat; EC2 then stops listing it
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3, NOW - 3000)
+    hb = json.loads(s3.objects[HB])
+    hb["time"] = NOW - 60
+    hb["held"] = ["i-g"]
+    hb["pending"] = {
+        "i-g": {"why": "terminated without a termination time", "since": NOW - 2400, "run": RUN,
+                "token": TOK, "kill_at": str(NOW + 3600), "launch": NOW - 3600}
+    }
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    ec2.hidden.add("i-g")
+    out = run(ec2, s3)
+    assert receipt(s3) == json.loads(
+        reaper.end_receipt("i-g", RUN, TOK, NOW - 2400 + PASS, "terminal_observed_by")
+    )
+    assert out["pending"] == {} and out["vanished"] == [] and out["ended_unseen"] == ["i-g"]
+
+
+def test_an_unlisted_id_without_a_kept_terminated_reading_stays_vanished(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3, NOW - 3000)
+    hb = json.loads(s3.objects[HB])
+    hb["time"] = NOW - 60
+    hb["pending"] = {"i-g": {"why": "seen shutting down", "since": NOW - 2400, "ack": NOW - 2400,
+                             "run": RUN, "token": TOK}}
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    ec2.hidden.add("i-g")
+    out = run(ec2, s3)
+    assert out["vanished"] == ["i-g"] and RUN + "/dispatch/" + TOK + ".end" not in s3.objects
+
+
+def test_an_earlier_four_field_receipt_of_the_same_dispatch_is_adopted(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    old = {"instance": "i-g", "run": RUN, "terminated_at": NOW + 30, "token": TOK}
+    key = RUN + "/dispatch/" + TOK + ".end"
+    s3.objects[key] = (json.dumps(old, sort_keys=True) + "\n").encode()
+    hb = run(ec2, s3, NOW + 60)
+    assert json.loads(s3.objects[key]) == old and hb["pending"] == {} and hb["errors"] == []
+    assert hb["confirmed"] == ["i-g"]
