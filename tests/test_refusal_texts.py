@@ -37,6 +37,13 @@ ALLOWED_SITES = [
      'raise ObserverError(f"{folder}: values refused by {module_name}: {exc}") from exc',
      "the strategy module's own validation message about its values, written in this repo; the "
      "owner needs it to fix the strategy's values and it names no file"),
+    ("src/tickr/data/massive_history.py",
+     'raise HistoryUnavailable(exc.cause, f"{symbol} {span.value} bars") from None',
+     "only the Massive refusal's cause is kept: a fixed snake_case word from model/massive.py, "
+     "never its detail (which may name the request path)"),
+    ("src/tickr/data/massive_history.py",
+     'raise HistoryUnavailable("calendar_unavailable", exc.cause.value) from None',
+     "only the calendar refusal's cause is kept: a CalendarCause enum value, never its detail"),
 ]
 
 
