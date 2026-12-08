@@ -10,7 +10,7 @@ from tickr.types import OrderRequest, OrderState, OrderType, Side, TimeInForce, 
 
 
 def req(cid: str, side=Side.BUY, qty="2", kind=OrderType.LIMIT) -> OrderRequest:
-    return OrderRequest(cid, "ABC", side, kind, D(qty), TimeInForce.DAY, TradingSession.CORE,
+    return OrderRequest(cid, "ABC", side, kind, D(qty), TimeInForce.DAY, TradingSession.REGULAR,
                         limit_price=D("10.01") if kind is OrderType.LIMIT else None)
 
 

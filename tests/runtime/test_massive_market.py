@@ -146,7 +146,7 @@ def test_quotes_reach_only_subscribed_symbols_and_trades_only_ticked_ones():
     feed.ticks.add("trades", [trade_row(s, 1.0) for s in "ABC"], 1, "t")
     assert [q.symbol for q in listener.quotes] == ["A", "B"]
     assert [(t.symbol, t.price, t.volume) for t in listener.trades] == [("A", D("1.0"), D("100"))]
-    assert market.held_ticks() == market.tick_slots() == frozenset({"A"})
+    assert market.held_ticks() == frozenset({"A"})
     market.unsubscribe(["A"])
     assert market.held_ticks() == frozenset()
     feed.ticks.add("quotes", [quote_row("A", 2.0)], 2, "t")

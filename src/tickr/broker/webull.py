@@ -70,6 +70,7 @@ from tickr.types import (
     Side,
     Tradability,
     TradabilityState,
+    TradingSession,
 )
 
 log = logging.getLogger(__name__)
@@ -87,6 +88,9 @@ CODE_PARAM_ERROR = "OPENAPI_PARAM_ERR"
 CODE_INVALID_SYMBOL = "INVALID_SYMBOL"
 GATE_CLOSED = "GATE_CLOSED"
 MESSAGE_ORDER_NOT_PRESENT = "order not present"
+# Webull's `support_trading_session` word for each TradingSession: CORE works in the regular
+# session only, ALL in the pre-market, regular and post-market sessions.
+SESSION_WORDS = {TradingSession.REGULAR: "CORE", TradingSession.EXTENDED: "ALL"}
 # Instrument `category` of the tradability check's profile and trade-instrument reads: Webull's
 # protocol value for US-listed stocks (common stocks and ADRs alike).
 INSTRUMENT_CATEGORY = "US_STOCK"
@@ -699,7 +703,7 @@ def build_order_body(request: OrderRequest, client_order_id_max_length: int,
         "order_type": request.order_type.value,
         "quantity": _wire_decimal(q.to_integral_value()),
         "side": request.side.value,
-        "support_trading_session": request.session.value,
+        "support_trading_session": SESSION_WORDS[request.session],
         "symbol": request.symbol,
         "time_in_force": request.time_in_force.value,
     }

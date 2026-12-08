@@ -27,9 +27,8 @@ are strings (never floats); times are ISO-8601 UTC. Every record carries `provid
   them) and the post-market (runtime.screeners). Together the two files hold every screener
   list the bot received.
 - profiles.jsonl: instrument profile rows as read (`instrument_id`, `symbol`, the complete
-  provider row `fields`: shortable, easy_to_borrow, the margin requirements ...), for the
-  screeners' instruments (runtime.profiles): when first listed that day and again, at most every
-  `[market_data] profile_refresh_seconds`, for the losers and the big gainers.
+  provider row `fields`), for the
+  screeners' instruments (runtime.profiles): once a day, when first listed.
 - events.jsonl: what the screener files cannot show by themselves: `screener-skipped` (a kind
   not read: `kind`, `cause` = the error type, `source`; older files may say "budget"),
   `profiles-skipped` (profiles due and not read: the failed read's `symbols`, `cause`, `waiting`

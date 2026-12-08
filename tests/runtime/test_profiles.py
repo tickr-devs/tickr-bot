@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -12,13 +11,12 @@ from baseline import load_baseline
 from tickr.calendar import NEW_YORK
 from tickr.data.base import FakeMarketData, InstrumentProfile, ScreenerKind, ScreenerRow
 from tickr.data.capture import EVENTS_FILE, PROFILES_FILE, CaptureError, CaptureWriter
-from tickr.runtime.profiles import ProfileRecorder, move_percent
+from tickr.runtime.profiles import ProfileRecorder
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = load_baseline()
 DAY = date(2026, 11, 16)
 T0 = datetime(2026, 11, 16, 10, 0, tzinfo=NEW_YORK)
-REFRESH = timedelta(seconds=float(CFG.market_data.profile_refresh_seconds))
 
 
 def row(kind: ScreenerKind, symbol: str, price: str = "1.20", pre_close: str = "1.00",
@@ -55,18 +53,17 @@ def asked(source: FakeMarketData) -> list[tuple[str, ...]]:
     return [args for name, args in source.calls if name == "profiles"]
 
 
-def test_first_listed_once_then_losers_and_big_gainers_again(tmp_path: Path) -> None:
-    rows = [row(ScreenerKind.GAINERS, "BIG", "1.25", "1.00"),  # +25 %
-            row(ScreenerKind.GAINERS, "SMALL", "1.10", "1.00"),  # +10 %
+def test_each_instrument_is_read_once_a_day_when_first_listed(tmp_path: Path) -> None:
+    rows = [row(ScreenerKind.GAINERS, "BIG", "1.25", "1.00"),
             row(ScreenerKind.LOSERS, "DOWN", "0.80", "1.00"),
             row(ScreenerKind.TOP_ACTIVES, "BUSY")]
-    source, capture, recorder = rig(tmp_path, ["BIG", "SMALL", "DOWN", "BUSY"])
+    source, capture, recorder = rig(tmp_path, ["BIG", "DOWN", "BUSY", "NEW"])
     recorder.record(rows, T0)
-    recorder.record(rows, T0 + REFRESH - timedelta(seconds=1))  # nothing due
-    recorder.record(rows, T0 + REFRESH)
-    assert asked(source) == [("BIG", "SMALL", "DOWN", "BUSY"), ("BIG", "DOWN")]
+    recorder.record(rows, T0 + timedelta(hours=3))  # the day's table row: nothing due
+    recorder.record([*rows, row(ScreenerKind.GAINERS, "NEW")], T0 + timedelta(hours=4))
+    assert asked(source) == [("BIG", "DOWN", "BUSY"), ("NEW",)]
     captured = lines(capture, PROFILES_FILE)
-    assert [c["symbol"] for c in captured] == ["BIG", "SMALL", "DOWN", "BUSY", "BIG", "DOWN"]
+    assert [c["symbol"] for c in captured] == ["BIG", "DOWN", "BUSY", "NEW"]
     assert captured[0]["fields"]["shortable"] == "true"
     assert captured[0]["instrument_id"] == "id-BIG" and captured[0]["provider"] == "fake"
 
@@ -107,13 +104,6 @@ def test_a_new_new_york_day_captures_every_instrument_again(tmp_path: Path) -> N
     recorder.record(rows, tomorrow)
     assert len(asked(source)) == 2
     assert len(lines(capture, PROFILES_FILE, tomorrow.date())) == 1
-
-
-def test_a_move_not_stated_is_never_a_big_gainer() -> None:
-    assert move_percent(row(ScreenerKind.GAINERS, "A", "1.30", "1.00")) == 30
-    assert move_percent(row(ScreenerKind.GAINERS, "A", "1.30", "0")) is None
-    assert move_percent(row(ScreenerKind.GAINERS, "A", "n/a", "1.00")) is None
-    assert move_percent(replace(row(ScreenerKind.GAINERS, "A"), fields={})) is None
 
 
 def test_without_a_capture_nothing_is_read(tmp_path: Path) -> None:

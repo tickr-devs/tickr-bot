@@ -77,11 +77,11 @@ buying_power_max_age_seconds = 15
 # losses are reserved against it). The session flatten (one stop at a time, up to [orders] max_stops_per_trade each,
 # two [orders] detail_poll_seconds per stop) must fit before [session] close_order_cutoff_seconds (checked by the start-time checks,
 # runtime.jobtimes.check_timings: 480 s at 20 slots, 4 stops and 3 s). Entries filling together are bounded by
-# max_working_entries below, not by the slots. 20 since 2026-11-27 (as many as Webull's limits allow;
-# 20 is the cap [session] flatten_grace_seconds sets): the daily loss
-# reserve is 20 x planned_loss_usd = 1000 USD of max_daily_loss_usd, and the most open orders the bot can
-# hold (20 x max_stops_per_trade stops + max_working_entries entries = 86) fit one open-orders page (probe H2d,
-# 2026-11-27: one page listed 90, docs/webull-facts.md); read by safety, the engine and the status.
+# max_working_entries below, not by the slots. 20 is the trading rule's position cap (docs/decisions.md; also the cap
+# [session] flatten_grace_seconds sets): the daily loss reserve is 20 x planned_loss_usd = 1000 USD of
+# max_daily_loss_usd. The broker must still list every open order the bot can hold in one read (20 x max_stops_per_trade
+# stops + max_working_entries entries = 86; the broker's page is checked in tests/test_config.py), so a larger cap needs
+# that check to pass too; read by safety, the engine and the status.
 max_open_positions = 20
 # Most of our entries working at once, count (a working entry also takes a slot, so max_open_positions caps it too): only working entries can fill in the same
 # poll, and every one of them must get its verified stops within [orders] max_unprotected_seconds less a poll
@@ -471,8 +471,8 @@ attached_stop_wait_seconds = 30
 # trailing_stop_step = this / 100, the SDK sample's ratio form, and the stop price Detail shows says which unit Webull
 # reads; read by the probe-trailing command.
 trailing_wide_percent = 20
-# probe-trailing (T6, T7): tight trailing stop distances, percent, tried smallest first until Webull accepts one (0.5
-# sent as the ratio 0.005 was refused with OPENAPI_PARAM_ERR on 2026-11-17); the accepted one should trigger within
+# probe-trailing (T6, T7): tight trailing stop distances, percent, tried smallest first until the broker accepts one
+# (0.5 was refused, docs/webull-facts.md T7); the accepted one should trigger within
 # trailing_trigger_seconds on an active stock; sent only once the wide stop proved the unit; read by the probe-trailing
 # command.
 trailing_tight_percents = [0.5, 1, 2, 3]
@@ -993,17 +993,8 @@ history_preload_minutes_before_open = 30
 # captured to screener-recorded.jsonl for research; the pre-open preload takes its symbols from these rounds; read by
 # runtime.screeners.
 screener_record_seconds = 60
-# Seconds before a loser's or big gainer's instrument profile (shortable, easy_to_borrow, margins) is read and captured
-# again; every screener instrument is captured once a day when first listed; read by runtime.profiles.
-profile_refresh_seconds = 300
-# Move from the previous close, in percent of it, from which a gainer's profile is refreshed like a loser's; read by
-# runtime.profiles.
-profile_refresh_gainer_move_percent = 20
 # Seconds the pre-open preload pauses after a failed read before its next batch; read by runtime.preload.
 history_preload_retry_seconds = 60
-# Seconds candidates, or observer symbols, stay off the stream after their subscribe was refused (the position and
-# WATCH symbols are never affected); read by runtime.market.
-candidate_retry_seconds = 300
 # Seconds a symbol the market data refused as unknown (SymbolsRefused) stays refused without a request before
 # discovery asks for it again (also forgotten when the next regular session starts); read by data.discovery via
 # runtime.market. Kept across restarts through the day's discovery.jsonl pass records.
@@ -1012,14 +1003,12 @@ refused_symbol_recheck_seconds = 900
 # row says how long the whole text was); read by runtime.market.
 failure_detail_max_chars = 300
 # Hold the stream's trades (trade-by-trade messages of the Massive stream) for the position, entry and WATCH symbols,
-# true or false; the trades are captured to ticks.jsonl and nothing trades on them yet. A failed TICK request never touches the
-# quote subscriptions; read by runtime.market.
+# true or false; the trades are captured to ticks.jsonl and nothing trades on them yet (every other symbol's trades are
+# in Massive's flat files); read by runtime.market.
 stream_ticks_enabled = true
 # Stream trades queued between two loop passes before they are written, count; more are dropped and counted
 # (ticks-dropped in events.jsonl), so a slow disk never holds the stream's receive loop; read by data.capture.
 stream_ticks_buffer = 50000
-# Seconds stream trades stay off after a failed TICK subscribe or unsubscribe request; read by runtime.market.
-stream_ticks_retry_seconds = 60
 # Seconds without a received quote, transport up, after which a subscribed symbol is quiet; read by data.health.
 quiet_after_seconds = 5
 # Capture folder relative to [run] data_dir; files go to <capture_dir>/<environment>/<NY date>/; read by data.capture.

@@ -223,7 +223,7 @@ def test_rising_price_answers_every_question_and_ends_flat(tmp_path: Path) -> No
                                                                     Decimal("0.005"))
     assert summary["a1_accepted"].endswith(" USD)")
     assert summary["a2_distance"].startswith("usd")
-    assert all(r.session is TradingSession.CORE for r in world.broker.sent)
+    assert all(r.session is TradingSession.REGULAR for r in world.broker.sent)
 
 
 def test_a_wide_stop_that_triggers_answers_t6(tmp_path: Path) -> None:
@@ -395,7 +395,7 @@ def test_refused_on_a_busy_account(tmp_path: Path) -> None:
 
 def test_order_body_matches_the_sdk_sample_and_refuses_misfits() -> None:
     request = OrderRequest("probe-x1", SYMBOL, Side.SELL, OrderType.TRAILING_STOP_LOSS,
-                           Decimal(1), TimeInForce.DAY, TradingSession.CORE,
+                           Decimal(1), TimeInForce.DAY, TradingSession.REGULAR,
                            trailing_stop_step=Decimal("0.2"))
     body = build_order_body(request, CFG.orders.client_order_id_max_length)
     assert (body["order_type"], body["trailing_type"], body["trailing_stop_step"],
@@ -410,7 +410,7 @@ def test_order_body_matches_the_sdk_sample_and_refuses_misfits() -> None:
 
 def test_an_amount_trailing_stop_is_sent_as_amount() -> None:
     request = OrderRequest("probe-x1", SYMBOL, Side.SELL, OrderType.TRAILING_STOP_LOSS,
-                           Decimal(1), TimeInForce.DAY, TradingSession.CORE,
+                           Decimal(1), TimeInForce.DAY, TradingSession.REGULAR,
                            trailing_stop_step=Decimal("0.05"), trailing_type=TrailingType.AMOUNT)
     body = build_order_body(request, CFG.orders.client_order_id_max_length)
     assert (body["trailing_type"], body["trailing_stop_step"]) == ("AMOUNT", "0.05")

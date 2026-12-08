@@ -319,7 +319,7 @@ def test_discovery_failure_detail_is_capped(tmp_path):
     assert failed.body["detail_length"] == len("screener: ") + 5000
 
 
-def test_every_candidate_is_subscribed_while_the_transport_is_up(tmp_path):
+def test_every_candidate_is_subscribed_whatever_the_transport(tmp_path):
     from types import SimpleNamespace
 
     from tickr.runtime.market import DiscoveryState
@@ -329,10 +329,7 @@ def test_every_candidate_is_subscribed_while_the_transport_is_up(tmp_path):
                   for s in ("AAA", "BBB", "CCC")]
     rig.market.discovery = DiscoveryState(rig.now, "x", tuple(best_first))  # type: ignore[arg-type]
     rig.market.watch = {"WAT"}
-    rig.market.tick()
-    assert rig.source.subscribed == {"WAT"}  # transport not up: no candidates
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
+    rig.market.tick()  # following a symbol is bookkeeping: no wait for the connection
     assert rig.source.subscribed == {"AAA", "BBB", "CCC", "WAT"}
     rig.market.discovery = DiscoveryState(rig.now, "x", ())
     rig.market.tick()
@@ -375,55 +372,49 @@ def tiered(tmp_path, source=None):
     return rig
 
 
-def test_observer_symbols_are_a_lowest_tier_of_the_stream(tmp_path):
+def test_observer_symbols_follow_the_observers_with_no_cap(tmp_path):
     rig = tiered(tmp_path)
     rig.market.watch = {"WAT"}
     rig.market.observer_watch = {"WAT", "AAA", "OB1", "OB2", "OB3"}
     rig.market.tick()
-    assert rig.source.subscribed == {"WAT"}  # transport not up: no candidates, no observers
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
     assert rig.source.subscribed == {"WAT", "AAA", "OB1", "OB2", "OB3"}
-    assert rig.market._optional == {"AAA", "OB1", "OB2", "OB3"}
     rig.market.observer_watch = {"OB0", "OB2"}
-    rig.market.tick()  # the tier follows the observers on the next pass
+    rig.market.tick()  # the set follows the observers on the next pass
     assert rig.source.subscribed == {"WAT", "AAA", "OB0", "OB2"}
     rig.market.observer_watch = set()
     rig.market.tick()
     assert rig.source.subscribed == {"WAT", "AAA"}
 
 
-def test_the_observer_tier_is_frozen_while_a_position_is_open(tmp_path):
+def test_observer_symbols_still_change_while_a_position_is_open(tmp_path):
     rig = tiered(tmp_path)
     rig.market.bind()
-    rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"OB1"}
     rig.market.tick(discover=False)
     assert "OB1" in rig.source.subscribed
     rig.position()
     rig.market.observer_watch = {"OB2"}
     rig.market.tick(discover=False)
-    assert "OB1" in rig.source.subscribed and "OB2" not in rig.source.subscribed
+    assert "OB2" in rig.source.subscribed and "OB1" not in rig.source.subscribed
+    assert "ABC" in rig.source.subscribed  # the position's quotes stay
 
 
-def test_a_dropped_candidate_an_observer_watches_stays_on_the_optional_path(tmp_path):
+def test_a_dropped_candidate_an_observer_watches_stays_followed(tmp_path):
     from tickr.runtime.market import DiscoveryState
 
     rig = tiered(tmp_path)
     rig.market.bind()
-    rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"AAA"}
     rig.market.tick()
-    assert rig.source.subscribed == {"AAA"} and rig.market._optional == {"AAA"}  # candidate
+    assert rig.source.subscribed == {"AAA"}
     rig.market.discovery = DiscoveryState(rig.now, "x", ())  # type: ignore[arg-type]
-    rig.market.tick()  # no longer a candidate: the observer tier keeps it, no churn
-    assert rig.source.subscribed == {"AAA"} and rig.market._optional == {"AAA"}
+    rig.market.tick()  # no longer a candidate: the observers keep it, no churn
+    assert rig.source.subscribed == {"AAA"}
 
 
-def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_path):
+def test_a_failed_subscribe_is_asked_again_on_the_next_pass(tmp_path):
     rig = tiered(tmp_path)
     rig.market.bind()
-    rig.source.transport(True, rig.now, "up")
     rig.market.observer_watch = {"OB1"}
     calls = {"n": 0}
     original = rig.source.subscribe
@@ -431,15 +422,14 @@ def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_
     def failing_once(symbols, listener):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise RuntimeError("candidate request failed")
+            raise RuntimeError("subscribe failed")
         original(symbols, listener)
 
     rig.source.subscribe = failing_once  # type: ignore[method-assign]
-    rig.market.tick(discover=False)  # resync chose OB1, but the pass stopped at candidates
-    assert "OB1" not in rig.source.subscribed
-    rig.position()
     rig.market.tick(discover=False)
     assert "OB1" not in rig.source.subscribed
+    rig.market.tick(discover=False)
+    assert {"AAA", "OB1"} <= rig.source.subscribed
 
 
 def test_every_change_of_the_subscribed_set_is_journaled_once(tmp_path):
@@ -449,20 +439,15 @@ def test_every_change_of_the_subscribed_set_is_journaled_once(tmp_path):
     rig.market.tick()
     rig.market.tick()  # nothing changed: no second record
     (first,) = rig.store.journal(STREAM_SUBSCRIPTIONS)
-    assert first.body == {"added": ["WAT"], "removed": [], "subscribed": ["WAT"],
-                          "optional": []}
+    assert first.body == {"added": ["AAA", "OB1", "WAT"], "removed": [],
+                          "subscribed": ["AAA", "OB1", "WAT"]}
     assert first.run_id == rig.engine.run_id
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
-    assert rig.store.journal(STREAM_SUBSCRIPTIONS)[-1].body == {
-        "added": ["AAA", "OB1"], "removed": [], "subscribed": ["AAA", "OB1", "WAT"],
-        "optional": ["AAA", "OB1"]}
     rig.market.watch = set()
     rig.market.discovery = None
     rig.market.tick()
     assert rig.store.journal(STREAM_SUBSCRIPTIONS)[-1].body == {
-        "added": [], "removed": ["AAA", "WAT"], "subscribed": ["OB1"], "optional": ["OB1"]}
-    assert len(rig.store.journal(STREAM_SUBSCRIPTIONS)) == 3
+        "added": [], "removed": ["AAA", "WAT"], "subscribed": ["OB1"]}
+    assert len(rig.store.journal(STREAM_SUBSCRIPTIONS)) == 2
 
 
 def test_a_refused_subscribe_is_not_journaled_as_subscribed(tmp_path):
@@ -631,7 +616,6 @@ def test_a_failing_screener_observer_is_journaled_and_discovery_goes_on(tmp_path
 
 def test_lists_not_read_still_reach_capture_with_the_screener_observer_on(tmp_path):
     from tickr.calendar import ny_date_of
-    from tickr.data.base import MarketDataError
     from tickr.data.capture import EVENTS_FILE, SCREENER_SKIPPED
 
     class Failing(FakeMarketData):
@@ -746,12 +730,9 @@ def test_the_inbox_keeps_the_quote_the_newest_replaced():
     assert inbox.latest_and_previous("ABC") == (None, None)
 
 
-def test_ticks_are_held_for_the_watch_symbols_while_the_stream_is_up(tmp_path):
+def test_ticks_are_held_for_the_watch_symbols(tmp_path):
     rig = Rig(tmp_path, now=SATURDAY)
     rig.market.watch = {"WAT"}
-    rig.market.tick()
-    assert rig.source.ticked == set()  # the transport never came up
-    rig.source.transport(True, rig.now, "up")
     rig.market.tick()
     assert rig.source.ticked == {"WAT"}
     rig.market.tick()  # nothing changed: no second request, no second record
@@ -763,36 +744,16 @@ def test_ticks_are_held_for_the_watch_symbols_while_the_stream_is_up(tmp_path):
         {"added": [], "removed": ["WAT"], "ticked": []}]
 
 
-def test_a_new_connection_asks_for_the_ticks_again(tmp_path):
+def test_a_failed_tick_request_is_journaled_and_asked_again_next_pass(tmp_path):
     rig = Rig(tmp_path, now=SATURDAY)
     rig.market.watch = {"WAT"}
-    rig.market.tick()  # binds the listener
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
-    rig.source.transport(False, rig.now, "disconnected")
-    rig.market.tick()
-    rig.source.ticked = set()  # the provider holds nothing on a new connection
-    rig.advance(1)
-    rig.source.transport(True, rig.now, "up again")
-    rig.market.tick()
-    assert rig.source.ticked == {"WAT"}
-    assert [r.body["added"] for r in rig.store.journal(STREAM_TICKS)] == [["WAT"], ["WAT"]]
-
-
-def test_a_failed_tick_request_is_journaled_and_waits_before_the_next(tmp_path):
-    rig = Rig(tmp_path, now=SATURDAY)
-    rig.market.watch = {"WAT"}
-    rig.market.tick()  # binds the listener
-    rig.source.transport(True, rig.now, "up")
     rig.source.ticks_refused = True
     rig.market.tick()
-    rig.source.ticks_refused = False
-    rig.market.tick()  # still waiting
     assert rig.source.ticked == set() and rig.source.subscribed == {"WAT"}
+    rig.source.ticks_refused = False
+    rig.market.tick()  # journals the error of the pass before, and asks again
     assert [r.body for r in rig.store.journal(STREAM_ERROR)] == [
         {"where": "ticks", "error": "MarketDataError"}]
-    rig.advance(float(CFG.market_data.stream_ticks_retry_seconds))
-    rig.market.tick()
     assert rig.source.ticked == {"WAT"}
 
 
@@ -819,94 +780,21 @@ def test_queued_trades_are_written_each_pass(tmp_path):
     assert len(list((tmp_path / "cap").glob("*/ticks.jsonl"))) == 1
 
 
-def test_a_closed_position_gives_its_tick_back_before_its_quote(tmp_path):
-    order: list[str] = []
-
-    class Ordered(FakeMarketData):
-        def set_ticks(self, symbols):
-            order.append(f"ticks {sorted(symbols)}")
-            return super().set_ticks(symbols)
-
-        def unsubscribe_optional(self, symbols):
-            order.append(f"unsubscribe {sorted(symbols)}")
-            super().unsubscribe_optional(symbols)
-
-    rig = Rig(tmp_path, now=SATURDAY, source=Ordered())
-    rig.market.watch = {"WAT"}
-    rig.market.tick()
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
-    rig.market.watch = set()
-    rig.market.tick()
-    assert order == ["ticks ['WAT']", "ticks []", "unsubscribe ['WAT']"]
-
-
 def test_a_partly_done_tick_request_journals_what_is_really_held(tmp_path):
     class Partly(FakeMarketData):
         def set_ticks(self, symbols):
-            self.ticked = set()  # the unsubscribe went out, the subscribe failed
-            raise RuntimeError("HTTP 500")
+            self.ticked = set()  # part of the request went through, then it failed
+            raise RuntimeError("failed")
 
     rig = Rig(tmp_path, now=SATURDAY, source=Partly())
     rig.market.watch = {"WAT", "NEW"}
-    rig.market.tick()
-    rig.source.transport(True, rig.now, "up")
     rig.market.ticked = {"WAT"}
     rig.source.ticked = {"WAT"}
-    rig.market._ticks_transport = rig.market.health.transport.since
     rig.market.tick()
-    for _ in range(3):
-        rig.advance(float(CFG.market_data.stream_ticks_retry_seconds))
-        rig.market.tick()
+    rig.market.tick()
     assert rig.market.ticked == set()
     assert [r.body for r in rig.store.journal(STREAM_TICKS)] == [
         {"added": [], "removed": ["WAT"], "ticked": []}]
-
-
-def test_a_retry_wait_from_the_old_connection_does_not_carry_over(tmp_path):
-    rig = Rig(tmp_path, now=SATURDAY)
-    rig.market.watch = {"WAT"}
-    rig.market.tick()  # binds the listener
-    rig.source.transport(True, rig.now, "up")
-    rig.source.ticks_refused = True
-    rig.market.tick()  # refused: trades off for stream_ticks_retry_seconds on this connection
-    rig.source.ticks_refused = False
-    rig.source.transport(False, rig.now, "disconnected")
-    rig.market.tick()
-    rig.advance(1)
-    rig.source.transport(True, rig.now, "up again")
-    rig.market.tick()
-    assert rig.source.ticked == {"WAT"}
-
-
-def test_a_tick_slot_a_failed_subscribe_may_hold_is_released_before_the_quote(tmp_path):
-    order: list[str] = []
-
-    class Lost(FakeMarketData):
-        lose = True
-
-        def set_ticks(self, symbols):
-            order.append(f"ticks {sorted(symbols)}")
-            if self.lose:
-                self.ticks_maybe = set(symbols) & self.subscribed  # the answer was lost
-                raise MarketDataError("timeout")
-            return super().set_ticks(symbols)
-
-        def unsubscribe_optional(self, symbols):
-            order.append(f"unsubscribe {sorted(symbols)}")
-            super().unsubscribe_optional(symbols)
-
-    rig = Rig(tmp_path, now=SATURDAY, source=Lost())
-    rig.market.watch = {"WAT"}
-    rig.market.tick()
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
-    assert rig.source.ticked == set() and rig.source.tick_slots() == {"WAT"}
-    rig.source.lose = False
-    rig.market.watch = set()
-    rig.market.tick()
-    assert order == ["ticks ['WAT']", "ticks []", "unsubscribe ['WAT']"]
-    assert rig.source.tick_slots() == frozenset()
 
 
 @pytest.mark.parametrize("with_observer", [False, True])

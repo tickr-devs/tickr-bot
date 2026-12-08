@@ -113,19 +113,19 @@ Sleep = Callable[[float], None]
 
 # Step 1 cases: (name, order type, session).
 ACCEPTANCE_CASES = (
-    ("stop-all", OrderType.STOP_LOSS, TradingSession.ALL),
-    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL),
-    ("stop-core", OrderType.STOP_LOSS, TradingSession.CORE),
+    ("stop-all", OrderType.STOP_LOSS, TradingSession.EXTENDED),
+    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED),
+    ("stop-core", OrderType.STOP_LOSS, TradingSession.REGULAR),
 )
 
 # Step 3 cases, SELL while holding: (name, order type, session, time in force). The GTC ones ask
 # whether a stop placed outside the regular session is accepted to rest for a later session
 # (the app offers GTC stops there).
 SELL_ACCEPTANCE_CASES = (
-    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.DAY),
-    ("stop-gtc-core", OrderType.STOP_LOSS, TradingSession.CORE, TimeInForce.GTC),
-    ("stop-limit-gtc-core", OrderType.STOP_LOSS_LIMIT, TradingSession.CORE, TimeInForce.GTC),
-    ("stop-limit-gtc-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.GTC),
+    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED, TimeInForce.DAY),
+    ("stop-gtc-core", OrderType.STOP_LOSS, TradingSession.REGULAR, TimeInForce.GTC),
+    ("stop-limit-gtc-core", OrderType.STOP_LOSS_LIMIT, TradingSession.REGULAR, TimeInForce.GTC),
+    ("stop-limit-gtc-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED, TimeInForce.GTC),
 )
 
 
@@ -211,7 +211,7 @@ class Probe:
     out: Out
     run_tag: str
     # The session of every order this run builds unless a step names one.
-    order_session: TradingSession = TradingSession.ALL
+    order_session: TradingSession = TradingSession.EXTENDED
     # Net shares this run's orders filled, as Detail proved them (buys less sells).
     expected: Decimal = Decimal(0)
     _sequence: int = 0
@@ -568,7 +568,7 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
                 name: probe.sell_acceptance(f"sell-{name}", order_type, kind, tif)
                 for name, order_type, kind, tif in SELL_ACCEPTANCE_CASES}
             for name, order_type, kind in ACCEPTANCE_CASES:
-                if kind is not TradingSession.ALL:
+                if kind is not TradingSession.EXTENDED:
                     continue
                 key = f"trigger-{name}"
                 accepted = acceptance[name].startswith(ACCEPTED) or sell.get(

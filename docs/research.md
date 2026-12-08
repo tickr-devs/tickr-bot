@@ -224,8 +224,8 @@ Latency = `receipt_time` minus `provider_time` in milliseconds, for quotes of `-
   provider's own timestamp: our clock and the provider's disagree. It stays in every statistic and is
   counted in `clock_skew`; `min_ms` shows how far.
 - Which symbols the bot was subscribed to, and when, is in the bot's journal: one
-  `stream-subscriptions` event per change, with `added`, `removed`, the whole `subscribed` set
-  and its `optional` part (candidates and observer symbols). A symbol with few quotes in
+  `stream-subscriptions` event per change, with `added`, `removed` and the whole `subscribed`
+  set (older records also carry an `optional` part). A symbol with few quotes in
   `latency.csv` can be read against how long it was subscribed.
 - `latency_summary.json`: quote, symbol and hour counts, `clock_skew_quotes`, `min_latency_ms`
   and `partial_last_lines`.

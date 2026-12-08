@@ -1101,7 +1101,7 @@ class Engine:
         request = OrderRequest(
             client_order_id=cid, symbol=row.symbol, side=row.side, order_type=row.order_type,
             quantity=row.quantity, time_in_force=TimeInForce.DAY,
-            session=TradingSession.CORE if regular else TradingSession.ALL,
+            session=TradingSession.REGULAR if regular else TradingSession.EXTENDED,
             limit_price=row.limit_price,
             stop_price=row.stop_price)
         with self.store.transaction():

@@ -339,7 +339,7 @@ def test_every_adapter_request_goes_to_an_allowlisted_host(tmp_path, monkeypatch
     gate = config.trading_gate(cfg)
     try:
         broker.place(OrderRequest("ap-allow-e1", "ABC", Side.BUY, OrderType.LIMIT, D(1),
-                                  TimeInForce.DAY, TradingSession.CORE, limit_price=D("10.00")))
+                                  TimeInForce.DAY, TradingSession.REGULAR, limit_price=D("10.00")))
     except Exception:  # noqa: BLE001 - a closed gate refuses; only the hosts matter
         assert not gate.open
     assert wire.calls and wire.hosts() <= cfg.environment.hosts

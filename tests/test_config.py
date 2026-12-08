@@ -30,9 +30,8 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
 
 
 def test_the_shipped_config_keeps_twenty_slots_and_six_working_entries():
-    """20 slots since 2026-11-27 (as many as Webull's limits allow, probe H2d
-    recorded; docs/decisions.md), and as many entries working at once as the fills-together
-    bound allows."""
+    """20 slots, the trading rule's position cap (docs/decisions.md), and as many entries
+    working at once as the fills-together bound allows."""
     risk = config.load(BOT).risk
     assert (risk.max_open_positions, risk.max_working_entries) == (20, 6)
 
@@ -636,9 +635,8 @@ def test_cli_status_refuses_schema_mismatch(tmp_path, capsys):
 
 @pytest.mark.parametrize("old,new", [
     ("stream_ticks_buffer = 50000", "stream_ticks_buffer = 0"),
-    ("stream_ticks_retry_seconds = 60", "stream_ticks_retry_seconds = 0"),
 ])
-def test_stream_ticks_buffer_and_retry_must_be_positive(tmp_path, old, new):
+def test_stream_ticks_buffer_must_be_positive(tmp_path, old, new):
     text = BOT.read_text("utf-8")
     assert old in text
     path = _copy(tmp_path, text.replace(old, new))

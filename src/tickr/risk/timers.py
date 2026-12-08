@@ -88,18 +88,18 @@ def trading_windows(day: MarketDay, session: SessionConfig) -> tuple[TradingWind
             session.premarket_first_entry_minutes_after_open,
             session.premarket_last_entry_minutes_before_close,
             session.premarket_flatten_minutes_before_close,
-            TradingSession.ALL, session.premarket_size_fraction))
+            TradingSession.EXTENDED, session.premarket_size_fraction))
     windows.append(_window(
         WindowKind.REGULAR, day.regular_open, day.regular_close, 0,
         session.last_entry_minutes_before_close, session.flatten_minutes_before_close,
-        TradingSession.CORE, Decimal(1)))
+        TradingSession.REGULAR, Decimal(1)))
     if session.postmarket_enabled:
         windows.append(_window(
             WindowKind.POST, day.regular_close, day.extended_close,
             session.postmarket_first_entry_minutes_after_open,
             session.postmarket_last_entry_minutes_before_close,
             session.postmarket_flatten_minutes_before_close,
-            TradingSession.ALL, session.postmarket_size_fraction))
+            TradingSession.EXTENDED, session.postmarket_size_fraction))
     if session.carry_across_sessions:
         windows = [replace(w, flatten=None) for w in windows[:-1]] + windows[-1:]
     return tuple(windows)

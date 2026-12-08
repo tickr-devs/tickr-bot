@@ -1,25 +1,15 @@
-"""Profile recorder: the instrument profile of every screener instrument, captured as read.
+"""Profile recorder: the instrument profile of every screener instrument, captured once a day.
 
-For later research on shorts: whether each listed stock could be
-shorted and on what terms at the time: the profile row says `shortable`,
-`easy_to_borrow`, `marginable` and the margin requirements, when the provider's profile has
-them; no provider states a borrow quantity, so these flags are all there is.
-
-Each screener round (a discovery pass, or the pre-market and post-market recorder) hands its
-rows here. Due are:
-- every instrument not asked yet that New York day;
-- again, once `[market_data] profile_refresh_seconds` have passed since it was last asked, the
-  losers and the gainers whose move from the previous close (`price` / `pre_close` of the
-  screener row) is at least `profile_refresh_gainer_move_percent`: the stocks whose borrow
-  terms may change during the day.
+The profile is the day's ticker table row of the instrument (data.massive_profiles: one table
+per New York day), so an instrument is read when it is first listed that day and never again:
+a later read would return the same row. Each screener round (a discovery pass, or the
+pre-market and post-market recorder) hands its rows here.
 
 A round is one read of every due symbol. A read that fails ends the round with a
 `profiles-skipped` event in `events.jsonl`: the read's `symbols` and its `cause` (`waiting` is
 always 0: nothing is left behind the one read). Everything not read stays due for the next
 round. The reads run on a thread of their own (`submit`): neither a discovery
-pass nor the loop ever waits for them. A row whose price or
-previous close is missing or not a number is never a "big gainer" (no guess), but is still
-captured when first listed.
+pass nor the loop ever waits for them.
 
 Only reads market data; nothing here decides, places or asks anything of the broker's orders.
 """
@@ -28,32 +18,16 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
-from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime
 
 from tickr.broker.base import BrokerError
 from tickr.calendar import ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow
+from tickr.data.base import MarketData, MarketDataError, ScreenerRow
 from tickr.data.capture import PROFILES_SKIPPED, CaptureWriter
 
-PERCENT = Decimal(100)
-PRICE_FIELD = "price"  # list row: last price, string (data/massive_lists.py)
-PREVIOUS_CLOSE_FIELD = "pre_close"  # screener row: previous close, string
 SYMBOL_SEPARATOR = ","  # the `symbols` of a profiles-skipped event
 PROFILE_THREAD = "tickr-profiles"
-
-
-def move_percent(row: ScreenerRow) -> Decimal | None:
-    """The row's move from the previous close in percent, or None when not stated."""
-    try:
-        price = Decimal(row.fields[PRICE_FIELD])
-        previous = Decimal(row.fields[PREVIOUS_CLOSE_FIELD])
-    except (KeyError, InvalidOperation):
-        return None
-    if not previous.is_finite() or not price.is_finite() or previous <= 0:
-        return None
-    return (price - previous) / previous * PERCENT
 
 
 Spawn = Callable[[Callable[[], None]], threading.Thread | None]
@@ -76,9 +50,6 @@ class ProfileRecorder:
 
     def __init__(self, config: Config, source: MarketData, capture: CaptureWriter | None,
                  now: Callable[[], datetime], spawn: Spawn = profile_thread) -> None:
-        md = config.market_data
-        self.refresh = timedelta(seconds=float(md.profile_refresh_seconds))
-        self.gainer_move = Decimal(md.profile_refresh_gainer_move_percent)
         self.source = source
         self.capture = capture
         self.now = now
@@ -91,8 +62,8 @@ class ProfileRecorder:
         self.stopping = threading.Event()
         # Used by the round in flight only (one at a time).
         self._day: date | None = None
-        # instrument_id -> when last asked that day (a row the provider did not return is not
-        # asked again before the refresh time either: no request spent every round on it).
+        # instrument_id -> when asked that day (a row the provider did not return is not asked
+        # again that day either: the day's table has no row for it).
         self._asked: dict[str, datetime] = {}
 
     def submit(self, rows: Sequence[ScreenerRow]) -> None:
@@ -142,22 +113,9 @@ class ProfileRecorder:
         return True
 
     def due(self, rows: Sequence[ScreenerRow], now: datetime) -> list[str]:
-        """The symbols to read this round, first-listed before refreshes, in row order."""
-        first: list[str] = []
-        again: list[str] = []
-        for row in rows:
-            last = self._asked.get(row.instrument_id)
-            if last is None:
-                first.append(row.symbol)
-            elif now - last >= self.refresh and self._watched(row):
-                again.append(row.symbol)
-        return list(dict.fromkeys(first + again))
-
-    def _watched(self, row: ScreenerRow) -> bool:
-        if row.kind is ScreenerKind.LOSERS:
-            return True
-        move = move_percent(row) if row.kind is ScreenerKind.GAINERS else None
-        return move is not None and move >= self.gainer_move
+        """The symbols to read this round: those not asked yet this New York day, in row
+        order."""
+        return list(dict.fromkeys(r.symbol for r in rows if r.instrument_id not in self._asked))
 
     def record(self, rows: Sequence[ScreenerRow], now: datetime) -> None:
         """One round for `rows`, on the calling thread."""

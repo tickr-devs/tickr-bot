@@ -362,12 +362,6 @@ class MassiveMarket:
             self._subscribed = self._subscribed - gone
             self._ticked = self._ticked - gone
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener) -> None:
-        self.subscribe(symbols, listener)
-
-    def unsubscribe_optional(self, symbols: Iterable[str]) -> None:
-        self.unsubscribe(symbols)
-
     def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
         with self._lock:
             wanted = frozenset(symbols) & self._subscribed
@@ -378,9 +372,6 @@ class MassiveMarket:
     def held_ticks(self) -> frozenset[str]:
         with self._lock:
             return self._ticked
-
-    def tick_slots(self) -> frozenset[str]:
-        return self.held_ticks()
 
     def poll(self) -> None:
         """Tell the listener when the stream went up or down since the last poll, and log the

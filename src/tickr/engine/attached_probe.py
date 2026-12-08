@@ -117,7 +117,7 @@ def leg_verdict(row: OrderDetail | None, absent: bool) -> str:
 
 @dataclass
 class AttachedProbe(Probe):
-    order_session: TradingSession = TradingSession.CORE
+    order_session: TradingSession = TradingSession.REGULAR
 
     def legs(self, roles: tuple[ComboRole, ...], entry: Decimal, stop: Decimal,
              profit: Decimal) -> Legs:

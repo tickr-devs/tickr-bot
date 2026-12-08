@@ -59,8 +59,11 @@ class TimeInForce(StrEnum):
 
 
 class TradingSession(StrEnum):
-    CORE = "CORE"
-    ALL = "ALL"
+    """Which sessions an order may work in: the regular session only, or the extended hours
+    too. The broker adapter sends its broker's own word for each (broker/webull.py)."""
+
+    REGULAR = "REGULAR"
+    EXTENDED = "EXTENDED"
 
 
 class ComboRole(StrEnum):

@@ -24,7 +24,6 @@ from tickr.data.massive_lists import (
 )
 from tickr.model import features
 from tickr.model.errors import ModelRefused
-from tickr.runtime.profiles import move_percent
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -113,11 +112,10 @@ def test_rows_pass_the_discovery_universe_and_carry_the_fields_other_readers_tak
     assert not rejected
     assert [universe_cause(i, settings) for i in instruments] == [None, None]
     by_symbol = {r.symbol: r for r in rows}
-    assert move_percent(by_symbol["AAA"]) == Decimal("20.0")
+    assert Decimal(by_symbol["AAA"].fields["pre_close"]) == Decimal("10.0")
     assert row_price(by_symbol["AAA"]) == Decimal("12.0")
     assert by_symbol["AAA"].fields["volume"] == repr(100)
     assert "pre_close" not in by_symbol["NEW"].fields  # no previous close: no move stated
-    assert move_percent(by_symbol["NEW"]) is None
 
 
 def test_equal_values_keep_ticker_order():

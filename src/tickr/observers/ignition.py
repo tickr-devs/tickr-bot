@@ -321,7 +321,7 @@ class Ignition:
     # -- the loop ----------------------------------------------------------------------------
 
     def watching(self) -> set[str]:
-        """Symbols with an open paper trade: first in the stream's observer tier."""
+        """Symbols with an open paper trade: followed on the stream for their quotes."""
         with self._lock:
             return set(self._trades)
 

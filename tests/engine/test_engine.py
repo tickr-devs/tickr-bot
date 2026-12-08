@@ -240,7 +240,7 @@ def test_foreign_position_and_order_fence_entries_in_their_symbol(store):
     b = FakeBroker()
     b.add_foreign_position("XYZ", D(5), D(3))
     b.place(OrderRequest("manual-1", "XYZ", Side.SELL, OrderType.LIMIT, D(5), TimeInForce.DAY,
-                         Session.CORE, limit_price=D(4)))
+                         Session.REGULAR, limit_price=D(4)))
     e = make(store, b)
     e.recover()
     names = set(e.fences())

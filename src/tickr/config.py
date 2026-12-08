@@ -395,19 +395,15 @@ class MarketDataConfig:
     history_max_lookback_days: int
     history_sessions: int
     history_memory_symbols: int
-    candidate_retry_seconds: Decimal
     refused_symbol_recheck_seconds: Decimal
     failure_detail_max_chars: int
     history_dir: str
     history_cache_max_age_days: int
     history_preload_minutes_before_open: int
     screener_record_seconds: Decimal
-    profile_refresh_seconds: Decimal
-    profile_refresh_gainer_move_percent: Decimal
     history_preload_retry_seconds: Decimal
     stream_ticks_enabled: bool
     stream_ticks_buffer: int
-    stream_ticks_retry_seconds: Decimal
     quiet_after_seconds: Decimal
     capture_dir: str
 
@@ -979,12 +975,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
     md: MarketDataConfig = built["market_data"]
-    if md.profile_refresh_seconds <= 0 or md.profile_refresh_gainer_move_percent <= 0:
-        raise ConfigError("[market_data] profile_refresh_seconds and "
-                          "profile_refresh_gainer_move_percent must be above 0")
-    if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
-        raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
-                          "stream_ticks_retry_seconds above 0")
+    if md.stream_ticks_buffer < 1:
+        raise ConfigError("[market_data] stream_ticks_buffer must be at least 1")
     if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
         raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
                           "and discovery_first_book_poll_seconds above 0")

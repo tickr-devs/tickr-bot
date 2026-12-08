@@ -242,30 +242,14 @@ class MarketData(Protocol):
 
     def unsubscribe(self, symbols: Iterable[str]) -> None: ...
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener) -> None:
-        """Like `subscribe`, but for symbols nobody trades on (observers): only on a live
-        stream, and a failure is raised without disturbing the connection (no reconnect)."""
-        ...
-
-    def unsubscribe_optional(self, symbols: Iterable[str]) -> None:
-        """Drop symbols added by `subscribe_optional`, with the same guarantees."""
-        ...
-
     def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
-        """Hold TICK (trade by trade) for exactly `symbols`, each one already subscribed for
-        quotes, on the live connection: (added, removed) as the provider acknowledged them. Like
-        the optional path: only while up, and a failure is raised as MarketDataError without
-        touching the quote subscriptions or the connection."""
+        """Hand the listener the stream's trades for exactly `symbols`, each one already
+        subscribed for quotes: (added, removed). A failure is raised as MarketDataError without
+        touching the quote subscriptions."""
         ...
 
     def held_ticks(self) -> frozenset[str]:
-        """The symbols TICK is held for on the current connection, after any `set_ticks`
-        outcome (a failed request may leave part of it done)."""
-        ...
-
-    def tick_slots(self) -> frozenset[str]:
-        """`held_ticks` plus the symbols a failed or raced TICK subscribe may have left at the
-        provider: never delivered, but taking a slot until a `set_ticks` releases them."""
+        """The symbols whose trades are handed on, after any `set_ticks` outcome."""
         ...
 
     def poll(self) -> None:
@@ -290,7 +274,6 @@ class FakeMarketData:
         self._quotes: dict[str, Quote] = {}
         self.ticked: set[str] = set()
         self.ticks_refused = False
-        self.ticks_maybe: set[str] = set()  # tests: what a failed TICK subscribe may leave
         self._profiles: dict[str, list[InstrumentProfile]] = {}
         self._failures: dict[str, tuple[int, Exception | None]] = {}
         self._bars_delay: Decimal | None = None
@@ -388,27 +371,17 @@ class FakeMarketData:
     def unsubscribe(self, symbols: Iterable[str]) -> None:
         self.subscribed.difference_update(symbols)
 
-    def subscribe_optional(self, symbols: Iterable[str], listener: QuoteListener) -> None:
-        self.subscribe(symbols, listener)
-
-    def unsubscribe_optional(self, symbols: Iterable[str]) -> None:
-        self.unsubscribe(symbols)
-
     def set_ticks(self, symbols: Iterable[str]) -> tuple[list[str], list[str]]:
         if self.ticks_refused:
             raise MarketDataError("fake set_ticks refused")
         wanted = set(symbols) & self.subscribed
         added = sorted(wanted - self.ticked)
-        removed = sorted((self.ticked | self.ticks_maybe) - wanted)
+        removed = sorted(self.ticked - wanted)
         self.ticked = wanted
-        self.ticks_maybe = set()
         return added, removed
 
     def held_ticks(self) -> frozenset[str]:
         return frozenset(self.ticked)
-
-    def tick_slots(self) -> frozenset[str]:
-        return frozenset(self.ticked | self.ticks_maybe)
 
     def poll(self) -> None:
         """The fake pushes its transport changes (`transport`)."""

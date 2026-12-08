@@ -115,7 +115,7 @@ from tickr.types import (
     TrailingType,
 )
 
-CORE = TradingSession.CORE
+CORE = TradingSession.REGULAR
 
 # T2: which unit Webull reads `trailing_stop_step` in, from the stop price Detail shows.
 UNIT_RATIO = "ratio"  # 0.2 = 20 %
