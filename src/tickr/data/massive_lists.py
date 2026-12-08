@@ -20,6 +20,12 @@ lists the model was trained on:
 
 Equal values keep ticker order (the model's stable sort over sorted tickers).
 
+A row's security type is the Massive type mapped through `[massive] profile_security_types` (the
+word the discovery universe filter allows, as the instrument profiles carry it); its exchange is
+the listing exchange's MIC. Its fields also carry the names the bot's other row readers take
+(`price` the last close, `volume` the shares since 04:00, `pre_close` the model's previous close
+when the symbol has one), so the funnel and the profile refresh read them as before.
+
 The previous closes are the model's own (`DayState.prev` of `tickr.model.features.history`):
 per ticker the close of its last regular-session minute bar on the last day it had a bar (else
 that day's last bar), carried across the 20 history sessions. `tickr.data.previous_closes`
@@ -120,6 +126,7 @@ class MassiveScreeners:
         self.size = cfg.massive.lists_size
         self.totals = totals
         self.reference = reference if reference is not None else massive.Reference(cfg)
+        self.types = dict(cfg.massive.profile_security_types)
         self.day: datetime.date | None = None
         self._universe: dict[str, _Instrument] = {}
         self._previous: dict[str, float] = {}
@@ -157,7 +164,8 @@ class MassiveScreeners:
                 exchange = row.get("primary_exchange")
                 currency = row.get("currency_name")
                 universe[ticker] = _Instrument(
-                    ticker, kind, exchange if isinstance(exchange, str) else "",
+                    ticker, self.types.get(kind, kind),
+                    exchange if isinstance(exchange, str) else "",
                     currency.upper() if isinstance(currency, str) else "")
         if not universe:
             raise ModelRefused("universe_empty", TICKERS_PATH)
@@ -194,7 +202,10 @@ class MassiveScreeners:
         rows: list[ScreenerRow] = []
         for rank, (_key, symbol, measured) in enumerate(ranked[:self.size], start=1):
             instrument, now = self._universe[symbol], totals[symbol]
+            previous = self._previous.get(symbol)
+            shared = {} if previous is None else {"pre_close": repr(previous)}
             fields = {"symbol": symbol, "last": repr(now.last), "day_volume": repr(now.volume),
+                      "price": repr(now.last), "volume": repr(now.volume), **shared,
                       "type": instrument.security_type,
                       "primary_exchange": instrument.exchange_code,
                       "currency": instrument.currency, "session": session.value, **measured}

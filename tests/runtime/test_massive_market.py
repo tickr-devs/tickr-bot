@@ -2,19 +2,36 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import logging
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
 
 from tickr import config
-from tickr.data.base import BarSpan, ScreenerSession, SourceRefused, StreamNotice, StreamTrade
+from tickr.data.base import (
+    BarSpan,
+    ScreenerKind,
+    ScreenerSession,
+    SourceRefused,
+    StreamNotice,
+    StreamTrade,
+)
+from tickr.data.massive_lists import ListsRefused
 from tickr.data.massive_profiles import ProfilesUnavailable, UnknownSymbols
+from tickr.data.previous_closes import PreviousClosesRefused
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.massive_bars import BarsRefused, StreamBars
-from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
-from tickr.runtime.massive_market import MassiveMarket, known_by
+from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed, MassiveFeed
+from tickr.runtime.massive_market import (
+    NS_PER_SECOND,
+    BarSinks,
+    DayLists,
+    GuardedTotals,
+    MassiveMarket,
+    known_by,
+)
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,6 +51,12 @@ class Feed(IdleFeed):
     def __init__(self) -> None:
         super().__init__()
         self.connected = True
+        self.waiting_since: dict[str, int | None] = {}  # lane -> oldest waiting receipt ns
+
+    def stats(self):
+        return {name: {"depth": 0 if at is None else 1, "max_depth": 1, "handed": 0,
+                       "last_lag_ns": 0, "max_lag_ns": 0, "oldest_waiting_ns": at,
+                       "failed": None} for name, at in self.waiting_since.items()}
 
     def up(self) -> bool:
         return self.connected
@@ -255,6 +278,108 @@ def test_a_book_that_is_not_firm_is_withdrawn_from_the_inbox():
     assert inbox.latest("A") is not None
 
 
+# --- the stream's load: lanes logged, discovery follows nothing new while they lag -----------
+
+NOW_NS = 1_000 * NS_PER_SECOND
+
+
+def lagging_rig():
+    cfg, feed, clock, errors, market = rig()
+    market._clock_ns = lambda: NOW_NS
+    return cfg, feed, clock, market
+
+
+def test_a_lagging_stream_follows_no_new_discovery_symbol_and_keeps_the_followed_books():
+    cfg, feed, _clock, market = lagging_rig()
+    feed.ticks.subscribe(["A"], 0)
+    feed.ticks.add("quotes", [quote_row("A", 1.0)], 1, "t")
+    market.snapshot(["A"])
+    limit = float(cfg.massive.discovery_follow_max_lag_seconds)
+    feed.waiting_since = {"Q": NOW_NS - int((limit + 1) * NS_PER_SECOND), "AM": None}
+    quotes = market.snapshot(["A", "B"])
+    assert [q.symbol for q in quotes] == ["A"]
+    assert feed.followed == {"A"}  # B is not followed while the lanes lag
+    feed.waiting_since = {"Q": NOW_NS - int(limit * NS_PER_SECOND)}  # at the bound: follows
+    market.snapshot(["A", "B"])
+    assert feed.followed == {"A", "B"}
+
+
+def test_a_lagging_bar_lane_alone_does_not_stop_following():
+    _cfg, feed, _clock, market = lagging_rig()
+    feed.waiting_since = {"AM": NOW_NS - 3_600 * NS_PER_SECOND, "T": None}
+    market.snapshot(["B"])
+    assert feed.followed == {"B"}
+
+
+def test_the_lanes_are_logged_once_per_interval(caplog):
+    cfg, feed, clock, market = lagging_rig()
+    feed.waiting_since = {"router": None, "Q": NOW_NS - 2 * NS_PER_SECOND}
+    with caplog.at_level(logging.WARNING, logger="tickr.runtime.massive_market"):
+        market.poll()
+        market.poll()
+        clock.t += float(cfg.massive.stream_stats_log_seconds)
+        market.poll()
+    lines = [r.getMessage() for r in caplog.records if "stream lanes" in r.getMessage()]
+    assert len(lines) == 2
+    assert "Q depth=1 max_depth=1 waited=2.0s" in lines[0] and "router depth=0" in lines[0]
+
+
+class StatsStream:
+    def __init__(self, lanes):
+        self.lanes = lanes
+
+    def stats(self):
+        return self.lanes
+
+
+def test_feed_tick_lag_is_the_oldest_wait_of_the_router_and_tick_lanes():
+    feed = MassiveFeed.__new__(MassiveFeed)
+    lane = {"oldest_waiting_ns": None}
+    feed.stream = StatsStream({"router": dict(lane), "AM": {"oldest_waiting_ns": 0},
+                               "T": {"oldest_waiting_ns": NOW_NS - 3 * NS_PER_SECOND},
+                               "Q": {"oldest_waiting_ns": NOW_NS - NS_PER_SECOND}})
+    assert feed.tick_lag_seconds(NOW_NS) == 3.0
+    feed.stream = StatsStream({"router": dict(lane), "AM": {"oldest_waiting_ns": 0}})
+    assert feed.tick_lag_seconds(NOW_NS) == 0.0
+
+
+class LaggingStream(StatsStream):
+    def __init__(self):
+        super().__init__({"router": {"oldest_waiting_ns": None}, "Q": {"oldest_waiting_ns": None}})
+
+    def clock(self):
+        return NOW_NS
+
+    def connected(self):
+        return True
+
+    def ticks_failed(self):
+        return None
+
+
+def test_a_feed_whose_ticks_lag_past_the_bound_is_down_until_it_catches_up(caplog):
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    bound = float(cfg.massive.stream_lag_down_seconds)
+    assert bound > float(cfg.massive.discovery_follow_max_lag_seconds)
+    assert bound < float(cfg.session.extended_blind_seconds)
+    feed = MassiveFeed.__new__(MassiveFeed)
+    feed.run_failed, feed._failure_logged = None, False
+    feed._lag_down, feed._lagging = bound, False
+    feed.stream = stream = LaggingStream()
+    assert feed.up()
+    stream.lanes["Q"]["oldest_waiting_ns"] = NOW_NS - int(bound * NS_PER_SECOND)
+    assert feed.up()  # at the bound: up
+    stream.lanes["Q"]["oldest_waiting_ns"] = NOW_NS - int((bound + 1) * NS_PER_SECOND)
+    with caplog.at_level(logging.WARNING, logger="tickr.runtime.massive_feed"):
+        assert not feed.up()
+        assert not feed.up()
+        stream.lanes["Q"]["oldest_waiting_ns"] = None
+        assert feed.up()
+    assert [r.getMessage() for r in caplog.records] == [
+        f"massive feed: trades/quotes {bound + 1:.1f} s behind, treated as down",
+        "massive feed: trades/quotes caught up"]
+
+
 def test_bar_reads_through_a_start_a_drop_and_a_silent_stream():
     """The real StreamBars behind MassiveMarket: refused until the bar subscription is
     acknowledged, then until the start's hole has its first bar, served after it, refused
@@ -307,3 +432,168 @@ def test_bar_reads_through_a_start_a_drop_and_a_silent_stream():
     assert cause_at(up + 60 * s) is None
     stale = int(cfg.massive.bars_stale_seconds * s)
     assert cause_at(up + 5 * s + stale + s) == "bars_stale"
+
+
+# --- the lists: one load per New York day, paced retries; two sinks in the bars slot ----------
+
+
+class Screeners:
+    """`MassiveScreeners` stand-in: records loads; `refuse` makes the next load refuse."""
+
+    def __init__(self) -> None:
+        self.day = None
+        self.loads: list[tuple[object, dict[str, float]]] = []
+        self.refuse: str | None = None
+        self.refuse_list: str | None = None
+        self.lists = 0
+        self.rows = 1
+
+    def load(self, today, previous) -> None:
+        self.loads.append((today, dict(previous)))
+        self.day = None
+        if self.refuse is not None:
+            raise ListsRefused(self.refuse)
+        self.day = today
+
+    def screener(self, kind, session=ScreenerSession.REGULAR):
+        self.lists += 1
+        if self.refuse_list is not None:
+            raise ListsRefused(self.refuse_list)
+        return [f"{kind.value}:{self.day}"] + [f"{kind.value}:{n}" for n in range(1, self.rows)]
+
+
+class Closes:
+    def __init__(self) -> None:
+        self.calls: list[object] = []
+        self.missing = False
+
+    def __call__(self, cfg, day):
+        self.calls.append(day)
+        if self.missing:
+            raise PreviousClosesRefused("previous_closes_missing", "no file")
+        return {"AAA": 10.0}
+
+
+def day_lists(at: list[datetime], clock: list[float]):
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    screeners, closes = Screeners(), Closes()
+    lists = DayLists(cfg, screeners, now=lambda: at[0], read_closes=closes,
+                     monotonic=lambda: clock[0])
+    return cfg, lists, screeners, closes
+
+
+def test_day_lists_load_once_per_new_york_day_and_read_that_day_s_closes():
+    at, clock = [AT], [0.0]
+    _cfg, lists, screeners, closes = day_lists(at, clock)
+    assert lists.provider == "massive"
+    for kind in ScreenerKind:
+        assert lists.screener(kind) == [f"{kind.value}:2026-12-07"]
+    assert closes.calls == [date(2026, 12, 7)] and len(screeners.loads) == 1
+    at[0] = datetime(2026, 12, 8, 4, 30, tzinfo=UTC)  # 23:30 New York: still the 7th
+    lists.screener(ScreenerKind.GAINERS)
+    assert len(screeners.loads) == 1
+    at[0] = datetime(2026, 12, 8, 9, tzinfo=UTC)  # 04:00 New York of the 8th
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-08"]
+    assert closes.calls[-1] == date(2026, 12, 8) and len(screeners.loads) == 2
+
+
+def test_day_lists_refuse_a_missing_closes_file_and_retry_only_after_the_pause():
+    at, clock = [AT], [0.0]
+    cfg, lists, screeners, closes = day_lists(at, clock)
+    closes.missing = True
+    with pytest.raises(ListsRefused) as first:
+        lists.screener(ScreenerKind.GAINERS)
+    assert first.value.cause == "previous_closes_missing"
+    clock[0] = float(cfg.massive.lists_load_retry_seconds) - 1
+    for kind in ScreenerKind:  # the rest of the pass: the same refusal, no read
+        with pytest.raises(ListsRefused) as again:
+            lists.screener(kind)
+        assert again.value is first.value
+    assert len(closes.calls) == 1 and not screeners.loads
+    closes.missing = False
+    clock[0] = float(cfg.massive.lists_load_retry_seconds)
+    assert lists.screener(ScreenerKind.LOSERS) == ["LOSERS:2026-12-07"]
+    assert len(closes.calls) == 2
+
+
+def test_day_lists_retry_a_failed_universe_load_after_the_pause_and_on_a_new_day():
+    at, clock = [AT], [0.0]
+    _cfg, lists, screeners, closes = day_lists(at, clock)
+    screeners.refuse = "reference_unreadable"
+    with pytest.raises(ListsRefused, match="reference_unreadable"):
+        lists.screener(ScreenerKind.GAINERS)
+    with pytest.raises(ListsRefused, match="reference_unreadable"):
+        lists.screener(ScreenerKind.GAINERS)
+    assert len(screeners.loads) == 1
+    screeners.refuse = None
+    at[0] = datetime(2026, 12, 8, 9, tzinfo=UTC)  # a new day is loaded at once
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-08"]
+    assert len(screeners.loads) == 2
+
+
+class Sink:
+    def __init__(self, name: str, log: list[tuple[str, str]], refusal: str | None) -> None:
+        self.name, self.log, self.answer = name, log, refusal
+
+    def add(self, message, arrived) -> None:
+        self.log.append((self.name, "add"))
+
+    def down(self, down, cause) -> None:
+        self.log.append((self.name, "down"))
+
+    def gap(self, down, up, cause) -> None:
+        self.log.append((self.name, "gap"))
+
+    def refusal(self, cutoff):
+        return self.answer
+
+
+def test_bar_sinks_feed_both_and_refuse_only_by_the_minute_bars():
+    log: list[tuple[str, str]] = []
+    sinks = BarSinks(Sink("bars", log, None), Sink("totals", log, "totals_gap"))
+    sinks.add({}, 0)
+    sinks.down(0, "drop")
+    sinks.gap(0, 1, "drop")
+    assert log == [("bars", "add"), ("totals", "add"), ("bars", "down"), ("totals", "down"),
+                   ("bars", "gap"), ("totals", "gap")]
+    assert sinks.refusal(0) is None  # a totals gap refuses the lists, never the bars
+    assert BarSinks(Sink("bars", log, "stream_gap"), Sink("totals", log, None)).refusal(0) \
+        == "stream_gap"
+
+
+def test_a_refused_list_is_answered_again_without_a_read_until_the_pause_ends():
+    at, clock = [AT], [0.0]
+    cfg, lists, screeners, _closes = day_lists(at, clock)
+    screeners.refuse_list = "totals_gap"  # e.g. a snapshot repair that failed
+    for kind in ScreenerKind:
+        with pytest.raises(ListsRefused, match="totals_gap"):
+            lists.screener(kind)
+    assert screeners.lists == 1
+    screeners.refuse_list = None
+    clock[0] = float(cfg.massive.lists_load_retry_seconds)
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-07"]
+    assert screeners.lists == 2
+
+
+class FailingTotals(Sink):
+    def add(self, message, arrived) -> None:
+        raise OverflowError("volume")
+
+    def totals(self):
+        raise AssertionError("not read after a failure")
+
+
+def test_a_failed_totals_sink_refuses_the_lists_and_never_the_bars():
+    log: list[tuple[str, str]] = []
+    errors: list[tuple[str, Exception]] = []
+    totals = GuardedTotals(FailingTotals("totals", log, None),
+                           lambda name, exc: errors.append((name, exc)))
+    sinks = BarSinks(Sink("bars", log, None), totals)
+    sinks.add({}, 0)  # does not raise: the bar lane goes on
+    sinks.add({}, 1)
+    sinks.gap(0, 1, "drop")
+    assert log == [("bars", "add"), ("bars", "add"), ("bars", "gap")]
+    assert [(name, type(exc)) for name, exc in errors] == [("massive-totals", OverflowError)]
+    assert sinks.refusal(0) is None
+    with pytest.raises(ListsRefused, match="totals_failed: OverflowError"):
+        totals.totals()

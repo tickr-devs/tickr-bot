@@ -5,13 +5,16 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from tickr import config
+from tickr.api.flow import row_price
 from tickr.calendar import SessionCalendar
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerSession
+from tickr.data.discovery import DiscoverySettings, merge, universe_cause
 from tickr.data.massive_lists import (
     TICKERS_PATH,
     ListsRefused,
@@ -21,6 +24,7 @@ from tickr.data.massive_lists import (
 )
 from tickr.model import features
 from tickr.model.errors import ModelRefused
+from tickr.runtime.profiles import move_percent
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -95,9 +99,25 @@ def test_gainers_losers_and_actives_rank_by_the_model_s_rules():
     assert symbols(lists.screener(ScreenerKind.TOP_ACTIVES)) == ["NEW", "BBB", "CCC"]
     row = gainers[0]
     assert (row.instrument_id, row.exchange_code, row.currency, row.security_type) == (
-        "AAA", "XNAS", "USD", "CS")
+        "AAA", "XNAS", "USD", "COMMON_STOCK")
     assert row.fields["change_ratio"] == repr(12.0 / 10.0 - 1)
     assert lists.provider == "massive"
+
+
+def test_rows_pass_the_discovery_universe_and_carry_the_fields_other_readers_take():
+    days = {"AAA": day(12.0, 100), "NEW": day(5.0, 900)}
+    lists = screeners(days, {"CS": ["AAA"], "ADRC": ["NEW"]}, {"AAA": 10.0})
+    settings = DiscoverySettings.from_config(CFG)
+    rows = lists.screener(ScreenerKind.TOP_ACTIVES)
+    instruments, rejected = merge(rows)
+    assert not rejected
+    assert [universe_cause(i, settings) for i in instruments] == [None, None]
+    by_symbol = {r.symbol: r for r in rows}
+    assert move_percent(by_symbol["AAA"]) == Decimal("20.0")
+    assert row_price(by_symbol["AAA"]) == Decimal("12.0")
+    assert by_symbol["AAA"].fields["volume"] == repr(100)
+    assert "pre_close" not in by_symbol["NEW"].fields  # no previous close: no move stated
+    assert move_percent(by_symbol["NEW"]) is None
 
 
 def test_equal_values_keep_ticker_order():
@@ -123,7 +143,7 @@ def test_adrs_are_in_the_universe_and_zero_volume_is_not_active():
     days = {"ADR": day(11.0, 0), "CS": day(10.0, 5)}
     lists = screeners(days, {"CS": ["CS"], "ADRC": ["ADR"]}, {"ADR": 10.0, "CS": 10.0})
     assert symbols(lists.screener(ScreenerKind.GAINERS)) == ["ADR", "CS"]
-    assert lists.screener(ScreenerKind.GAINERS)[0].security_type == "ADRC"
+    assert lists.screener(ScreenerKind.GAINERS)[0].security_type == "COMMON_STOCK"
     assert symbols(lists.screener(ScreenerKind.TOP_ACTIVES)) == ["CS"]
 
 
