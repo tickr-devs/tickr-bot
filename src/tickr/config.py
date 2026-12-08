@@ -25,6 +25,9 @@ from typing import Any, get_type_hints
 BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
+# Minutes runtime.massive_bars keeps beyond the backfill settle: the settled minute itself, the
+# minute in progress, and the one whose bars may still be arriving (structural, not tunable).
+BARS_RECENT_MARGIN_MINUTES = 3
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -211,11 +214,6 @@ class ProbeConfig:
     replace_max_move_usd: Decimal
     replace_observe_seconds: int
     evidence_dir: str
-    chart_limit_processes: int
-    chart_limit_requests: int
-    chart_limit_start_delay_seconds: int
-    chart_client_reads: int
-    chart_client_interval_seconds: int
     extended_end_margin_minutes: int
     extended_max_quote_age_seconds: Decimal
     extended_far_stop_percent: Decimal
@@ -341,6 +339,19 @@ class ApiConfig:
     poll_seconds: Decimal
     max_request_body_bytes: int
     request_timeout_seconds: Decimal
+    live_max_sockets: int
+    live_max_sockets_per_device: int
+    live_beat_seconds: Decimal
+    live_silent_seconds: Decimal
+    live_auth_recheck_seconds: Decimal
+    live_read_workers: int
+    live_max_frame_bytes: int
+    live_max_watches: int
+    live_frames_per_minute: int
+    live_send_timeout_seconds: Decimal
+    live_fast_watch_paths: tuple[str, ...]
+    live_fast_watch_seconds: Decimal
+    live_watch_seconds: Decimal
     max_pending_commands: int
     command_max_age_seconds: Decimal
     status_recent_commands: int
@@ -431,9 +442,8 @@ class MarketDataConfig:
 
 @dataclass(frozen=True)
 class ChartConfig:
-    webull_enabled: bool
-    requests_per_minute: int
-    quiet_requests_per_minute: int
+    massive_enabled: bool
+    read_timeout_seconds: int
     bars_per_request: int
     live_ttl_seconds: Decimal
     closed_day_settle_seconds: Decimal
@@ -546,6 +556,10 @@ class MassiveConfig:
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
+    bars_backfill_settle_seconds: Decimal
+    bars_recent_minutes: int
+    bars_before_lookback_days: int
+    bars_kept_symbols: int
     calendar_lookback_days: int
     revision_poll_enabled: bool
     revision_store_dir: str
@@ -566,6 +580,9 @@ class MassiveConfig:
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    profile_cache_dir: str
+    profile_security_types: dict[str, str]
+    profile_unknown_refresh_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -626,6 +643,11 @@ class AlertsConfig:
     apns_token_lifetime_seconds: int
 
 
+# The two APNs priorities a Live Activity push may carry (Apple: 10 = at once, 5 = when the
+# device's budget allows); protocol constants.
+APNS_PRIORITIES = (5, 10)
+
+
 @dataclass(frozen=True)
 class LiveActivityConfig:
     enabled: bool
@@ -633,6 +655,7 @@ class LiveActivityConfig:
     attributes_type: str
     pnl_refresh_seconds: int
     keepalive_seconds: int
+    routine_priority: int
     stale_after_seconds: int
     end_linger_seconds: int
     restart_after_seconds: int
@@ -1051,12 +1074,21 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
-            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types):
+            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
+            or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
+            or massive.bars_kept_symbols < 1
+            or massive.bars_recent_minutes * SECONDS_PER_MINUTE
+            < massive.bars_backfill_settle_seconds
+            + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
-                          "revision_poll_overlap_seconds at least 0")
+                          "revision_poll_overlap_seconds at least 0, "
+                          "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
+                          "and bars_kept_symbols at least 1, bars_recent_minutes covering the "
+                          "settle plus "
+                          f"{BARS_RECENT_MARGIN_MINUTES} minutes")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")
@@ -1180,11 +1212,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if both:
         raise ConfigError("[risk] tradability_entry_profile_statuses and "
                           f"tradability_blocked_profile_statuses both list {', '.join(both)}")
+    if built["massive"].profile_unknown_refresh_seconds < 0:
+        raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]
-    if chart.requests_per_minute < 1 or chart.bars_per_request < 1:
-        raise ConfigError("[chart] requests_per_minute and bars_per_request must be at least 1")
-    if chart.quiet_requests_per_minute < chart.requests_per_minute:
-        raise ConfigError("[chart] quiet_requests_per_minute must be at least requests_per_minute")
+    if chart.bars_per_request < 1 or chart.read_timeout_seconds < 1:
+        raise ConfigError("[chart] bars_per_request and read_timeout_seconds must be at least 1")
     if chart.closed_day_settle_seconds < 0:
         raise ConfigError("[chart] closed_day_settle_seconds must not be negative")
     if chart.live_ttl_seconds <= 0 or chart.session_lookback_days < 1:
@@ -1198,25 +1230,17 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           f"other than cache_dir, not {chart.feed_dir!r}")
     if chart.feed_poll_seconds <= 0:
         raise ConfigError("[chart] feed_poll_seconds must be above 0")
-    for env_name, env_config in environments.items():
-        one_read = (env_config.http_connect_timeout_seconds
-                    + env_config.http_read_timeout_seconds + chart.feed_poll_seconds)
-        if chart.feed_answer_timeout_seconds <= one_read:
-            raise ConfigError("[chart] feed_answer_timeout_seconds must be above one bars read "
-                              f"of [environments.{env_name}] (connect + read timeout + "
-                              "feed_poll_seconds)")
+    if chart.feed_answer_timeout_seconds <= chart.read_timeout_seconds + chart.feed_poll_seconds:
+        raise ConfigError("[chart] feed_answer_timeout_seconds must be above one Massive read "
+                          "(read_timeout_seconds + feed_poll_seconds)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
-                          "pruned day a 1d or 5d range still reads is read again from Webull)")
-    if chart.webull_enabled:
-        for name, env in environments.items():
-            check_chart_slice(chart, name, env)
+                          "pruned day a 1d or 5d range still reads is read again from Massive)")
     reserve = built["market_data"].discovery_bars_reserve_requests
     for name, env in environments.items():
         count, _ = env.route_limits.get(BARS_ROUTE,
                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-        # Discovery reads only while a session runs, so against the bot's daytime slice.
-        bot_count = count - (chart.requests_per_minute if chart.webull_enabled else 0)
+        bot_count = count  # the bot's whole bars limit: no other process reads Webull bars
         if not 0 <= reserve < bot_count:
             raise ConfigError(f"[market_data] discovery_bars_reserve_requests must be at least 0 "
                               f"and below the bot's bars route limit of [environments.{name}] "
@@ -1266,6 +1290,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not alerts_cfg.push_tokens_file.strip():
         raise ConfigError("[alerts] push_tokens_file must name a file")
     check_live_activity(built["live_activity"], alerts_cfg)
+    if (built["live_activity"].keepalive_seconds > 0
+            and built["live_activity"].keepalive_seconds <= built["api"].poll_seconds):
+        # The keep-alive goes one look early so the next push meets refresh_at.
+        raise ConfigError("[live_activity] keepalive_seconds must be above [api] poll_seconds")
     check_offsite_alarm(built["offsite_alarm"])
     strategy: StrategySelection = built["strategy"]
     if strategy.active in strategy.observers:
@@ -1322,6 +1350,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
+    if live.routine_priority not in APNS_PRIORITIES:
+        raise ConfigError("[live_activity] routine_priority must be 5 or 10 (APNs priorities)")
     if live.keepalive_seconds > 0 and live.stale_after_seconds <= live.keepalive_seconds:
         # A stale date the next keep-alive cannot beat would mark every calm activity stale.
         raise ConfigError("[live_activity] stale_after_seconds must be above keepalive_seconds")
@@ -1352,21 +1382,6 @@ def check_history_share(orders: OrdersConfig, name: str, env: EnvironmentConfig)
             f"[orders] history_fill_max_pages every history_fill_poll_seconds ({engine} per "
             f"{window} s) must fit the order-history route limit of [environments.{name}] "
             f"({count} per {window} s)")
-
-
-def check_chart_slice(chart: ChartConfig, name: str, env: EnvironmentConfig) -> None:
-    """With the chart on, the bot's bars limit in `env` loses `[chart] requests_per_minute` per
-    60 s to the API (`quiet_requests_per_minute` while no session runs): refuse a bars limit over
-    another window or one either slice would empty."""
-    count, window = env.route_limits.get(BARS_ROUTE,
-                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-    if window != SECONDS_PER_MINUTE:
-        raise ConfigError(f"[chart] needs the bars route limit of [environments.{name}] per "
-                          f"{SECONDS_PER_MINUTE} s to carve its slice from, not per {window} s")
-    if max(chart.requests_per_minute, chart.quiet_requests_per_minute) >= count:
-        raise ConfigError(f"[chart] requests_per_minute and quiet_requests_per_minute must be "
-                          f"below the bars route limit of [environments.{name}] ({count} per "
-                          f"{SECONDS_PER_MINUTE} s)")
 
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-\"\.]+)\s*=")

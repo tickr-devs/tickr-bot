@@ -1,0 +1,9 @@
+{
+  "protocol": 1,
+  "epoch": "5f0c2a9e71d4b836",
+  "server_now": "2026-11-16T15:00:00.123Z",
+  "access_expires_at": "2026-11-16T15:15:00.123Z",
+  "beat_seconds": "5",
+  "silent_seconds": "30",
+  "type": "hello"
+}

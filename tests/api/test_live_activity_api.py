@@ -38,8 +38,9 @@ def test_a_live_activity_is_served_as_last_pushed(api, settings):  # noqa: F811
     status, answer = _get(api[0])
     assert status == 200
     assert errors(schema("live-activity-v1"), answer) == []
-    # A state file written before `stop_watched` and `silent_stops` reads them as their defaults.
-    served = {**CONTENT, "silent_stops": None,
+    # A state file written before `stop_watched`, `silent_stops`, `pushed_at` and `refresh_at`
+    # reads them as their defaults.
+    served = {**CONTENT, "silent_stops": None, "pushed_at": None, "refresh_at": None,
               "positions": [{**CONTENT["positions"][0], "stop_watched": False}]}
     assert answer == {"active": True, "content": served, "api_version": 1}
 

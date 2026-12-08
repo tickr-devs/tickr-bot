@@ -31,6 +31,8 @@ from .test_apns import APNS, AT, IOS, MACOS, Clock, Wire, environ, key  # noqa: 
 
 ROOT = Path(__file__).resolve().parents[2]
 BOT = ROOT / "config" / "bot.toml"
+# The APNs priority of the shipped routine pushes (price refreshes, keep-alives).
+ROUTINE = str(config_module.load(BOT).live_activity.routine_priority)
 ALERT_TOKEN = "a1" * 32
 START_TOKEN = "c3" * 32
 UPDATE_TOKEN = "d4" * 32
@@ -151,6 +153,7 @@ def test_start_at_the_first_fill_then_updates_only_on_change(world):
         "state": "open", "day_pnl_cents": -107, "stops_confirmed_at": None,
         "reason_code": None, "alarm_symbol": None, "status_at": int(world.now.at.timestamp()),
         "silent_stops": None,
+        "pushed_at": aps["timestamp"], "refresh_at": aps["timestamp"] + live.keepalive_seconds,
         "positions": [{"symbol": "ABCD", "last": "12.40", "stop": "11.90", "target": None,
                        "unrealized_cents": 60, "stop_verified": False, "stop_watched": False}]}
     # Nothing changed: no push, however often it looks.
@@ -170,7 +173,7 @@ def test_the_stop_confirmed_is_an_update_and_its_time_rides_along(world):
     event, calls = world.look(positions=(POSITION,))
     assert event is Event.UPDATE
     assert [_token(c) for c in calls] == [UPDATE_TOKEN]  # the iOS app's update token only
-    assert calls[0][2]["apns-priority"] == "5"
+    assert calls[0][2]["apns-priority"] == ROUTINE
     assert "attributes" not in _aps(calls[0])
     confirmed = int(world.now.at.timestamp())
     assert _aps(calls[0])["content-state"]["stops_confirmed_at"] == confirmed
@@ -292,32 +295,41 @@ def test_every_start_and_update_carries_the_stale_date_and_end_none(world):
     assert "stale-date" not in _aps(calls[0])  # the end
 
 
-def test_a_calm_day_is_kept_alive_with_the_same_content_at_priority_5(world):
+def test_a_calm_day_is_kept_alive_with_the_same_content_at_the_routine_priority(world):
     live = world.cfg.live_activity
     world.look(positions=(POSITION,))
     shown = json.loads((world.data / live.state_file).read_text())["content"]
-    assert world.look(live.keepalive_seconds - 1, positions=(POSITION,)) == (None, [])
-    event, calls = world.look(1, positions=(POSITION,))
+    early = live.keepalive_seconds - int(world.cfg.api.poll_seconds)
+    assert world.look(early - 1, positions=(POSITION,)) == (None, [])
+    event, calls = world.look(1, positions=(POSITION,))  # one look early: sent by refresh_at
     assert event is Event.UPDATE
     aps = _aps(calls[0])
-    assert calls[0][2]["apns-priority"] == "5"
-    assert aps["content-state"] == shown  # nothing new: only the stale date moves on
+    assert calls[0][2]["apns-priority"] == ROUTINE
+    now = int(world.now.at.timestamp())
+    assert now <= shown["refresh_at"]  # the countdown never runs out before the push is sent
+    # Nothing new: only the stale date and the push's own times move on.
+    assert aps["content-state"] == {**shown, "pushed_at": now,
+                                    "refresh_at": now + live.keepalive_seconds}
+    kept = json.loads((world.data / live.state_file).read_text())["content"]
+    assert kept["pushed_at"] == now  # GET /live-activity serves the keep-alive's times
     assert aps["stale-date"] == int(world.now.at.timestamp()) + live.stale_after_seconds
     assert world.look(positions=(POSITION,)) == (None, [])  # the next one a keep-alive later
 
 
-def test_the_keep_alive_never_holds_back_a_due_price_refresh(cfg, store, environ):  # noqa: F811
-    live = replace(cfg.live_activity, keepalive_seconds=60, stale_after_seconds=120,
-                   pnl_refresh_seconds=90)
+def test_a_price_refresh_waits_the_least_gap_after_any_push(cfg, store, environ):  # noqa: F811
+    live = replace(cfg.live_activity, keepalive_seconds=15, stale_after_seconds=120,
+                   pnl_refresh_seconds=5)
     world = World(replace(cfg, live_activity=live), store, environ)
     world.look(positions=(POSITION,))
-    _, calls = world.look(60, positions=(POSITION,))
-    assert calls[0][2]["apns-priority"] == "5"  # the keep-alive
+    _, calls = world.look(15, positions=(POSITION,))
+    assert calls[0][2]["apns-priority"] == ROUTINE  # the keep-alive
     moved = account(world.now.at, positions=(contract.AccountPosition(
         "ABCD", Decimal("10"), Decimal("12.34"), Decimal("12.50"), None, Decimal("1.60")),))
-    late = world.now.at + timedelta(seconds=30)
-    event, calls = world.look(30, account_doc=replace(moved, read_at=late), positions=(POSITION,))
-    assert event is Event.UPDATE  # 90 s after the last content push, not after the keep-alive
+    soon = replace(moved, read_at=world.now.at + timedelta(seconds=4))
+    assert world.look(4, account_doc=soon, positions=(POSITION,)) == (None, [])
+    later = replace(moved, read_at=world.now.at + timedelta(seconds=1))
+    event, calls = world.look(1, account_doc=later, positions=(POSITION,))
+    assert event is Event.UPDATE  # 5 s after the keep-alive, the least gap after any push
     assert _aps(calls[0])["content-state"]["positions"][0]["last"] == "12.50"
 
 
@@ -402,7 +414,9 @@ def test_a_silent_alarm_is_pushed_again_after_each_regular_open_or_close(world):
     assert call[2]["apns-priority"] == "10"
     assert _token(call) == UPDATE_TOKEN
     # The same alarm, drawn again: the broker stop no longer acts after the close.
-    assert _aps(call)["content-state"] == {**alarm, "silent_stops": "none"}
+    assert _aps(call)["content-state"] == {**alarm, "silent_stops": "none",
+                                           "pushed_at": _aps(call)["timestamp"]}
+    assert alarm["refresh_at"] is None  # no keep-alive follows a silent alarm
     # Once per boundary, also across a restart: nothing more until the next open.
     _silence(world, 3600)
     assert world.publisher.step() is None
@@ -891,7 +905,7 @@ def test_the_content_state_has_exactly_the_agreed_fields():
     content = live_activity.ContentState(ActivityState.OPEN, 0, (), None, None, None)
     assert set(content.jsonable()) == {"state", "day_pnl_cents", "positions",
                                        "stops_confirmed_at", "reason_code", "alarm_symbol",
-                                       "status_at", "silent_stops"}
+                                       "status_at", "silent_stops", "pushed_at", "refresh_at"}
     position = live_activity.ActivityPosition("A", Decimal("1E+1"), None, None, None)
     assert contract.to_jsonable(position)["last"] == "10"  # a decimal string, never a float
 
@@ -904,10 +918,10 @@ def test_cents_round_half_even():
 # ---------------------------------------------------------------- config and isolation
 
 
-def test_shipped_on_with_the_refresh_at_the_keepalive():
+def test_shipped_on_with_the_refresh_within_the_keepalive():
     live = config_module.load(BOT).live_activity
     assert (live.enabled, live.end_linger_seconds) == (True, 0)
-    assert live.pnl_refresh_seconds == live.keepalive_seconds
+    assert 0 < live.pnl_refresh_seconds < live.keepalive_seconds < live.stale_after_seconds
 
 
 def _copy(tmp_path: Path, text: str) -> Path:
@@ -1070,7 +1084,7 @@ def test_the_refresh_pushes_the_moved_bid(cfg, store, environ):  # noqa: F811
     world.now.at += timedelta(seconds=refresh)
     _quotes(world, "12.50")
     event, calls = world.look(after=0, positions=(POSITION,))
-    assert event is Event.UPDATE and calls[0][2]["apns-priority"] == "5"
+    assert event is Event.UPDATE and calls[0][2]["apns-priority"] == ROUTINE
     assert _row(calls[0])["unrealized_cents"] == 160
 
 

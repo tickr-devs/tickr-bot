@@ -17,7 +17,7 @@ cannot send without a CORS preflight, and this server answers no preflight.
 The API never talks to the broker's trading or account routes and never changes bot state
 itself: it reads the bot's status file and drops command files into the inbox. The bot decides,
 acts and journals. The one market-data read, GET /chart, goes through its own source and request
-budget (api/chart.py), off unless `[chart] webull_enabled`.
+budget (api/chart.py), off unless `[chart] massive_enabled`.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ import contextlib
 import fcntl
 import hashlib
 import hmac
+import io
 import ipaddress
 import json
 import math
@@ -40,6 +41,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from email.message import Message
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
@@ -55,6 +57,7 @@ from tickr.api import (
     contract,
     devices,
     flow,
+    live,
     revocation,
     sessions,
     settled,
@@ -259,6 +262,7 @@ class ApiSettings:
     poll_seconds: Decimal
     max_request_body_bytes: int
     request_timeout_seconds: Decimal  # per socket read or write, both listeners
+    live: live.LiveSettings  # [api] live_*: the apps' live socket, GET /live (api/live.py)
     max_pending_commands: int
     history: HistoryPaths
     decisions: Path  # <decisions_dir>/<environment>, read by GET /explain
@@ -340,6 +344,14 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         raise ConfigError("[api] remote_port must differ from port")
     if api.request_timeout_seconds <= 0:
         raise ConfigError("[api] request_timeout_seconds must be positive")
+    if min(api.live_max_sockets, api.live_max_sockets_per_device, api.live_read_workers,
+           api.live_max_frame_bytes, api.live_max_watches, api.live_frames_per_minute) <= 0 \
+            or min(api.live_beat_seconds, api.live_auth_recheck_seconds,
+                   api.live_send_timeout_seconds, api.live_fast_watch_seconds,
+                   api.live_watch_seconds) <= 0:
+        raise ConfigError("[api] live_* counts and seconds must be positive")
+    if api.live_silent_seconds <= api.live_beat_seconds:
+        raise ConfigError("[api] live_silent_seconds must be above live_beat_seconds")
     if not 0 <= api.demo_port <= MAX_PORT or api.demo_port in (api.port, api.remote_port):
         raise ConfigError(f"[api] demo_port must be 0 (none) or a port 1-{MAX_PORT} other than "
                           "port and remote_port")
@@ -455,6 +467,17 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         poll_seconds=api.poll_seconds,
         max_request_body_bytes=api.max_request_body_bytes,
         request_timeout_seconds=api.request_timeout_seconds,
+        live=live.LiveSettings(
+            max_sockets=api.live_max_sockets,
+            max_sockets_per_device=api.live_max_sockets_per_device,
+            beat_seconds=api.live_beat_seconds, silent_seconds=api.live_silent_seconds,
+            auth_recheck_seconds=api.live_auth_recheck_seconds,
+            read_workers=api.live_read_workers, max_frame_bytes=api.live_max_frame_bytes,
+            max_watches=api.live_max_watches, frames_per_minute=api.live_frames_per_minute,
+            send_timeout_seconds=api.live_send_timeout_seconds,
+            fast_watch_paths=api.live_fast_watch_paths,
+            fast_watch_seconds=api.live_fast_watch_seconds,
+            watch_seconds=api.live_watch_seconds),
         max_pending_commands=api.max_pending_commands,
         history=HistoryPaths.from_config(cfg),
         decisions=DecisionLog.from_config(cfg).directory,
@@ -577,6 +600,10 @@ class ApiServer(ThreadingHTTPServer):
         self.pair_lock = threading.Lock()
         # Open live-on challenges, one book for both listeners (in memory: a restart voids them).
         step_up = settings.step_up
+        # The apps' open live sockets (api/live.py), one registry for both listeners: a sign-out
+        # or a refresh on either closes them. Its epoch tells the apps every rev restarted.
+        self.live = shared.live if shared is not None else live.Registry(settings.live)
+        self.live_epoch = shared.live_epoch if shared is not None else live.new_epoch()
         self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
             lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
             max_open=step_up.max_open)
@@ -1167,6 +1194,23 @@ SETTINGS_ROLLBACK = "/settings/rollback"  # POST only: applies an earlier versio
 SETTINGS_HISTORY = "/settings/history"  # GET: every journaled settings version
 ALERT_ROUTING = "/alerts/routing"  # PUT only: one cell of the owner's alert routing
 DAY_PREFIX = "/days/"
+# The GET routes the apps' live socket serves and may watch (api/live.py): every JSON read but the
+# page and the minimum app build, which an app reads before it has a token.
+LIVE_READS = frozenset(GET_ROUTES) - {"/", APP_SUPPORT}
+# The writes the live socket serves: every command and change the apps send. Sign-in, refresh,
+# sign-out, pairing and push tokens stay HTTP (they make or give up the credential, or run while
+# the app is in the background).
+LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
+                        | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
+                           ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
+                           ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
+                           ("PUT", ALERT_ROUTING)})
+# Upgrade headers a request run on the socket does not inherit: the upgrade's own, and the body's.
+LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "content-type",
+                                  IDEMPOTENCY_HEADER.lower(), "origin", "cookie"})
+# The close code of a check that refused the socket's device, by the error it answered.
+LIVE_CLOSES = {"unauthorized": live.REVOKED, "app_update_required": live.APP_TOO_OLD,
+               "unavailable": live.UNAVAILABLE}
 # Headers a proxy adds to a request it forwards (Go's ReverseProxy, which `tailscale serve` is,
 # adds X-Forwarded-For; Tailscale adds its identity headers). The remote port's loopback Host is
 # for a client on this Mac only: a request carrying any of these came through the proxy, whose
@@ -1221,6 +1265,11 @@ class Handler(BaseHTTPRequestHandler):
     _last_error: str | None = None  # the error code last answered, read by _simulator_authorized
     # CORS headers on every answer to a request from the site's origin (api/websession.py).
     _web_extra: dict[str, str] = {}  # noqa: RUF012 - replaced, never mutated
+    # A request run on the live socket (`_live_call`): its answers, kept instead of written, and
+    # whether its device was already authorized by the socket (then `_guard` passes it).
+    _live_out: list[tuple[int, bytes, str, dict[str, str]]] | None = None
+    _live_inner = False
+    device_access_expires_at: datetime | None = None  # the bearer's access token's end, if any
 
     def setup(self) -> None:
         # Before the stdlib applies it to the socket: a client that stops sending (no request
@@ -1229,6 +1278,9 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
 
     def _send(self, code: int, body: bytes, content_type: str, extra: dict[str, str]) -> None:
+        if self._live_out is not None:  # a request run on the live socket: the answer is kept
+            self._live_out.append((code, body, content_type, extra))
+            return
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -1249,6 +1301,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(_ERROR_CODES[error], body, f"{JSON_TYPE}; charset=utf-8", extra or {})
 
     def _guard(self) -> bool:
+        if self._live_inner:
+            return True  # authorized by the live socket it runs on (`_live_check`)
         self.device_name = ""  # who the token belongs to; set once the request is authorized
         # The SHA-256 of the authorizing token, for a device in the device list (None: the
         # local app or the Simulator); set with the name.
@@ -1425,6 +1479,8 @@ class Handler(BaseHTTPRequestHandler):
         self.device_expires_at = (None if device.session is None
                                   else device.session.refresh_expires_at)
         self.device_family = None if device.session is None else device.session.family
+        self.device_access_expires_at = (None if device.session is None
+                                         else device.session.access_expires_at)
         return True
 
     def _authority_refused(self, session: devices.Session | None, account: str | None,
@@ -1618,6 +1674,9 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ methods
 
     def do_GET(self) -> None:  # noqa: N802 - stdlib naming
+        if self._path() == live.ROUTE and not self._live_inner:
+            self._live_upgrade()
+            return
         if not self._guard():
             return
         self.server.warmer.on_request(ny_date_of(self.server.clock()))
@@ -2380,6 +2439,7 @@ class Handler(BaseHTTPRequestHandler):
             _write_private(settings.devices_path, devices.render(paired))
             for name in ended:
                 self.server.challenges.void(name)
+                self._end_live(name, live.Closing(live.REVOKED, "this sign-in was ended"))
                 left = drop_push_tokens(settings, name)
                 self._device_session_alert(f"device {name!r} signed out: a security change on "
                                            f"its account ended its sign-in{left}")
@@ -2389,6 +2449,7 @@ class Handler(BaseHTTPRequestHandler):
         except sessions.RefreshRefused as exc:
             if exc.revoked is not None:
                 self.server.challenges.void(exc.revoked)
+                self._end_live(exc.revoked, live.Closing(live.REVOKED, "this sign-in was ended"))
                 kept = devices.without(paired, exc.revoked)
                 if kept is not None:
                     _write_private(settings.devices_path, devices.render(kept))
@@ -2410,6 +2471,9 @@ class Handler(BaseHTTPRequestHandler):
         # One write retires the presented token and records the new one, before the answer.
         _write_private(settings.devices_path, devices.render(renewed))
         name = device.name
+        # The old access token is gone: its sockets close now, never at a failing re-check.
+        self._end_live(name, live.Closing(live.ACCESS_EXPIRED, "this device renewed its token; "
+                                          "open a new socket with the new one"))
         try:
             # Under the pairing locks (the store lock is only ever taken inside them).
             settings.alerts.push_tokens.renew(
@@ -2450,6 +2514,132 @@ class Handler(BaseHTTPRequestHandler):
             issued = self.server.challenges.issue(name, self.server.clock())
         self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
 
+    # ------------------------------------------------------------ the live socket
+
+    def _live_upgrade(self) -> None:
+        """GET /live: open the apps' live socket (api/live.py). Only on the remote port, never
+        with an Origin header (an app sends none; a browser always does, so no page can open
+        it), and only after `_guard` authorized the bearer token and the app build exactly as
+        for any request. The upgrade is then checked by the WebSocket protocol and the socket
+        counted against the caps before `101` is sent."""
+        if not self.server.remote:
+            self._error("not_found", f"no resource {live.ROUTE!r}")
+            return
+        if self.headers.get("Origin") is not None:
+            self._error("forbidden_origin", "the live socket takes no Origin")
+            return
+        if not self._guard():
+            return
+        if self.device_name in ("", LOCAL_DEVICE):
+            self._error("unauthorized", "the live socket needs a device's bearer token",
+                        {"WWW-Authenticate": "Bearer"})
+            return
+        settings = self.server.settings.live
+        accepted = live.handshake(self.path, self.headers.items(), settings.max_frame_bytes)
+        if accepted is None:
+            self._error("bad_request", "GET /live needs a WebSocket upgrade (RFC 6455)")
+            return
+        switching, protocol = accepted
+        peer = live.Peer(device=self.device_name,
+                         access_expires_at=self.device_access_expires_at,
+                         call=self._live_call, authorize=self._live_check,
+                         readable=_live_readable, writable=_live_writable)
+        connection = live.Connection(self.connection, protocol, peer, settings,
+                                     self.server.clock, self.server.live_epoch)
+        refused = self.server.live.admit(connection)
+        if refused is not None:
+            self._error("unavailable", refused)
+            return
+        try:
+            self.connection.sendall(switching)
+            self.log_request(HTTPStatus.SWITCHING_PROTOCOLS)
+            self.close_connection = True
+            connection.run()
+        finally:
+            self.server.live.remove(connection)
+
+    def _live_inner_handler(self, method: str, target: str, key: str | None,
+                            body: bytes | None) -> Handler:
+        """A handler for one request run on this socket: the upgrade's headers (its token and
+        app build, never its body's or upgrade's), its device as authorized, and the answer
+        kept instead of written. A fresh object per request, so reads run side by side."""
+        inner = type(self).__new__(type(self))
+        inner.server = self.server
+        inner.client_address = self.client_address
+        inner.command = method
+        inner.path = target
+        inner.request_version = self.request_version
+        inner.requestline = f"{method} {target} (live)"
+        headers = Message()
+        for name, value in self.headers.items():
+            if name.lower() not in LIVE_DROPPED_HEADERS:
+                headers[name] = value
+        if key is not None:
+            headers[IDEMPOTENCY_HEADER] = key
+        if body is not None:
+            headers["Content-Type"] = JSON_TYPE
+            headers["Content-Length"] = str(len(body))
+        inner.headers = headers
+        inner.rfile = io.BytesIO(body or b"")
+        inner._live_out = []
+        inner._live_inner = True
+        inner._client = self._client
+        inner._web_extra = {}
+        inner.device_name = self.device_name
+        inner.device_sha = self.device_sha
+        inner.device_expires_at = self.device_expires_at
+        inner.device_family = self.device_family
+        inner.device_access_expires_at = self.device_access_expires_at
+        return inner
+
+    def _live_call(self, method: str, target: str, key: str | None,
+                   body: bytes | None) -> live.Answer:
+        """Run one route for the live socket as the handler runs it over HTTP; its answer."""
+        inner = self._live_inner_handler(method, target, key, body)
+        getattr(inner, f"do_{method}")()
+        return _live_answer(inner._live_out or [])
+
+    def _live_check(self) -> live.Closing | None:
+        """The socket's device checked again with the upgrade's token, before every command and
+        every `[api] live_auth_recheck_seconds`: still the same device entry and sign-in, not
+        revoked, its access token not expired, the sign-in authority and the app floor still
+        allowing it. None: allowed. Nothing here counts against the failed-token budget: the
+        socket presents no new credential, it only learns whether the one it was opened with
+        still holds."""
+        inner = self._live_inner_handler("GET", live.ROUTE, None, None)
+        if self.device_sha is None:  # the Simulator's token, checked against its hash file
+            if not inner._simulator_token_matches():
+                return _live_closing(inner._live_out or [])
+            return None if inner._app_supported() else _live_closing(inner._live_out or [])
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            try:
+                paired = load_devices(settings)
+                floors = revocation.load(settings.revocation_path)
+            except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
+                return live.Closing(live.UNAVAILABLE,
+                                    f"device_list_unreadable:{type(exc).__name__}")
+        device = next((d for d in paired if d.sha256 == self.device_sha), None)
+        if device is None or device.name != self.device_name or (
+                None if device.session is None else device.session.family) != self.device_family:
+            return live.Closing(live.REVOKED, "this socket's token is no longer the device's "
+                                "(signed out, revoked or renewed)")
+        session = device.session
+        if session is not None:
+            ended = revocation.refused(session, floors)
+            if ended is not None:
+                return live.Closing(live.REVOKED, ended)
+            if sessions.access_expired(device, self.server.clock()):
+                return live.Closing(live.ACCESS_EXPIRED, "the access token has expired; renew "
+                                    "it and open a new socket")
+            if inner._authority_refused(session, session.account, session.security_version):
+                return _live_closing(inner._live_out or [])
+        return None if inner._app_supported() else _live_closing(inner._live_out or [])
+
+    def _end_live(self, name: str, closing: live.Closing) -> None:
+        """Close every live socket of device `name` at once (its sign-out, a refresh, a revoke)."""
+        self.server.live.close_device(name, closing)
+
     def _sign_out(self) -> None:
         """DELETE /session with a device's bearer token: that device's token is revoked, 204.
         The Simulator's token is not a signed-in device and is refused."""
@@ -2467,6 +2657,7 @@ class Handler(BaseHTTPRequestHandler):
             if kept is not None:
                 _write_private(settings.devices_path, devices.render(kept))
         self.server.challenges.void(name)  # no challenge outlives its device's sign-in
+        self._end_live(name, live.Closing(live.REVOKED, "this device signed out"))
         # Tokens are dropped, then the alert is recorded, then the answer.
         left = drop_push_tokens(settings, name)
         self._device_session_alert(f"device {name!r} signed out{left}")
@@ -2833,6 +3024,39 @@ class Handler(BaseHTTPRequestHandler):
                         {"Allow": "GET, POST"})
 
     do_HEAD = do_PATCH = _not_allowed  # noqa: N815 - stdlib naming
+
+
+def _live_readable(target: str) -> bool:
+    """Whether the live socket serves (and may watch) GET `target` (path with its query)."""
+    path = target.split("?", 1)[0]
+    return path in LIVE_READS or path.startswith(DAY_PREFIX)
+
+
+def _live_writable(method: str, path: str) -> bool:
+    """Whether the live socket serves `method` `path` (a command or a change)."""
+    return (method, path) in LIVE_WRITES
+
+
+def _live_answer(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Answer:
+    """The one answer a route gave on the live socket: its status, its JSON body (an empty one
+    is `{}`) and its Retry-After. A route that answered nothing or not JSON is an internal
+    error, never passed on as it is."""
+    if len(sent) != 1 or not sent[0][2].startswith(JSON_TYPE):
+        return live.Answer(500, contract.dumps(ErrorV1("internal", "the route gave no single "
+                                                       "JSON answer")).encode("utf-8"))
+    code, body, _, extra = sent[0]
+    retry = extra.get("Retry-After")
+    return live.Answer(code, body or b"{}", int(retry) if retry and retry.isdigit() else None)
+
+
+def _live_closing(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Closing:
+    """The close for a check that refused the socket's device, from the error it answered."""
+    answer = _live_answer(sent)
+    try:
+        error = contract.loads(ErrorV1, answer.body)
+    except ContractError:
+        return live.Closing(live.REVOKED, "the device check failed")
+    return live.Closing(LIVE_CLOSES.get(error.error, live.REVOKED), error.cause)
 
 
 def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,

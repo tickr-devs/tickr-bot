@@ -47,6 +47,7 @@ REFUSALS = frozenset({
     "tickr.broker.budget.BudgetExhausted",
     "tickr.chartfeed.FeedRateLimited",
     "tickr.chartfeed.FeedUnavailable",
+    "tickr.data.massive_history.HistoryUnavailable",
 })
 
 

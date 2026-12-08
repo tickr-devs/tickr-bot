@@ -1,0 +1,19 @@
+{
+  "id": "r-43",
+  "status": 403,
+  "retry_after_seconds": null,
+  "body": {
+    "error": "forbidden_host",
+    "cause": "Host 'evil.example:8766' is not allowed",
+    "api_version": 1,
+    "cause_codes": [
+      {
+        "code": "host_not_allowed",
+        "params": {
+          "host": "'evil.example:8766'"
+        }
+      }
+    ]
+  },
+  "type": "reply"
+}
