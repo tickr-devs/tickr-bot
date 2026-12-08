@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import collections
 import datetime
+import json
 import math
 import threading
 import time
@@ -200,6 +201,33 @@ class _Run:
     regular_close: float | None = None
     regular_ms: int = -1
     post_traded: bool = False
+    floor_ms: int = -1  # bars of earlier minutes are inside a snapshot's volume: not added
+
+
+def read_snapshot(cfg: Config, opener: massive.Opener | None = None) -> list[dict[str, Any]]:
+    """Massive's full-market snapshot (`[massive] snapshot_path`): one row per ticker. The key
+    goes in the request header only, as every Massive read of the bot does."""
+    m = cfg.massive
+    headers = {"Authorization": "Bearer " + massive.credential(m.api_key_variable)}
+    body = massive._get(opener or massive._open, f"https://{m.api_host}{m.snapshot_path}",
+                        headers, m.http_timeout_seconds)
+    try:
+        page = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise ModelRefused("snapshot_unreadable", m.snapshot_path) from exc
+    rows = page.get("tickers") if isinstance(page, dict) else None
+    if not isinstance(rows, list) or not rows:
+        raise ModelRefused("snapshot_unreadable", "no tickers")
+    return rows
+
+
+def _snapshot_number(row: Mapping[str, Any], bar: str, key: str) -> float | None:
+    part = row.get(bar)
+    value = part.get(key) if isinstance(part, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
 
 
 class StreamTotals:
@@ -207,27 +235,42 @@ class StreamTotals:
     bar sink (`model.stream.GapBarSink`: `add`, `down`, `gap`, `refusal`) that keeps per symbol
     only the running values `SymbolDay` holds, so the whole market fits in a few megabytes.
 
-    A minute received again replaces that minute's volume (a stream sends a minute's bar once;
-    a repeat after a reconnect is the same minute). A bar of an earlier minute than the
-    symbol's latest adds its volume and leaves the price (`counts["late"]`).
+    A minute received again replaces that minute's volume (a repeat after a reconnect is the
+    same minute). A bar of an earlier minute than the symbol's latest adds its volume and
+    leaves the price (`counts["late"]`). The day is the clock's New York day, turned when the
+    clock turns; a bar of another day or before 04:00 is dropped (`counts["not_today"]`).
 
-    The day is the clock's New York day, turned when the clock turns; a bar of another day is
-    dropped (`counts["not_today"]`). The values are complete only when every bar of the day
-    since 04:00 was received: a start after the day's 04:00, or a connection drop, leaves them
-    incomplete, and `totals` refuses (`totals_gap`) for the rest of that day. There is no
-    repair from another source: the next day starts complete when the stream is up at its
-    start."""
+    Repair. A start after the day's 04:00 or a connection drop loses bars. Then `totals`
+    refuses (`totals_gap`) until one read of Massive's full-market snapshot
+    (`read_snapshot`) succeeds after the stream is back; the read is made by `totals` itself
+    and a failed one is tried again by the next call. Per ticker the snapshot gives:
+    - `min.t` / `min.c` / `min.v`: its latest minute bar (start ms, close, volume): the price and
+      the minute the stream continues from (a stream bar of that minute replaces `min.v`, a
+      bar of an earlier minute is already counted and is dropped, `counts["before_repair"]`);
+    - `min.av`: the volume since the snapshot's daily reset. Massive resets it before the
+      overnight session (21:00 New York the evening before), so after a repair the volume
+      includes the overnight session's shares, which the stream's own count from 04:00 leaves
+      out; the top actives can rank a little differently from the model's until the next day;
+    - `day.c`: the close of the regular-session day bar (zero before the first regular trade),
+      taken as the regular close when `min.t` is at or after the regular open. Massive's day
+      bar can end on the official closing print rather than the last regular minute bar's close;
+    - the post-market flag: `min.t` at or after the regular close.
+    Bars the stream delivers while the read is made are kept and applied on top of the
+    snapshot."""
 
-    def __init__(self, calendar: SessionCalendar,
-                 clock: Callable[[], int] = time.time_ns) -> None:
+    def __init__(self, cfg: Config, calendar: SessionCalendar,
+                 clock: Callable[[], int] = time.time_ns,
+                 snapshot: Callable[[], list[dict[str, Any]]] | None = None) -> None:
         self.calendar = calendar
         self.clock = clock
+        self.snapshot = snapshot if snapshot is not None else (lambda: read_snapshot(cfg))
         self.counts: collections.Counter[str] = collections.Counter()
         self._lock = threading.Lock()
         self._day = self._today()
         self._runs: dict[str, _Run] = {}
         self._gap: str | None = None
         self._open_drop = False
+        self._since_gap: list[tuple[str, int, float, float]] = []  # bars since the gap opened
         if self._now() >= self._bounds()[0]:
             self._gap = "started_after_day_start"
 
@@ -248,10 +291,13 @@ class StreamTotals:
         return hours.premarket_open, hours.regular_open, hours.regular_close
 
     def _follow_clock(self) -> None:
+        """Under the lock: turn the day with the clock; a drop open at or after the day's 04:00
+        makes the day incomplete (one before 04:00 that ended in time loses no bar of it)."""
         today = self._today()
         if today > self._day:
-            self._day, self._runs = today, {}
-            self._gap = "stream_down" if self._open_drop else None
+            self._day, self._runs, self._since_gap, self._gap = today, {}, [], None
+        if self._open_drop and self._gap is None and self._now() >= self._bounds()[0]:
+            self._gap, self._since_gap = "stream_down", []
 
     def add(self, message: Mapping[str, Any], arrived: Any) -> None:
         """One AM message (`sym`, `s` start in ms, `c` close, `v` volume)."""
@@ -260,40 +306,50 @@ class StreamTotals:
             close, volume = float(message["c"]), float(message["v"])
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelRefused("stream_message_unreadable", "an AM message") from exc
-        start = datetime.datetime.fromtimestamp(start_ms / MS_PER_S, datetime.UTC)
         with self._lock:
             self._follow_clock()
-            day_start, regular_open, regular_close = self._bounds()
-            if ny_date_of(start) != self._day or start < day_start:
-                self.counts["not_today"] += 1
-                return
-            run = self._runs.get(symbol)
-            if run is None:
-                run = self._runs[symbol] = _Run(close, start_ms, volume, volume)
-            elif start_ms == run.last_ms:
-                run.volume += volume - run.last_volume
-                run.last, run.last_volume = close, volume
-            elif start_ms > run.last_ms:
-                run.volume += volume
-                run.last, run.last_ms, run.last_volume = close, start_ms, volume
-            else:
-                run.volume += volume
-                self.counts["late"] += 1
-            if regular_open <= start < regular_close and start_ms >= run.regular_ms:
-                run.regular_close, run.regular_ms = close, start_ms
-            if start >= regular_close:
-                run.post_traded = True
+            if self._gap is not None:
+                self._since_gap.append((symbol, start_ms, close, volume))
+            self._apply(symbol, start_ms, close, volume)
+
+    def _apply(self, symbol: str, start_ms: int, close: float, volume: float) -> None:
+        start = datetime.datetime.fromtimestamp(start_ms / MS_PER_S, datetime.UTC)
+        day_start, regular_open, regular_close = self._bounds()
+        if ny_date_of(start) != self._day or start < day_start:
+            self.counts["not_today"] += 1
+            return
+        run = self._runs.get(symbol)
+        if run is None:
+            run = self._runs[symbol] = _Run(close, start_ms, volume, volume)
+        elif start_ms < run.floor_ms:
+            self.counts["before_repair"] += 1
+            return
+        elif start_ms == run.last_ms:
+            run.volume += volume - run.last_volume
+            run.last, run.last_volume = close, volume
+        elif start_ms > run.last_ms:
+            run.volume += volume
+            run.last, run.last_ms, run.last_volume = close, start_ms, volume
+        else:
+            run.volume += volume
+            self.counts["late"] += 1
+        if regular_open <= start < regular_close and start_ms >= run.regular_ms:
+            run.regular_close, run.regular_ms = close, start_ms
+        if start >= regular_close:
+            run.post_traded = True
 
     def down(self, down: Any, cause: str) -> None:
-        """The connection dropped: bars are lost until it is back, so the day is incomplete."""
+        """The connection dropped: bars are lost until it is back and the snapshot is read."""
         with self._lock:
-            self._follow_clock()
             self._open_drop = True
-            self._gap = "stream_down"
+            if self._gap is not None:
+                self._since_gap = []
+            self._follow_clock()
 
     def gap(self, down: Any, up: Any, cause: str) -> None:
-        """The bars are subscribed again; the day stays incomplete (class text)."""
+        """The bars are subscribed again: the next `totals` reads the snapshot."""
         with self._lock:
+            self._follow_clock()
             self._open_drop = False
 
     def refusal(self, cutoff: Any) -> str | None:
@@ -301,7 +357,49 @@ class StreamTotals:
             self._follow_clock()
             return None if self._gap is None else "totals_gap"
 
+    def _repair(self) -> None:
+        """Read the snapshot (outside the lock) and rebuild the day from it plus the bars
+        received since the gap opened; a failed read leaves the gap for the next call."""
+        with self._lock:
+            if self._open_drop:
+                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}")
+            day = self._day
+        try:
+            rows = self.snapshot()
+        except ModelRefused as exc:
+            raise ListsRefused("totals_gap", f"snapshot: {exc.cause}") from exc
+        day_start, regular_open, regular_close = self._bounds()
+        runs: dict[str, _Run] = {}
+        for row in rows:
+            ticker = row.get("ticker") if isinstance(row, dict) else None
+            start, close = _snapshot_number(row, "min", "t"), _snapshot_number(row, "min", "c")
+            if not isinstance(ticker, str) or start is None or close is None:
+                continue  # no minute bar since the reset: not traded, not ranked
+            minute_ms = int(start)
+            at = datetime.datetime.fromtimestamp(minute_ms / MS_PER_S, datetime.UTC)
+            if ny_date_of(at) != day or at < day_start:
+                continue
+            day_close = _snapshot_number(row, "day", "c")
+            regular = day_close if day_close and at >= regular_open else None
+            runs[ticker] = _Run(close, minute_ms, _snapshot_number(row, "min", "v") or 0.0,
+                                _snapshot_number(row, "min", "av") or 0.0, regular,
+                                minute_ms if regular is not None else -1,
+                                at >= regular_close, floor_ms=minute_ms)
+        with self._lock:
+            if self._day != day or self._open_drop:
+                raise ListsRefused("totals_gap", f"{self._day}: changed during the repair")
+            self._runs = runs
+            for bar in self._since_gap:
+                self._apply(*bar)
+            self._gap, self._since_gap = None, []
+            self.counts["repairs"] += 1
+
     def totals(self) -> tuple[datetime.date, Mapping[str, SymbolDay]]:
+        with self._lock:
+            self._follow_clock()
+            pending = self._gap is not None
+        if pending:
+            self._repair()
         with self._lock:
             self._follow_clock()
             if self._gap is not None:

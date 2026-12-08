@@ -555,6 +555,7 @@ class MassiveConfig:
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
     lists_size: int
+    snapshot_path: str
 
 
 @dataclass(frozen=True)

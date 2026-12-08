@@ -242,9 +242,25 @@ class Clock:
         return self.ns
 
 
-def _stream(at=None):
+class Snapshot:
+    def __init__(self, rows=None, fail=False):
+        self.rows, self.fail, self.reads = rows or [], fail, 0
+
+    def __call__(self):
+        self.reads += 1
+        if self.fail:
+            raise ModelRefused("http_failed", "TimeoutError")
+        return self.rows
+
+
+def _snap(sym, hour, minute, close, volume, av, day_close=0.0):
+    return {"ticker": sym, "day": {"c": day_close},
+            "min": {"t": _ns(hour, minute) // 10**6, "c": close, "v": volume, "av": av}}
+
+
+def _stream(at=None, snapshot=None):
     clock = Clock(_ns(3, 50) if at is None else at)
-    return StreamTotals(CALENDAR, clock), clock
+    return StreamTotals(CFG, CALENDAR, clock, snapshot or Snapshot()), clock
 
 
 def test_stream_totals_keep_the_running_values_of_every_symbol():
@@ -263,20 +279,76 @@ def test_stream_totals_keep_the_running_values_of_every_symbol():
     assert "CCC" not in totals
     assert (sink.counts["late"], sink.counts["not_today"]) == (1, 1)
     assert sink.refusal(None) is None
+    assert sink.snapshot.reads == 0
 
 
-def test_a_start_after_04_00_or_a_drop_refuses_the_day_and_the_next_day_is_whole():
-    late, _clock = _stream(_ns(9, 0))
-    with pytest.raises(ListsRefused, match="started_after_day_start"):
-        late.totals()
-    sink, clock = _stream()
+def test_a_start_after_04_00_is_repaired_from_the_snapshot_and_the_stream_continues():
+    snapshot = Snapshot([_snap("AAA", 16, 10, 12.5, 30, 1000, day_close=12.0),
+                         _snap("BBB", 9, 0, 3.0, 5, 50),
+                         _snap("OVN", 2, 0, 1.0, 9, 9),  # overnight only: not today's
+                         {"ticker": "NOP", "min": {}}])  # no minute bar since the reset
+    sink, clock = _stream(_ns(16, 10), snapshot)
+    assert sink.refusal(None) == "totals_gap"
+    sink.add(_am("AAA", 16, 9, 9.9, 99), clock.ns)  # inside the snapshot's volume: dropped
+    sink.add(_am("AAA", 16, 10, 12.6, 40), clock.ns)  # the snapshot's minute: replaces min.v
+    sink.add(_am("AAA", 16, 11, 12.7, 5), clock.ns)
+    day, totals = sink.totals()
+    assert day == TODAY and snapshot.reads == 1
+    assert totals["AAA"] == SymbolDay(12.7, 1015.0, 12.0, True)
+    assert totals["BBB"] == SymbolDay(3.0, 50.0, None, False)
+    assert set(totals) == {"AAA", "BBB"}
+    assert sink.counts["before_repair"] == 1
+    sink.totals()
+    assert snapshot.reads == 1
+
+
+def test_a_failed_snapshot_refuses_and_the_next_call_reads_again():
+    snapshot = Snapshot([_snap("AAA", 9, 0, 1.0, 1, 1)], fail=True)
+    sink, _clock = _stream(_ns(9, 1), snapshot)
+    with pytest.raises(ListsRefused, match="snapshot: http_failed"):
+        sink.totals()
+    snapshot.fail = False
+    assert sink.totals()[1]["AAA"].volume == 1.0
+    assert snapshot.reads == 2
+
+
+def test_a_drop_refuses_until_the_stream_is_back_and_the_snapshot_is_read():
+    snapshot = Snapshot([_snap("AAA", 10, 0, 2.0, 1, 77)])
+    sink, clock = _stream(snapshot=snapshot)
+    clock.ns = _ns(10, 0)
     sink.add(_am("AAA", 4, 1, 1.0, 1), clock.ns)
     sink.down(1, "closed")
-    sink.gap(1, 2, "closed")
     with pytest.raises(ListsRefused, match="stream_down"):
         sink.totals()
-    assert sink.refusal(None) == "totals_gap"
-    clock.ns = _ns(3, 0) + 24 * 3600 * 10**9  # Tuesday 03:00: the stream was up at the start
+    assert snapshot.reads == 0  # never read while the stream is down
+    sink.gap(1, 2, "closed")
+    assert sink.totals()[1]["AAA"] == SymbolDay(2.0, 77.0, None, False)
+
+
+def test_a_drop_that_ended_before_04_00_loses_nothing():
+    sink, clock = _stream(_ns(1, 0))
+    sink.down(1, "closed")
+    clock.ns = _ns(2, 1)
+    sink.gap(1, 2, "closed")
+    clock.ns = _ns(4, 0)
+    sink.add(_am("AAA", 4, 0, 1.0, 3), clock.ns)
+    clock.ns = _ns(10, 0)
+    assert sink.totals()[1]["AAA"].volume == 3.0
+    assert sink.snapshot.reads == 0
+
+
+def test_a_drop_open_at_04_00_makes_the_day_incomplete():
+    sink, clock = _stream(_ns(3, 0))
+    sink.down(1, "closed")
+    clock.ns = _ns(4, 5)
+    sink.gap(1, 2, "closed")
+    sink.totals()
+    assert sink.snapshot.reads == 1
+
+
+def test_the_next_day_starts_whole_when_the_stream_is_up_at_its_start():
+    sink, clock = _stream(_ns(9, 0), Snapshot(fail=True))
+    clock.ns = _ns(3, 0) + 24 * 3600 * 10**9
     day, totals = sink.totals()
     assert (day, dict(totals)) == (TODAY + datetime.timedelta(days=1), {})
 
@@ -289,3 +361,33 @@ def test_stream_totals_feed_the_lists():
     lists.load(TODAY, {"AAA": 10.0, "BBB": 10.0})
     assert symbols(lists.screener(ScreenerKind.GAINERS, ScreenerSession.PRE)) == ["AAA", "BBB"]
     assert symbols(lists.screener(ScreenerKind.TOP_ACTIVES)) == ["BBB", "AAA"]
+
+
+def test_read_snapshot_sends_the_key_in_the_header_only_and_refuses_an_empty_answer(monkeypatch):
+    import io
+    import json
+
+    from tickr.data.massive_lists import read_snapshot
+
+    monkeypatch.setenv(CFG.massive.api_key_variable, "key-canary")
+    seen = []
+
+    class Answer(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+    def opener(request, timeout):
+        seen.append((request.full_url, request.get_header("Authorization")))
+        return Answer(json.dumps(body).encode())
+
+    body = {"tickers": [{"ticker": "AAA"}]}
+    assert read_snapshot(CFG, opener) == [{"ticker": "AAA"}]
+    url, header = seen[0]
+    assert url == f"https://{CFG.massive.api_host}{CFG.massive.snapshot_path}"
+    assert "key-canary" not in url and header == "Bearer key-canary"
+    body = {"tickers": []}
+    with pytest.raises(ModelRefused, match="snapshot_unreadable"):
+        read_snapshot(CFG, opener)

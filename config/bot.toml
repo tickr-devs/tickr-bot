@@ -1352,6 +1352,10 @@ revision_report_quantiles = [0.5, 0.9, 0.99]
 # (TOPN of the pinned table code), so the bot trades from the lists the model was trained on; read by
 # tickr.data.massive_lists.
 lists_size = 500
+# REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
+# snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
+# stream drop; read by tickr.data.massive_lists.
+snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
