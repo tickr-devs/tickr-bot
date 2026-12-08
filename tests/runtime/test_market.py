@@ -983,7 +983,8 @@ def test_massive_drops_never_exit_a_position(tmp_path, phase):
     position alone. Real MarketRuntime + MassiveMarket; the loop passes once a second, `phase`
     is where in a pass the drop falls."""
     feed, holder = _MassiveFeed(), {}
-    market = MassiveMarket(CFG, FakeMarketData(), feed, now=lambda: holder["rig"].now,
+    rest = FakeMarketData()
+    market = MassiveMarket(CFG, rest, rest, rest, feed, now=lambda: holder["rig"].now,
                            on_error=lambda where, exc: None)
     rig = holder["rig"] = Rig(tmp_path, source=market)  # type: ignore[arg-type]
     t = rig.position()

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
 
 from tickr import config
-from tickr.data.base import BarSpan, SourceRefused, StreamNotice, StreamTrade
+from tickr.data.base import BarSpan, ScreenerSession, SourceRefused, StreamNotice, StreamTrade
+from tickr.data.massive_profiles import ProfilesUnavailable, UnknownSymbols
 from tickr.runtime.market import StreamInbox
+from tickr.runtime.massive_bars import BarsRefused, StreamBars
 from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
-from tickr.runtime.massive_market import MassiveMarket
+from tickr.runtime.massive_market import MassiveMarket, known_by
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,7 +87,7 @@ def rig(on_sleep=None):
         if on_sleep is not None:
             on_sleep(feed)
 
-    market = MassiveMarket(cfg, None, feed, now=lambda: AT,  # type: ignore[arg-type]
+    market = MassiveMarket(cfg, None, None, None, feed, now=lambda: AT,  # type: ignore[arg-type]
                            on_error=lambda where, exc: errors.append((where, exc)),
                            sleep=sleep, monotonic=clock.monotonic)
     return cfg, feed, clock, errors, market
@@ -172,6 +174,61 @@ def test_chart_bars_are_refused():
         market.history_bars("A", BarSpan.D, AT, 1)
 
 
+class Bars:
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    def bars(self, symbols, count, *, budget_reserve=0, session=None):
+        self.asked.append(list(symbols))
+        return []
+
+    def bars_before(self, symbols, end, count, *, budget_reserve=0):
+        self.asked.append(list(symbols))
+        return []
+
+    def last_arrival_ns(self):
+        return 10**18
+
+
+def test_bars_refuse_while_the_stream_cannot_vouch_for_them():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cutoffs: list[int] = []
+
+    class Refusing(Feed):
+        cause: str | None = "bars_gap"
+
+        def bars_refusal(self, cutoff_ns: int) -> str | None:
+            cutoffs.append(cutoff_ns)
+            return self.cause
+
+    feed, bars = Refusing(), Bars()
+    market = MassiveMarket(cfg, None, None, bars, feed, now=lambda: AT,  # type: ignore[arg-type]
+                           on_error=lambda where, exc: None, clock_ns=lambda: 10**18)
+    with pytest.raises(BarsRefused) as refused:
+        market.bars(["A"], 5)
+    assert refused.value.cause == "bars_gap" and bars.asked == []
+    lag = int(cfg.massive.bars_lane_lag_seconds * 10**9)
+    assert cutoffs == [10**18 - lag]
+    feed.cause = None
+    market.bars(["A"], 5)
+    assert bars.asked == [["A"]]
+
+
+def test_known_by_is_false_only_for_an_unknown_symbol():
+    class Profiles:
+        def profiles(self, symbols, *, budget_reserve=0):
+            if symbols == ["X"]:
+                raise UnknownSymbols(["X"])
+            if symbols == ["DOWN"]:
+                raise ProfilesUnavailable("download_failed", "test")
+            return []
+
+    known = known_by(Profiles())  # type: ignore[arg-type]
+    assert known("A") and not known("X")
+    with pytest.raises(ProfilesUnavailable):
+        known("DOWN")
+
+
 def test_subscribe_hands_the_book_the_stream_already_holds():
     _, feed, _, _, market = rig()
     market.snapshot(["A"])  # discovery followed A earlier
@@ -196,3 +253,57 @@ def test_a_book_that_is_not_firm_is_withdrawn_from_the_inbox():
     assert inbox.latest("A") is None and feed.ticks.book("A") is None
     feed.ticks.add("quotes", [quote_row("A", 1.2)], 3, "t")
     assert inbox.latest("A") is not None
+
+
+def test_bar_reads_through_a_start_a_drop_and_a_silent_stream():
+    """The real StreamBars behind MassiveMarket: refused until the bar subscription is
+    acknowledged, then until the start's hole has its first bar, served after it, refused
+    again after a drop until the next bar, and refused when no bar arrives for
+    `bars_stale_seconds`."""
+    from runtime.test_massive_bars import CALENDAR, PRE_OPEN, Rest, am, ns
+
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    s = 10**9
+    t0 = PRE_OPEN + timedelta(hours=1)
+    now = {"ns": ns(t0)}
+    rest = Rest()
+    bars = StreamBars(cfg, CALENDAR, lambda symbol: True, reference=rest,
+                      clock=lambda: now["ns"])
+    acked = {"ns": ns(t0) + s // 2}
+
+    class Stream(Feed):
+        def bars_refusal(self, cutoff_ns: int) -> str | None:
+            if cutoff_ns < acked["ns"]:
+                return "stream_not_acknowledged"
+            return bars.refusal(cutoff_ns)
+
+    market = MassiveMarket(cfg, None, None, bars, Stream(),  # type: ignore[arg-type]
+                           now=lambda: AT, on_error=lambda where, exc: None,
+                           clock_ns=lambda: now["ns"])
+
+    def cause_at(at_ns: int) -> str | None:
+        now["ns"] = at_ns
+        try:
+            market.bars(["AAA"], 5, session=ScreenerSession.PRE)
+        except BarsRefused as exc:
+            return exc.cause
+        return None
+
+    lag = int(cfg.massive.bars_lane_lag_seconds * s)
+    assert cause_at(ns(t0) + s) == "stream_not_acknowledged"
+    assert cause_at(ns(t0) + s // 2 + lag + s) == "bars_gap"  # acknowledged, no bar yet
+    for minute in range(2):
+        rest.put("AAA", t0 + timedelta(minutes=minute), 1.0)
+    bars.add(am("AAA", t0, 1.0), ns(t0) + 2 * s)
+    bars.add(am("AAA", t0 + timedelta(minutes=1), 1.0), ns(t0) + 62 * s)
+    assert cause_at(ns(t0) + 100 * s) is None
+    down, up = ns(t0) + 110 * s, ns(t0) + 145 * s
+    bars.down(down, "test")
+    bars.gap(down, up, "test")
+    acked["ns"] = up
+    assert cause_at(up + lag + s) == "bars_gap"  # back, but no bar since
+    rest.put("AAA", t0 + timedelta(minutes=2), 1.0)
+    bars.add(am("AAA", t0 + timedelta(minutes=2), 1.0), up + 5 * s)
+    assert cause_at(up + 60 * s) is None
+    stale = int(cfg.massive.bars_stale_seconds * s)
+    assert cause_at(up + 5 * s + stale + s) == "bars_stale"

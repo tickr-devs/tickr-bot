@@ -560,6 +560,8 @@ class MassiveConfig:
     bars_recent_minutes: int
     bars_before_lookback_days: int
     bars_kept_symbols: int
+    bars_lane_lag_seconds: Decimal
+    bars_stale_seconds: Decimal
     calendar_lookback_days: int
     revision_poll_enabled: bool
     revision_store_dir: str
@@ -1077,6 +1079,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
             or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
             or massive.bars_kept_symbols < 1
+            or massive.bars_lane_lag_seconds < 0 or massive.bars_stale_seconds <= 0
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE):
@@ -1086,7 +1089,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
-                          "and bars_kept_symbols at least 1, bars_recent_minutes covering the "
+                          "and bars_kept_symbols at least 1, bars_lane_lag_seconds not below 0, "
+                          "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
