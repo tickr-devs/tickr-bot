@@ -299,12 +299,14 @@ def test_a_calm_day_is_kept_alive_with_the_same_content_at_the_routine_priority(
     live = world.cfg.live_activity
     world.look(positions=(POSITION,))
     shown = json.loads((world.data / live.state_file).read_text())["content"]
-    assert world.look(live.keepalive_seconds - 1, positions=(POSITION,)) == (None, [])
-    event, calls = world.look(1, positions=(POSITION,))
+    early = live.keepalive_seconds - int(world.cfg.api.poll_seconds)
+    assert world.look(early - 1, positions=(POSITION,)) == (None, [])
+    event, calls = world.look(1, positions=(POSITION,))  # one look early: sent by refresh_at
     assert event is Event.UPDATE
     aps = _aps(calls[0])
     assert calls[0][2]["apns-priority"] == ROUTINE
     now = int(world.now.at.timestamp())
+    assert now <= shown["refresh_at"]  # the countdown never runs out before the push is sent
     # Nothing new: only the stale date and the push's own times move on.
     assert aps["content-state"] == {**shown, "pushed_at": now,
                                     "refresh_at": now + live.keepalive_seconds}

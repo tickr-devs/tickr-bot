@@ -1260,6 +1260,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not alerts_cfg.push_tokens_file.strip():
         raise ConfigError("[alerts] push_tokens_file must name a file")
     check_live_activity(built["live_activity"], alerts_cfg)
+    if (built["live_activity"].keepalive_seconds > 0
+            and built["live_activity"].keepalive_seconds <= built["api"].poll_seconds):
+        # The keep-alive goes one look early so the next push meets refresh_at.
+        raise ConfigError("[live_activity] keepalive_seconds must be above [api] poll_seconds")
     check_offsite_alarm(built["offsite_alarm"])
     strategy: StrategySelection = built["strategy"]
     if strategy.active in strategy.observers:

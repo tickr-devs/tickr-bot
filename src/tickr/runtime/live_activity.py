@@ -52,8 +52,9 @@ on the time (no broker stops outside the regular session), and a Live Activity i
 only when a push arrives.
 
 The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
-carries `aps.stale-date` = push time + `stale_after_seconds`, and after `keepalive_seconds`
-without a push the watchdog pushes the last content again at `routine_priority`. Every push carries
+carries `aps.stale-date` = push time + `stale_after_seconds`, and one look (`[api]
+poll_seconds`) before `keepalive_seconds` without a push the watchdog pushes the last content
+again at `routine_priority`, so that push is sent by `refresh_at`. Every push carries
 `pushed_at` and `refresh_at` (the latest time of the next push), which the app counts down to. A
 calm day so never goes stale; when it does anyway (Apple delays pushes) the app shows the
 last content in grey, "No update since". When the watchdog or the whole server stops, the
@@ -437,7 +438,10 @@ class Publisher:
             # Only when no end or update is due, nor the update that clears `bot_answering`:
             # those go to every update token first, and the start follows on a later look.
             event = Event.START
-        elif keepalive > 0 and unix - max(sent.sent_at, self._kept_at or 0) >= keepalive:
+        elif (keepalive > 0 and unix - max(sent.sent_at, self._kept_at or 0)
+              >= keepalive - self._config.api.poll_seconds):
+            # One look early: the look after this one may already be past refresh_at, and the
+            # card's countdown to refresh_at must not run out before the next push is sent.
             return self._keepalive(sent, unix)
         else:
             return None

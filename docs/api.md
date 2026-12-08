@@ -1577,7 +1577,8 @@ reading the file, since no publisher runs to update or end it. On
   alarm with "Other reason".
   `pushed_at` (unix seconds this content was pushed: a start, an update or a keep-alive) and
   `refresh_at` (when the next push is due at the latest: `pushed_at` plus `[live_activity]
-  keepalive_seconds`), so the card counts "Refresh m:ss" down to the next push and starts over
+  keepalive_seconds`; the keep-alive is sent up to one `[api] poll_seconds` before it, never
+  after, delivery time aside), so the card counts "Refresh m:ss" down to the next push and starts over
   on each one; `refresh_at` is null when no push is due (keep-alives off, the silent alarm, the
   end), both are null in the off-server alarm and in a state file written before them. Routine
   pushes (a price refresh, at least `pnl_refresh_seconds` after the last push, and the
