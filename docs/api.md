@@ -548,10 +548,8 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `universe_conflicting_rows`, `universe_exchange`, `universe_currency`,
   `universe_type_unknown`, `universe_type` (each {measured});
 - latest size: `binding_not_proven`; chart: `no_chart_bars` {interval, source, symbol, range};
-- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] webull_enabled = false`),
-  `chart_check_not_run` {environment}, `chart_check_not_passed` {verdict, environment},
-  `chart_check_unreadable` {folder, error}, `chart_check_error` {error} (the chart probe C1
-  gate), `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
+- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] massive_enabled = false`),
+  `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
   a read's `chart_read_budget` {detail} (429), `chart_data_delayed` {minutes, symbols, or
   detail}, `chart_symbol_unknown` {detail}, `chart_read_failed` {error, detail}, a calendar's
   `calendar_error` {detail}; the query's `chart_symbol_invalid` {symbol},
@@ -1345,8 +1343,6 @@ name, `tests/test_config.py`.)
     a host without machine services (`[api] system_services = "none"`).
   Then, for each environment that requires owner authorization:
   - `keys`: `keys_present` (`unknown` when null).
-  - `data_probe`: chart probe C1 recorded as passed for that environment (the hard gate of
-    `docs/webull-facts.md` section C; `probes.chart_client_gate`). C2 is not a gate there.
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 
@@ -1736,7 +1732,7 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Daily candles: one D bar per New York date; `1w` (from Monday) and `1mo` (from the 1st) are
   merged from them; their `start` is 00:00 New York time of the candle's first calendar day and
   `extended` is false. The range start is moved back to the start of its week or month, so the
-  first candle is whole. Daily bars are forward-adjusted, minute bars are not (SDK docstring).
+  first candle is whole. Daily bars are split-adjusted, minute bars are not.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact decimals.
 - Cache: a session's M1 bars are kept on disk under `<data_dir>/<[chart] cache_dir>/
@@ -1747,31 +1743,17 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   session the daily series is kept until the next pre-market opens.
 - Pruning: the disk cache grows by one file per symbol and settled day charted (about 100 KB each
   at most); `tickr maintain --apply` deletes day files older than `[chart] cache_max_age_days`
-  (docs/operations.md). A pruned day is read from Webull again when charted.
-- Budget: the chart has its own request budget, `[chart] requests_per_minute` per 60 s, never the
-  bot's; while no session runs (from a minute after the extended close to a minute before the next
-  pre-market, weekends and holidays) it is `[chart] quiet_requests_per_minute`, and the bot side
-  gives that much up meanwhile, so the two together stay within one bars route limit. A 1d/5d range costs at most one request per uncached session, a daily range one, so a
-  cold 5d can need more than one window. When the budget refuses a read, reading stops: the answer
-  is `200` with what was read so far and `pending` (above); for 1d/5d that is the newest sessions
-  up to the refused one, one contiguous run (an older session behind it is not added even when it
-  is cached). Every session read is cached as usual, so the next ask after the wait reads only
-  what is missing. Only a refusal that cannot say when the budget refills is `429 rate_limited`;
-  nothing is queued or retried.
-  With the chart on, the bot's own budget for the bars route is lowered by the same number, so the
-  two processes together never pass one route limit (docs/webull-facts.md, section C).
-- Off by default: `[chart] webull_enabled = false` answers every chart `503 unavailable` with that
-  cause. Turned on, the API first looks for the chart probe C1: until the newest
-  `python -m tickr.probes chart-client` run recorded for the environment (`summary.json`
-  under `<data_dir>/<[probe] evidence_dir>/`) says `passed`, it builds no Webull client and every
-  chart is `503 unavailable` with that cause; it looks once, when it starts. After that,
-  `python -m tickr.api` builds its own Webull market-data client in a
-  background thread once it serves (status and commands never wait for it, even while the token
-  awaits confirmation): it needs the app key and secret in its environment (the launchd job and
-  the container do not load them for the API today) and uses the environment's token folder; it
-  never reads the account id and refuses any non-market-data route. Until the client is ready
-  `/chart` answers `503` "starting"; if it cannot be built, `503` with the cause. The gate for
-  turning it on is in docs/webull-facts.md, section C (C1 and C2, C1 in that environment). `tickr demo` serves its simulated world here (regular session only).
+  (docs/operations.md). A pruned day is read from Massive again when charted.
+- Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
+  (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
+  per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
+  daily bars. A source that refuses for its own request limit stops reading: the answer is `200`
+  with what was read so far and `pending` (above); for 1d/5d that is the newest sessions up to
+  the refused one, one contiguous run. Only a refusal that cannot say when to ask again is
+  `429 rate_limited`; nothing is queued or retried.
+- Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
+  Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
+  `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
 - Delayed data (`delay_minutes` not 0), a failed read or a calendar refusal is `503 unavailable`
   with the cause.
 

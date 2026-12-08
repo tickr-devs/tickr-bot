@@ -685,44 +685,15 @@ def _copy_in(tmp_path: Path, name: str, text: str) -> Path:
     return _copy(tmp_path / name, text)
 
 
-def _chart_on(text: str | None = None) -> str:
-    return (text or BOT.read_text("utf-8")).replace("webull_enabled = false",
-                                                    "webull_enabled = true", 1)
-
-
-def _chart_off(text: str | None = None) -> str:
-    return (text or BOT.read_text("utf-8")).replace("webull_enabled = true",
-                                                    "webull_enabled = false", 1)
-
-
-def test_chart_slice_is_checked_when_the_config_loads(tmp_path):
-    """With the chart on, its slice must fit below every environment's bars limit, counted per
-    60 s: refused at load, not later when the bot builds its budget."""
-    loaded = config.load(_copy_in(tmp_path, "ok", _chart_on()))
-    assert loaded.chart.webull_enabled
-    smallest = min(e.requests_per_route_per_minute for e in loaded.environments.values())
-    too_big = f"requests_per_minute = {smallest}"
-    text = BOT.read_text("utf-8").replace("\nrequests_per_minute = 4", "\n" + too_big, 1)
-    text = text.replace("quiet_requests_per_minute = 12", f"quiet_{too_big}", 1)
-    off = config.load(_copy_in(tmp_path, "off", _chart_off(text)))
-    assert off.chart.requests_per_minute == off.chart.quiet_requests_per_minute == smallest
-    with pytest.raises(config.ConfigError, match="must be below the bars route limit"):
-        config.load(_copy_in(tmp_path, "big", _chart_on(text)))
-    # The quiet-hours slice alone may not empty the bot's bars limit either.
-    quiet = BOT.read_text("utf-8").replace("quiet_requests_per_minute = 12", f"quiet_{too_big}", 1)
-    with pytest.raises(config.ConfigError, match="must be below the bars route limit"):
-        config.load(_copy_in(tmp_path, "quiet-big", _chart_on(quiet)))
-    # ...and is never smaller than the daytime one.
-    smaller = BOT.read_text("utf-8").replace("quiet_requests_per_minute = 12",
-                                             "quiet_requests_per_minute = 3", 1)
-    with pytest.raises(config.ConfigError, match="at least requests_per_minute"):
-        config.load(_copy_in(tmp_path, "quiet-small", smaller))
-    window = BOT.read_text("utf-8").replace(
-        SANDBOX_ROUTE_LIMITS, f'route_limits = {{ "{config.BARS_ROUTE}" = [50, 30] }}', 1)
-    window_off = config.load(_copy_in(tmp_path, "window-off", _chart_off(window)))
-    assert window_off.chart.webull_enabled is False
-    with pytest.raises(config.ConfigError, match="per 60 s"):
-        config.load(_copy_in(tmp_path, "window", _chart_on(window)))
+def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
+    text = BOT.read_text("utf-8").replace("read_timeout_seconds = 15", "read_timeout_seconds = 20",
+                                          1)
+    with pytest.raises(config.ConfigError, match="feed_answer_timeout_seconds must be above"):
+        config.load(_copy_in(tmp_path, "slow", text))
+    zero = BOT.read_text("utf-8").replace("read_timeout_seconds = 15", "read_timeout_seconds = 0",
+                                          1)
+    with pytest.raises(config.ConfigError, match="read_timeout_seconds must be at least 1"):
+        config.load(_copy_in(tmp_path, "zero", zero))
 
 
 def test_bars_route_constant_is_the_adapter_route():
@@ -732,7 +703,8 @@ def test_bars_route_constant_is_the_adapter_route():
 
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
-    text = BOT.read_text("utf-8").replace('cache_dir = "chart"', f'cache_dir = "{bad}"', 1)
+    text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',
+                                          1)
     with pytest.raises(config.ConfigError, match="cache_dir must be one plain folder"):
         config.load(_copy(tmp_path, text))
 

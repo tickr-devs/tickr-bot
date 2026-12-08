@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -51,19 +50,14 @@ def test_settings_come_from_the_environment(tmp_path, name):
 def test_budget_uses_default_and_route_limits(tmp_path, name):
     cfg = load_env(tmp_path, name)
     env = cfg.environment
-    # A weekday afternoon in New York: the daytime split (quiet hours: test_webull_chart.py).
-    budget = budget_from_config(cfg, clock=lambda: 0.0,
-                                utc_now=lambda: datetime(2026, 11, 13, 21, 0, tzinfo=UTC))
+    budget = budget_from_config(cfg, clock=lambda: 0.0)
     for route in Route:
-        limit = budget.limit_for(route.path)
-        # With charts on, the bot's bars route gives the chart its slice (docs/webull-facts.md C).
-        slice_ = cfg.chart.requests_per_minute if (
-            cfg.chart.webull_enabled and route.path == config.BARS_ROUTE) else 0
+        limit = budget.limit_for(route.path)  # the whole limit: no other process reads Webull
         if route.path in env.route_limits:
             count, window = env.route_limits[route.path]
-            assert (limit.max_requests, limit.window_seconds) == (count - slice_, float(window))
+            assert (limit.max_requests, limit.window_seconds) == (count, float(window))
         else:
-            assert limit.max_requests == env.requests_per_route_per_minute - slice_
+            assert limit.max_requests == env.requests_per_route_per_minute
         assert limit.pause_after_429_seconds == float(env.rate_limit_cooldown_seconds)
 
 
