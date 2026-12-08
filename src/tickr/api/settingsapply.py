@@ -362,8 +362,16 @@ def _commit(paths: SettingsPaths, versions: tuple[SettingsVersionV1, ...],
 
 
 def _writes(paths: SettingsPaths, entries: list[SettingsVersionChangeV1]) -> list[_Write]:
+    writes = _edited(paths, [e for e in entries if e.state is SettingChangeState.WRITTEN])
+    if writes:
+        _check_loads(paths, writes)
+    return writes
+
+
+def _edited(paths: SettingsPaths, changes: list[SettingsVersionChangeV1]) -> list[_Write]:
+    """Every owner file `changes` touch, with those changes edited in (nothing is written)."""
     writes: list[_Write] = []
-    for owner in dict.fromkeys(e.owner for e in entries if e.state is SettingChangeState.WRITTEN):
+    for owner in dict.fromkeys(c.owner for c in changes):
         found = read_owner(owner, paths.config_file, paths.root)
         try:
             text = found.path.read_text("utf-8")
@@ -373,13 +381,24 @@ def _writes(paths: SettingsPaths, entries: list[SettingsVersionChangeV1]) -> lis
         if hashlib.sha256(text.encode("utf-8")).hexdigest() != found.digest:
             raise ApplyRefused("conflict", f"{found.shown} changed while it was read: retry")
         new = text
-        for e in entries:
-            if e.owner == owner and e.state is SettingChangeState.WRITTEN:
-                new = edited(new, e.key, e.after)
+        for c in changes:
+            if c.owner == owner:
+                new = edited(new, c.key, c.after)
         writes.append(_Write(owner, found.path, found.shown, found.digest, new))
-    if writes:
-        _check_loads(paths, writes)
     return writes
+
+
+def _check_promoted(paths: SettingsPaths, versions: tuple[SettingsVersionV1, ...],
+                    entries: list[SettingsVersionChangeV1],
+                    settles: Mapping[tuple[int, int], SettingChangeState]) -> None:
+    """The files as the next start's promote would leave them (every pending change still to be
+    written, then this version's changes) must load and meet the start-time bounds, so a
+    pending value the bot could never run on is refused now, not at every start."""
+    if not any(e.state is SettingChangeState.PENDING for e in entries):
+        return
+    earlier = [versions[at[0] - 1].changes[at[1]] for at in _live_pending(versions).values()
+               if at not in settles]
+    _check_loads(paths, _edited(paths, [*earlier, *entries]))
 
 
 def _refused_load(shown: str, exc: Exception, *names: str) -> ApplyRefused:
@@ -508,6 +527,7 @@ def apply(paths: SettingsPaths, request: Request, device: SettingsDevice, now: d
         version = SettingsVersionV1(len(versions) + 1, kind, now, device,
                                     request.biometric_confirmed, request.rollback_to,
                                     SettingsVersionState.WRITING, (), tuple(entries))
+        _check_promoted(paths, versions, entries, settles)
         return _commit(paths, versions, version, _writes(paths, entries), settles)
 
 
