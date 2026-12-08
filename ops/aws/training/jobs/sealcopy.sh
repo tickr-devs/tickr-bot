@@ -15,7 +15,9 @@ export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin:$PATH
 FIRST=2026-11-20                     # first day copied (inclusive)
 LAST=2026-12-07                      # last day copied (inclusive)
 SETS="minute_aggs_v1 day_aggs_v1 second_aggs_v1 trades_v1 quotes_v1"   # small sets first
-PARALLEL=4                           # files copied at once
+PARALLEL=3                           # files copied at once
+MASSIVE_CONC=2                       # ranged requests per file on the Massive side (its per-key connection limit)
+TRIES=4                              # attempts per file inside one run, 30 s x attempt apart, before the file counts as failed
 SECRET=tickr-research/massive-flatfiles
 MEP=https://files.massive.com        # Massive flat-file endpoint
 MBK=flatfiles                        # Massive flat-file bucket
@@ -36,7 +38,10 @@ aws configure set default.s3.max_concurrent_requests 8
 { read -r MK; read -r MS; } < <(aws secretsmanager get-secret-value --secret-id $SECRET --query SecretString --output text \
   | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["MASSIVE_S3_ACCESS_KEY_ID"]); print(d["MASSIVE_S3_SECRET_ACCESS_KEY"])')
 [ -n "${MK:-}" ] && [ -n "${MS:-}" ] || { say "REFUSED: secret $SECRET could not be read"; exit 1; }
-massive() { AWS_ACCESS_KEY_ID="$MK" AWS_SECRET_ACCESS_KEY="$MS" aws --endpoint-url $MEP "$@"; }
+# The Massive side has its own CLI settings: fewer parallel ranged reads and the CLI's adaptive retries
+# for throttling answers. Keys go only into this side's environment.
+printf '[default]\nregion = %s\ns3 =\n  max_concurrent_requests = %s\n  multipart_chunksize = 64MB\n' "$AWS_DEFAULT_REGION" $MASSIVE_CONC > $W/massive.cfg
+massive() { AWS_CONFIG_FILE=$W/massive.cfg AWS_RETRY_MODE=adaptive AWS_MAX_ATTEMPTS=10 AWS_ACCESS_KEY_ID="$MK" AWS_SECRET_ACCESS_KEY="$MS" aws --endpoint-url $MEP "$@"; }
 
 # Months touched by FIRST..LAST, as YYYY/MM.
 months() { d=${FIRST:0:7}-01; while [[ "$d" < "${LAST:0:7}-02" ]]; do date -u -d "$d" +%Y/%m; d=$(date -u -d "$d +1 month" +%F); done; }
@@ -76,17 +81,28 @@ stored() {
   case "$out" in *"Not Found"*|*"(404)"*) echo absent; return 0 ;; esac
   return 1
 }
+# One error line of a failed side for the log: the CLI's message only (no keys are in it), at most 300 bytes.
+errline() { tr '\n' ' ' < "$1" | head -c 300; }
 copy_one() {
-  ds=$1 k=$2 s=$3 key=$4
-  [ -e "$STOP_FILE" ] && return 0
-  have=$(stored "$key") || { echo "$key head-failed" >> $W/fail; return 0; }
-  if [ "$have" = "$s" ]; then echo -e "$key\t$s\tskipped" >> $W/receipt; return 0; fi
-  massive s3 cp "s3://$MBK/$k" - --only-show-errors \
-    | aws s3 cp - "s3://$BUCKET/$key" --storage-class "$(dest $ds)" --expected-size "$s" --only-show-errors \
-    || { echo "$key copy-failed" >> $W/fail; return 0; }
-  have=$(stored "$key") || { echo "$key head-failed" >> $W/fail; return 0; }
-  [ "$have" = "$s" ] || { echo "$key size $have not $s" >> $W/fail; return 0; }
-  echo -e "$key\t$s\tcopied" >> $W/receipt
+  ds=$1 k=$2 s=$3 key=$4 e=$W/err.$(echo "$key" | tr / _)
+  for a in $(seq $TRIES); do
+    [ -e "$STOP_FILE" ] && return 0
+    have=$(stored "$key") || { echo "$key head-failed" >> $W/fail; return 0; }
+    if [ "$have" = "$s" ]; then
+      [ "$a" -eq 1 ] && echo -e "$key\t$s\tskipped" >> $W/receipt || echo -e "$key\t$s\tcopied" >> $W/receipt
+      return 0
+    fi
+    massive s3 cp "s3://$MBK/$k" - --only-show-errors 2> $e.get \
+      | aws s3 cp - "s3://$BUCKET/$key" --storage-class "$(dest $ds)" --expected-size "$s" --only-show-errors 2> $e.put
+    rc=("${PIPESTATUS[@]}")
+    have=$(stored "$key") || { echo "$key head-failed" >> $W/fail; return 0; }
+    if [ "$have" = "$s" ]; then echo -e "$key\t$s\tcopied" >> $W/receipt; rm -f $e.get $e.put; return 0; fi
+    [ -e "$STOP_FILE" ] && return 0
+    say "attempt $a of $TRIES failed for $key (get exit ${rc[0]}, put exit ${rc[1]}, stored $have of $s): get: $(errline $e.get) | put: $(errline $e.put)"
+    [ "$a" -lt "$TRIES" ] && sleep $((30 * a))
+  done
+  rm -f $e.get $e.put
+  echo "$key copy-failed" >> $W/fail
 }
 : > $W/receipt
 running=0
