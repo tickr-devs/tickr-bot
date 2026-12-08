@@ -568,7 +568,8 @@ def test_a_failed_request_from_the_bot_ends_the_connection_not_the_caller(make):
     stream, *_ = make([])
     stream._ws = Wire(fail=True)
     assert stream.add("AAPL") and stream.remove("AAPL")  # neither raises into the bot's loop
-    assert stream.counts["caller_send_failed"] == 2 and stream._ws.closed
+    assert stream.counts["caller_send_failed"] == 2
+    until(lambda: stream._ws.closed)  # closed off the caller's thread
     assert "AAPL" not in stream.symbols  # the next login sends the followed set as it is
 
 

@@ -400,17 +400,24 @@ class SharedStream:
         """A request sent from a caller's thread (`add`, `remove`), not the socket's. A failed
         send (the socket closing under it) must not end the caller's loop: it is counted and
         logged, and the connection is closed, so the next login sends the followed set as it
-        is now (a symbol removed is not in it, one added is)."""
+        is now (a symbol removed is not in it, one added is). The close runs on a thread of its
+        own: on a half-open socket it can wait for the library's close timeout, and the caller
+        (the bot's loop, holding the stream lock) must not."""
         try:
             send()
         except Exception as exc:  # noqa: BLE001 - any transport failure ends this connection
             self.counts["caller_send_failed"] += 1
             log.warning("stream: a request from the bot failed on connection %d (%s); "
                         "reconnecting", self._conn, type(exc).__name__)
-            try:
-                ws.close()
-            except Exception:  # noqa: BLE001 - already closing; the reader sees the end
-                pass
+            threading.Thread(target=self._close_quietly, args=(ws,), name="stream-close",
+                             daemon=True).start()
+
+    @staticmethod
+    def _close_quietly(ws: Any) -> None:
+        try:
+            ws.close()
+        except Exception:  # noqa: BLE001 - already closing; the reader sees the end
+            pass
 
     def _login(self, ws: Any) -> None:
         with self._lock:
