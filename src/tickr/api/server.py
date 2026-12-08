@@ -1349,7 +1349,7 @@ class Handler(BaseHTTPRequestHandler):
                 return True  # the code, grant or refresh token in the body is the credential
             if self.command == "GET" and self._path() == APP_SUPPORT:
                 return True  # the same minimum for everyone, needed before sign-in
-            return self._authorized(host) and self._app_supported()
+            return self._authorized(host) and self._app_supported() and self._over_http()
         if host in self.server.allowed_host_headers:
             if origin is not None and origin not in self.server.allowed_origins:
                 self._error("forbidden_origin", f"Origin {origin!r} is not allowed")
@@ -1358,6 +1358,22 @@ class Handler(BaseHTTPRequestHandler):
             return True
         self._error("forbidden_host", f"Host {host!r} is not allowed")
         return False
+
+    def _over_http(self) -> bool:
+        """On the remote port the apps read and command only over the live socket (GET /live):
+        a read or write the socket serves (`LIVE_READS`, `LIVE_WRITES`) sent as plain HTTP is a
+        404, answered after its token was checked. HTTP keeps what makes or gives up the
+        credential, the push tokens, and `LIVE_ACTIVITY`, which the iPhone reads while it leaves
+        the front. The Simulator's paired token on this Mac's loopback keeps HTTP."""
+        if self.device_name == SIMULATOR_DEVICE:
+            return True
+        path = self._path()
+        if self.command == "GET" and path != LIVE_ACTIVITY and _live_readable(self.path) \
+                or _live_writable(self.command, path):
+            self._error("not_found", f"{self.command} {path} is served on the live socket "
+                        f"(GET {live.ROUTE}), not as plain HTTP")
+            return False
+        return True
 
     def _app_supported(self) -> bool:
         """After authentication on the remote port, before anything is read or recorded: a

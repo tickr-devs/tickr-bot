@@ -324,7 +324,10 @@ same failed-token limit. A refusal is the usual JSON error before any upgrade (4
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
 `/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/advisor/decision`,
 `/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
-Sign-in, refresh, sign-out, pairing and push tokens stay HTTP. Another route is a 404 reply; a
+Sign-in, refresh, sign-out, pairing and push tokens stay HTTP, and so does `GET /live-activity`
+(the iPhone reads it while it leaves the front). On the remote port a served read or write sent
+as plain HTTP is a 404 `not_found` once its token passed: the apps read and command only here.
+The local port and the Simulator's loopback keep every route on HTTP. Another route is a 404 reply; a
 frame with an unknown `type` or out-of-shape fields is a 400 reply; a frame without an `id` or
 not a JSON object closes the socket (1008), as does a binary frame (1003) and more than
 `live_frames_per_minute` frames (4429).

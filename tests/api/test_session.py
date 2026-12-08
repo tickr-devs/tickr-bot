@@ -23,6 +23,7 @@ from tickr.config import ConfigError
 from tickr.runtime.alerts import Alerter, FeedNotifier
 from tickr.runtime.push_tokens import StoreError, parse_registration
 
+from .live_call import over_live
 from .test_remote import REMOTE, _serve, remote, with_remote_hosts
 from .test_risk_alert import Recorder
 from .test_server import ROOT, Clock, doc
@@ -559,8 +560,8 @@ def _signed_in_with_key(server, name=NAME, case="valid"):
 
 
 def challenge(server, token, body=None):
-    return remote(server, "POST", "/commands/challenge", token=token,
-                  body={"kind": "live-on"} if body is None else body)
+    return over_live(server, "POST", "/commands/challenge", token,
+                     body={"kind": "live-on"} if body is None else body)
 
 
 def test_a_device_with_a_step_up_key_gets_a_one_use_challenge(settings, serve):
