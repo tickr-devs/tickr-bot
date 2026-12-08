@@ -25,7 +25,8 @@ today): per ticker the close of its last regular-session minute bar on the last 
 (else that day's last bar), carried across the 20 history sessions and put on today's scale by
 the splits up to and including today. `load` takes them as built for the model, so a list and the
 model's features measure change from the same price. Today's running values come from a
-`DayTotals` source (the stream's minute bars) that names its New York day; totals of another day
+`DayTotals` source that names its New York day (`StreamTotals`, fed by the stream's `AM.*`
+minute aggregates of the whole market); totals of another day
 than the loaded one are refused. This module never opens a connection of its own and never
 reads another provider: a list it cannot build is refused with one cause.
 
@@ -34,12 +35,16 @@ Only reads: nothing here decides, places or asks anything of the broker.
 
 from __future__ import annotations
 
+import collections
 import datetime
 import math
-from collections.abc import Mapping
+import threading
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.model import massive
@@ -47,6 +52,8 @@ from tickr.model.errors import ModelRefused
 
 PROVIDER = "massive"
 TICKERS_PATH = "/v3/reference/tickers"
+NS_PER_S = 10**9  # unit factor
+MS_PER_S = 1000  # unit factor
 
 
 class ListsRefused(MarketDataError):
@@ -179,3 +186,125 @@ class MassiveScreeners:
             rows.append(ScreenerRow(kind, rank, symbol, symbol, instrument.exchange_code,
                                     instrument.currency, instrument.security_type, fields))
         return rows
+
+
+# --- today's whole-market running values from the stream's minute aggregates -------------------
+
+
+@dataclass
+class _Run:
+    last: float
+    last_ms: int
+    last_volume: float
+    volume: float
+    regular_close: float | None = None
+    regular_ms: int = -1
+    post_traded: bool = False
+
+
+class StreamTotals:
+    """`DayTotals` from the shared stream's `AM.*` messages, for every symbol of the market: a
+    bar sink (`model.stream.GapBarSink`: `add`, `down`, `gap`, `refusal`) that keeps per symbol
+    only the running values `SymbolDay` holds, so the whole market fits in a few megabytes.
+
+    A minute received again replaces that minute's volume (a stream sends a minute's bar once;
+    a repeat after a reconnect is the same minute). A bar of an earlier minute than the
+    symbol's latest adds its volume and leaves the price (`counts["late"]`).
+
+    The day is the clock's New York day, turned when the clock turns; a bar of another day is
+    dropped (`counts["not_today"]`). The values are complete only when every bar of the day
+    since 04:00 was received: a start after the day's 04:00, or a connection drop, leaves them
+    incomplete, and `totals` refuses (`totals_gap`) for the rest of that day. There is no
+    repair from another source: the next day starts complete when the stream is up at its
+    start."""
+
+    def __init__(self, calendar: SessionCalendar,
+                 clock: Callable[[], int] = time.time_ns) -> None:
+        self.calendar = calendar
+        self.clock = clock
+        self.counts: collections.Counter[str] = collections.Counter()
+        self._lock = threading.Lock()
+        self._day = self._today()
+        self._runs: dict[str, _Run] = {}
+        self._gap: str | None = None
+        self._open_drop = False
+        if self._now() >= self._bounds()[0]:
+            self._gap = "started_after_day_start"
+
+    def _now(self) -> datetime.datetime:
+        return datetime.datetime.fromtimestamp(self.clock() / NS_PER_S, datetime.UTC)
+
+    def _today(self) -> datetime.date:
+        return ny_date_of(self._now())
+
+    def _bounds(self) -> tuple[datetime.datetime, datetime.datetime, datetime.datetime]:
+        """The day's 04:00, regular open and regular close; a day without sessions has none
+        (its start is the end of time, so no bar of it is counted)."""
+        try:
+            hours = self.calendar.day(self._day)
+        except CalendarRefused:
+            never = datetime.datetime.max.replace(tzinfo=datetime.UTC)
+            return never, never, never
+        return hours.premarket_open, hours.regular_open, hours.regular_close
+
+    def _follow_clock(self) -> None:
+        today = self._today()
+        if today > self._day:
+            self._day, self._runs = today, {}
+            self._gap = "stream_down" if self._open_drop else None
+
+    def add(self, message: Mapping[str, Any], arrived: Any) -> None:
+        """One AM message (`sym`, `s` start in ms, `c` close, `v` volume)."""
+        try:
+            symbol, start_ms = str(message["sym"]), int(message["s"])
+            close, volume = float(message["c"]), float(message["v"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModelRefused("stream_message_unreadable", "an AM message") from exc
+        start = datetime.datetime.fromtimestamp(start_ms / MS_PER_S, datetime.UTC)
+        with self._lock:
+            self._follow_clock()
+            day_start, regular_open, regular_close = self._bounds()
+            if ny_date_of(start) != self._day or start < day_start:
+                self.counts["not_today"] += 1
+                return
+            run = self._runs.get(symbol)
+            if run is None:
+                run = self._runs[symbol] = _Run(close, start_ms, volume, volume)
+            elif start_ms == run.last_ms:
+                run.volume += volume - run.last_volume
+                run.last, run.last_volume = close, volume
+            elif start_ms > run.last_ms:
+                run.volume += volume
+                run.last, run.last_ms, run.last_volume = close, start_ms, volume
+            else:
+                run.volume += volume
+                self.counts["late"] += 1
+            if regular_open <= start < regular_close and start_ms >= run.regular_ms:
+                run.regular_close, run.regular_ms = close, start_ms
+            if start >= regular_close:
+                run.post_traded = True
+
+    def down(self, down: Any, cause: str) -> None:
+        """The connection dropped: bars are lost until it is back, so the day is incomplete."""
+        with self._lock:
+            self._follow_clock()
+            self._open_drop = True
+            self._gap = "stream_down"
+
+    def gap(self, down: Any, up: Any, cause: str) -> None:
+        """The bars are subscribed again; the day stays incomplete (class text)."""
+        with self._lock:
+            self._open_drop = False
+
+    def refusal(self, cutoff: Any) -> str | None:
+        with self._lock:
+            self._follow_clock()
+            return None if self._gap is None else "totals_gap"
+
+    def totals(self) -> tuple[datetime.date, Mapping[str, SymbolDay]]:
+        with self._lock:
+            self._follow_clock()
+            if self._gap is not None:
+                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}")
+            return self._day, {s: SymbolDay(r.last, r.volume, r.regular_close, r.post_traded)
+                               for s, r in self._runs.items()}

@@ -10,11 +10,13 @@ from pathlib import Path
 import pytest
 
 from tickr import config
+from tickr.calendar import SessionCalendar
 from tickr.data.base import MarketDataError, ScreenerKind, ScreenerSession
 from tickr.data.massive_lists import (
     TICKERS_PATH,
     ListsRefused,
     MassiveScreeners,
+    StreamTotals,
     SymbolDay,
 )
 from tickr.model import features
@@ -22,6 +24,7 @@ from tickr.model.errors import ModelRefused
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
+CALENDAR = SessionCalendar.load(ROOT / "config" / "calendar")
 TODAY = datetime.date(2026, 12, 7)
 
 
@@ -216,3 +219,73 @@ def test_the_union_of_the_lists_is_the_model_s_in_list_set_at_every_tested_minut
         model = set(market.tick[market.out["inl"]])
         assert ours == model, minute
         assert len(lists.screener(ScreenerKind.GAINERS)) == w.TOPN
+
+
+# --- StreamTotals: the whole market's running values from AM messages ---------------------------
+
+ET = datetime.timezone(datetime.timedelta(hours=-5))  # New York in December
+
+
+def _ns(hour, minute=0):
+    return int(datetime.datetime(2026, 12, 7, hour, minute, tzinfo=ET).timestamp() * 10**9)
+
+
+def _am(sym, hour, minute, close, volume):
+    return {"ev": "AM", "sym": sym, "s": _ns(hour, minute) // 10**6, "c": close, "v": volume}
+
+
+class Clock:
+    def __init__(self, ns):
+        self.ns = ns
+
+    def __call__(self):
+        return self.ns
+
+
+def _stream(at=None):
+    clock = Clock(_ns(3, 50) if at is None else at)
+    return StreamTotals(CALENDAR, clock), clock
+
+
+def test_stream_totals_keep_the_running_values_of_every_symbol():
+    sink, clock = _stream()
+    clock.ns = _ns(16, 30)
+    for message in (_am("AAA", 4, 0, 10.0, 100), _am("AAA", 9, 30, 11.0, 50),
+                    _am("AAA", 9, 30, 11.5, 70),  # the same minute again: replaces it
+                    _am("AAA", 15, 59, 12.0, 10), _am("AAA", 16, 5, 12.5, 5),
+                    _am("AAA", 10, 0, 9.0, 1),  # a late earlier minute: volume only
+                    _am("BBB", 5, 0, 3.0, 7), _am("CCC", 3, 59, 1.0, 1)):  # before 04:00
+        sink.add(message, clock.ns)
+    day, totals = sink.totals()
+    assert day == TODAY
+    assert totals["AAA"] == SymbolDay(12.5, 186.0, 12.0, True)
+    assert totals["BBB"] == SymbolDay(3.0, 7.0, None, False)
+    assert "CCC" not in totals
+    assert (sink.counts["late"], sink.counts["not_today"]) == (1, 1)
+    assert sink.refusal(None) is None
+
+
+def test_a_start_after_04_00_or_a_drop_refuses_the_day_and_the_next_day_is_whole():
+    late, _clock = _stream(_ns(9, 0))
+    with pytest.raises(ListsRefused, match="started_after_day_start"):
+        late.totals()
+    sink, clock = _stream()
+    sink.add(_am("AAA", 4, 1, 1.0, 1), clock.ns)
+    sink.down(1, "closed")
+    sink.gap(1, 2, "closed")
+    with pytest.raises(ListsRefused, match="stream_down"):
+        sink.totals()
+    assert sink.refusal(None) == "totals_gap"
+    clock.ns = _ns(3, 0) + 24 * 3600 * 10**9  # Tuesday 03:00: the stream was up at the start
+    day, totals = sink.totals()
+    assert (day, dict(totals)) == (TODAY + datetime.timedelta(days=1), {})
+
+
+def test_stream_totals_feed_the_lists():
+    sink, clock = _stream()
+    sink.add(_am("AAA", 4, 0, 12.0, 100), clock.ns)
+    sink.add(_am("BBB", 4, 0, 9.0, 300), clock.ns)
+    lists = MassiveScreeners(CFG, sink, Listing({"CS": ["AAA", "BBB"]}))
+    lists.load(TODAY, {"AAA": 10.0, "BBB": 10.0})
+    assert symbols(lists.screener(ScreenerKind.GAINERS, ScreenerSession.PRE)) == ["AAA", "BBB"]
+    assert symbols(lists.screener(ScreenerKind.TOP_ACTIVES)) == ["BBB", "AAA"]
