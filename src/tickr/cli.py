@@ -21,6 +21,7 @@ from tickr import config as config_module
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData
+from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
@@ -44,7 +45,7 @@ from tickr.runtime import stopmarker
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
-from tickr.runtime.massive_market import MassiveMarket, known_by
+from tickr.runtime.massive_market import BarSinks, DayLists, MassiveMarket, known_by
 from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
@@ -179,16 +180,21 @@ def _webull_run_adapters(cfg: config_module.Config,
     from tickr.broker.webull import bot_adapters  # optional dependency
     broker, rest = bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
-    bars: list[StreamBars] = []  # the one sink `run` builds on its calendar, before `on_feed`
+    # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
+    # the lists' whole-market totals, both in the stream's bars slot
+    built: list[tuple[StreamBars, StreamTotals]] = []
 
-    def stream_bars(calendar: SessionCalendar) -> StreamBars:
-        bars.append(StreamBars(cfg, calendar, known_by(profiles)))
-        return bars[-1]
+    def stream_bars(calendar: SessionCalendar) -> GapBarSink:
+        built.append((StreamBars(cfg, calendar, known_by(profiles)),
+                      StreamTotals(cfg, calendar)))
+        return BarSinks(*built[-1])
 
     def on_feed(feed: MassiveFeed) -> MarketData:
-        if len(bars) != 1:  # run builds exactly one bars sink, before it builds the feed
-            raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(bars)}")
-        return MassiveMarket(cfg, rest, profiles, bars[0], feed, now=NOW,
+        if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
+            raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
+        bars, totals = built[0]
+        lists = DayLists(cfg, MassiveScreeners(cfg, totals), now=NOW)
+        return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
     return RunAdapters(broker, rest, _nothing, _nothing, display_reads=broker,

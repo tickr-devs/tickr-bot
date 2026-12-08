@@ -2,19 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
 import pytest
 
 from tickr import config
-from tickr.data.base import BarSpan, ScreenerSession, SourceRefused, StreamNotice, StreamTrade
+from tickr.data.base import (
+    BarSpan,
+    ScreenerKind,
+    ScreenerSession,
+    SourceRefused,
+    StreamNotice,
+    StreamTrade,
+)
+from tickr.data.massive_lists import ListsRefused
 from tickr.data.massive_profiles import ProfilesUnavailable, UnknownSymbols
+from tickr.data.previous_closes import PreviousClosesRefused
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.massive_bars import BarsRefused, StreamBars
 from tickr.runtime.massive_feed import QUOTE_BAD_INDICATORS, IdleFeed
-from tickr.runtime.massive_market import MassiveMarket, known_by
+from tickr.runtime.massive_market import BarSinks, DayLists, MassiveMarket, known_by
 from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -307,3 +316,124 @@ def test_bar_reads_through_a_start_a_drop_and_a_silent_stream():
     assert cause_at(up + 60 * s) is None
     stale = int(cfg.massive.bars_stale_seconds * s)
     assert cause_at(up + 5 * s + stale + s) == "bars_stale"
+
+
+# --- the lists: one load per New York day, paced retries; two sinks in the bars slot ----------
+
+
+class Screeners:
+    """`MassiveScreeners` stand-in: records loads; `refuse` makes the next load refuse."""
+
+    def __init__(self) -> None:
+        self.day = None
+        self.loads: list[tuple[object, dict[str, float]]] = []
+        self.refuse: str | None = None
+
+    def load(self, today, previous) -> None:
+        self.loads.append((today, dict(previous)))
+        self.day = None
+        if self.refuse is not None:
+            raise ListsRefused(self.refuse)
+        self.day = today
+
+    def screener(self, kind, session=ScreenerSession.REGULAR):
+        return [f"{kind.value}:{self.day}"]
+
+
+class Closes:
+    def __init__(self) -> None:
+        self.calls: list[object] = []
+        self.missing = False
+
+    def __call__(self, cfg, day):
+        self.calls.append(day)
+        if self.missing:
+            raise PreviousClosesRefused("previous_closes_missing", "no file")
+        return {"AAA": 10.0}
+
+
+def day_lists(at: list[datetime], clock: list[float]):
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    screeners, closes = Screeners(), Closes()
+    lists = DayLists(cfg, screeners, now=lambda: at[0], read_closes=closes,
+                     monotonic=lambda: clock[0])
+    return cfg, lists, screeners, closes
+
+
+def test_day_lists_load_once_per_new_york_day_and_read_that_day_s_closes():
+    at, clock = [AT], [0.0]
+    _cfg, lists, screeners, closes = day_lists(at, clock)
+    assert lists.provider == "massive"
+    for kind in ScreenerKind:
+        assert lists.screener(kind) == [f"{kind.value}:2026-12-07"]
+    assert closes.calls == [date(2026, 12, 7)] and len(screeners.loads) == 1
+    at[0] = datetime(2026, 12, 8, 4, 30, tzinfo=UTC)  # 23:30 New York: still the 7th
+    lists.screener(ScreenerKind.GAINERS)
+    assert len(screeners.loads) == 1
+    at[0] = datetime(2026, 12, 8, 9, tzinfo=UTC)  # 04:00 New York of the 8th
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-08"]
+    assert closes.calls[-1] == date(2026, 12, 8) and len(screeners.loads) == 2
+
+
+def test_day_lists_refuse_a_missing_closes_file_and_retry_only_after_the_pause():
+    at, clock = [AT], [0.0]
+    cfg, lists, screeners, closes = day_lists(at, clock)
+    closes.missing = True
+    with pytest.raises(ListsRefused) as first:
+        lists.screener(ScreenerKind.GAINERS)
+    assert first.value.cause == "previous_closes_missing"
+    clock[0] = float(cfg.massive.lists_load_retry_seconds) - 1
+    for kind in ScreenerKind:  # the rest of the pass: the same refusal, no read
+        with pytest.raises(ListsRefused) as again:
+            lists.screener(kind)
+        assert again.value is first.value
+    assert len(closes.calls) == 1 and not screeners.loads
+    closes.missing = False
+    clock[0] = float(cfg.massive.lists_load_retry_seconds)
+    assert lists.screener(ScreenerKind.LOSERS) == ["LOSERS:2026-12-07"]
+    assert len(closes.calls) == 2
+
+
+def test_day_lists_retry_a_failed_universe_load_after_the_pause_and_on_a_new_day():
+    at, clock = [AT], [0.0]
+    _cfg, lists, screeners, closes = day_lists(at, clock)
+    screeners.refuse = "reference_unreadable"
+    with pytest.raises(ListsRefused, match="reference_unreadable"):
+        lists.screener(ScreenerKind.GAINERS)
+    with pytest.raises(ListsRefused, match="reference_unreadable"):
+        lists.screener(ScreenerKind.GAINERS)
+    assert len(screeners.loads) == 1
+    screeners.refuse = None
+    at[0] = datetime(2026, 12, 8, 9, tzinfo=UTC)  # a new day is loaded at once
+    assert lists.screener(ScreenerKind.GAINERS) == ["GAINERS:2026-12-08"]
+    assert len(screeners.loads) == 2
+
+
+class Sink:
+    def __init__(self, name: str, log: list[tuple[str, str]], refusal: str | None) -> None:
+        self.name, self.log, self.answer = name, log, refusal
+
+    def add(self, message, arrived) -> None:
+        self.log.append((self.name, "add"))
+
+    def down(self, down, cause) -> None:
+        self.log.append((self.name, "down"))
+
+    def gap(self, down, up, cause) -> None:
+        self.log.append((self.name, "gap"))
+
+    def refusal(self, cutoff):
+        return self.answer
+
+
+def test_bar_sinks_feed_both_and_refuse_only_by_the_minute_bars():
+    log: list[tuple[str, str]] = []
+    sinks = BarSinks(Sink("bars", log, None), Sink("totals", log, "totals_gap"))
+    sinks.add({}, 0)
+    sinks.down(0, "drop")
+    sinks.gap(0, 1, "drop")
+    assert log == [("bars", "add"), ("totals", "add"), ("bars", "down"), ("totals", "down"),
+                   ("bars", "gap"), ("totals", "gap")]
+    assert sinks.refusal(0) is None  # a totals gap refuses the lists, never the bars
+    assert BarSinks(Sink("bars", log, "stream_gap"), Sink("totals", log, None)).refusal(0) \
+        == "stream_gap"

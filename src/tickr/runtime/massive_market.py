@@ -1,6 +1,7 @@
 """The bot's market data with the L1 side on Massive: `MassiveMarket` keeps the `MarketData`
-interface the loop, discovery and evaluation read, takes the screener lists from the source it
-wraps (`lists`), the instrument profiles from Massive's ticker table
+interface the loop, discovery and evaluation read, takes the screener lists from Massive bars
+(`DayLists` over `data.massive_lists.MassiveScreeners`, fed by the stream's whole-market bars
+through `BarSinks`), the instrument profiles from Massive's ticker table
 (`data.massive_profiles.MassiveProfiles`), the minute bars from the stream's bars
 (`runtime.massive_bars.StreamBars`), and takes every quote and stream trade from the Massive stream
 (`runtime.massive_feed.MassiveFeed`). There is no other quote source and no fallback: the Webull
@@ -29,12 +30,14 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable, Iterable, Sequence
-from datetime import datetime
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import date, datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import Any, Protocol
 
+from tickr.calendar import ny_date_of
 from tickr.config import Config
+from tickr.data import massive_lists, previous_closes
 from tickr.data.base import (
     BarSpan,
     InstrumentProfile,
@@ -47,6 +50,9 @@ from tickr.data.base import (
     StreamTrade,
     SymbolsRefused,
 )
+from tickr.data.massive_lists import ListsRefused
+from tickr.model.errors import ModelRefused
+from tickr.model.stream import GapBarSink
 from tickr.runtime.massive_bars import BarsRefused
 from tickr.runtime.massive_feed import MassiveFeed
 from tickr.types import Bar, Quote
@@ -92,6 +98,90 @@ def known_by(profiles: Profiles) -> Callable[[str], bool]:
             return False
         return True
     return known
+
+
+class Screeners(Protocol):
+    """`data.massive_lists.MassiveScreeners`: the day it is loaded for, its load and its lists."""
+
+    day: date | None
+
+    def load(self, today: date, previous: Mapping[str, float]) -> None: ...
+
+    def screener(self, kind: ScreenerKind,
+                 session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]: ...
+
+
+class DayLists:
+    """The screener lists from Massive bars (`MassiveScreeners`), loaded once per New York day:
+    the first read of a day reads that day's previous-closes file (`previous_closes.read`) and
+    loads the universe with it. A load that fails is refused with its cause (`ListsRefused`) and
+    answered again without a read for `[massive] lists_load_retry_seconds`, so one failure is
+    not read again for every list of a discovery pass. Nothing else provides the lists."""
+
+    provider = massive_lists.PROVIDER
+
+    def __init__(self, config: Config, screeners: Screeners, *,
+                 now: Callable[[], datetime],
+                 read_closes: Callable[[Config, date], dict[str, float]] = previous_closes.read,
+                 monotonic: Callable[[], float] = time.monotonic) -> None:
+        self.config = config
+        self.screeners = screeners
+        self._now = now
+        self._read_closes = read_closes
+        self._monotonic = monotonic
+        self._retry = float(config.massive.lists_load_retry_seconds)
+        self._lock = threading.Lock()
+        self._failed: tuple[date, float, ListsRefused] | None = None
+
+    def _load(self, today: date) -> None:
+        with self._lock:
+            if self.screeners.day == today:
+                return
+            failed = self._failed
+            if (failed is not None and failed[0] == today
+                    and self._monotonic() - failed[1] < self._retry):
+                raise failed[2]
+            try:
+                try:
+                    closes = self._read_closes(self.config, today)
+                except ModelRefused as exc:
+                    raise ListsRefused(exc.cause, exc.detail) from exc
+                self.screeners.load(today, closes)
+            except ListsRefused as exc:
+                self._failed = (today, self._monotonic(), exc)
+                raise
+            self._failed = None
+
+    def screener(self, kind: ScreenerKind,
+                 session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:
+        self._load(ny_date_of(self._now()))
+        return self.screeners.screener(kind, session)
+
+
+class BarSinks:
+    """Two sinks in the stream's one bars slot: the run's minute bars (`StreamBars`, `first`)
+    and the lists' whole-market totals (`StreamTotals`, `second`). Every message, drop and gap
+    goes to both, `first` first. `refusal` is `first`'s alone: a totals gap refuses the lists
+    (their own `totals_gap`), never a decision's bars."""
+
+    def __init__(self, first: GapBarSink, second: GapBarSink) -> None:
+        self.first = first
+        self.second = second
+
+    def add(self, message: Mapping[str, Any], arrived: Any) -> None:
+        self.first.add(message, arrived)
+        self.second.add(message, arrived)
+
+    def down(self, down: Any, cause: str) -> None:
+        self.first.down(down, cause)
+        self.second.down(down, cause)
+
+    def gap(self, down: Any, up: Any, cause: str) -> None:
+        self.first.gap(down, up, cause)
+        self.second.gap(down, up, cause)
+
+    def refusal(self, cutoff: Any) -> str | None:
+        return self.first.refusal(cutoff)
 
 
 class MassiveMarket:

@@ -961,10 +961,11 @@ readiness_clean_days = 5
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
 # Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
-# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
-# so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;
-# read by data.discovery.
-allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE"]
+# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE") and the listing exchanges' MICs the Massive lists carry (Nasdaq
+# XNAS, NYSE XNYS, NYSE American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security
+# type below, never by exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so
+# US-listed foreign companies (ADRs) pass; read by data.discovery.
+allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE", "XNAS", "XNYS", "XASE", "ARCX", "BATS"]
 # Currencies allowed in discovery (screener `currency`); read by data.discovery.
 allowed_currencies = ["USD"]
 # Webull `category` sent with every screener, snapshot, bars and instrument-profile request; read by broker.webull market data.
@@ -1456,6 +1457,11 @@ profile_unknown_refresh_seconds = 300
 # (TOPN of the pinned table code), so the bot trades from the lists the model was trained on; read by
 # tickr.data.massive_lists.
 lists_size = 500
+# Seconds after a failed load of the day's lists (no previous-closes file for today yet, or a Massive reference read that
+# failed) before the next screener read tries again; within it the same refusal is answered without a read. A pause so
+# one failure is not read again for each list of a discovery pass, not a measured value; read by
+# tickr.runtime.massive_market (DayLists).
+lists_load_retry_seconds = 60
 # REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
 # snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
 # stream drop; read by tickr.data.massive_lists.
