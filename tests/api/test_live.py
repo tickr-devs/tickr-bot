@@ -72,12 +72,12 @@ def serve():
         server.server_close()
 
 
-def open_live(server, token, headers=None):
+def open_live(server, token, headers=None, compression="deflate"):
     sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
     sent = {} if token is None else {"Authorization": f"Bearer {token}"}
     sent.update(headers or {})
     return connect(f"ws://{REMOTE}/live", sock=sock, additional_headers=sent,
-                   open_timeout=WAIT, close_timeout=1)
+                   compression=compression, open_timeout=WAIT, close_timeout=1)
 
 
 UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
@@ -187,6 +187,22 @@ def test_a_request_answers_what_http_answers(settings, serve):
     _, payload = request(local, "GET", "/settings")
     with open_live(server, token) as ws:
         answer = ask(ws, "r1", "GET", "/settings")
+    assert answer["status"] == 200 and answer["body"] == doc(payload)
+
+
+@pytest.mark.parametrize("compression", ["deflate", None])
+def test_frames_are_deflated_when_the_app_offers_it_and_plain_otherwise(settings, serve,
+                                                                         compression):
+    """permessage-deflate (RFC 7692) is agreed when offered, as Apple's URLSession offers it, and
+    a client that offers nothing gets the same answers uncompressed."""
+    local, server, _ = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    _, payload = request(local, "GET", "/settings")
+    with open_live(server, token, compression=compression) as ws:
+        names = [ext.name for ext in ws.protocol.extensions]
+        answer = ask(ws, "r1", "GET", "/settings")
+    assert names == (["permessage-deflate"] if compression else [])
     assert answer["status"] == 200 and answer["body"] == doc(payload)
 
 

@@ -310,7 +310,9 @@ same failed-token limit. A refusal is the usual JSON error before any upgrade (4
 `[api] live_max_sockets` open sockets the upgrade is 503; a device's upgrade over
 `live_max_sockets_per_device` closes that device's oldest socket (4409).
 
-**Frames.** Text frames, one JSON object each, schemas `live-*-v1`.
+**Frames.** Text frames, one JSON object each, schemas `live-*-v1`. When the app offers
+permessage-deflate (RFC 7692), as Apple's URLSession does, the socket agrees it and every frame is
+deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about tenfold.
 
 | Frame | Direction | What it is |
 |---|---|---|
