@@ -256,7 +256,8 @@ class MassiveFeed:
                  make_stream: Callable[[Config, GapBarSink, BotTicks], SharedStream] = (
                      lambda cfg, bars, ticks: SharedStream(cfg, bars, ticks,
                                                            latest_quotes=True,
-                                                           all_trades=False)),
+                                                           all_trades=False,
+                                                           keep_records=False)),
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         credential(cfg.massive.api_key_variable)  # refuses at start when the key is missing
         self.ticks = BotTicks()

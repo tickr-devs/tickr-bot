@@ -652,3 +652,28 @@ def test_the_model_stream_ignores_trade_asks_and_follows_every_symbols_trades(ma
     stream.add("AAPL")
     stream.set_trades(set())
     assert stream._ws.sent == [{"action": "subscribe", "params": "T.AAPL,Q.AAPL"}]
+
+
+def test_the_bot_stream_keeps_no_records_that_grow_with_following_and_unfollowing(monkeypatch):
+    monkeypatch.setenv(CFG.massive.api_key_variable, KEY)
+    now = [START]
+    stream = SharedStream(CFG0, DayBars(DAY), Subscribed(), lambda *a, **k: None,
+                          clock=lambda: now[0], mono=MONO, latest_quotes=True, all_trades=False,
+                          keep_records=False)
+    stream._ws = Wire()
+    stream.set_trades({"AAPL"})
+    for _ in range(50):  # a day of list symbols joining and leaving
+        for symbol in ("AAPL", "MSFT"):
+            stream.add(symbol)
+            now[0] += 1
+            stream._acked(f"Q.{symbol}", now[0], 0)
+            stream._status(stream._conn, {"status": "success",
+                                          "message": f"subscribed to: Q.{symbol}"}, now[0], 0)
+        stream.set_trades(set())
+        stream.set_trades({"AAPL"})
+        stream.remove("MSFT")
+    assert stream.requests == [] and stream.statuses == [] and stream.take_backfill() == []
+    assert sorted(stream.acks) == ["Q.AAPL", "T.AAPL"]  # only what is followed now
+    assert len(stream.acks["Q.AAPL"]) == 1 and len(stream.acks["T.AAPL"]) == 1
+    stream._dropped(now[0], 0, "test")  # a drop forgets every entry of the connection
+    assert stream.acks == {}

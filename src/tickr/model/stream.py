@@ -40,6 +40,11 @@ WebSocket connection?").
   then live once its quotes are acknowledged; its trades join or leave with `set_trades` while
   it is followed, each by its own subscribe or unsubscribe. The model's stream keeps trades and
   quotes for every symbol, and a symbol is live once both are acknowledged.
+- **Records (`keep_records=False`, the bot's).** The model's stream keeps every request, status
+  and acknowledgment of the day as its evidence (`requests`, `statuses`, `acks`, `take_backfill`).
+  A bot that follows and unfollows list symbols all day keeps only what decides liveness and
+  resends: the acknowledgment entries not dropped (one per followed parameter); requests,
+  statuses and gap notices are not recorded, and a dropped entry is forgotten.
 - **Disconnects.** Subscriptions do not carry over a reconnect. A drop opens a gap at once on
   every channel it carries: `DayBars.down` for the bars, `TickStore.down` for every tick key.
   The stream waits `[massive] stream_release_pause_seconds` (Massive's documented release
@@ -304,7 +309,8 @@ class SharedStream:
                  clock: Callable[[], int] = time.time_ns,
                  mono: Callable[[], int] = time.monotonic_ns,
                  offset: Callable[[], int | None] = lambda: None,
-                 latest_quotes: bool = False, all_trades: bool = True) -> None:
+                 latest_quotes: bool = False, all_trades: bool = True,
+                 keep_records: bool = True) -> None:
         self.m = cfg.massive
         self.market = self.m.tick_subscription == "market"
         self.bars = bars
@@ -320,6 +326,7 @@ class SharedStream:
         self.symbols: set[str] = set()
         # Symbols whose trades are wanted (module text); None: every followed symbol's.
         self.trades: set[str] | None = None if all_trades else set()
+        self.keep_records = keep_records
         self.acks: dict[str, list[Ack]] = {}  # param -> one entry per connection it was sent on
         # (connection, sent wall ns, params, "subscribe" or "resend")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
@@ -361,12 +368,29 @@ class SharedStream:
             return [f"{CHANNELS[kind]}.{key}" for kind in KINDS]
         return [f"{CHANNELS[QUOTES]}.{key}"]
 
+    def _record(self, records: list[Any], record: Any) -> None:
+        """Keep `record` when this stream keeps its records (module text)."""
+        if self.keep_records:
+            records.append(record)
+
+    def _forget_dropped(self, params: Iterable[str]) -> None:
+        """Without `keep_records`: forget the dropped acknowledgment entries of `params`; a
+        late answer to one then finds no entry, as it finds none that is not dropped."""
+        if self.keep_records:
+            return
+        for param in list(params):
+            kept = [e for e in self.acks.get(param, []) if e.dropped_ns is None]
+            if kept:
+                self.acks[param] = kept
+            else:
+                self.acks.pop(param, None)
+
     def _send(self, ws: Any, params: list[str], resend: list[Ack] | None = None) -> None:
         """One subscribe request, recorded before it is sent; `resend` names the entries whose
         parameters it sends again (once each)."""
         sent, sent_mono = self.clock(), self.mono()
-        self.requests.append((self._conn, sent, tuple(params),
-                              "resend" if resend is not None else "subscribe"))
+        self._record(self.requests, (self._conn, sent, tuple(params),
+                                     "resend" if resend is not None else "subscribe"))
         if resend is not None:
             for entry in resend:
                 entry.resent_ns, entry.resent_mono = sent, sent_mono
@@ -404,11 +428,12 @@ class SharedStream:
                 for entry in self.acks.get(param, []):
                     if entry.dropped_ns is None:
                         entry.dropped_ns = now
+            self._forget_dropped(params)
             self._open.pop(symbol, None)
             self.ticks.down([symbol], now, UNFOLLOWED, now_mono)
             if self._ws is not None and not self.market:
                 ws = self._ws
-                self.requests.append((self._conn, now, tuple(params), "unsubscribe"))
+                self._record(self.requests, (self._conn, now, tuple(params), "unsubscribe"))
                 self._caller_send(ws, lambda: ws.send(json.dumps(
                     {"action": "unsubscribe", "params": ",".join(params)})))
             return True
@@ -438,7 +463,8 @@ class SharedStream:
                     for entry in self.acks.get(param, []):
                         if entry.dropped_ns is None:
                             entry.dropped_ns = now
-                self.requests.append((self._conn, now, tuple(gone), "unsubscribe"))
+                self._forget_dropped(gone)
+                self._record(self.requests, (self._conn, now, tuple(gone), "unsubscribe"))
                 self._caller_send(ws, lambda: ws.send(json.dumps(
                     {"action": "unsubscribe", "params": ",".join(gone)})))
 
@@ -484,7 +510,7 @@ class SharedStream:
                 if BARS_PARAM in self._open:
                     down, cause = self._open.pop(BARS_PARAM)
                     self.bars.gap(down, recv_ns, cause)
-                    self._backfill.append((BARS, MARKET, down, recv_ns))
+                    self._record(self._backfill, (BARS, MARKET, down, recv_ns))
                 return
             key = param.split(".", 1)[1]
             params = self._live_params(key)
@@ -496,7 +522,7 @@ class SharedStream:
             if key in self._open:
                 down, _ = self._open.pop(key)
                 self.ticks.up(recv_ns, recv_mono, [key])
-                self._backfill.append(("ticks", key, down, recv_ns))
+                self._record(self._backfill, ("ticks", key, down, recv_ns))
 
     def _acked_at(self, param: str, cutoff_ns: int) -> bool:
         return any(e.acked_ns is not None and e.acked_ns <= cutoff_ns
@@ -546,6 +572,7 @@ class SharedStream:
                 for entry in entries:
                     if entry.conn == self._conn and entry.dropped_ns is None:
                         entry.dropped_ns = down
+            self._forget_dropped(self.acks)
             keys = self._tick_keys()
             self.bars.down(down, cause)
             self.ticks.down([k for k in keys if k not in self._open], down, cause, down_mono)
@@ -584,7 +611,7 @@ class SharedStream:
     def _status(self, conn: int, message: Mapping[str, Any], recv_ns: int,
                 recv_mono: int) -> None:
         status, text = str(message.get("status")), str(message.get("message"))
-        self.statuses.append((recv_ns, status, text))
+        self._record(self.statuses, (recv_ns, status, text))
         if status in STREAM_REFUSALS:
             raise ModelRefused("stream_refused", status)
         if not self._current(conn):
