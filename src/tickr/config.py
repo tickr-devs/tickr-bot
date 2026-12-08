@@ -572,6 +572,9 @@ class MassiveConfig:
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    profile_cache_dir: str
+    profile_security_types: dict[str, str]
+    profile_unknown_refresh_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1192,6 +1195,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if both:
         raise ConfigError("[risk] tradability_entry_profile_statuses and "
                           f"tradability_blocked_profile_statuses both list {', '.join(both)}")
+    if built["massive"].profile_unknown_refresh_seconds < 0:
+        raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]
     if chart.requests_per_minute < 1 or chart.bars_per_request < 1:
         raise ConfigError("[chart] requests_per_minute and bars_per_request must be at least 1")
