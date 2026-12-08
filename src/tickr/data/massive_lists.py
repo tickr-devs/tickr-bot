@@ -55,6 +55,9 @@ PROVIDER = "massive"
 TICKERS_PATH = "/v3/reference/tickers"
 NS_PER_S = 10**9  # unit factor
 MS_PER_S = 1000  # unit factor
+# Minutes of stream bars kept per symbol for a repair: the snapshot is read after them, so only
+# the minute in progress and the one before it can be newer than its minute bar (structural).
+KEPT_MINUTES = 2
 
 
 class ListsRefused(MarketDataError):
@@ -255,8 +258,11 @@ class StreamTotals:
       taken as the regular close when `min.t` is at or after the regular open. Massive's day
       bar can end on the official closing print rather than the last regular minute bar's close;
     - the post-market flag: `min.t` at or after the regular close.
-    Bars the stream delivers while the read is made are kept and applied on top of the
-    snapshot."""
+    The snapshot is read only once the stream has delivered a bar since the gap opened, so it
+    covers every minute before the one the stream continues from. The bars received since then
+    are kept per symbol for its latest `KEPT_MINUTES` minutes only (bounded by the number of
+    symbols however long the repair fails) and applied on top of the snapshot. `repaired` says
+    that today's values came through a repair, so a reader can tell them apart."""
 
     def __init__(self, cfg: Config, calendar: SessionCalendar,
                  clock: Callable[[], int] = time.time_ns,
@@ -270,7 +276,10 @@ class StreamTotals:
         self._runs: dict[str, _Run] = {}
         self._gap: str | None = None
         self._open_drop = False
-        self._since_gap: list[tuple[str, int, float, float]] = []  # bars since the gap opened
+        # per symbol the bars of its latest KEPT_MINUTES minutes since the gap opened (start ms ->
+        # close, volume): the snapshot read after them covers every earlier minute
+        self._since_gap: dict[str, dict[int, tuple[float, float]]] = {}
+        self.repaired = False  # today's values came through a snapshot repair (class text)
         if self._now() >= self._bounds()[0]:
             self._gap = "started_after_day_start"
 
@@ -295,9 +304,10 @@ class StreamTotals:
         makes the day incomplete (one before 04:00 that ended in time loses no bar of it)."""
         today = self._today()
         if today > self._day:
-            self._day, self._runs, self._since_gap, self._gap = today, {}, [], None
+            self._day, self._runs, self._since_gap, self._gap = today, {}, {}, None
+            self.repaired = False
         if self._open_drop and self._gap is None and self._now() >= self._bounds()[0]:
-            self._gap, self._since_gap = "stream_down", []
+            self._gap, self._since_gap = "stream_down", {}
 
     def add(self, message: Mapping[str, Any], arrived: Any) -> None:
         """One AM message (`sym`, `s` start in ms, `c` close, `v` volume)."""
@@ -308,8 +318,11 @@ class StreamTotals:
             raise ModelRefused("stream_message_unreadable", "an AM message") from exc
         with self._lock:
             self._follow_clock()
-            if self._gap is not None:
-                self._since_gap.append((symbol, start_ms, close, volume))
+            if self._gap is not None and not self._open_drop:
+                kept = self._since_gap.setdefault(symbol, {})
+                kept[start_ms] = (close, volume)
+                if len(kept) > KEPT_MINUTES:
+                    del kept[min(kept)]
             self._apply(symbol, start_ms, close, volume)
 
     def _apply(self, symbol: str, start_ms: int, close: float, volume: float) -> None:
@@ -342,8 +355,7 @@ class StreamTotals:
         """The connection dropped: bars are lost until it is back and the snapshot is read."""
         with self._lock:
             self._open_drop = True
-            if self._gap is not None:
-                self._since_gap = []
+            self._since_gap = {}
             self._follow_clock()
 
     def gap(self, down: Any, up: Any, cause: str) -> None:
@@ -361,8 +373,10 @@ class StreamTotals:
         """Read the snapshot (outside the lock) and rebuild the day from it plus the bars
         received since the gap opened; a failed read leaves the gap for the next call."""
         with self._lock:
-            if self._open_drop:
-                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}")
+            if self._open_drop or not self._since_gap:
+                # the snapshot is read only after the stream delivered a bar since the gap
+                # opened, so it covers every minute before the one the stream continues from
+                raise ListsRefused("totals_gap", f"{self._day}: {self._gap}, stream not back")
             day = self._day
         try:
             rows = self.snapshot()
@@ -389,9 +403,10 @@ class StreamTotals:
             if self._day != day or self._open_drop:
                 raise ListsRefused("totals_gap", f"{self._day}: changed during the repair")
             self._runs = runs
-            for bar in self._since_gap:
-                self._apply(*bar)
-            self._gap, self._since_gap = None, []
+            for symbol, kept in self._since_gap.items():
+                for start_ms in sorted(kept):
+                    self._apply(symbol, start_ms, *kept[start_ms])
+            self._gap, self._since_gap, self.repaired = None, {}, True
             self.counts["repairs"] += 1
 
     def totals(self) -> tuple[datetime.date, Mapping[str, SymbolDay]]:

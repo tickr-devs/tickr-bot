@@ -291,6 +291,7 @@ def test_a_start_after_04_00_is_repaired_from_the_snapshot_and_the_stream_contin
     assert sink.refusal(None) == "totals_gap"
     sink.add(_am("AAA", 16, 9, 9.9, 99), clock.ns)  # inside the snapshot's volume: dropped
     sink.add(_am("AAA", 16, 10, 12.6, 40), clock.ns)  # the snapshot's minute: replaces min.v
+    assert sink.totals()[1]["AAA"].volume == 1010.0
     sink.add(_am("AAA", 16, 11, 12.7, 5), clock.ns)
     day, totals = sink.totals()
     assert day == TODAY and snapshot.reads == 1
@@ -298,13 +299,37 @@ def test_a_start_after_04_00_is_repaired_from_the_snapshot_and_the_stream_contin
     assert totals["BBB"] == SymbolDay(3.0, 50.0, None, False)
     assert set(totals) == {"AAA", "BBB"}
     assert sink.counts["before_repair"] == 1
+    assert sink.repaired
     sink.totals()
     assert snapshot.reads == 1
 
 
+def test_no_repair_before_the_stream_delivers_a_bar_since_the_gap_opened():
+    snapshot = Snapshot([_snap("AAA", 10, 0, 1.0, 1, 1)])
+    sink, clock = _stream(_ns(10, 0), snapshot)
+    with pytest.raises(ListsRefused, match="stream not back"):
+        sink.totals()
+    assert snapshot.reads == 0
+    clock.ns = _ns(10, 2)
+    sink.add(_am("AAA", 10, 2, 1.1, 5), clock.ns)  # the late first bar
+    assert sink.totals()[1]["AAA"].volume == 6.0
+    assert snapshot.reads == 1
+
+
+def test_the_bars_kept_for_a_repair_are_bounded_per_symbol():
+    sink, clock = _stream(_ns(10, 0), Snapshot(fail=True))
+    for minute in range(30):
+        for k in range(50):
+            sink.add(_am(f"S{k}", 10, minute, 1.0, 1), clock.ns)
+        with pytest.raises(ListsRefused):
+            sink.totals()
+    assert sum(len(kept) for kept in sink._since_gap.values()) == 50 * 2
+
+
 def test_a_failed_snapshot_refuses_and_the_next_call_reads_again():
     snapshot = Snapshot([_snap("AAA", 9, 0, 1.0, 1, 1)], fail=True)
-    sink, _clock = _stream(_ns(9, 1), snapshot)
+    sink, clock = _stream(_ns(9, 1), snapshot)
+    sink.add(_am("BBB", 9, 1, 1.0, 1), clock.ns)
     with pytest.raises(ListsRefused, match="snapshot: http_failed"):
         sink.totals()
     snapshot.fail = False
@@ -321,8 +346,12 @@ def test_a_drop_refuses_until_the_stream_is_back_and_the_snapshot_is_read():
     with pytest.raises(ListsRefused, match="stream_down"):
         sink.totals()
     assert snapshot.reads == 0  # never read while the stream is down
+    sink.add(_am("AAA", 9, 59, 5.0, 5), clock.ns)  # sent while down: never arrives in truth
     sink.gap(1, 2, "closed")
-    assert sink.totals()[1]["AAA"] == SymbolDay(2.0, 77.0, None, False)
+    with pytest.raises(ListsRefused, match="stream not back"):
+        sink.totals()
+    sink.add(_am("AAA", 10, 0, 2.0, 1), clock.ns)
+    assert sink.totals()[1]["AAA"] == SymbolDay(2.0, 77.0, 2.0, False)
 
 
 def test_a_drop_that_ended_before_04_00_loses_nothing():
@@ -342,6 +371,7 @@ def test_a_drop_open_at_04_00_makes_the_day_incomplete():
     sink.down(1, "closed")
     clock.ns = _ns(4, 5)
     sink.gap(1, 2, "closed")
+    sink.add(_am("AAA", 4, 5, 1.0, 1), clock.ns)
     sink.totals()
     assert sink.snapshot.reads == 1
 
