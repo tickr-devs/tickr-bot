@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from tickr import cli, config
+from tickr.broker import webull
 from tickr.broker.base import TradabilityReader
 from tickr.broker.budget import RouteLimit
 from tickr.broker.webull import (
@@ -23,9 +24,11 @@ from tickr.broker.webull import (
     Route,
     WireResponse,
     read_trade_instrument,
+    tradability_state,
 )
 from tickr.data.base import SourceRead
 from tickr.engine.tradability_probe import READS_FILE, describe, run
+from tickr.types import Tradability, TradabilityState
 
 from .test_webull_broker import broker
 
@@ -59,8 +62,7 @@ def test_tradability_reads_the_profile_then_the_instrument_once_each():
                                      "forbid_reason": "synthetic reason"}))
     assert isinstance(b, TradabilityReader)
     t = b.tradability("ABC")
-    assert (t.symbol, t.profile_status, t.trade_policy, t.forbid_reason, t.read_error) == (
-        "ABC", "OC", "CLOSE_ONLY", "synthetic reason", None)
+    assert t == Tradability("ABC", TradabilityState.CLOSE_ONLY, "synthetic reason")
     assert transport.sent == [(Route.PROFILES, {"symbols": "ABC", "category": "US_STOCK"}),
                               (Route.TRADE_INSTRUMENT, {"instrument_id": "913"})]
 
@@ -159,3 +161,35 @@ def test_cli_reads_only_and_refuses_bad_symbols(tmp_path: Path, monkeypatch, cap
     assert sources.asked == [["ABC", "XYZ"]]
     assert "evidence in" in capsys.readouterr().out
     assert config.load(bot).risk.tradability_check_enabled is False
+
+
+def answer(profile_status="OC", trade_policy="ALL", forbid_reason=None) -> Tradability:
+    return tradability_state("ABCD", profile_status, trade_policy, forbid_reason)
+
+
+@pytest.mark.parametrize("given, state, detail", [
+    (answer(), TradabilityState.OPEN, None),
+    (answer(trade_policy="CLOSE_ONLY", forbid_reason="why"), TradabilityState.CLOSE_ONLY, "why"),
+    (answer(trade_policy="DENIED"), TradabilityState.DENIED, None),
+    (answer(trade_policy="HALTED"), TradabilityState.HALTED, None),
+    (answer(profile_status="HALTED"), TradabilityState.HALTED, None),
+    (answer(trade_policy="NEW"), TradabilityState.UNKNOWN, "trade_policy 'NEW'"),
+    (answer(trade_policy=None), TradabilityState.UNKNOWN, "trade_policy None"),
+    (answer(forbid_reason="unexplained"), TradabilityState.UNKNOWN,
+     "trade_policy ALL with forbid_reason 'unexplained'"),
+    (answer(profile_status="NT"), TradabilityState.UNKNOWN, "profile status 'NT'"),
+    (answer(profile_status=None), TradabilityState.UNKNOWN, "profile status None"),
+])
+def test_webull_words_map_to_one_state(given, state, detail):
+    """SYNTHETIC answers: how a halt shows is still unproven (docs/webull-facts.md)."""
+    assert (given.symbol, given.state, given.detail) == ("ABCD", state, detail)
+
+
+def test_a_blocked_profile_status_is_not_tradable(monkeypatch):
+    monkeypatch.setattr(webull, "BLOCKED_PROFILE_STATUSES", frozenset({"XX"}))
+    assert answer(profile_status="XX") == Tradability(
+        "ABCD", TradabilityState.NOT_TRADABLE, "profile status XX")
+
+
+def test_no_profile_status_is_both_allowed_and_blocked():
+    assert not webull.ENTRY_PROFILE_STATUSES & webull.BLOCKED_PROFILE_STATUSES

@@ -285,7 +285,8 @@ When: in the regular session (a halt only shows while the market trades), on a d
      the SDK) and `forbid_reason`, or the error code the route gives. Never answered before:
      its whole body is the evidence (is it a bare object, or wrapped in `data`?).
 4. Paste `run.txt` and the `tradability.jsonl` it names into the project chat. From them the
-   owner decides the `[risk]` profile status lists and whether to turn the check on.
+   owner decides the profile status lists (`ENTRY_PROFILE_STATUSES`, `BLOCKED_PROFILE_STATUSES` in
+   broker/webull.py) and whether to turn the check on.
 ## Trade-events probe (M3)
 
 `tickr probe-trade-events [--minutes N]` answers whether Webull's gRPC trade events (order and

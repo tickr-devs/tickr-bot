@@ -69,6 +69,7 @@ from tickr.types import (
     Position,
     Side,
     Tradability,
+    TradabilityState,
 )
 
 log = logging.getLogger(__name__)
@@ -870,7 +871,7 @@ class WebullBroker:
         policy, reason = read_trade_instrument(
             self._read(Route.TRADE_INSTRUMENT, {"instrument_id": row.instrument_id}),
             row.instrument_id)
-        return Tradability(symbol, row.fields.get(PROFILE_STATUS_KEY), policy, reason)
+        return tradability_state(symbol, row.fields.get(PROFILE_STATUS_KEY), policy, reason)
 
     def can_read_tradability(self) -> bool:
         """Check 7's question for the two reads `tradability` sends (one each route)."""
@@ -1238,6 +1239,48 @@ def read_profiles(body: Any) -> dict[str, InstrumentProfile]:
             continue
         profiles[profile.instrument_id] = profile
     return profiles
+
+
+# Webull's words for whether an instrument may be traded (backlog T8): `trade_policy` of the
+# trade instrument read (SDK `TradePolicy`: ALL, CLOSE_ONLY, DENIED) and the SDK's instrument
+# status HALTED. Where HALTED shows (profile `status`, `trade_policy` or neither) is UNPROVEN
+# until `tickr probe-tradability` has seen a halted symbol (docs/webull-facts.md).
+TRADE_POLICY_ALL = "ALL"
+TRADE_POLICY_CLOSE_ONLY = "CLOSE_ONLY"
+TRADE_POLICY_DENIED = "DENIED"
+INSTRUMENT_HALTED = "HALTED"
+# Profile `status` values that allow an entry: OC was seen on every common stock, ETF and ADR
+# probed (M1, docs/webull-facts.md); its meaning is not documented.
+ENTRY_PROFILE_STATUSES = frozenset({"OC"})
+# Profile `status` values known to mean not tradable: none proven yet (NT was seen on a stale
+# OPENW row, CO on warrants; both stay unknown, so refused, until the probe says what they mean).
+BLOCKED_PROFILE_STATUSES: frozenset[str] = frozenset()
+
+
+def tradability_state(symbol: str, profile_status: str | None, trade_policy: str | None,
+                      forbid_reason: str | None) -> Tradability:
+    """Webull's tradability answers -> one TradabilityState. HALTED (as policy or profile
+    status), CLOSE_ONLY and DENIED are their own states; a policy other than ALL, ALL with a
+    forbid reason, or a profile status in neither list is UNKNOWN (refused, never guessed)."""
+    reason = forbid_reason
+    if INSTRUMENT_HALTED in (trade_policy, profile_status):
+        return Tradability(symbol, TradabilityState.HALTED, reason)
+    if trade_policy == TRADE_POLICY_CLOSE_ONLY:
+        return Tradability(symbol, TradabilityState.CLOSE_ONLY, reason)
+    if trade_policy == TRADE_POLICY_DENIED:
+        return Tradability(symbol, TradabilityState.DENIED, reason)
+    if trade_policy != TRADE_POLICY_ALL:
+        return Tradability(symbol, TradabilityState.UNKNOWN, f"trade_policy {trade_policy!r}")
+    if forbid_reason is not None:
+        return Tradability(symbol, TradabilityState.UNKNOWN,
+                           f"trade_policy ALL with forbid_reason {forbid_reason!r}")
+    if profile_status in BLOCKED_PROFILE_STATUSES:
+        return Tradability(symbol, TradabilityState.NOT_TRADABLE,
+                           f"profile status {profile_status}")
+    if profile_status not in ENTRY_PROFILE_STATUSES:
+        return Tradability(symbol, TradabilityState.UNKNOWN,
+                           f"profile status {profile_status!r}")
+    return Tradability(symbol, TradabilityState.OPEN)
 
 
 # Keys of the trade instrument read (SDK `TradePolicy` docs; the body is UNPROVEN: no answer has

@@ -161,25 +161,24 @@ class Position:
     day_profit_loss: Decimal | None = None
 
 
-# The broker's words for whether an instrument may be traded (backlog T8). `trade_policy` of the
-# trade instrument read (SDK `TradePolicy`: ALL, CLOSE_ONLY, DENIED) and the SDK's instrument
-# status HALTED. Where HALTED shows (profile `status`, `trade_policy` or neither) is UNPROVEN
-# until `tickr probe-tradability` has seen a halted symbol (docs/webull-facts.md).
-TRADE_POLICY_ALL = "ALL"
-TRADE_POLICY_CLOSE_ONLY = "CLOSE_ONLY"
-TRADE_POLICY_DENIED = "DENIED"
-INSTRUMENT_HALTED = "HALTED"
+class TradabilityState(StrEnum):
+    """Whether a symbol may be opened now (backlog T8), as the broker adapter reads its
+    broker's own answers: OPEN, the three states that refuse with their own cause, a status
+    known to mean not tradable, or UNKNOWN (missing, unknown or unreadable: refused)."""
+
+    OPEN = "OPEN"
+    HALTED = "HALTED"
+    CLOSE_ONLY = "CLOSE_ONLY"
+    DENIED = "DENIED"
+    NOT_TRADABLE = "NOT_TRADABLE"
+    UNKNOWN = "UNKNOWN"
 
 
 @dataclass(frozen=True)
 class Tradability:
-    """What the broker says about trading one symbol now: the instrument profile's `status`
-    and the trade instrument read's `trade_policy` and `forbid_reason`, as given (None = not
-    stated). `read_error` is set, and the rest None, when the reads failed or were ambiguous
-    (several instruments for the symbol, an unreadable body): admission then refuses."""
+    """The broker adapter's answer for opening one symbol now. `detail` is the broker's own
+    words behind the state, for the refusal's record (None when it says nothing more)."""
 
     symbol: str
-    profile_status: str | None
-    trade_policy: str | None
-    forbid_reason: str | None
-    read_error: str | None = None
+    state: TradabilityState
+    detail: str | None = None

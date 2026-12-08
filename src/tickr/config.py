@@ -110,8 +110,6 @@ class RiskConfig:
     position_notional_cap_percent: Decimal
     max_daily_loss_percent: Decimal
     tradability_check_enabled: bool
-    tradability_entry_profile_statuses: tuple[str, ...]
-    tradability_blocked_profile_statuses: tuple[str, ...]
     entry_collar_bar_ratio: Decimal
     entry_collar_quote_ratio: Decimal
 
@@ -1183,12 +1181,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if system.sleep_check_timeout_seconds <= 0 or system.system_restart_rows < 1:
         raise ConfigError("[api] sleep_check_timeout_seconds must be above 0 and "
                           "system_restart_rows at least 1")
-    risk_cfg: RiskConfig = built["risk"]
-    both = sorted(set(risk_cfg.tradability_entry_profile_statuses)
-                  & set(risk_cfg.tradability_blocked_profile_statuses))
-    if both:
-        raise ConfigError("[risk] tradability_entry_profile_statuses and "
-                          f"tradability_blocked_profile_statuses both list {', '.join(both)}")
     if built["massive"].profile_unknown_refresh_seconds < 0:
         raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]
