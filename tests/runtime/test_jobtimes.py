@@ -133,53 +133,20 @@ def test_watchdog_after_the_bot_or_a_warning_below_the_floor_refused(config_path
         jobtimes.schedule(config_module.load(config_path).runtime)
 
 
-def _with_charts(cfg: config_module.Config, enabled: bool) -> config_module.Config:
-    from dataclasses import replace
-
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=enabled, massive_enabled=False))
-
-
-def test_a_massive_chart_feed_reads_the_massive_key_only(config_path):
+def test_the_chart_feed_reads_the_massive_key_only(config_path):
     from dataclasses import replace
 
     cfg = config_module.load(config_path)
-    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    assert cfg.chart.massive_enabled
     assert jobtimes.chart_feed_credential_variables(cfg) == (cfg.massive.api_key_variable,)
+    env = cfg.environment
+    assert not {env.app_key_variable, env.app_secret_variable, env.account_variable} & set(
+        jobtimes.chart_feed_credential_variables(cfg))
     bad = replace(cfg, massive=replace(cfg.massive, api_key_variable="K; id"))
     with pytest.raises(config_module.ConfigError, match="shell variable name"):
         jobtimes.chart_feed_credential_variables(bad)
     off = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
     assert jobtimes.chart_feed_credential_variables(off) == ()
-
-
-def test_chart_feed_credential_variables_are_the_active_key_and_secret_only(config_path):
-    cfg = _with_charts(config_module.load(config_path), True)
-    env = cfg.environment
-    names = jobtimes.chart_feed_credential_variables(cfg)
-    assert names == (env.app_key_variable, env.app_secret_variable)
-    others = config_module.credential_variables(cfg) - set(names)
-    assert env.account_variable in others and not others & set(names)
-
-
-@pytest.mark.parametrize("key,value,match", [
-    ("app_key_variable", "KEY; touch /tmp/x", "shell variable name"),
-    ("app_secret_variable", "$(id)", "shell variable name"),
-    ("app_secret_variable", "", "shell variable name"),
-    ("app_key_variable", "ACCOUNT_SAME", "three different names"),
-])
-def test_chart_feed_credential_variables_refuse_unsafe_or_shared_names(config_path, key, value,
-                                                                       match):
-    from dataclasses import replace
-
-    cfg = _with_charts(config_module.load(config_path), True)
-    env = cfg.environment
-    changed = {key: value}
-    if value == "ACCOUNT_SAME":
-        changed = {key: env.account_variable}
-    bad = replace(cfg, environments={**cfg.environments,
-                                     cfg.environment_name: replace(env, **changed)})
-    with pytest.raises(config_module.ConfigError, match=match):
-        jobtimes.chart_feed_credential_variables(bad)
 
 
 def test_start_grace_must_cover_the_token_wait(config_path):

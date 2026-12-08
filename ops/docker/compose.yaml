@@ -147,11 +147,10 @@ services:
     oom_score_adj: 1000
 
   # The chart feed (python -m tickr.chartfeed): always on, the one process with the chart's
-  # market-data client. It listens on no port (host networking only for its outgoing reads); the
+  # Massive client. It listens on no port (host networking only for its outgoing reads); the
   # API hands it each bars read through files under [chart] feed_dir. From the env file the
   # entrypoint exports only the names in TICKR_CHART_FEED_ENV_VARIABLES: the Massive API key
-  # when [chart] massive_enabled, the active environment's app key and secret when [chart]
-  # webull_enabled, none otherwise, never the account id
+  # when [chart] massive_enabled, none otherwise, never a Webull credential
   # (jobtimes.chart_feed_credential_variables).
   chart-feed:
     <<: *tickr

@@ -352,9 +352,6 @@ _WIRE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z"
 _ERROR = r"[A-Z][A-Za-z]*(?:Error|Exception|Refused|Unavailable|Journal)"
 # The Start button's note that it cleared the operator stop (api/botstart.py).
 _STOP_CLEARED = r" \(the operator stop was cleared, so the next scheduled start runs\)"
-# How to pass the chart's probe C1, as probes.chart_client_gate tells it.
-_CHART_CHECK_HOW = (r"run `python -m tickr\.probes chart-client SYMBOL` next to the running bot, "
-                    r"then start the API again")
 # A strategy.toml key an advisor answer names: `[section] key` (advisor/proposal.py).
 _KEY = r"\[(?P<section>[^\]]*)\] (?P<key>\S+)"
 
@@ -607,21 +604,9 @@ _PROSE = _shapes(
     ("no_chart_bars", r"no (?P<interval>\S+) bars from (?P<source>\S+) for (?P<symbol>\S+) in "
                       r"range (?P<range>\S+)"),
     # GET /chart refused (api/chart.py ChartRefused; its query, api/server.py _query); the
-    # chart's source switched off, still being built or failed to build (api/__main__.py,
-    # probes.chart_client_gate)
-    ("chart_off", r"chart market data is off \(\[chart\] webull_enabled = false\)"),
-    ("chart_check_not_run", r"chart market data is off: chart probe C1 is not recorded for "
-                            r"(?P<environment>\S+); " + _CHART_CHECK_HOW),
-    ("chart_check_not_passed",
-     r"chart market data is off: chart probe C1 last ended '(?P<verdict>[^']*)' for "
-     r"(?P<environment>\S+) \([^)]*\); " + _CHART_CHECK_HOW),
-    ("chart_check_unreadable",
-     r"chart market data is off: chart probe C1: (?P<folder>\S+) cannot be read "
-     r"\((?P<error>\w+)\); remove that run's folder, then " + _CHART_CHECK_HOW),
-    ("chart_check_error",
-     r"chart market data is off: the chart probe C1 gate failed \((?P<error>\w+)\)"),
-    ("chart_starting",
-     r"chart market data is starting: its Webull client is still being built"),
+    # chart's source switched off, still being built or failed to build (tickr.chartfeed)
+    ("chart_off", r"chart market data is off \(\[chart\] massive_enabled = false\)"),
+    ("chart_starting", r"chart market data is starting: its client is still being built"),
     ("chart_client_failed",
      r"chart market data unavailable: client build failed \((?P<error>\w+)\)"),
     ("chart_client_failed", r"chart market data unavailable: (?P<error>\w+): (?P<detail>.*)"),

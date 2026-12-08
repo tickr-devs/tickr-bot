@@ -200,11 +200,6 @@ class ProbeConfig:
     replace_max_move_usd: Decimal
     replace_observe_seconds: int
     evidence_dir: str
-    chart_limit_processes: int
-    chart_limit_requests: int
-    chart_limit_start_delay_seconds: int
-    chart_client_reads: int
-    chart_client_interval_seconds: int
     extended_end_margin_minutes: int
     extended_max_quote_age_seconds: Decimal
     extended_far_stop_percent: Decimal
@@ -419,10 +414,8 @@ class MarketDataConfig:
 
 @dataclass(frozen=True)
 class ChartConfig:
-    webull_enabled: bool
     massive_enabled: bool
-    requests_per_minute: int
-    quiet_requests_per_minute: int
+    read_timeout_seconds: int
     bars_per_request: int
     live_ttl_seconds: Decimal
     closed_day_settle_seconds: Decimal
@@ -1150,10 +1143,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[risk] tradability_entry_profile_statuses and "
                           f"tradability_blocked_profile_statuses both list {', '.join(both)}")
     chart: ChartConfig = built["chart"]
-    if chart.requests_per_minute < 1 or chart.bars_per_request < 1:
-        raise ConfigError("[chart] requests_per_minute and bars_per_request must be at least 1")
-    if chart.quiet_requests_per_minute < chart.requests_per_minute:
-        raise ConfigError("[chart] quiet_requests_per_minute must be at least requests_per_minute")
+    if chart.bars_per_request < 1 or chart.read_timeout_seconds < 1:
+        raise ConfigError("[chart] bars_per_request and read_timeout_seconds must be at least 1")
     if chart.closed_day_settle_seconds < 0:
         raise ConfigError("[chart] closed_day_settle_seconds must not be negative")
     if chart.live_ttl_seconds <= 0 or chart.session_lookback_days < 1:
@@ -1167,28 +1158,17 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           f"other than cache_dir, not {chart.feed_dir!r}")
     if chart.feed_poll_seconds <= 0:
         raise ConfigError("[chart] feed_poll_seconds must be above 0")
-    for env_name, env_config in environments.items():
-        one_read = (env_config.http_connect_timeout_seconds
-                    + env_config.http_read_timeout_seconds + chart.feed_poll_seconds)
-        if chart.feed_answer_timeout_seconds <= one_read:
-            raise ConfigError("[chart] feed_answer_timeout_seconds must be above one bars read "
-                              f"of [environments.{env_name}] (connect + read timeout + "
-                              "feed_poll_seconds)")
+    if chart.feed_answer_timeout_seconds <= chart.read_timeout_seconds + chart.feed_poll_seconds:
+        raise ConfigError("[chart] feed_answer_timeout_seconds must be above one Massive read "
+                          "(read_timeout_seconds + feed_poll_seconds)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
-                          "pruned day a 1d or 5d range still reads is read again from Webull)")
-    if chart.webull_enabled and chart.massive_enabled:
-        raise ConfigError("[chart] webull_enabled and massive_enabled cannot both be true: the "
-                          "chart feed reads one provider")
-    if chart.webull_enabled:
-        for name, env in environments.items():
-            check_chart_slice(chart, name, env)
+                          "pruned day a 1d or 5d range still reads is read again from Massive)")
     reserve = built["market_data"].discovery_bars_reserve_requests
     for name, env in environments.items():
         count, _ = env.route_limits.get(BARS_ROUTE,
                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-        # Discovery reads only while a session runs, so against the bot's daytime slice.
-        bot_count = count - (chart.requests_per_minute if chart.webull_enabled else 0)
+        bot_count = count  # the bot's whole bars limit: no other process reads Webull bars
         if not 0 <= reserve < bot_count:
             raise ConfigError(f"[market_data] discovery_bars_reserve_requests must be at least 0 "
                               f"and below the bot's bars route limit of [environments.{name}] "
@@ -1324,21 +1304,6 @@ def check_history_share(orders: OrdersConfig, name: str, env: EnvironmentConfig)
             f"[orders] history_fill_max_pages every history_fill_poll_seconds ({engine} per "
             f"{window} s) must fit the order-history route limit of [environments.{name}] "
             f"({count} per {window} s)")
-
-
-def check_chart_slice(chart: ChartConfig, name: str, env: EnvironmentConfig) -> None:
-    """With the chart on, the bot's bars limit in `env` loses `[chart] requests_per_minute` per
-    60 s to the API (`quiet_requests_per_minute` while no session runs): refuse a bars limit over
-    another window or one either slice would empty."""
-    count, window = env.route_limits.get(BARS_ROUTE,
-                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-    if window != SECONDS_PER_MINUTE:
-        raise ConfigError(f"[chart] needs the bars route limit of [environments.{name}] per "
-                          f"{SECONDS_PER_MINUTE} s to carve its slice from, not per {window} s")
-    if max(chart.requests_per_minute, chart.quiet_requests_per_minute) >= count:
-        raise ConfigError(f"[chart] requests_per_minute and quiet_requests_per_minute must be "
-                          f"below the bars route limit of [environments.{name}] ({count} per "
-                          f"{SECONDS_PER_MINUTE} s)")
 
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-\"\.]+)\s*=")

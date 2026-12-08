@@ -662,28 +662,6 @@
     "symbol"
    ]
   ],
-  "chart_check_error": [
-   [
-    "error"
-   ]
-  ],
-  "chart_check_not_passed": [
-   [
-    "environment",
-    "verdict"
-   ]
-  ],
-  "chart_check_not_run": [
-   [
-    "environment"
-   ]
-  ],
-  "chart_check_unreadable": [
-   [
-    "error",
-    "folder"
-   ]
-  ],
   "chart_client_failed": [
    [
     "detail",

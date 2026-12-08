@@ -257,28 +257,15 @@ _SHELL_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 def chart_feed_credential_variables(config: Config) -> tuple[str, ...]:
     """The NAMES of the env-file variables the chart feed job receives: with `[chart]
-    massive_enabled` the Massive API key only (tickr.data.massive_history); none unless `[chart]
-    webull_enabled`; then the active environment's app key and app secret only, which the chart
-    client needs (broker/webull.py chart_market_data_from_config reads no account id). Never the
-    account id, never another environment's, never any other credential."""
-    if config.chart.massive_enabled:
-        name = config.massive.api_key_variable
-        if not _SHELL_NAME.match(name):
-            raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got "
-                              f"{name!r}")
-        return (name,)
-    if not config.chart.webull_enabled:
+    massive_enabled` the Massive API key only (tickr.data.massive_history), none otherwise.
+    Never a Webull credential, never any other."""
+    if not config.chart.massive_enabled:
         return ()
-    env = config.environment
-    names = (env.app_key_variable, env.app_secret_variable)
-    section = f"[environments.{config.environment_name}]"
-    for key, name in zip(("app_key_variable", "app_secret_variable"), names, strict=True):
-        if not _SHELL_NAME.match(name):
-            raise ConfigError(f"{section} {key} must be a shell variable name, got {name!r}")
-    if len(set(names)) != len(names) or env.account_variable in names:
-        raise ConfigError(f"{section} app_key_variable, app_secret_variable and account_variable "
-                          "must be three different names")
-    return names
+    name = config.massive.api_key_variable
+    if not _SHELL_NAME.match(name):
+        raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got "
+                          f"{name!r}")
+    return (name,)
 
 
 def render_text(template: str, filled: dict[str, str]) -> str:

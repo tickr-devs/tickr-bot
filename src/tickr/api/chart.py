@@ -1,9 +1,8 @@
 """GET /chart: candles of any US stock from market data, for the apps' chart.
 
-Reads go through a `MarketData.history_bars` source: the chart feed process (Massive with `[chart]
-massive_enabled`, or Webull with `[chart] webull_enabled`, its own transport and request budget,
-never the bot's) or the demo world. Nothing here talks to the bot or to the broker's trading routes,
-and nothing is retried: a refused or failed read is one typed answer.
+Reads go through a `MarketData.history_bars` source: the chart feed process (Massive's REST
+aggregates with `[chart] massive_enabled`) or the demo world. Nothing here talks to the bot or to
+the broker, and nothing is retried: a refused or failed read is one typed answer.
 
 How an answer is built:
 - Ranges 1d and 5d (intervals 1m, 5m, 30m, 1h): the latest 1 or 5 sessions of the calendar whose
@@ -26,12 +25,12 @@ How an answer is built:
   `[chart] live_ttl_seconds`. The daily series stays in memory for the live TTL while today's
   session is not over, then until the next session's pre-market opens. `tickr maintain`
   deletes day files older than `[chart] cache_max_age_days`.
-- Spent budget: the chart's request budget (`[chart] requests_per_minute`) can be smaller than
-  the sessions of a cold 5d range. When it refuses a read and says when it refills, the answer is
-  what was read so far plus `pending` {read, total, retry_after_seconds}: for 1d/5d the newest
+- Spent budget: a source that limits its requests (it raises RateLimited) can refuse before the
+  sessions of a cold 5d range are read. When it refuses a read and says when it refills, the answer
+  is what was read so far plus `pending` {read, total, retry_after_seconds}: for 1d/5d the newest
   sessions that were read (reading stops at the first refused session, so the bars are one
-  contiguous run up to the latest session; an older session behind it is not added even when it
-  is cached, because the refused one would leave a gap), for a daily range nothing (0 of 1). Every
+  contiguous run up to the latest session; an older session behind it is not added even when it is
+  cached, because the refused one would leave a gap), for a daily range nothing (0 of 1). Every
   session read is cached as usual, so asking again after the wait reads only what is missing. A
   refusal that cannot say when the budget refills stays `rate_limited`.
 - 1d while its session runs also says how many after-hours candles the session before had
@@ -102,7 +101,7 @@ CHART_SESSIONS = {PRE: ChartSession.PRE, REGULAR: ChartSession.REGULAR, POST: Ch
 ONE_DAY = timedelta(days=1)
 SKIPPED_DAYS = (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
 MILLISECOND = Decimal("0.001")  # unit factor: retry_after_seconds is given to the millisecond
-OFF_CAUSE = "chart market data is off ([chart] webull_enabled = false)"
+OFF_CAUSE = "chart market data is off ([chart] massive_enabled = false)"
 
 
 def pending_after(refused: RateLimited, read: int, total: int) -> ChartPendingV1 | None:
@@ -127,7 +126,7 @@ class ChartRefused(Exception):
 
 @dataclass(frozen=True)
 class ChartSettings:
-    enabled: bool  # [chart] webull_enabled or massive_enabled
+    enabled: bool  # [chart] massive_enabled
     bars_per_request: int
     live_ttl: timedelta
     closed_day_settle: timedelta
@@ -139,7 +138,7 @@ class ChartSettings:
     def from_config(cls, cfg: Config) -> ChartSettings:
         chart = cfg.chart
         return cls(
-            enabled=chart.webull_enabled or chart.massive_enabled,
+            enabled=chart.massive_enabled,
             bars_per_request=chart.bars_per_request,
             live_ttl=timedelta(seconds=float(chart.live_ttl_seconds)),
             closed_day_settle=timedelta(seconds=float(chart.closed_day_settle_seconds)),

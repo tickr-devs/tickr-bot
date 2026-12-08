@@ -3,14 +3,15 @@
 `history_bars(symbol, span, end, count)` of the `MarketData` protocol, read from
 `/v2/aggs/ticker/<symbol>/range/1/<minute|day>/<from>/<to>` on `[massive] api_host` through
 the model's REST client (`tickr.model.massive.Reference`: the key by its variable NAME, sent only
-in the request header, a next page only to the same https host). It never opens a WebSocket:
-Massive allows one stocks socket per account, and the bot holds it.
+in the request header, a next page only to the same https host), with the chart's own timeout
+(`[chart] read_timeout_seconds`) and `[chart] bars_per_request` as the page size. It never opens
+a WebSocket: Massive allows one stocks socket per account, and the bot holds it.
 
 - M1: unadjusted minute bars (a settled chart day is cached for good, so its bars must never be
   rescaled), every session of the day. The window asked is the `count` minutes before `end`, so
   it holds at most `count` bars. Each bar is labelled PRE, RTH or ATH by the session calendar
-  (half days included); a bar outside the day's sessions, or on a day the calendar refuses, gets
-  no label (None), and the chart refuses it as it refuses any bar it cannot place.
+  (half days included); a bar outside the day's sessions (a print before 04:00 or after 20:00
+  ET), or on a day the calendar refuses, is left out: no chart day holds it.
 - D: split-adjusted daily bars of the `count` calendar days before `end` (at most `count` bars),
   each starting at New York midnight of its date, without a session label.
 
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -80,7 +82,12 @@ class MassiveHistory:
 
     def __init__(self, cfg: Config, reference: Reference | None = None,
                  calendar: Callable[[], SessionCalendar] | None = None) -> None:
-        self.reference = reference or Reference(cfg)
+        # The chart's own timeout, and its bars_per_request as the page size, so one read is
+        # one request that ends before the API stops waiting ([chart] feed_answer_timeout_seconds).
+        # A second page is refused (reference_incomplete), never followed: count <= the page.
+        chart_reads = replace(cfg.massive, http_timeout_seconds=cfg.chart.read_timeout_seconds,
+                              page_limit=cfg.chart.bars_per_request, max_pages=1)
+        self.reference = reference or Reference(replace(cfg, massive=chart_reads))
         folder = (cfg.root / cfg.session.calendar_file).parent
         self._load_calendar = calendar or (lambda: SessionCalendar.load(folder))
         self._calendar: SessionCalendar | None = None
@@ -110,12 +117,18 @@ class MassiveHistory:
         kept = [b for b in bars if first <= b.start < end][-count:]
         if span is BarSpan.D:
             return [SessionBar(b, None) for b in kept]
-        return [SessionBar(b, self._label(b.start)) for b in kept]
+        labelled = [(b, self._label(b.start)) for b in kept]
+        return [SessionBar(b, label) for b, label in labelled if label is not None]
 
     def _label(self, start: datetime) -> str | None:
+        """PRE, RTH or ATH by the calendar; None outside the day's sessions or on a day the
+        calendar refuses (weekend, holiday). A calendar that cannot be loaded refuses the read."""
         try:
             if self._calendar is None:
                 self._calendar = self._load_calendar()
+        except CalendarRefused as exc:
+            raise HistoryUnavailable("calendar_unavailable", exc.cause.value) from None
+        try:
             day = self._calendar.day(ny_date_of(start))
         except CalendarRefused:
             return None

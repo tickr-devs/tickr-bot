@@ -2157,7 +2157,6 @@ class ReadinessCode(StrEnum):
     PREFLIGHT = "preflight"  # today's preflight of the loaded environment
     UNATTENDED_SAFEGUARD = "unattended_safeguard"  # the watchdog job started today
     KEYS = "keys"  # the environment's credential variables are set (names only)
-    DATA_PROBE = "data_probe"  # chart probe C1 recorded as passed for the environment
     TRADING_ENABLED = "trading_enabled"  # [environments.<name>] trading_enabled
     AUTHORIZATION = "authorization"  # the owner authorization record is valid
 

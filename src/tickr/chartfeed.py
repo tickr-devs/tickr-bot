@@ -1,23 +1,21 @@
 """The chart feed: the one process that reads chart bars for GET /chart, from Massive's REST
-aggregates (`[chart] massive_enabled`, tickr.data.massive_history, never a WebSocket) or from
-Webull (`[chart] webull_enabled`).
+aggregates (`[chart] massive_enabled`, tickr.data.massive_history, never a WebSocket).
 
-The API is the internet-facing process, so it holds no market-data credential and no token: a
-process that took it over could otherwise use the Massive key or sign any request of the Webull
-account. The chart's client lives here instead, in a process that listens on no port. The API's
-chart (api/chart.py) keeps its whole logic (sessions, aggregation, cache, pending) and reads raw
-bars through `FeedSource`, which hands each `history_bars` read to this process through files in
-`[chart] feed_dir` under the data folder:
+The API is the internet-facing process, so it holds no market-data credential: a process that
+took it over could otherwise use the Massive key. The chart's client lives here instead, in a
+process that listens on no port. The API's chart (api/chart.py) keeps its whole logic (sessions,
+aggregation, cache, pending) and reads raw bars through `FeedSource`, which hands each
+`history_bars` read to this process through files in `[chart] feed_dir` under the data folder:
 
 - The API writes `requests/<id>.json` {symbol, span, end, count} (id: 32 hex digits) and waits
   up to `[chart] feed_answer_timeout_seconds` for `answers/<id>.json`, polling every
   `[chart] feed_poll_seconds`. No answer in time: the read fails as unavailable, nothing is
   retried; its request file is deleted.
 - The feed takes requests oldest first, one at a time, checks every field strictly (a request it
-  cannot read is answered `refused`, never guessed), reads Webull once through its own chart
-  request budget, and writes the answer: bars, `rate_limited` with the budget's wait, or
-  `unavailable` with a cause free of secrets. A request older than the answer timeout is dropped
-  unread: the API has stopped waiting, so reading it would spend budget for nobody.
+  cannot read is answered `refused`, never guessed), reads its source once, and writes the
+  answer: bars, `rate_limited` with the source's wait, or `unavailable` with a cause free of
+  secrets. A request older than the answer timeout is dropped unread: the API has stopped
+  waiting, so reading it would be a request for nobody.
 - `state.json` says whether the feed serves (`ready` with its provider) or not (`off` with the
   cause); the API answers 503 with that cause while it is not ready. A serving feed touches it
   after every request and every pass, so a `ready` older than the answer timeout means the feed
@@ -49,7 +47,7 @@ from typing import Any
 from tickr import config as config_module
 from tickr.api import contract
 from tickr.api.causes import safe_cause
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import RateLimited
 from tickr.data.base import (
     BarSpan,
     DelayedData,
@@ -75,7 +73,9 @@ PROVIDER_UNKNOWN = "chart-feed"
 RATE_LIMITED, UNAVAILABLE, REFUSED = "rate_limited", "unavailable", "refused"
 # While the feed has written no state yet (it starts, or builds its client): the API's long-
 # standing wording, which the apps know (api/reasons.py chart_starting).
-FEED_NOT_READY = "chart market data is starting: its Webull client is still being built"
+FEED_NOT_READY = "chart market data is starting: its client is still being built"
+# The feed's state while `[chart] massive_enabled` is false (api/reasons.py chart_off).
+CHART_OFF = "chart market data is off ([chart] massive_enabled = false)"
 # A `ready` state not touched within [chart] feed_answer_timeout_seconds: the feed stopped
 # without removing it (api/reasons.py chart_client_failed).
 FEED_SILENT = ("chart market data unavailable: FeedSilent: the chart feed has not shown it is "
@@ -532,18 +532,6 @@ def serve(paths: FeedPaths, source: MarketData, bars_per_request: int, poll_seco
         stop.wait()
 
 
-def _webull_source(cfg: config_module.Config) -> MarketData:
-    from tickr.broker.webull import chart_market_data_from_config
-
-    return chart_market_data_from_config(cfg)
-
-
-def _gate(cfg: config_module.Config) -> str | None:
-    from tickr.probes import chart_client_gate
-
-    return chart_client_gate(cfg)
-
-
 def _massive_source(cfg: config_module.Config) -> MarketData:
     from tickr.data.massive_history import MassiveHistory
 
@@ -551,14 +539,10 @@ def _massive_source(cfg: config_module.Config) -> MarketData:
 
 
 def run(cfg: config_module.Config, stop: threading.Event,
-        build: Callable[[config_module.Config], MarketData] = _webull_source,
-        gate: Callable[[config_module.Config], str | None] = _gate,
         log: Callable[[str], None] = print,
-        build_massive: Callable[[config_module.Config], MarketData] = _massive_source) -> int:
-    """Serve until `stop`. With `[chart] massive_enabled` the bars come from Massive's REST
-    aggregates (no Webull client, no gate). Otherwise off (state written, exit 0, nothing read)
-    unless `[chart] webull_enabled` and the chart probe C1 has passed; a client that cannot be
-    built is exit 1 with the cause in the state file."""
+        build: Callable[[config_module.Config], MarketData] = _massive_source) -> int:
+    """Serve until `stop`. Off (state written, exit 0, nothing read) unless `[chart]
+    massive_enabled`; a source that cannot be built is exit 1 with the cause in the state file."""
     paths = FeedPaths.from_config(cfg)
     try:
         paths.root.parent.mkdir(parents=True, exist_ok=True)  # the data folder
@@ -576,40 +560,19 @@ def run(cfg: config_module.Config, stop: threading.Event,
         refuse_folders(paths, problem, log)
         stop.wait()
         return 0
-    if cfg.chart.massive_enabled:
-        source = build_massive(cfg)  # builds nothing remote: the key is read at each request
-        log("tickr chartfeed: serving chart bars from Massive aggregates")
-        serve(paths, source, cfg.chart.bars_per_request, float(cfg.chart.feed_poll_seconds),
-              float(cfg.chart.feed_answer_timeout_seconds), stop, log)
-        remove_state(paths)
-        return 0
-    if not cfg.chart.webull_enabled:
-        write_state(paths, OFF, "chart market data is off ([chart] webull_enabled = false)")
-        log("tickr chartfeed: off ([chart] webull_enabled = false)")
+    if not cfg.chart.massive_enabled:
+        write_state(paths, OFF, CHART_OFF)
+        log("tickr chartfeed: off ([chart] massive_enabled = false)")
         stop.wait()
         return 0
     try:
-        refused = gate(cfg)
-    except Exception as exc:  # noqa: BLE001 - a gate that fails is a gate not passed
-        refused = f"the chart probe C1 gate failed ({type(exc).__name__})"
-    if refused is not None:
-        write_state(paths, OFF, f"chart market data is off: {refused}")
-        log(f"tickr chartfeed: off: {refused}")
-        stop.wait()
-        return 0
-    try:
-        source = build(cfg)
-    except (BrokerError, config_module.ConfigError) as exc:  # our own texts: no secrets
-        cause = f"chart market data unavailable: {type(exc).__name__}: {exc}"
-        write_state(paths, OFF, cause)
-        log(f"tickr chartfeed: {cause}")
-        return 1
-    except Exception as exc:  # noqa: BLE001 - SDK text may carry a key or token: type only
+        source = build(cfg)  # builds nothing remote: the key is read at each request
+    except Exception as exc:  # noqa: BLE001 - one stated cause, its type only
         cause = f"chart market data unavailable: client build failed ({type(exc).__name__})"
         write_state(paths, OFF, cause)
         log(f"tickr chartfeed: {cause}")
         return 1
-    log("tickr chartfeed: serving chart bars from Webull market data")
+    log("tickr chartfeed: serving chart bars from Massive aggregates")
     serve(paths, source, cfg.chart.bars_per_request, float(cfg.chart.feed_poll_seconds),
           float(cfg.chart.feed_answer_timeout_seconds), stop, log)
     # Stopped (a restart or a deploy): no state, so the API answers "starting" until it is back.

@@ -206,8 +206,6 @@ def _readiness() -> contract.ReadinessV1:
                                       "not today"),
             contract.ReadinessCheckV1(code.KEYS, "production", state.UNKNOWN, None,
                                       "this process holds none of them"),
-            contract.ReadinessCheckV1(code.DATA_PROBE, "production", state.FAIL, None,
-                                      "chart probe C1 is not recorded for production"),
             contract.ReadinessCheckV1(code.TRADING_ENABLED, "production", state.FAIL, None,
                                       "[environments.production] trading_enabled is false"),
             contract.ReadinessCheckV1(code.AUTHORIZATION, "production", state.FAIL, None,

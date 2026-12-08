@@ -1,8 +1,8 @@
 # Tickr chart feed: always on (compose service `chart-feed`, restart: unless-stopped), the one
-# process with the chart's market-data client; it listens on no port. The env file /run/tickr/env,
+# process with the chart's Massive client; it listens on no port. The env file /run/tickr/env,
 # written by tickr-secrets.service, is mounted read-only and the entrypoint exports from it only
-# the names in limits.env's TICKR_CHART_FEED_ENV_VARIABLES (the Massive API key, or the active
-# environment's Webull app key and secret, or none); never the account id. Only its path is named here, never a value. While the
+# the names in limits.env's TICKR_CHART_FEED_ENV_VARIABLES (the Massive API key, or none); never a
+# Webull credential. Only its path is named here, never a value. While the
 # secrets fetch fails the feed does not start and GET /chart answers 503; the API is not held.
 # Rendered by `python -m tickr.runtime render-systemd`; see docs/deploy-server.md.
 [Unit]

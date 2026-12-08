@@ -65,7 +65,7 @@ def test_minute_bars_are_unadjusted_labelled_by_the_calendar_and_before_end():
     assert source(FakeReference()).provider == PROVIDER
 
 
-def test_at_most_count_newest_bars_and_unknown_days_get_no_label():
+def test_at_most_count_newest_bars_and_bars_outside_the_sessions_are_left_out():
     start = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
     rows = [row(start + timedelta(minutes=i)) for i in range(5)]
     rows.append(row(start - timedelta(minutes=10)))  # outside the window asked
@@ -73,10 +73,32 @@ def test_at_most_count_newest_bars_and_unknown_days_get_no_label():
                                                    start + timedelta(minutes=5), 3)
     assert [r.bar.start for r in got] == [start + timedelta(minutes=i) for i in (2, 3, 4)]
     saturday = datetime(2026, 12, 5, 15, 0, tzinfo=UTC)
+    early = datetime(2026, 12, 7, 8, 59, tzinfo=UTC)  # 03:59 ET, before the pre-market
     late = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)  # 21:00 ET, after the post-market
-    got = source(FakeReference([row(saturday), row(late)])).history_bars(
+    rth = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
+    got = source(FakeReference([row(saturday), row(early), row(rth), row(late)])).history_bars(
         "ABCD", BarSpan.M1, datetime(2026, 12, 8, 3, 0, tzinfo=UTC), 3 * 24 * 60)
-    assert [r.session for r in got] == [None, None]
+    assert [(r.bar.start, r.session) for r in got] == [(rth, "RTH")]
+
+
+def test_a_calendar_that_cannot_load_refuses_the_read():
+    from tickr.calendar import CalendarCause, CalendarRefused
+
+    def broken():
+        raise CalendarRefused(CalendarCause.CALENDAR_INVALID, "x")
+
+    start = datetime(2026, 12, 7, 15, 0, tzinfo=UTC)
+    with pytest.raises(HistoryUnavailable) as exc:
+        MassiveHistory(CFG, FakeReference([row(start)]), calendar=broken).history_bars(
+            "ABCD", BarSpan.M1, start + timedelta(minutes=5), 10)
+    assert exc.value.cause == "calendar_unavailable"
+
+
+def test_chart_reads_use_the_chart_timeout_and_one_page():
+    reference = MassiveHistory(CFG).reference
+    assert reference.m.http_timeout_seconds == CFG.chart.read_timeout_seconds
+    assert reference.m.page_limit == CFG.chart.bars_per_request
+    assert reference.m.max_pages == 1
 
 
 def test_daily_bars_are_adjusted_and_unlabelled():
@@ -107,14 +129,10 @@ def test_a_failed_read_is_one_typed_refusal():
         source(FakeReference()).history_bars("ABCD", BarSpan.D, END.replace(tzinfo=None), 10)
 
 
-def test_the_chart_feed_serves_massive_without_a_webull_client_or_gate(tmp_path):
-    from dataclasses import replace
+def test_the_chart_feed_serves_massive(tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
-    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    assert cfg.chart.massive_enabled
     built = []
-
-    def never(_cfg):
-        raise AssertionError("no Webull client or gate with massive_enabled")
 
     def massive(c):
         built.append(c)
@@ -122,9 +140,6 @@ def test_the_chart_feed_serves_massive_without_a_webull_client_or_gate(tmp_path)
 
     stop = threading.Event()
     stop.set()
-    code = chartfeed.run(cfg, stop, build=never, gate=never, log=lambda line: None,
-                         build_massive=massive)
+    code = chartfeed.run(cfg, stop, log=lambda line: None, build=massive)
     assert code == 0 and built == [cfg]
     assert not chartfeed.FeedPaths.from_config(cfg).state.exists()  # removed on stop
-    off = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
-    assert off.chart.webull_enabled is False

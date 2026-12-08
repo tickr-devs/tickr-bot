@@ -142,22 +142,13 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
     cfg = _pinned(config_path)
     env = cfg.environment
     values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
-    assert cfg.chart.massive_enabled and not cfg.chart.webull_enabled
+    assert cfg.chart.massive_enabled
     assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == cfg.massive.api_key_variable
-    text = config_path.read_text("utf-8")
-    text, count = re.subn(r"(?m)^massive_enabled = true", "massive_enabled = false", text)
-    text, more = re.subn(r"(?m)^webull_enabled = false", "webull_enabled = true", text)
-    assert count == more == 1
-    config_path.write_text(text, "utf-8")
-    values = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
-    assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == (
-        f"{env.app_key_variable},{env.app_secret_variable}")
-    assert env.account_variable not in values["TICKR_CHART_FEED_ENV_VARIABLES"]
     assert values["TICKR_TOKEN_DIR"] == env.token_dir
     others = [e.token_dir for n, e in cfg.environments.items() if n != cfg.run.environment]
     assert [values["TICKR_OTHER_TOKEN_DIR"]] == others
     text = config_path.read_text("utf-8")
-    text, count = re.subn(r"(?m)^webull_enabled = true", "webull_enabled = false", text)
+    text, count = re.subn(r"(?m)^massive_enabled = true", "massive_enabled = false", text)
     assert count == 1
     config_path.write_text(text, "utf-8")
     off = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
