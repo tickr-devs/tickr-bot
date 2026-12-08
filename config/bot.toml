@@ -898,9 +898,11 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Seconds the L1 transport may stay down with a position open, in the regular session, before the position is closed
-# through the normal exit path (spec 6: stream loss with a position = market exit); read by runtime.market.
-stream_lost_exit_seconds = 30
+# Seconds the Massive stream may stay down with a position open, in the regular session, before the position is
+# closed through the normal exit path (spec 6: stream loss with a position = market exit; the broker stop protects
+# meanwhile); read by runtime.market. Above [massive] stream_release_pause_seconds (every drop lasts that pause plus a
+# login), so one ordinary drop never closes a position: 30 s pause + a login + a margin, a chosen value.
+stream_lost_exit_seconds = 90
 # Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
 # Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
 # so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;

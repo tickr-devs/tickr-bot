@@ -39,6 +39,8 @@ from tickr.runtime.market import (
     MarketRuntime,
     StreamInbox,
 )
+from tickr.runtime.massive_feed import IdleFeed
+from tickr.runtime.massive_market import MassiveMarket
 from tickr.store import Store
 from tickr.types import Bar, Quote
 
@@ -49,6 +51,8 @@ MONDAY_11 = datetime(2026, 11, 16, 11, 0, tzinfo=NEW_YORK)
 SATURDAY = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
 INTERVAL = float(CFG.market_data.discovery_interval_seconds)
 LOST_AFTER = timedelta(seconds=float(CFG.market_data.stream_lost_exit_seconds))
+# Connect and authenticate after Massive's release pause: a generous stand-in for one login.
+LOGIN_ALLOWANCE_SECONDS = 5.0
 
 
 def in_place(run):
@@ -974,3 +978,39 @@ def test_an_extended_pass_captures_its_session_and_feeds_no_observer(tmp_path, w
     assert len(extended) == 2 and {r["session"] for r in extended} == {"PRE"}
     if observer is not None:
         assert observer.rows == []
+
+
+class _MassiveFeed(IdleFeed):
+    def __init__(self) -> None:
+        super().__init__()
+        self.connected = True
+
+    def up(self) -> bool:
+        return self.connected
+
+
+@pytest.mark.parametrize("phase", [0.1, 0.5, 0.9])
+def test_one_massive_drop_keeps_the_position_and_a_long_one_exits(tmp_path, phase):
+    """A Massive drop lasts at least `[massive] stream_release_pause_seconds` before the next
+    login; `stream_lost_exit_seconds` sits above that pause plus a login, so one ordinary drop
+    never closes a position, and a drop past it does. Real MarketRuntime + MassiveMarket; the
+    loop passes once a second, `phase` is where in a pass the drop falls."""
+    feed, holder = _MassiveFeed(), {}
+    market = MassiveMarket(CFG, FakeMarketData(), feed, now=lambda: holder["rig"].now,
+                           on_error=lambda where, exc: None)
+    rig = holder["rig"] = Rig(tmp_path, source=market)  # type: ignore[arg-type]
+    t = rig.position()
+    rig.market.tick()
+    pause = float(CFG.massive.stream_release_pause_seconds)
+    login = LOGIN_ALLOWANCE_SECONDS
+    lost_after = LOST_AFTER.total_seconds()
+    for down_for, exits in ((pause + login, False), (lost_after + 2, True)):
+        step, elapsed, start = 0.1, 0.0, rig.clock
+        while elapsed < down_for + 2:
+            elapsed = round(elapsed + step, 3)
+            rig.advance(step)
+            feed.connected = not (phase <= elapsed < phase + down_for)
+            if abs(elapsed - round(elapsed)) < 1e-9:
+                rig.market.tick()
+        assert rig.clock > start
+        assert (rig.engine.trade(t).exit_requested == STREAM_LOST_EXIT) is exits

@@ -963,6 +963,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
                           "stream_ticks_retry_seconds above 0")
+    if md.stream_lost_exit_seconds <= built["massive"].stream_release_pause_seconds:
+        # every Massive drop lasts the release pause plus a login: an exit at or under it
+        # closes every regular-session position on one ordinary drop
+        raise ConfigError("[market_data] stream_lost_exit_seconds must be above [massive] "
+                          "stream_release_pause_seconds")
     if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
         raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
                           "and discovery_first_book_poll_seconds above 0")
