@@ -59,9 +59,8 @@ def _authorize(cfg: config.Config, name: str, **fields: str) -> Path:
     return path
 
 
-def _doc(cfg, clean=lambda today: 0, environ=None, probe=lambda c: None):
-    return readiness_document(ReadinessSettings.from_config(cfg), T0, clean, environ or {},
-                              probe)
+def _doc(cfg, clean=lambda today: 0, environ=None):
+    return readiness_document(ReadinessSettings.from_config(cfg), T0, clean, environ or {})
 
 
 def _check(document, code):
@@ -108,12 +107,12 @@ def test_every_environment_shows_the_gate_itself_without_switching(cfg):
 
 def test_checklist_order_and_a_shipped_config_is_not_ready(cfg):
     target = _target(cfg)
-    document = _doc(cfg, probe=lambda c: "chart probe C1 is not recorded")
+    document = _doc(cfg)
     assert [(c.code, c.environment) for c in document.checklist] == [
         (ReadinessCode.CLEAN_DAYS, cfg.environment_name),
         (ReadinessCode.PREFLIGHT, cfg.environment_name),
         (ReadinessCode.UNATTENDED_SAFEGUARD, cfg.environment_name),
-        (ReadinessCode.KEYS, target), (ReadinessCode.DATA_PROBE, target),
+        (ReadinessCode.KEYS, target),
         (ReadinessCode.TRADING_ENABLED, target), (ReadinessCode.AUTHORIZATION, target)]
     assert _check(document, ReadinessCode.TRADING_ENABLED).state is FAIL
     authorization = _check(document, ReadinessCode.AUTHORIZATION)
@@ -121,7 +120,6 @@ def test_checklist_order_and_a_shipped_config_is_not_ready(cfg):
     record = next(e for e in document.environments if e.name == target).authorization
     assert record is not None and (record.present, record.valid) == (False, False)
     assert record.code == "authorization_file_missing"
-    assert _check(document, ReadinessCode.DATA_PROBE).cause == "chart probe C1 is not recorded"
 
 
 def test_a_valid_record_is_shown_field_by_field_and_never_written(cfg):
@@ -242,10 +240,3 @@ def test_without_an_environment_that_requires_authorization_only_evidence_is_lis
     assert [c.code for c in document.checklist] == [
         ReadinessCode.CLEAN_DAYS, ReadinessCode.PREFLIGHT, ReadinessCode.UNATTENDED_SAFEGUARD]
     assert all(e.authorization is None for e in document.environments)
-
-
-def test_the_probe_is_asked_about_that_environment(cfg):
-    target = _target(cfg)
-    asked = []
-    _doc(cfg, probe=lambda c: asked.append(c.environment_name))
-    assert asked == [target]

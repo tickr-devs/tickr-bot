@@ -57,10 +57,9 @@ from tickr.broker.base import (
 )
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.status import map_status
-from tickr.calendar import NEW_YORK, CalendarRefused, SessionCalendar, market_quiet, ny_date_of
-from tickr.config import BARS_ROUTE, Config, GateResult, check_chart_slice, trading_gate
+from tickr.calendar import NEW_YORK, ny_date_of
+from tickr.config import BARS_ROUTE, Config, GateResult, trading_gate
 from tickr.data.base import (
-    BarSpan,
     DelayedData,
     InstrumentProfile,
     MarketDataError,
@@ -68,7 +67,6 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
-    SessionBar,
     SourceRead,
     StreamAnswer,
     StreamNotice,
@@ -1439,33 +1437,6 @@ def read_bars(body: Any, session: str = BAR_SESSION_REGULAR,
     return bars
 
 
-def read_history_bars(body: Any, span: BarSpan) -> list[SessionBar]:
-    """Chart bars body (same envelope as M1 bars) -> labelled bars, oldest first per symbol.
-    An M1 bar must carry a session of BAR_SESSIONS_ALL; a D bar's `time` is the provider's label
-    (never interpreted here) and its session, if any, is not read (probe C3)."""
-    out: list[SessionBar] = []
-    for symbol, rows in _bar_series(body):
-        own = []
-        for number, row in enumerate(rows):
-            at = f"bars[{symbol}][{number}]"
-            session = None
-            if span is BarSpan.M1:
-                session = str(_require(row, "trading_session", at))
-                if session not in BAR_SESSIONS_ALL:
-                    raise MalformedResponse(f"{at}: trading_session {session!r} not requested")
-            own.append(SessionBar(Bar(
-                symbol=symbol,
-                start=_bar_time(_require(row, "time", at), f"{at}.time"),
-                open=_decimal_field(row, "open", at),
-                high=_decimal_field(row, "high", at),
-                low=_decimal_field(row, "low", at),
-                close=_decimal_field(row, "close", at),
-                volume=_decimal_field(row, "volume", at),
-            ), session))
-        out.extend(sorted(own, key=lambda b: b.bar.start))
-    return out
-
-
 def _require_present(obj: Any, key: str, where: str) -> Any:
     """Like _require, but 0 is a value (delay_minutes = 0 means real time)."""
     if not isinstance(obj, Mapping) or key not in obj or obj[key] is None or obj[key] == "":
@@ -1668,28 +1639,6 @@ class WebullMarketData:
         if stray:
             raise MalformedResponse(f"bars: symbols not requested: {', '.join(stray)}")
         return [b for b in bars if b.start < end]
-
-    def history_bars(self, symbol: str, span: BarSpan, end: datetime,
-                     count: int) -> list[SessionBar]:
-        """One chart page: `end_time` (exclusive, probe M4) and `count`, never `start_time`. M1
-        asks for PRE, RTH and ATH. Built only by `chart_market_data_from_config` (the API's own
-        transport and budget); the bot never calls it."""
-        if end.tzinfo is None or end.utcoffset() is None:
-            raise ValueError(f"naive end time {end!r}")
-        params: dict[str, Any] = {
-            "symbols": [symbol],
-            "category": self._category,
-            "timespan": span.value,
-            "count": str(count),
-            "end_time": int(end.timestamp() * MILLISECONDS_PER_SECOND),
-        }
-        if span is BarSpan.M1:
-            params["trading_sessions"] = ",".join(BAR_SESSIONS_ALL)
-        bars = read_history_bars(self._read(Route.BARS, params), span)
-        stray = sorted({b.bar.symbol for b in bars} - {symbol})
-        if stray:
-            raise MalformedResponse(f"bars: symbols not requested: {', '.join(stray)}")
-        return [b for b in bars if b.bar.start < end]
 
     def subscribe(self, symbols: Iterable[str], listener: QuoteListener) -> None:
         """Any failure (budget, HTTP, SDK) is a MarketDataError naming only its type: the
@@ -2669,7 +2618,7 @@ def tick_probe_stream_from_config(
 
 
 # --------------------------------------------------------------------------------------------
-# gRPC trade events (probe M3 only; the bot never subscribes, docs/webull-facts.md)
+# gRPC trade events (probe M3, and the bot's Detail wake-ups: runtime/trade_events.py)
 # --------------------------------------------------------------------------------------------
 
 # What SDK 3.0.3's TradeEventsClient subscribes to: ORDER_STATUS_CHANGED 1 | POSITION_STATUS_
@@ -2710,7 +2659,9 @@ def trade_event_record(response: Any, event_names: Mapping[int, str],
 
 
 class SdkTradeEventsSource:
-    """Probe-only source of the account's gRPC trade events (`tickr probe-trade-events`).
+    """Source of the account's gRPC trade events, for `tickr probe-trade-events` and, as
+    wake-ups for Detail reads only, the bot (`runtime.trade_events`, `[orders]
+    trade_event_wakes`).
 
     It does not construct the SDK's `TradeEventsClient`, which prints the request's signature
     and metadata (the App Key among them) to stdout (KD-3) and resubscribes forever on its own;
@@ -2719,7 +2670,7 @@ class SdkTradeEventsSource:
     `connect` opens one stream with a deadline and yields its messages as records until the
     stream ends, then one `ended` record: the gRPC code, the detail with the account id
     removed, and whether the SDK would subscribe again. It never subscribes again itself:
-    the probe decides. It sends no order and reads nothing else."""
+    its caller decides. It sends no order and reads nothing else."""
 
     def __init__(self, settings: TradeEventsSettings) -> None:
         if settings.events_host not in settings.allowed_hosts:
@@ -3042,46 +2993,11 @@ def settings_from_config(config: Config) -> WebullSettings:
     )
 
 
-UtcNow = Callable[[], datetime]
-
-
-def _now_utc() -> datetime:
-    return datetime.now(UTC)
-
-
-def quiet_hours(config: Config, margin_seconds: float, utc_now: UtcNow) -> Callable[[], bool]:
-    """Says whether the market is quiet (no pre-market, regular or after-hours session, by the
-    session calendar) from `margin_seconds` before now to `margin_seconds` after it. Sessions and
-    the gaps between them last hours, so checking both ends and now covers the span. A calendar
-    that cannot be loaded is never quiet: every budget keeps its daytime split."""
-    try:
-        calendar = SessionCalendar.load((config.root / config.session.calendar_file).parent)
-    except CalendarRefused:
-        return lambda: False
-    margin = timedelta(seconds=margin_seconds)
-
-    def quiet() -> bool:
-        now = utc_now()
-        return all(market_quiet(calendar, at) for at in (now - margin, now, now + margin))
-
-    return quiet
-
-
 def budget_from_config(
-    config: Config, clock: Callable[[], float] = time.monotonic, utc_now: UtcNow = _now_utc,
-    quiet_split: bool = True,
+    config: Config, clock: Callable[[], float] = time.monotonic,
 ) -> RequestBudget:
-    """The bot's (and every bot-side tool's) request budget. With `[chart] webull_enabled` the
-    bars route keeps `[chart] requests_per_minute` fewer requests per 60 s, and
-    `[chart] quiet_requests_per_minute` fewer while the market is quiet (no session runs): that
-    slice belongs to the API's chart budget (`chart_budget_from_config`), so both processes
-    together never pass the route limit even if Webull counts it per App Key (C2). The quiet
-    split starts the moment the session ends and stops the moment the next one starts; the
-    chart takes its larger quiet slice only a window later and gives it back a window earlier,
-    so the requests either side took under the other split have left the window. The slice's
-    window and size are refused when the config is loaded (`config.check_chart_slice`); checked
-    again here for a config built another way. `quiet_split=False` keeps the daytime split at
-    any hour (the chart-limit probe measures the route limit itself)."""
+    """The bot's (and every bot-side tool's) request budget: the active environment's route
+    limits, the whole of each (no other process reads Webull market data)."""
     env = config.environment
     pause = float(env.rate_limit_cooldown_seconds)
     default = RouteLimit(env.requests_per_route_per_minute, SECONDS_PER_MINUTE, pause)
@@ -3089,34 +3005,7 @@ def budget_from_config(
         route: RouteLimit(count, float(window), pause)
         for route, (count, window) in env.route_limits.items()
     }
-    chart = config.chart
-    if not chart.webull_enabled:
-        return RequestBudget(default, limits, clock=clock)
-    check_chart_slice(chart, config.environment_name, env)
-    bars = limits.get(Route.BARS.path, default)
-    limits[Route.BARS.path] = RouteLimit(bars.max_requests - chart.requests_per_minute,
-                                         SECONDS_PER_MINUTE, pause)
-    if not quiet_split:
-        return RequestBudget(default, limits, clock=clock)
-    quiet = {Route.BARS.path: RouteLimit(bars.max_requests - chart.quiet_requests_per_minute,
-                                         SECONDS_PER_MINUTE, pause)}
-    return RequestBudget(default, limits, clock=clock, quiet_limits=quiet,
-                         quiet=quiet_hours(config, 0, utc_now))
-
-
-def chart_budget_from_config(
-    config: Config, clock: Callable[[], float] = time.monotonic, utc_now: UtcNow = _now_utc,
-) -> RequestBudget:
-    """The API's chart budget: `[chart] requests_per_minute` per 60 s on every route (only the
-    bars route is ever used), its own instance, never shared with the bot's; while the market is
-    quiet from a window before now to a window after it, `[chart] quiet_requests_per_minute` on
-    the bars route (see `budget_from_config`)."""
-    pause = float(config.environment.rate_limit_cooldown_seconds)
-    limit = RouteLimit(config.chart.requests_per_minute, SECONDS_PER_MINUTE, pause)
-    quiet = {Route.BARS.path: RouteLimit(config.chart.quiet_requests_per_minute,
-                                         SECONDS_PER_MINUTE, pause)}
-    return RequestBudget(limit, clock=clock, quiet_limits=quiet,
-                         quiet=quiet_hours(config, SECONDS_PER_MINUTE, utc_now))
+    return RequestBudget(default, limits, clock=clock)
 
 
 def stream_settings_from_config(config: Config) -> StreamSettings:
@@ -3160,27 +3049,10 @@ def market_data_from_config(
     )
 
 
-def chart_market_data_from_config(
-    config: Config, transport: Transport | None = None,
-    budget: RequestBudget | None = None,
-) -> WebullMarketData:
-    """Market data for GET /chart in the API process: its own market-data-only SDK transport (no
-    account id; the same token folder as the bot, docs/webull-facts.md C1) and its own chart
-    budget. Refused unless `[chart] webull_enabled`."""
-    if not config.chart.webull_enabled:
-        raise AdapterConfigError("[chart] webull_enabled is false")
-    return market_data_from_config(
-        config,
-        transport if transport is not None
-        else SdkTransport(settings_from_config(config), market_data_only=True),
-        budget if budget is not None else chart_budget_from_config(config),
-    )
-
-
-def chart_probe_market_data_from_config(config: Config) -> WebullMarketData:
-    """Market data for `python -m tickr.probes chart-limit` (docs/webull-facts.md C2): its
-    own market-data-only SDK transport (no account id) and the environment's own route limits,
-    as one more process of the same App Key would have. The probe refuses while a bot runs."""
+def probe_market_data_from_config(config: Config) -> WebullMarketData:
+    """Market data for `python -m tickr.probes tick` (its screener reads): its own
+    market-data-only SDK transport (no account id) and the environment's own route limits. The
+    probe refuses while a bot runs."""
     return market_data_from_config(
         config, SdkTransport(settings_from_config(config), market_data_only=True),
         budget_from_config(config))

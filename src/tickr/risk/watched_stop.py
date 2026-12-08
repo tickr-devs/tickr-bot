@@ -73,6 +73,20 @@ def watch_limits(kind: WindowKind, config: Config) -> WatchLimits:
                        session.extended_alive_book_max_age_seconds)
 
 
+def regular_trail_limits(config: Config) -> WatchLimits:
+    """The book limits a regular-session stop trail (`Engine._trail_broker`) reads its bid
+    with: `[risk]` quote age and clock skew, `[session] regular_trail_max_spread_ratio`, and an
+    unchanged book no older than the quote age even while the symbol trades. The watch fields
+    it does not use keep the extended values."""
+    session, risk = config.session, config.risk
+    return WatchLimits(risk.max_quote_age_seconds, risk.max_clock_skew_seconds,
+                       session.regular_trail_max_spread_ratio,
+                       session.extended_stop_confirm_checks,
+                       session.extended_watch_max_gap_seconds, session.extended_blind_seconds,
+                       session.extended_stream_down_blind_seconds,
+                       risk.max_quote_age_seconds)
+
+
 @dataclass(frozen=True)
 class WatchState:
     """What one trade's watch remembers between checks. Times are monotonic seconds, except

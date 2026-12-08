@@ -369,26 +369,15 @@ def test_every_refusal_the_apps_show_has_a_code(text):
 # ---------------------------------------------------------------- causes the apps show as text
 
 SRC = API.parent
-# How to pass the chart's probe C1 (probes.chart_client_gate).
-CHART_CHECK_HOW = ("run `python -m tickr.probes chart-client SYMBOL` next to the running bot, then "
-                   "start the API again")
 # One example of every cause the API can put in these fields, as the bot writes it.
 FIELD_SAMPLES = {
     # GET /chart's error-v1 cause: refused, off, starting or failed (api/chart.py, its query in
-    # api/server.py, its source in api/__main__.py and probes.chart_client_gate)
+    # api/server.py, its source in tickr.chartfeed)
     "chart error cause": (
-        "chart market data is off ([chart] webull_enabled = false)",
-        "chart market data is off: chart probe C1 is not recorded for sandbox; " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1 last ended 'failed' for sandbox "
-        "(2026-11-16T15:00:00+00:00); " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1: 20261116-chart-client-1 cannot be read "
-        "(PermissionError); remove that run's folder, then " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1: 20261116-chart-client-1/summary.json cannot "
-        "be read (KeyError); remove that run's folder, then " + CHART_CHECK_HOW,
-        "chart market data is off: the chart probe C1 gate failed (OSError)",
-        "chart market data is starting: its Webull client is still being built",
+        "chart market data is off ([chart] massive_enabled = false)",
+        "chart market data is starting: its client is still being built",
         "chart market data unavailable: client build failed (RuntimeError)",
-        "chart market data unavailable: ConfigError: WEBULL_APP_KEY is not set",
+        "chart market data unavailable: HistoryUnavailable: credential_missing: ABCD M1 bars",
         "chart market data unavailable: FeedSilent: the chart feed has not shown it is serving "
         "within [chart] feed_answer_timeout_seconds",
         "chart read budget: market-data-bars: HTTP 429",
@@ -602,8 +591,8 @@ CAUSE_WRITERS = (
     ("api/server.py", "_query", ("BadQuery",)),
     ("chartfeed.py", "FEED_NOT_READY", ()),
     ("chartfeed.py", "FEED_SILENT", ()),
-    ("chartfeed.py", "run", ("=cause", "=refused", "write_state")),
-    ("probes.py", "chart_client_gate", ("return", "=how", "=remove")),
+    ("chartfeed.py", "CHART_OFF", ()),
+    ("chartfeed.py", "run", ("=cause", "write_state")),
     ("api/advisor.py", "NO_FOLDER", ()), ("api/advisor.py", "advisor_document", ("AdvisorRunsV1",)),
     ("api/advisor.py", "read_run", ("Unreadable",)), ("api/advisor.py", "_json", ("Unreadable",)),
     ("advisor/proposal.py", "parse_reply", ("AdvisorError", "append")),
@@ -678,7 +667,7 @@ def test_every_written_cause_of_these_fields_has_a_sample():
 
 def test_a_chart_refusal_carries_its_code_and_values():
     """GET /chart's 503 says why in the reader's language: the apps never show the bot's words
-    ("[chart] webull_enabled = false") for a chart that is off, starting or refused."""
+    ("[chart] massive_enabled = false") for a chart that is off, starting or refused."""
     from tickr.api.__main__ import CHART_STARTING
     from tickr.api.chart import OFF_CAUSE
 

@@ -17,7 +17,7 @@ cannot send without a CORS preflight, and this server answers no preflight.
 The API never talks to the broker's trading or account routes and never changes bot state
 itself: it reads the bot's status file and drops command files into the inbox. The bot decides,
 acts and journals. The one market-data read, GET /chart, goes through its own source and request
-budget (api/chart.py), off unless `[chart] webull_enabled`.
+budget (api/chart.py), off unless `[chart] massive_enabled`.
 """
 
 from __future__ import annotations
