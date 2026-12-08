@@ -13,7 +13,9 @@ a WebSocket: Massive allows one stocks socket per account, and the bot holds it.
   (half days included); a bar outside the day's sessions (a print before 04:00 or after 20:00
   ET), or on a day the calendar refuses, is left out: no chart day holds it.
 - D: split-adjusted daily bars of the `count` calendar days before `end` (at most `count` bars),
-  each starting at New York midnight of its date, without a session label.
+  without a session label. A settled day's bar starts at New York midnight of its date; a bar
+  that starts at any other time (Massive stamps the day still in progress 21:00 ET of the day
+  before) names no date it can be placed on, so it is left out rather than shown on a wrong day.
 
 Bars start strictly before `end` and come oldest first, at most `count` of them. A failed or
 unreadable read is `HistoryUnavailable` with one cause; nothing is retried.
@@ -28,7 +30,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
+from tickr.calendar import NEW_YORK, CalendarRefused, SessionCalendar, ny_date_of
 from tickr.config import Config
 from tickr.data.base import BarSpan, MarketDataError, SessionBar
 from tickr.model.errors import ModelRefused
@@ -116,7 +118,7 @@ class MassiveHistory:
                 from None
         kept = [b for b in bars if first <= b.start < end][-count:]
         if span is BarSpan.D:
-            return [SessionBar(b, None) for b in kept]
+            return [SessionBar(b, None) for b in kept if _at_ny_midnight(b.start)]
         labelled = [(b, self._label(b.start)) for b in kept]
         return [SessionBar(b, label) for b, label in labelled if label is not None]
 
@@ -137,3 +139,9 @@ class MassiveHistory:
         if start < day.regular_open:
             return PRE
         return REGULAR if start < day.regular_close else POST
+
+
+def _at_ny_midnight(start: datetime) -> bool:
+    """Whether a daily bar starts at New York midnight, the start of the date it stands for."""
+    local = start.astimezone(NEW_YORK)
+    return local == local.replace(hour=0, minute=0, second=0, microsecond=0)

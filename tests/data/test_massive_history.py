@@ -110,6 +110,16 @@ def test_daily_bars_are_adjusted_and_unlabelled():
     assert "/range/1/day/" in path and query["adjusted"] == "true"
 
 
+def test_a_daily_bar_not_at_new_york_midnight_is_left_out():
+    # Massive stamps the day in progress 21:00 ET of the day before (Monday's at Sunday 02:00Z):
+    # it names no date, so it is never shown as Sunday's bar.
+    settled = [datetime(2026, 12, d, 5, 0, tzinfo=UTC) for d in (3, 4)]
+    in_progress = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)
+    ref = FakeReference([row(d) for d in [*settled, in_progress]])
+    got = source(ref).history_bars("ABCD", BarSpan.D, END, 400)
+    assert [r.bar.start for r in got] == settled
+
+
 @pytest.mark.parametrize("bad", [{"t": 1}, {"t": "x", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1},
                                  {"t": 1, "o": True, "h": 1, "l": 1, "c": 1, "v": 1},
                                  {"t": 1, "o": float("nan"), "h": 1, "l": 1, "c": 1, "v": 1},
