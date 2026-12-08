@@ -389,7 +389,6 @@ class ApiConfig:
 @dataclass(frozen=True)
 class MarketDataConfig:
     discovery_interval_seconds: Decimal
-    stream_lost_exit_seconds: Decimal
     allowed_exchanges: tuple[str, ...]
     allowed_currencies: tuple[str, ...]
     screener_category: str
@@ -400,6 +399,8 @@ class MarketDataConfig:
     postmarket_gainers_losers_rank_type: str
     top_actives_rank_type: str
     snapshot_symbols_per_request: int
+    discovery_first_book_wait_seconds: Decimal
+    discovery_first_book_poll_seconds: Decimal
     bars_symbols_per_request: int
     bars_per_symbol: int
     discovery_bars_reserve_requests: int
@@ -425,7 +426,6 @@ class MarketDataConfig:
     profile_max_requests_per_round: int
     profile_reserve_requests: int
     history_preload_retry_seconds: Decimal
-    stream_reconnect_delay_seconds: Decimal
     stream_max_symbols: int
     stream_reserved_symbols: int
     stream_ticks_enabled: bool
@@ -555,6 +555,8 @@ class MassiveConfig:
     bars_recent_minutes: int
     bars_before_lookback_days: int
     bars_kept_symbols: int
+    bars_lane_lag_seconds: Decimal
+    bars_stale_seconds: Decimal
     calendar_lookback_days: int
     revision_poll_enabled: bool
     revision_store_dir: str
@@ -578,6 +580,15 @@ class MassiveConfig:
     profile_cache_dir: str
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal
+    lists_size: int
+    lists_load_retry_seconds: Decimal
+    snapshot_path: str
+    previous_closes_file: str
+    discovery_follow_max_lag_seconds: Decimal
+    stream_stats_log_seconds: Decimal
+    stream_lag_down_seconds: Decimal
+    grouped_daily_path: str
+    previous_closes_workers: int
 
 
 @dataclass(frozen=True)
@@ -680,8 +691,6 @@ class EnvironmentConfig:
     authorization_file: str
     http_host: str
     http_port: int
-    mqtt_host: str
-    mqtt_port: int
     events_host: str
     events_port: int
     app_key_variable: str
@@ -710,7 +719,7 @@ class EnvironmentConfig:
     @property
     def hosts(self) -> frozenset[str]:
         """Every host this environment may contact (the outbound allowlist)."""
-        return frozenset({self.http_host, self.mqtt_host, self.events_host})
+        return frozenset({self.http_host, self.events_host})
 
 
 @dataclass(frozen=True)
@@ -1004,6 +1013,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
                           "stream_ticks_retry_seconds above 0")
+    if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
+        raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
+                          "and discovery_first_book_poll_seconds above 0")
     if md.refused_symbol_recheck_seconds <= 0:
         raise ConfigError("[market_data] refused_symbol_recheck_seconds must be above 0")
     if md.failure_detail_max_chars < 1:
@@ -1069,18 +1081,27 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
             or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
             or massive.bars_kept_symbols < 1
+            or massive.bars_lane_lag_seconds < 0 or massive.bars_stale_seconds <= 0
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
-            + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE):
+            + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
+            or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.lists_load_retry_seconds <= 0
+            or massive.discovery_follow_max_lag_seconds <= 0
+            or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
-                          "and bars_kept_symbols at least 1, bars_recent_minutes covering the "
+                          "and bars_kept_symbols at least 1, bars_lane_lag_seconds not below 0, "
+                          "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
-                          f"{BARS_RECENT_MARGIN_MINUTES} minutes")
+                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
+                          "previous_closes_workers at least 1, lists_load_retry_seconds, "
+                          "discovery_follow_max_lag_seconds, stream_stats_log_seconds and "
+                          "stream_lag_down_seconds above 0")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")

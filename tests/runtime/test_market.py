@@ -32,13 +32,14 @@ from tickr.runtime.market import (
     DISCOVERY_FAILED,
     REFUSED_SYMBOLS_UNREAD,
     STREAM_ERROR,
-    STREAM_LOST_EXIT,
     STREAM_SUBSCRIPTIONS,
     STREAM_TICKS,
     STREAM_TRANSPORT,
     MarketRuntime,
     StreamInbox,
 )
+from tickr.runtime.massive_feed import IdleFeed
+from tickr.runtime.massive_market import MassiveMarket
 from tickr.store import Store
 from tickr.types import Bar, Quote
 
@@ -48,7 +49,10 @@ CALENDAR = SessionCalendar.load((ROOT / CFG.session.calendar_file).parent)
 MONDAY_11 = datetime(2026, 11, 16, 11, 0, tzinfo=NEW_YORK)
 SATURDAY = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
 INTERVAL = float(CFG.market_data.discovery_interval_seconds)
-LOST_AFTER = timedelta(seconds=float(CFG.market_data.stream_lost_exit_seconds))
+# Loop passes (seconds) of a drop far longer than any reconnect.
+LONG_DROP_PASSES = 600
+# Connect and authenticate after Massive's release pause: a generous stand-in for one login.
+LOGIN_ALLOWANCE_SECONDS = 5.0
 
 
 def in_place(run):
@@ -128,30 +132,18 @@ def test_stream_events_are_journaled_on_the_loop_thread(tmp_path):
     assert len(rig.store.journal(STREAM_TRANSPORT)) == 1
 
 
-def test_stream_lost_with_a_position_exits_after_the_grace(tmp_path):
+def test_stream_lost_with_a_position_never_exits(tmp_path):
+    """A lost stream never closes a position: the broker stop protects it in the regular
+    session and the engine's market-feed-down fence blocks entries."""
     rig = Rig(tmp_path)
     t = rig.position()
     rig.market.tick()  # subscribes; transport never came up
-    assert not rig.engine.trade(t).exit_requested
     rig.source.transport(True, rig.now, "up")
-    rig.advance(LOST_AFTER.total_seconds() * 2)
     rig.market.tick()
-    assert not rig.engine.trade(t).exit_requested  # up: nothing happens
     rig.source.transport(False, rig.now, "down")
-    rig.advance(LOST_AFTER.total_seconds() - 1)
-    rig.market.tick()
-    assert not rig.engine.trade(t).exit_requested
-    rig.advance(1)
-    rig.market.tick()
-    assert rig.engine.trade(t).exit_requested == STREAM_LOST_EXIT
-
-
-def test_stream_loss_outside_the_session_does_not_exit(tmp_path):
-    rig = Rig(tmp_path, now=SATURDAY)
-    t = rig.position()
-    rig.market.tick()
-    rig.advance(LOST_AFTER.total_seconds() * 10)
-    rig.market.tick()
+    for _ in range(LONG_DROP_PASSES):
+        rig.advance(1)
+        rig.market.tick()
     assert not rig.engine.trade(t).exit_requested
 
 
@@ -325,103 +317,6 @@ def test_discovery_failure_detail_is_capped(tmp_path):
     assert failed.body["detail_length"] == len("screener: ") + 5000
 
 
-def test_bot_adapters_share_one_transport_and_budget(monkeypatch):
-    from tickr.broker import webull
-
-    class Dummy:
-        def __init__(self, *args):
-            self.args = args
-
-    monkeypatch.setattr(webull, "SdkTransport", Dummy)
-    monkeypatch.setattr(webull, "SdkQuoteStream", Dummy)
-    broker, market, stream = webull.bot_adapters(CFG, lambda where, exc: None)
-    assert broker._transport is market._transport
-    assert broker._budget is market._budget
-    session = stream.args[1]
-    assert session._budget is broker._budget
-    assert market._stream is stream
-
-
-class SessionSource(FakeMarketData):
-    """FakeMarketData whose stream is the real SDK-free StreamSession."""
-
-    def __init__(self, session) -> None:
-        super().__init__()
-        self.session = session
-
-    def subscribe(self, symbols, listener):
-        self.session.subscribe(symbols, listener)
-
-    def unsubscribe(self, symbols):
-        self.session.unsubscribe(symbols)
-
-    def subscribe_optional(self, symbols, listener, budget_reserve):
-        self.session.subscribe_optional(symbols, listener, budget_reserve)
-
-    def unsubscribe_optional(self, symbols, budget_reserve):
-        self.session.unsubscribe_optional(symbols, budget_reserve)
-
-
-class Budget:
-    def __init__(self, fail: Exception | None = None) -> None:
-        self.fail = fail
-
-    def take(self, path):
-        if self.fail is not None:
-            raise self.fail
-
-    def can_take(self, route, count=1):
-        return self.fail is None
-
-
-def real_session(budget):
-    from tickr.broker.webull import StreamSession
-    session = StreamSession(budget, lambda: MONDAY_11, lambda where, exc: None, max_symbols=100)
-    session.bind(lambda symbols: None, lambda symbols: None, lambda: None)
-    return session
-
-
-def test_connect_before_the_first_subscription_is_seen_as_up(tmp_path):
-    session = real_session(Budget())
-    rig = Rig(tmp_path, source=SessionSource(session))
-    session.on_connected()  # the stream connects at startup, before anything is subscribed
-    rig.market.tick()
-    rig.advance(LOST_AFTER.total_seconds() * 4)
-    t = rig.position()
-    rig.market.tick()  # first subscription on a live connection
-    assert session.up and rig.market.health.transport.up
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    rig.market.tick()
-    assert rig.engine.trade(t).exit_requested is None
-
-
-def test_bind_before_start_sees_the_first_connect(tmp_path):
-    session = real_session(Budget())
-    rig = Rig(tmp_path, source=SessionSource(session))
-    rig.market.bind()
-    session.on_connected()
-    assert rig.market.health.transport.up
-
-
-def test_a_failing_subscribe_is_journaled_never_raised(tmp_path):
-    from tickr.broker.webull import WebullMarketData
-
-    session = real_session(Budget(fail=RuntimeError("bare SDK exception")))
-    adapter = WebullMarketData.__new__(WebullMarketData)
-    adapter._stream = session
-    source = SessionSource(session)
-    source.subscribe = adapter.subscribe
-    source.unsubscribe = adapter.unsubscribe
-    rig = Rig(tmp_path, source=source)
-    session.on_connected()
-    rig.position()
-    rig.market.tick()  # must not raise into the service loop
-    assert rig.market.subscribed == set()  # tried again next pass
-    rig.market.tick()
-    errors = rig.store.journal(STREAM_ERROR)
-    assert {"where": "subscribe", "error": "MarketDataError"} in [e.body for e in errors]
-
-
 def test_best_candidates_are_subscribed_up_to_the_configured_count(tmp_path):
     from dataclasses import replace
     from types import SimpleNamespace
@@ -444,97 +339,6 @@ def test_best_candidates_are_subscribed_up_to_the_configured_count(tmp_path):
     rig.market.discovery = DiscoveryState(rig.now, "x", ())
     rig.market.tick()
     assert rig.source.subscribed == {"WAT"}
-
-
-def test_refused_candidates_never_take_the_position_off_the_stream(tmp_path):
-    """Real StreamSession whose broker refuses more than K symbols per connection."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-
-    from tickr.broker.webull import StreamSession
-    from tickr.runtime.market import DiscoveryState
-
-    limit = 2
-    sent: set[str] = set()
-
-    def send_subscribe(symbols):
-        if len(sent | set(symbols)) > limit:
-            raise RuntimeError("symbol limit")
-        sent.update(symbols)
-
-    session = StreamSession(Budget(), lambda: MONDAY_11, lambda where, exc: None, max_symbols=100)
-    session.bind(send_subscribe, lambda symbols: sent.difference_update(symbols),
-                 lambda: (sent.clear(), session.on_connected()))
-    rig = Rig(tmp_path, source=SessionSource(session))
-    rig.market.config = replace(CFG, market_data=replace(CFG.market_data,
-                                                         candidate_subscriptions=3))
-    rig.market.bind()
-    session.on_connected()
-    t = rig.position()
-    rig.market.discovery = DiscoveryState(rig.now, "x", tuple(
-        SimpleNamespace(instrument=SimpleNamespace(symbol=s)) for s in ("AAA", "BBB", "CCC")))
-    rig.market.tick()
-    assert rig.market.subscribed == {"ABC"}  # candidates refused as one request
-    assert session.symbols == {"ABC"} and session.up  # reconnected without them
-    assert rig.market.health.transport.up
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    rig.market.tick()  # candidates are off until candidate_retry_seconds
-    assert rig.engine.trade(t).exit_requested is None
-    assert rig.market.subscribed == {"ABC"}
-    rig.advance(float(CFG.market_data.candidate_retry_seconds))
-    rig.market.tick()
-    assert rig.market.subscribed == {"ABC"} and session.up  # refused again, still up
-
-
-def test_candidates_are_dropped_while_the_transport_is_down(tmp_path):
-    """Review probe #43: candidates queued while down must not loop the reconnect."""
-    from dataclasses import replace
-    from types import SimpleNamespace
-
-    from tickr.broker.webull import StreamSession
-    from tickr.runtime.market import DiscoveryState
-
-    limit, sent = 2, set()
-    reconnects = []
-
-    def send_subscribe(symbols):
-        if len(sent | set(symbols)) > limit:
-            raise RuntimeError("symbol limit")
-        sent.update(symbols)
-
-    clock = [MONDAY_11]
-    session = StreamSession(Budget(), lambda: clock[0], lambda where, exc: None, max_symbols=100)
-    session.bind(send_subscribe, lambda symbols: sent.difference_update(symbols),
-                 lambda: reconnects.append(1))  # the SDK reconnects later
-    rig = Rig(tmp_path, source=SessionSource(session))
-    clock[0] = rig.now
-    rig.market.config = replace(CFG, market_data=replace(CFG.market_data,
-                                                         candidate_subscriptions=3))
-    rig.market.bind()
-    session.on_connected()
-    t = rig.position()
-    rig.market.tick()  # ABC subscribed while up
-    session.on_disconnected("network blip")
-    rig.market.discovery = DiscoveryState(rig.now, "x", tuple(
-        SimpleNamespace(instrument=SimpleNamespace(symbol=s)) for s in ("AAA", "BBB", "CCC")))
-    rig.market.tick()  # down: no candidates
-    assert rig.market.subscribed == {"ABC"} and session.symbols == {"ABC"}
-    for _ in range(5):  # the SDK reconnects every 10 s
-        sent.clear()
-        session.on_connected()
-    assert session.up and rig.market.health.transport.up
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    clock[0] = rig.now
-    rig.market.tick()  # up again: candidates tried in their own request, refused, rolled back
-    assert rig.engine.trade(t).exit_requested is None
-    assert rig.market.subscribed == {"ABC"} and session.symbols == {"ABC"}
-    sent.clear()
-    session.on_connected()  # the SDK reconnect sends only the position
-    assert session.up
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    clock[0] = rig.now
-    rig.market.tick()  # candidates are in their retry pause
-    assert rig.engine.trade(t).exit_requested is None
 
 
 RESYNC = float(CFG.market_data.observer_resync_seconds)
@@ -613,81 +417,6 @@ def test_the_observer_tier_is_frozen_while_a_position_is_open(tmp_path):
     assert "OB1" in rig.source.subscribed and "OB2" not in rig.source.subscribed
 
 
-def stream_rig(tmp_path, send_subscribe, budget=None, **market_data):
-    from tickr.broker.webull import StreamSession
-
-    sent: set[str] = set()
-    reconnects: list[int] = []
-
-    def subscribe(symbols):
-        send_subscribe(symbols)
-        sent.update(symbols)
-
-    session = StreamSession(budget or Budget(), lambda: MONDAY_11, lambda where, exc: None,
-                            max_symbols=100)
-    session.bind(subscribe, lambda symbols: sent.difference_update(symbols),
-                 lambda: reconnects.append(1))
-    rig = tiered(tmp_path, source=SessionSource(session), **market_data)
-    rig.market.bind()
-    session.on_connected()
-    return rig, session, sent, reconnects
-
-
-def test_a_failed_observer_subscribe_never_reconnects_or_exits_a_position(tmp_path):
-    def send_subscribe(symbols):
-        if any(s.startswith("OB") for s in symbols):
-            raise RuntimeError("provider refused")
-
-    rig, session, sent, reconnects = stream_rig(
-        tmp_path, send_subscribe, candidate_subscriptions=1, observer_subscriptions=3)
-    rig.market.observer_watch = {"OB1", "OB2"}
-    rig.advance(RESYNC)
-    rig.market.tick(discover=False)
-    assert rig.market.subscribed == {"AAA"} and session.up and reconnects == []
-    rig.market.tick(discover=False)  # errors are journaled on the next pass
-    errors = [e.body for e in rig.store.journal(STREAM_ERROR)]
-    assert {"where": "subscribe-observers", "error": "MarketDataError"} in errors
-    t = rig.position()
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    rig.market.tick(discover=False)
-    assert rig.engine.trade(t).exit_requested is None and session.up and reconnects == []
-    assert rig.market.subscribed == {"ABC", "AAA"}
-
-
-def test_the_observer_tier_leaves_the_subscribe_budget_reserve_free(tmp_path):
-    class Tight(Budget):
-        def can_take(self, route, count=1):
-            return count <= CFG.market_data.stream_reserved_subscribe_requests
-
-    rig, session, sent, reconnects = stream_rig(
-        tmp_path, lambda symbols: None, budget=Tight(), candidate_subscriptions=1,
-        observer_subscriptions=3)
-    rig.market.observer_watch = {"OB1"}
-    rig.advance(RESYNC)
-    rig.market.tick(discover=False)
-    # candidates and observer symbols both wait for the reserve; the stream stays up
-    assert sent == set() and session.up and reconnects == []
-
-
-def test_observer_symbols_are_unsubscribed_without_a_reconnect(tmp_path):
-    rig, session, sent, reconnects = stream_rig(
-        tmp_path, lambda symbols: None, candidate_subscriptions=1, observer_subscriptions=3)
-    rig.market.observer_watch = {"OB1"}
-    rig.advance(RESYNC)
-    rig.market.tick(discover=False)
-    assert sent == {"AAA", "OB1"}
-
-    def broken(symbols):
-        raise RuntimeError("unsubscribe failed")
-
-    session._send_unsubscribe = broken  # the provider fails the unsubscribe POST
-    rig.market.observer_watch = set()
-    rig.advance(RESYNC)
-    rig.market.tick(discover=False)
-    assert rig.market.subscribed == {"AAA"} and session.symbols == {"AAA"}
-    assert session.up and reconnects == []
-
-
 def test_a_dropped_candidate_an_observer_watches_stays_on_the_optional_path(tmp_path):
     from tickr.runtime.market import DiscoveryState
 
@@ -702,21 +431,6 @@ def test_a_dropped_candidate_an_observer_watches_stays_on_the_optional_path(tmp_
     rig.advance(RESYNC)
     rig.market.tick()  # no longer a candidate: the observer tier keeps it, no churn
     assert rig.source.subscribed == {"AAA"} and rig.market._optional == {"AAA"}
-
-
-def test_a_failed_candidate_subscribe_never_reconnects_or_exits_a_position(tmp_path):
-    def send_subscribe(symbols):
-        if "AAA" in symbols:
-            raise RuntimeError("provider refused")
-
-    rig, session, sent, reconnects = stream_rig(
-        tmp_path, send_subscribe, candidate_subscriptions=1, observer_subscriptions=0)
-    t = rig.position()
-    rig.market.tick(discover=False)
-    assert rig.market.subscribed == {"ABC"} and session.up and reconnects == []
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    rig.market.tick(discover=False)
-    assert rig.engine.trade(t).exit_requested is None and session.up and reconnects == []
 
 
 def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_path):
@@ -740,34 +454,6 @@ def test_no_observer_symbol_is_added_while_trading_even_after_a_failed_pass(tmp_
     rig.position()
     rig.market.tick(discover=False)
     assert "OB1" not in rig.source.subscribed
-
-
-def test_no_unsubscribe_failure_reconnects_with_a_position_open(tmp_path):
-    from tickr.runtime.market import DiscoveryState
-
-    rig, session, sent, reconnects = stream_rig(
-        tmp_path, lambda symbols: None, candidate_subscriptions=1, observer_subscriptions=0)
-    t = rig.position()
-    rig.market.watch = {"WAT"}
-    rig.market.tick(discover=False)
-    assert rig.market.subscribed == {"ABC", "AAA", "WAT"}
-
-    def refuse(symbols):
-        raise RuntimeError("HTTP 429")
-
-    session._send_unsubscribe = refuse
-    # a candidate rotates out
-    rig.market.discovery = DiscoveryState(rig.now, "x", candidates("WAT"))  # type: ignore[arg-type]
-    rig.market.tick(discover=False)
-    # WATCH -> still a candidate -> dropped
-    rig.market.watch = set()
-    rig.market.tick(discover=False)
-    rig.market.discovery = DiscoveryState(rig.now, "x", ())  # type: ignore[arg-type]
-    rig.market.tick(discover=False)
-    assert rig.market.subscribed == {"ABC"} and session.up and reconnects == []
-    rig.advance(LOST_AFTER.total_seconds() * 2)
-    rig.market.tick(discover=False)
-    assert rig.engine.trade(t).exit_requested is None and reconnects == []
 
 
 def test_every_change_of_the_subscribed_set_is_journaled_once(tmp_path):
@@ -1197,37 +883,6 @@ def test_a_partly_done_tick_request_journals_what_is_really_held(tmp_path):
         {"added": [], "removed": ["WAT"], "ticked": []}]
 
 
-def test_a_watch_symbol_dropped_as_the_stream_goes_down_asks_nothing_of_the_dead_connection(
-        tmp_path):
-    class Live(FakeMarketData):
-        """Like StreamSession: TICK requests need a live connection."""
-        live = False
-
-        def set_ticks(self, symbols, budget_reserve):
-            if not self.live:
-                raise MarketDataError("ticks need a live stream in sync")
-            return super().set_ticks(symbols, budget_reserve)
-
-    rig = Rig(tmp_path, now=SATURDAY, source=Live())
-    rig.market.watch = {"WAT", "OLD"}
-    rig.market.tick()  # binds the listener
-    rig.source.live = True
-    rig.source.transport(True, rig.now, "up")
-    rig.market.tick()
-    assert rig.source.ticked == {"WAT", "OLD"}
-    rig.source.live = False
-    rig.source.transport(False, rig.now, "disconnected")
-    rig.market.watch = {"WAT"}  # OLD leaves in the same pass
-    rig.market.tick()
-    assert rig.store.journal(STREAM_ERROR) == []
-    rig.source.ticked = set()  # the provider holds nothing on a new connection
-    rig.source.live = True
-    rig.advance(1)
-    rig.source.transport(True, rig.now, "up again")
-    rig.market.tick()
-    assert rig.source.ticked == {"WAT"}
-
-
 def test_a_retry_wait_from_the_old_connection_does_not_carry_over(tmp_path):
     rig = Rig(tmp_path, now=SATURDAY)
     rig.market.watch = {"WAT"}
@@ -1311,3 +966,36 @@ def test_an_extended_pass_captures_its_session_and_feeds_no_observer(tmp_path, w
     assert len(extended) == 2 and {r["session"] for r in extended} == {"PRE"}
     if observer is not None:
         assert observer.rows == []
+
+
+class _MassiveFeed(IdleFeed):
+    def __init__(self) -> None:
+        super().__init__()
+        self.connected = True
+
+    def up(self) -> bool:
+        return self.connected
+
+
+@pytest.mark.parametrize("phase", [0.1, 0.5, 0.9])
+def test_massive_drops_never_exit_a_position(tmp_path, phase):
+    """One ordinary Massive drop (the release pause plus a login) and a long one leave the
+    position alone. Real MarketRuntime + MassiveMarket; the loop passes once a second, `phase`
+    is where in a pass the drop falls."""
+    feed, holder = _MassiveFeed(), {}
+    rest = FakeMarketData()
+    market = MassiveMarket(CFG, rest, rest, rest, feed, now=lambda: holder["rig"].now,
+                           on_error=lambda where, exc: None)
+    rig = holder["rig"] = Rig(tmp_path, source=market)  # type: ignore[arg-type]
+    t = rig.position()
+    rig.market.tick()
+    pause = float(CFG.massive.stream_release_pause_seconds)
+    for down_for in (pause + LOGIN_ALLOWANCE_SECONDS, float(LONG_DROP_PASSES)):
+        step, elapsed = 0.1, 0.0
+        while elapsed < down_for + 2:
+            elapsed = round(elapsed + step, 3)
+            rig.advance(step)
+            feed.connected = not (phase <= elapsed < phase + down_for)
+            if abs(elapsed - round(elapsed)) < 1e-9:
+                rig.market.tick()
+        assert not rig.engine.trade(t).exit_requested

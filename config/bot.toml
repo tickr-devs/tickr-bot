@@ -104,12 +104,9 @@ symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
 # bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
-# Seconds between REST snapshot reads of one working entry's symbol while its stream quote is older than
-# max_quote_age_seconds (a thin stock's L1 stream can stay silent for seconds while its book moves,
-# the snapshot then often shows a fresh quote; the snapshot quote passes the same age and window checks, so one as old
-# as the stream's still cancels the entry). All such symbols go in one request, so at most 60 / this many snapshot
-# requests a minute (20), and only while a working entry's stream quote is too old; they share the snapshot route
-# budget with discovery, whose pass stops early on a refusal and keeps its previous candidates; read by runtime.entries.
+# Interval between snapshot reads of a working entry's quote, in seconds. Not read any more:
+# working entries are judged by the Massive stream's quote alone. Kept only as an editable
+# setting the live-protection tests name; removed with its settings entry in the config clean-up.
 entry_snapshot_interval_seconds = 3
 # Weekly loss ceiling in USD (backlog T11): this New York week's NET realized loss after fees (Monday to today, wins
 # offset losses, as the daily rule counts a day) + open reservations + the new trade's planned loss must stay at or
@@ -951,14 +948,12 @@ readiness_clean_days = 5
 # 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
 # evaluation of the minute just completed; read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
-# Seconds the L1 transport may stay down with a position open, in the regular session, before the position is closed
-# through the normal exit path (spec 6: stream loss with a position = market exit); read by runtime.market.
-stream_lost_exit_seconds = 30
 # Exchange codes allowed in discovery: US exchanges (Webull `exchange_code`; probe M1 saw NYSE as "NYSE",
-# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE"). ETFs and warrants are excluded by security type below, never by exchange,
-# so Arca-listed common stocks pass. The issuer's country is not filtered, so US-listed foreign companies (ADRs) pass;
-# read by data.discovery.
-allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE"]
+# Nasdaq as "NSQ"/"NMS", NYSE Arca as "PSE") and the listing exchanges' MICs the Massive lists carry (Nasdaq
+# XNAS, NYSE XNYS, NYSE American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security
+# type below, never by exchange, so Arca-listed common stocks pass. The issuer's country is not filtered, so
+# US-listed foreign companies (ADRs) pass; read by data.discovery.
+allowed_exchanges = ["NMS", "NAS", "NSQ", "NYS", "NYSE", "ASE", "PSE", "XNAS", "XNYS", "XASE", "ARCX", "BATS"]
 # Currencies allowed in discovery (screener `currency`); read by data.discovery.
 allowed_currencies = ["USD"]
 # Webull `category` sent with every screener, snapshot, bars and instrument-profile request; read by broker.webull market data.
@@ -980,8 +975,15 @@ premarket_gainers_losers_rank_type = "PRE_MARKET"
 postmarket_gainers_losers_rank_type = "AFTER_MARKET"
 # Webull top-actives `rank_type` (RELATIVE_VOLUME_10D, as in the 2026-11-10 probe); read by broker.webull market data.
 top_actives_rank_type = "RELATIVE_VOLUME_10D"
-# Symbols per snapshot request (Webull docs: at most 100); read by data.discovery.
+# Symbols per discovery quote read from the Massive stream's books; read by data.discovery.
 snapshot_symbols_per_request = 100
+# Seconds a discovery quote read waits for the first Massive book of symbols it has just followed on the stream (a
+# symbol without one by then has no quote in that pass and is read again on the next); read by
+# runtime.massive_market. A chosen setting, not measured.
+discovery_first_book_wait_seconds = 2
+# Seconds between two looks at the stream's books during that wait; read by runtime.massive_market.
+# A chosen setting, not measured: short against the wait, long enough not to spin.
+discovery_first_book_poll_seconds = 0.05
 # Symbols per M1 bars request (Webull docs: 20; probe 2026-11-16: 21 refused with HTTP 417); read by data.discovery,
 # data.history (history pages) and runtime.evaluation.
 bars_symbols_per_request = 20
@@ -1075,8 +1077,6 @@ refused_symbol_recheck_seconds = 900
 # Most characters of an error's text kept in a `discovery-failed` journal row's `detail` (longer text is cut, and the
 # row says how long the whole text was); read by runtime.market.
 failure_detail_max_chars = 300
-# Seconds before the L1 stream connects again after its loop ended (failed resubscribe or SDK gave up); read by broker.webull stream.
-stream_reconnect_delay_seconds = 10
 # Most symbols on the L1 stream connection, count. Webull's limit is 100 per connection, cumulative (probe M3: the
 # subscribe past it is refused with HTTP 417 TOO_MANY_SYMBOLS_SUBSCRIPTION); never set above 100. A subscribe that would
 # pass it is refused before sending (SubscriptionLimit); read by broker.webull stream.
@@ -1337,8 +1337,19 @@ bars_before_lookback_days = 10
 # symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
 # full day (04:00-20:00, 960 minutes) of 200 symbols is about 150 MB on the 2 GB server; read by tickr.runtime.massive_bars.
 bars_kept_symbols = 200
+# Seconds of the stream bar lane's own lag a bars read allows: the bot's bar reads (runtime.massive_market) ask the
+# stream whether every bar received up to this long ago was handed, acknowledged and without an open hole. A short
+# allowance for a message in flight, not a measured value; read by tickr.runtime.massive_market.
+bars_lane_lag_seconds = 2
+# Seconds without any minute bar of the full market (AM.*) after which the bot's bar reads refuse (bars_stale): a
+# connected stream that stopped sending bars is not caught by the lane checks. Some ticker trades every minute from
+# 04:00 to 20:00, so three minutes of silence means the bars stopped; a stream that dies right after a bar still
+# serves that minute's bars for up to this long. A chosen value, not measured (measure the largest gap between AM bars
+# of a full day, its first and last half hours and a half day); read by tickr.runtime.massive_market.
+bars_stale_seconds = 180
 # Calendar days searched back from today for the history sessions (20 sessions span about 28 calendar days with weekends
-# and holidays; a search that finds fewer refuses); read by tickr.model.massive.
+# and holidays; a search that finds fewer refuses); read by tickr.model.massive, and by tickr.data.previous_closes both
+# back (its 20 sessions) and ahead (the next session the nightly file is made for).
 calendar_lookback_days = 60
 # Whether `tickr poll-revisions` may run: it polls Massive's Benzinga earnings (by last_updated) and news (by published
 # window) and keeps every version it receives (with coverage) for the live er_surp and bz features; false = the command
@@ -1429,6 +1440,44 @@ profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
 # without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
 # tickr.data.massive_profiles.
 profile_unknown_refresh_seconds = 300
+# Rows of each screener list (gainers, losers, top actives) built from Massive bars, at least 1; the model's list depth
+# (TOPN of the pinned table code), so the bot trades from the lists the model was trained on; read by
+# tickr.data.massive_lists.
+lists_size = 500
+# Seconds after a failed load of the day's lists (no previous-closes file for today yet, or a Massive reference read that
+# failed) before the next screener read tries again; within it the same refusal is answered without a read. A pause so
+# one failure is not read again for each list of a discovery pass, not a measured value; read by
+# tickr.runtime.massive_market (DayLists).
+lists_load_retry_seconds = 60
+# REST path of Massive's full-market stocks snapshot (one row per ticker: latest minute bar with the volume since the
+# snapshot's daily reset, regular-session day bar); repairs today's whole-market totals after a start past 04:00 or a
+# stream drop; read by tickr.data.massive_lists.
+snapshot_path = "/v2/snapshot/locale/us/markets/stocks/tickers"
+# File under the data directory holding the model's previous closes for one trading day (per ticker its close and
+# session, carried over the 20 earlier sessions, before that day's splits); written by tickr.data.previous_closes.update
+# (job `python -m tickr.runtime previous-closes`), read by tickr.data.previous_closes.read for the lists.
+previous_closes_file = "massive/previous-closes.json"
+# Seconds the oldest message waiting in the stream's router or trades/quotes lanes may have waited for discovery to
+# follow new symbols on the stream; above it a discovery pass follows none and reads only the books of symbols already
+# followed, so the stops of open trades keep reading a stream that catches up. A chosen bound, not measured (the lanes'
+# lag at the open is what stream_stats_log_seconds measures); read by tickr.runtime.massive_market.
+discovery_follow_max_lag_seconds = 5
+# Seconds between two log lines of the stream's lanes (depth, max depth, waited, max lag, handed per lane, and the
+# number of followed symbols), written by the bot loop's poll; read by tickr.runtime.massive_market.
+stream_stats_log_seconds = 60
+# Seconds a message may wait in the stream's router or trades/quotes lanes before the feed counts as down: the books are
+# then old without looking old, so the bot treats the lag as a drop (market-feed-down fence and its alert; a bot-watched
+# stop takes the drop's blind limit, [session] extended_stream_down_blind_seconds). Above
+# discovery_follow_max_lag_seconds, so discovery stops adding symbols first; below [session] extended_blind_seconds, so a
+# lag is never read as a quiet symbol. A chosen
+# bound, not measured; read by tickr.runtime.massive_feed.
+stream_lag_down_seconds = 10
+# REST path of Massive's grouped daily bars (the session's date is appended): which tickers traded that session; read by
+# tickr.data.previous_closes.
+grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"
+# Minute-aggregates reads made at once by the previous-closes job (about one per traded ticker and session); a pace for
+# one short nightly job on Massive's unmetered REST plan, not a measured limit; read by tickr.data.previous_closes.
+previous_closes_workers = 16
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
@@ -1834,10 +1883,6 @@ authorization_file = ""
 http_host = "api.sandbox.webull.com"
 # HTTPS port; read by the broker adapter.
 http_port = 443
-# MQTT quote-stream host; read by the market-data stream and the host allowlist.
-mqtt_host = "data-api.sandbox.webull.com"
-# MQTT port (TLS); read by the market-data stream.
-mqtt_port = 1883
 # gRPC order-event host (the bot does not subscribe; only probe M3 does); read by the host allowlist and the trade-events probe.
 events_host = "events-api.sandbox.webull.com"
 # gRPC order-event port (docs/webull-facts.md: gRPC 443); read by the trade-events probe (probe M3).
@@ -1894,10 +1939,6 @@ authorization_file = "authorization/production.toml"
 http_host = "api.webull.com"
 # HTTPS port; read by the broker adapter.
 http_port = 443
-# MQTT quote-stream host; read by the market-data stream and the host allowlist.
-mqtt_host = "data-api.webull.com"
-# MQTT port (TLS); read by the market-data stream.
-mqtt_port = 1883
 # gRPC order-event host (the bot does not subscribe; only probe M3 does); read by the host allowlist and the trade-events probe.
 events_host = "events-api.webull.com"
 # gRPC order-event port (docs/webull-facts.md: gRPC 443); read by the trade-events probe (probe M3).
