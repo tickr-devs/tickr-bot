@@ -1,0 +1,10 @@
+{
+  "id": "r-41",
+  "method": "POST",
+  "path": "/commands/flatten",
+  "key": "press-2026-11-16-1",
+  "body": {
+    "symbol": "ABCD"
+  },
+  "type": "request"
+}

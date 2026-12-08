@@ -369,6 +369,35 @@ def documents() -> dict[str, object]:
         "command-receipt-v1.not-queued": contract.CommandReceiptV1(queued=False, accepted=None),
         "pending-commands-v1": PendingCommandsV1(commands=(command,)),
         "pending-commands-v1.empty": PendingCommandsV1(commands=()),
+        # The live socket (api/live.py): frames around the routes' own documents.
+        "live-hello-v1": contract.LiveHelloV1(
+            protocol=1, epoch="5f0c2a9e71d4b836", server_now=T0,
+            access_expires_at=T0 + timedelta(minutes=15), beat_seconds=Decimal("5"),
+            silent_seconds=Decimal("30")),
+        "live-request-v1": contract.LiveRequestV1(
+            id="r-41", method=contract.LiveMethod.POST, path="/commands/flatten",
+            key="press-2026-11-16-1", body=contract.JsonBody({"symbol": "ABCD"})),
+        "live-request-v1.read": contract.LiveRequestV1(
+            id="r-42", method=contract.LiveMethod.GET, path="/flow?date=2026-11-16", key=None,
+            body=None),
+        "live-watch-v1": contract.LiveWatchV1(id="w-7", watches=(
+            contract.LiveWatchItemV1("status", "/status", None),
+            contract.LiveWatchItemV1("flow", "/flow?date=2026-11-16", contract.LiveHaveV1(
+                "5f0c2a9e71d4b836", "9" * 64)))),
+        "live-reply-v1": contract.LiveReplyV1(
+            id="r-41", status=202, retry_after_seconds=None,
+            body=contract.JsonObject(contract.to_jsonable(CommandAcceptedV1(
+                command=command, warning=None)))),
+        "live-reply-v1.refused": contract.LiveReplyV1(
+            id="r-43", status=403, retry_after_seconds=None,
+            body=contract.JsonObject(contract.to_jsonable(ErrorV1(
+                "forbidden_host", "Host 'evil.example:8766' is not allowed")))),
+        "live-doc-v1": contract.LiveDocV1(
+            watch="pending", rev=3, status=200, built_at=T0, sha256="a" * 64,
+            body=contract.JsonObject(contract.to_jsonable(PendingCommandsV1(
+                commands=(command,))))),
+        "live-beat-v1": contract.LiveBeatV1(server_now=T0, fresh=(
+            contract.LiveFreshV1("status", T0), contract.LiveFreshV1("flow", T0))),
         "error-v1": ErrorV1("forbidden_host", "Host 'evil.example:8766' is not allowed"),
         "days-v1": DaysV1("sandbox", (
             DaySummary(DAY, 2, 1, 1, Decimal("2.50"), True, CleanDay(

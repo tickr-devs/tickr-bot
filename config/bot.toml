@@ -814,6 +814,36 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
+# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
+# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+live_max_sockets = 8
+# Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
+# is never locked out by its own dead socket.
+live_max_sockets_per_device = 2
+# Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
+live_beat_seconds = 5
+# Seconds a socket may stay without any frame from the app (a pong counts) before it is closed (4408); above
+# live_beat_seconds, so an app that answers every ping is never cut.
+live_silent_seconds = 30
+# Seconds between two checks of a socket's device (token, revocation, sign-in, app floor) while it only reads; every
+# command is checked at once. A revoked device keeps reading at most this long.
+live_auth_recheck_seconds = 5
+# Threads per socket that run its reads (watch builds and GET requests), so a long read never holds back a command.
+live_read_workers = 2
+# Largest frame an app may send, bytes; a larger one closes the socket (1009).
+live_max_frame_bytes = 65536
+# Most GET routes one socket may watch at once; a larger watch frame is refused.
+live_max_watches = 40
+# Most request and watch frames one socket may send per minute; one more closes it (4429).
+live_frames_per_minute = 600
+# Seconds a write to a socket may block (the app not reading); past it the socket is closed.
+live_send_timeout_seconds = 10
+# Watched routes rebuilt every live_fast_watch_seconds; every other watched route every live_watch_seconds.
+live_fast_watch_paths = ["/status", "/quotes"]
+# Seconds between two builds of a watched route of live_fast_watch_paths; only a changed answer is sent.
+live_fast_watch_seconds = 1
+# Seconds between two builds of every other watched route; only a changed answer is sent.
+live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
 # A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.

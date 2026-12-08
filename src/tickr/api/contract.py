@@ -81,7 +81,7 @@ class ContractError(ValueError):
     """A document does not match the contract; the single cause is the message."""
 
 
-def _const(value: int) -> Any:
+def _const(value: int | str) -> Any:
     return field(default=value, metadata={"const": value})
 
 
@@ -3601,8 +3601,139 @@ class PerformanceV1:
         _reasons_of("average_loss_gross_r_cause"))
     profit_factor_gross_cause_codes: tuple[ReasonV1, ...] = _reasons_of("profit_factor_gross_cause")
 
+# ---------------------------------------------------------------- the live socket (api/live.py)
+
+
+class JsonObject(dict):  # noqa: FURB189 - a marker type: any JSON object, a route's own document
+    """A route's answer carried whole in a live frame: its own schema is the route's."""
+
+
+class JsonBody:
+    """A command's JSON body carried in a live request frame: an object or a list."""
+
+    def __init__(self, value: dict[str, Any] | list[Any]) -> None:
+        self.value = value
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, JsonBody) and other.value == self.value
+
+    __hash__ = None  # type: ignore[assignment] - mutable content
+
+
+class LiveMethod(StrEnum):
+    """The HTTP methods a live request frame may name."""
+
+    GET = "GET"
+    POST = "POST"
+    PUT = "PUT"
+
+
+@dataclass(frozen=True)
+class LiveRequestV1:
+    """App to bot: run one route, answered by a live-reply-v1 with the same id. `path` holds
+    its query as in the URL; `key` is the route's Idempotency-Key (None: none sent); `body`
+    the JSON body of a command (None for a read)."""
+
+    id: str
+    method: LiveMethod
+    path: str
+    key: str | None
+    body: JsonBody | None
+    type: str = _const("request")
+
+
+@dataclass(frozen=True)
+class LiveHaveV1:
+    """A document the app already holds: the epoch it came in and its sha256."""
+
+    epoch: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class LiveWatchItemV1:
+    """One GET route the app wants pushed, under the app's name for it."""
+
+    watch: str
+    path: str
+    have: LiveHaveV1 | None
+
+
+@dataclass(frozen=True)
+class LiveWatchV1:
+    """App to bot: the whole set of watched routes (it replaces the previous set)."""
+
+    id: str
+    watches: tuple[LiveWatchItemV1, ...]
+    type: str = _const("watch")
+
+
+@dataclass(frozen=True)
+class LiveHelloV1:
+    """Bot to app, first frame: the protocol, this API process's epoch, its clock, when the
+    socket's access token expires (the socket closes then) and the beat and silence limits."""
+
+    protocol: int
+    epoch: str
+    server_now: datetime
+    access_expires_at: datetime | None
+    beat_seconds: Decimal
+    silent_seconds: Decimal
+    type: str = _const("hello")
+
+
+@dataclass(frozen=True)
+class LiveReplyV1:
+    """Bot to app: the answer to one live-request-v1 or live-watch-v1: the HTTP status the
+    route answered, its Retry-After in seconds (None: none) and its JSON body."""
+
+    id: str
+    status: int
+    retry_after_seconds: int | None
+    body: JsonObject
+    type: str = _const("reply")
+
+
+@dataclass(frozen=True)
+class LiveDocV1:
+    """Bot to app: the current answer of one watched route, sent when it changed. `rev` grows
+    by one per doc of the watch within the epoch; `sha256` names the answer (an app's `have`);
+    `built_at` is when it was built; `status` and `body` are the route's answer."""
+
+    watch: str
+    rev: int
+    status: int
+    built_at: datetime
+    sha256: str
+    body: JsonObject
+    type: str = _const("doc")
+
+
+@dataclass(frozen=True)
+class LiveFreshV1:
+    """When one watch was last built, whether or not its answer changed."""
+
+    watch: str
+    built_at: datetime
+
+
+@dataclass(frozen=True)
+class LiveBeatV1:
+    """Bot to app every few seconds: the server's clock and every watch's last build time."""
+
+    server_now: datetime
+    fresh: tuple[LiveFreshV1, ...]
+    type: str = _const("beat")
+
+
 SCHEMA_TYPES: dict[str, type] = {
     "status-v1": StatusV1,
+    "live-request-v1": LiveRequestV1,
+    "live-watch-v1": LiveWatchV1,
+    "live-hello-v1": LiveHelloV1,
+    "live-reply-v1": LiveReplyV1,
+    "live-doc-v1": LiveDocV1,
+    "live-beat-v1": LiveBeatV1,
     "run-facts-v1": RunFactsV1,
     "command-v1": CommandV1,
     "status-response-v1": StatusResponseV1,
@@ -3701,6 +3832,8 @@ def to_jsonable(value: Any, *, derived: bool = True) -> Any:
         return value.isoformat()
     if isinstance(value, tuple | list):
         return [to_jsonable(v, derived=derived) for v in value]
+    if isinstance(value, JsonBody):
+        return value.value
     if isinstance(value, dict):
         return {str(k): to_jsonable(v, derived=derived) for k, v in value.items()}
     raise ContractError(f"cannot encode {type(value).__name__}")
@@ -3788,6 +3921,15 @@ def _decode(where: str, raw: Any, hint: Any, meta: Any = None) -> Any:
         except ValueError as exc:
             allowed = ", ".join(m.value for m in hint)
             raise ContractError(f"{where}: {raw!r} is not one of: {allowed}") from exc
+    if hint is JsonObject:
+        if not isinstance(raw, dict):
+            raise ContractError(f"{where}: expected an object, got {type(raw).__name__}")
+        return JsonObject(raw)
+    if hint is JsonBody:
+        if not isinstance(raw, dict | list):
+            raise ContractError(f"{where}: expected an object or a list, got "
+                                f"{type(raw).__name__}")
+        return JsonBody(raw)
     if hint == Params:
         if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
             raise ContractError(f"{where}: expected an object of strings, got {raw!r}")
@@ -3857,7 +3999,8 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
     if inner is not None:
         return {"anyOf": [_schema(inner), {"type": "null"}]}
     if meta is not None and "const" in meta:
-        return {"type": "integer", "const": meta["const"]}
+        kind = "string" if isinstance(meta["const"], str) else "integer"
+        return {"type": kind, "const": meta["const"]}
     if hint is bool:
         return {"type": "boolean"}
     if hint is int:
@@ -3874,6 +4017,10 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
         return {"type": "string", "enum": [m.value for m in hint]}
     if hint == Params:
         return {"type": "object", "additionalProperties": {"type": "string"}}
+    if hint is JsonObject:
+        return {"type": "object"}
+    if hint is JsonBody:
+        return {"anyOf": [{"type": "object"}, {"type": "array"}]}
     if get_origin(hint) is tuple:
         (item,) = [a for a in get_args(hint) if a is not Ellipsis]
         return {"type": "array", "items": _schema(item)}
