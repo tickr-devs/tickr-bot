@@ -591,6 +591,8 @@ class MassiveConfig:
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
+    grouped_daily_path: str
+    previous_closes_workers: int
 
 
 @dataclass(frozen=True)
@@ -1089,7 +1091,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.bars_recent_minutes * SECONDS_PER_MINUTE
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
-            or massive.lists_size < 1 or massive.discovery_follow_max_lag_seconds <= 0
+            or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
@@ -1100,7 +1103,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "and bars_kept_symbols at least 1, bars_lane_lag_seconds not below 0, "
                           "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
-                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size at least 1, "
+                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
+                          "previous_closes_workers at least 1, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds and "
                           "stream_lag_down_seconds above 0")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:

@@ -183,6 +183,16 @@ services:
               "preflight"]
     restart: "no"
 
+  # The lists' previous-closes file (python -m tickr.runtime previous-closes,
+  # tickr.data.previous_closes): Massive REST reads only, never trades. Run before the nightly
+  # fetch and again before the preflight (a no-op once the file is for the coming session).
+  previous-closes:
+    <<: [*with-env, *tickr]
+    profiles: ["jobs"]
+    command: ["python", "-m", "tickr.runtime", "--config", "/app/config/bot.toml",
+              "previous-closes"]
+    restart: "no"
+
   bot:
     <<: [*with-env, *tickr]
     profiles: ["jobs"]
