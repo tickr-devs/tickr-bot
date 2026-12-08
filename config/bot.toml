@@ -1352,6 +1352,20 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Folder, relative to [run] data_dir, of the instrument profiles cache (tickr.data.massive_profiles): every active
+# stocks ticker of Massive's /v3/reference/tickers, downloaded once per New York day into <folder>/YYYY-MM-DD.json; a
+# file of an earlier day is deleted when today's is written; read by tickr.data.massive_profiles.
+profile_cache_dir = "massive/tickers"
+# Massive ticker type -> the security type an instrument profile carries, in the words [market_data]
+# allowed_security_types names (common stocks CS and ADR common shares ADRC count as COMMON_STOCK, as the
+# training's types file holds both); a type not listed is carried as Massive names it (ETF, WARRANT ...), so the
+# universe filter refuses it; read by tickr.data.massive_profiles.
+profile_security_types = { CS = "COMMON_STOCK", ADRC = "COMMON_STOCK" }
+# Seconds between two downloads of the ticker table caused by a symbol the table does not hold (a ticker listed after
+# the day's download, often on its first day among the top gainers); within it such a symbol is refused as unknown
+# without a request. A pause against asking Massive's whole table every minute, not a measured value; read by
+# tickr.data.massive_profiles.
+profile_unknown_refresh_seconds = 300
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
