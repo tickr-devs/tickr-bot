@@ -33,6 +33,7 @@ import re
 import secrets
 import select
 import socket
+import sys
 import threading
 import time
 from collections import deque
@@ -76,6 +77,7 @@ SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 RECV_BYTES = 65536  # bytes read from the socket per read (a buffer size, not a limit)
 MINUTE = 60.0  # seconds of the frame budget's window
 SWITCHING_PROTOCOLS = 101  # HTTP status of an accepted upgrade (protocol constant)
+DEFLATE = "permessage-deflate"  # RFC 7692 extension name (protocol constant)
 
 
 @dataclass(frozen=True)
@@ -221,6 +223,9 @@ class Connection:
         self._watches: dict[str, _Watch] = {}
         self._closing: Closing | None = None
         self._closed = False
+        self._ended: str | None = None  # why the socket ended, for its one log line
+        self._sent_frames = 0
+        self._sent_bytes = 0
         self._frames: deque[float] = deque()
         self._waker_read, self._waker_write = socket.socketpair()
         self._pool = ThreadPoolExecutor(max_workers=settings.read_workers,
@@ -237,6 +242,12 @@ class Connection:
         data = b"".join(self.protocol.data_to_send())
         if data:
             self.sock.sendall(data)
+            self._sent_frames += 1
+            self._sent_bytes += len(data)
+
+    def _end(self, cause: str) -> None:
+        """Keep the first cause of the socket's end."""
+        self._ended = self._ended or cause
 
     def send_text(self, text: str) -> None:
         """Send one text frame; a write that cannot finish in time closes the socket."""
@@ -246,7 +257,8 @@ class Connection:
             try:
                 self.protocol.send_text(text.encode("utf-8"))
                 self._flush()
-            except (TimeoutError, OSError):
+            except (TimeoutError, OSError) as exc:
+                self._end(f"bot: a frame of {len(text)} characters not sent ({type(exc).__name__})")
                 self._closed = True
                 self._wake()
 
@@ -262,6 +274,7 @@ class Connection:
             pass
 
     def _close(self, closing: Closing) -> None:
+        self._end(f"bot closed {closing.code}: {closing.reason}")
         with self._write_lock:
             if not self._closed and self.protocol.state is State.OPEN:
                 try:
@@ -276,7 +289,7 @@ class Connection:
     def run(self) -> None:
         self.sock.settimeout(float(self.settings.send_timeout_seconds))
         now = self.monotonic()
-        heard = now
+        started = heard = now
         next_beat = now + float(self.settings.beat_seconds)
         next_check = now + float(self.settings.auth_recheck_seconds)
         self.send_text(_frame({
@@ -320,6 +333,11 @@ class Connection:
                     heard = self.monotonic()
         finally:
             self._closed = True
+            opened = self.monotonic() - started
+            deflate = any(e.name == DEFLATE for e in self.protocol.extensions)
+            sys.stderr.write(f"api live: socket of {self.device!r} ended after {opened:.1f} s: "
+                             f"{self._ended or 'unknown'}; deflate={deflate}, "
+                             f"{self._sent_frames} writes, {self._sent_bytes} bytes sent\n")
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._fast_pool.shutdown(wait=False, cancel_futures=True)
             self._waker_read.close()
@@ -329,7 +347,8 @@ class Connection:
         """Read what arrived and handle each frame; False once the socket is done."""
         try:
             data = self.sock.recv(RECV_BYTES)
-        except (TimeoutError, OSError):
+        except (TimeoutError, OSError) as exc:
+            self._end(f"read failed ({type(exc).__name__})")
             return False
         with self._write_lock:
             if data:
@@ -339,8 +358,11 @@ class Connection:
             events = self.protocol.events_received()
             try:
                 self._flush()  # pongs and the close handshake the protocol answers by itself
-            except (TimeoutError, OSError):
+            except (TimeoutError, OSError) as exc:
+                self._end(f"bot: an answer to the app not sent ({type(exc).__name__})")
                 return False
+            if not data:
+                self._end("app: connection ended without a close frame")
         for frame in events:
             if frame.opcode is Opcode.TEXT:
                 closing = self._handle(frame.data)
@@ -350,6 +372,9 @@ class Connection:
             elif frame.opcode is Opcode.BINARY:
                 self._close(Closing(CLOSE_UNSUPPORTED, "only text frames are read"))
                 return False
+        received = self.protocol.close_rcvd
+        if self.protocol.state is not State.OPEN and received is not None:
+            self._end(f"app closed {received.code}: {received.reason}")
         return self.protocol.state is State.OPEN
 
     # ------------------------------------------------------------ frames from the app
@@ -500,7 +525,8 @@ class Connection:
                 try:
                     self.protocol.send_ping(secrets.token_bytes(4))
                     self._flush()
-                except (TimeoutError, OSError):
+                except (TimeoutError, OSError) as exc:
+                    self._end(f"bot: a ping not sent ({type(exc).__name__})")
                     self._closed = True
 
 
