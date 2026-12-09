@@ -190,6 +190,41 @@ def test_a_request_answers_what_http_answers(settings, serve):
     assert answer["status"] == 200 and answer["body"] == doc(payload)
 
 
+def test_each_socket_end_is_logged_with_its_cause(settings, serve, capfd):
+    """One stderr line per socket: how long it was open, who ended it and how, whether its
+    frames were deflated; no token in it."""
+    _, server, _ = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        frames(ws, "hello")
+        ws.close(code=1000, reason="bye")
+    deadline = time.monotonic() + WAIT
+    logged = ""
+    while "api live:" not in logged and time.monotonic() < deadline:
+        time.sleep(0.05)
+        logged += capfd.readouterr().err
+    (line,) = [entry for entry in logged.splitlines() if entry.startswith("api live:")]
+    assert "app closed 1000: bye" in line and "deflate=True" in line
+    assert token not in logged
+
+
+def test_an_answer_that_is_not_a_success_is_logged_with_its_route_and_error(settings, serve,
+                                                                          capfd):
+    """A card the app cannot update has its cause in the log: the route, status and error."""
+    _, server, _ = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        frames(ws, "hello")
+        answer = ask(ws, "r1", "GET", "/account")
+    assert answer["status"] == 503
+    logged = capfd.readouterr().err
+    assert ("api live: read /account of" in logged
+            and "answered 503 (unavailable: the bot has not written an account file)" in logged)
+    assert token not in logged
+
+
 @pytest.mark.parametrize("compression", ["deflate", None])
 def test_frames_are_deflated_when_the_app_offers_it_and_plain_otherwise(settings, serve,
                                                                          compression):
