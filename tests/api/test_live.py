@@ -209,6 +209,22 @@ def test_each_socket_end_is_logged_with_its_cause(settings, serve, capfd):
     assert token not in logged
 
 
+def test_an_answer_that_is_not_a_success_is_logged_with_its_route_and_error(settings, serve,
+                                                                          capfd):
+    """A card the app cannot update has its cause in the log: the route, status and error."""
+    _, server, _ = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        frames(ws, "hello")
+        answer = ask(ws, "r1", "GET", "/account")
+    assert answer["status"] == 503
+    logged = capfd.readouterr().err
+    assert ("api live: read /account of" in logged
+            and "answered 503 (unavailable: the bot has not written an account file)" in logged)
+    assert token not in logged
+
+
 @pytest.mark.parametrize("compression", ["deflate", None])
 def test_frames_are_deflated_when_the_app_offers_it_and_plain_otherwise(settings, serve,
                                                                          compression):

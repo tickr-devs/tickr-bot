@@ -76,6 +76,7 @@ WATCH_NAME = FRAME_ID
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 RECV_BYTES = 65536  # bytes read from the socket per read (a buffer size, not a limit)
 MINUTE = 60.0  # seconds of the frame budget's window
+BAD_REQUEST = 400  # the lowest HTTP status that is not a success (protocol constant)
 SWITCHING_PROTOCOLS = 101  # HTTP status of an accepted upgrade (protocol constant)
 DEFLATE = "permessage-deflate"  # RFC 7692 extension name (protocol constant)
 
@@ -410,6 +411,19 @@ class Connection:
         self._reply(frame_id, Answer(400, _error("bad_request", f"unknown frame type {kind!r}")))
         return None
 
+    def _failed(self, what: str, path: str, answer: Answer) -> None:
+        """Log an answer that is not a success, which the app shows as a card that could not
+        update: its route, status and error code (the error's cause is the route's own text)."""
+        if answer.status < BAD_REQUEST:
+            return
+        try:
+            error = json.loads(answer.body)
+            code = f"{error.get('error')}: {error.get('cause')}"
+        except (ValueError, AttributeError):
+            code = "no error body"
+        sys.stderr.write(f"api live: {what} {path} of {self.device!r} answered "
+                         f"{answer.status} ({code})\n")
+
     def _reply(self, frame_id: str, answer: Answer) -> None:
         self.send_text(_frame({"type": "reply", "id": frame_id, "status": answer.status,
                                "retry_after_seconds": answer.retry_after}, answer.body))
@@ -437,7 +451,9 @@ class Connection:
         return None
 
     def _read(self, frame_id: str, path: str, key: str | None) -> None:
-        self._reply(frame_id, self.peer.call(LiveMethod.GET.value, path, key, None))
+        answer = self.peer.call(LiveMethod.GET.value, path, key, None)
+        self._failed("read", path, answer)
+        self._reply(frame_id, answer)
 
     def _watch(self, frame: contract.LiveWatchV1) -> None:
         names = [w.watch for w in frame.watches]
@@ -511,6 +527,7 @@ class Connection:
                     "status": answer.status, "built_at": contract.format_time(watch.built_at),
                     "sha256": digest}
         if changed:
+            self._failed("build", watch.path, answer)
             self.send_text(_frame(head, answer.body))
         self._wake()  # the loop's next wait depends on this watch's new due time
 
