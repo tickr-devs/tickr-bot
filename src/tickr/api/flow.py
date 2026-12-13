@@ -5,7 +5,9 @@ Read-only. Sources (docs/api.md, "GET /flow"):
   discovery pass, in the regular session and in an extended one the active strategy decides
   in); the universe filter is applied again to each captured pass with the discovery code itself
   (`merge`, `universe_cause`) and the configured allowed lists, because the bot records only
-  the pass totals, not each symbol's refusal;
+  the pass totals, not each symbol's refusal; a row's exchange code is first read in the
+  allowed lists' words (listing-exchange MICs), since days captured from another list provider
+  name the same exchanges in that provider's codes (`LISTING_MIC`);
 - strategy and risk stages: the decision file (active strategy);
 - order and stop stages: the bot database (trades, orders, journal), via `History.entries`;
 - reconcile: the bot's account and status files, which hold only the latest state.
@@ -41,6 +43,15 @@ PERCENT = Decimal(100)
 PRICE, PRE_CLOSE = "price", "pre_close"  # list row keys (data/massive_lists.py)
 CONFLICTING = "CONFLICTING_ROWS: listed under an instrument with conflicting rows"
 PAST_DAY = "only the latest {} is kept; it is not recorded per day"
+# Listing-exchange MIC of each exchange code the retired Webull screener lists carried (their
+# instrument profiles' `exchange_code`, docs/webull-facts.md: Nasdaq NSQ/NMS/NAS, NYSE NYSE/NYS,
+# NYSE American ASE, NYSE Arca PSE). Days captured before the lists came from Massive hold these
+# codes, and `[market_data] allowed_exchanges` names MICs only: judged as written, every row of
+# such a day read as an exchange the universe refuses. A code missing here stays as captured and
+# is refused, as that day's own allowed list refused it.
+WEBULL_PROVIDER = "webull"
+LISTING_MIC = {"NSQ": "XNAS", "NMS": "XNAS", "NAS": "XNAS", "NYSE": "XNYS", "NYS": "XNYS",
+               "ASE": "XASE", "PSE": "ARCX"}
 
 
 def screener_path(capture: Path, day: date) -> Path | None:
@@ -65,8 +76,15 @@ def _row(raw: Any) -> tuple[datetime, ScreenerRow]:
     if at.tzinfo is None:
         raise RowRefused("receipt_time has no UTC offset")
     return at, ScreenerRow(ScreenerKind(raw["kind"]), raw["rank"], raw["instrument_id"],
-                           raw["symbol"], raw["exchange_code"], raw["currency"],
-                           raw["security_type"], fields)
+                           raw["symbol"], listing_exchange(raw["provider"], raw["exchange_code"]),
+                           raw["currency"], raw["security_type"], fields)
+
+
+def listing_exchange(provider: object, code: str) -> str:
+    """A captured row's exchange code in the allowed lists' words (`LISTING_MIC`)."""
+    if provider == WEBULL_PROVIDER:
+        return LISTING_MIC.get(code, code)
+    return code
 
 
 class _Passes:
