@@ -193,6 +193,17 @@ services:
               "previous-closes"]
     restart: "no"
 
+  # Disk upkeep (`tickr maintain --apply`, docs/operations.md "Disk upkeep"): gzips finished
+  # days' capture and decision files and prunes the caches, run by the nightly job's unit before
+  # the fetch. No credential: it reads the config and the data folder only. It runs beside the
+  # bot process (it never touches today or an unfinished day).
+  maintain:
+    <<: *tickr
+    profiles: ["jobs"]
+    command: ["python", "-m", "tickr.cli", "--config", "/app/config/bot.toml", "maintain",
+              "--apply"]
+    restart: "no"
+
   bot:
     <<: [*with-env, *tickr]
     profiles: ["jobs"]
