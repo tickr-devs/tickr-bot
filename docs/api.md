@@ -2096,7 +2096,10 @@ and post-market's, whose records also name their `session`), most recently liste
   journals only each pass's totals, so the API applies the discovery code's own `merge` and
   `universe_cause` again to every captured pass (the rows of one screener read share a receipt
   time; a pass reads gainers, losers, top actives in that order), with the allowed lists of
-  `[market_data]` as the API loaded them. The active strategy's liquidity refusals at discovery
+  `[market_data]` as the API loaded them. Those lists name listing-exchange MICs; a row
+  captured from the Webull lists (days before the lists came from Massive) names its exchange
+  in Webull's codes, which are read as their MICs first (`NSQ`/`NMS`/`NAS` XNAS, `NYSE`/`NYS`
+  XNYS, `ASE` XASE, `PSE` ARCX); any other code is judged as captured. The active strategy's liquidity refusals at discovery
   (spread, dollar volume) and halts are not recorded per symbol and are not shown.
 
 `stages`: always six, in this order, each `{stage, count, symbols}` (`symbols`: distinct, sorted):

@@ -745,6 +745,36 @@ def test_flow_parses_only_what_was_appended_and_matches_a_full_read(tmp_path):
         flow.read_passes(path, open_tail=True), settings, 2)
 
 
+def test_a_day_captured_from_webull_lists_is_judged_by_its_listing_exchange(tmp_path):
+    """Days before the lists came from Massive hold Webull exchange codes; the allowed list now
+    names MICs only, and those days showed every chip skipped. A Webull code reads as its MIC;
+    one with no MIC (OTC) stays refused, and a MIC-only provider's rows are read as written."""
+    from tickr.api import flow
+    from tickr.config import load
+    from tickr.data.discovery import DiscoverySettings
+
+    settings = DiscoverySettings.from_config(load(Path(__file__).resolve().parents[2] / "config"
+                                                  / "bot.toml"))
+    writer = CaptureWriter(tmp_path / "w", "webull")
+    g = ScreenerKind.GAINERS
+
+    def listed(rank, symbol, exchange):
+        return replace(_row(g, rank, symbol), exchange_code=exchange)
+
+    at = BAR - timedelta(minutes=30)
+    writer.screener([listed(1, "NASD", "NSQ"), listed(2, "NMSX", "NMS"), listed(3, "NYSX", "NYSE"),
+                     listed(4, "ARCA", "PSE"), listed(5, "AMEX", "ASE"), listed(6, "PINK", "OTC")],
+                    "webull", at)
+    writer.screener([listed(7, "MASS", "NSQ")], "massive", at + timedelta(minutes=1))
+    writer.close()
+    (path,) = (tmp_path / "w").rglob("screener.jsonl")
+    skipped = {c.symbol: c.excluded_cause
+               for c in flow.chips(flow.read_passes(path, open_tail=False), settings, 2)}
+    assert skipped == {
+        "NASD": None, "NMSX": None, "NYSX": None, "ARCA": None, "AMEX": None,
+        "PINK": "EXCHANGE_NOT_ALLOWED: OTC", "MASS": "EXCHANGE_NOT_ALLOWED: NSQ"}
+
+
 def test_a_capture_file_it_cannot_stat_is_a_503_without_its_path(api, cfg, monkeypatch):
     _capture(cfg)
     real = Path.stat
