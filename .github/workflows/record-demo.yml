@@ -6,9 +6,10 @@ name: record-demo
 # updates the one still open; nothing is pushed to main. The tests only require the recording to
 # stay readable (tests/demo/test_recording.py), so this job is for freshness, not for keeping main
 # green.
-# Needs the repository setting "Allow GitHub Actions to create and approve pull requests". A pull
-# request opened with GITHUB_TOKEN does not start other workflows: close and reopen it (or push to
-# its branch) so its checks run.
+# The pull request is opened and updated with a token of the tickr-merge GitHub App (variable
+# TICKR_MERGE_APP_ID, secret TICKR_MERGE_APP_KEY), not with GITHUB_TOKEN: GitHub starts no
+# workflow for a push or pull request made with GITHUB_TOKEN, so its required checks would never
+# run and it could never merge.
 on:
   workflow_dispatch:
   schedule:
@@ -17,10 +18,10 @@ on:
 concurrency:
   group: record-demo
   cancel-in-progress: false
-# Writes only the `demo-recording` branch and its pull request.
+# The job's own token only reads; the App token writes the `demo-recording` branch and its pull
+# request.
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 jobs:
   demo-recording:
     runs-on: ubuntu-latest
@@ -45,9 +46,20 @@ jobs:
       # loop would jump) fails this run, which opens the "CI failed on main" issue (ci-alert.yml),
       # instead of opening a pull request that can never go green.
       - run: uv run --no-sync pytest -q tests/demo/test_recording.py
+      # Fetched only after the recording passed its tests, so the key is in no earlier step.
+      # actions/create-github-app-token v3.4.0, pinned by commit because the step holds the key.
+      - name: Token of the tickr-merge App
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc
+        with:
+          app-id: ${{ vars.TICKR_MERGE_APP_ID }}
+          private-key: ${{ secrets.TICKR_MERGE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       # Opens the pull request only when the recording changed; leaves no other file behind.
       - uses: peter-evans/create-pull-request@v8
         with:
+          token: ${{ steps.app-token.outputs.token }}
           branch: demo-recording
           delete-branch: true
           add-paths: contract/DemoDay.jsonl.xz
