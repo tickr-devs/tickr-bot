@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
@@ -67,6 +68,7 @@ from tickr.strategy.base import (
     Verdict,
     usable_quote,
 )
+from tickr.strategy.series import SeriesNeeds, SymbolSeries
 from tickr.types import Bar, Quote
 
 M1 = timedelta(minutes=1)
@@ -134,6 +136,20 @@ def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
 
+@dataclass
+class _Kept:
+    """One symbol's running series: built once from its prior-session history (`base`, never
+    appended), then appended with each minute's new bars of the session (`folded`: the bars in
+    it, the very objects the bar source returned)."""
+
+    history: SessionHistory | None
+    session_open: datetime
+    base: SymbolSeries
+    series: SymbolSeries
+    folded: tuple[Bar, ...]
+    used: datetime  # start of the latest bar it was evaluated on
+
+
 class Evaluator:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  strategy: Strategy, desk: EntryDesk, history: HistoryReader,
@@ -163,7 +179,11 @@ class Evaluator:
         self._budget: Decimal | None = None  # daily loss room of the current minute
         # The session the strategy decides in now (its bars are read from it).
         self._session = ScreenerSession.REGULAR
+        self._session_open: datetime | None = None
         self._remainder = self._pending_remainder()
+        # The active strategy's running series per symbol (when it reads one).
+        self._needs: SeriesNeeds | None = getattr(strategy, "series_needs", None)
+        self._kept: dict[str, _Kept] = {}
 
     def _journal(self, kind: str, body: dict[str, object]) -> None:
         with self.engine.store.transaction():
@@ -234,9 +254,11 @@ class Evaluator:
         if deciding is None:
             return  # reads only: outside every session the active strategy decides in
         self._session, session_open = deciding
+        self._session_open = session_open
         bar_start = now.replace(second=0, microsecond=0) - M1
         if bar_start >= session_open and bar_start != self._last_bar:
             self._late()
+            self._forget_series(bar_start)
             positions = self._positions()
             self._budget = self._loss_budget(now)
             first = list(dict.fromkeys([*sorted(positions), *sorted(self.watch)]))
@@ -304,6 +326,7 @@ class Evaluator:
                                                "error": "no-session"})
             return
         self._session, session_open = deciding
+        self._session_open = session_open
         self._run(symbols, bar_start, session_open, self._positions(), late=quotes)
 
     def _run(self, ordered: list[str], bar_start: datetime, session_open: datetime,
@@ -445,6 +468,41 @@ class Evaluator:
         assert read.error is not None  # neither found nor refused: the error stopped it
         return type(read.error).__name__, None
 
+    def _series(self, symbol: str, today_bars: list[Bar], history: SessionHistory | None,
+                prior: tuple[tuple[Bar, ...], ...]) -> SymbolSeries | None:
+        """The running series of exactly the history and `today_bars`: the kept one appended
+        with the bars after those it holds, when those are the same bar objects in the same
+        order (the bar source keeps a bar until it replaces it); else the history's base copied
+        and appended with every bar of today (another session, a history read again, a bar
+        replaced by a repair, a remainder on an earlier bar). None when the strategy reads
+        none."""
+        if self._needs is None or not today_bars:
+            return None
+        session_open = self._session_open
+        assert session_open is not None  # set with the session before any read
+        kept = self._kept.get(symbol)
+        if kept is None or kept.history is not history or kept.session_open != session_open:
+            base = SymbolSeries.of(symbol, () if history is None else history.bars, prior,
+                                   self._needs)
+            kept = _Kept(history, session_open, base, base.copy(), (), today_bars[-1].start)
+            self._kept[symbol] = kept
+        held = kept.folded
+        if len(today_bars) < len(held) or any(
+                a is not b for a, b in zip(held, today_bars, strict=False)):
+            kept.series, held = kept.base.copy(), ()
+        kept.series.extend(today_bars[len(held):])
+        kept.folded = tuple(today_bars)
+        kept.used = today_bars[-1].start
+        return kept.series
+
+    def _forget_series(self, bar_start: datetime) -> None:
+        """Drop the series of symbols evaluated on neither of the two minutes before
+        `bar_start` (they hold that symbol's bars of the day): one that comes back is built
+        again from its history."""
+        since = bar_start - 2 * M1
+        for symbol in [s for s, k in self._kept.items() if k.used < since]:
+            del self._kept[symbol]
+
     def _evaluate(self, symbol: str, today_bars: list[Bar], history: SessionHistory | None,
                   position: PositionView | None, now: datetime,
                   session_open: datetime | None, *, late_quote: Quote | None = None,
@@ -463,7 +521,8 @@ class Evaluator:
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
         context = SymbolContext(symbol, tuple(bars), prior, quote, position, self._budget,
                                 session_open, SizingLimits.of(self.config.risk),
-                                extended=self._session is not ScreenerSession.REGULAR)
+                                extended=self._session is not ScreenerSession.REGULAR,
+                                series=self._series(symbol, today_bars, history, prior))
         try:
             decision = self.strategy.evaluate(context)
         except Exception as exc:  # noqa: BLE001 - a strategy bug never ends the loop

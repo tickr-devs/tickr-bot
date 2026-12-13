@@ -105,6 +105,7 @@ def freeze(context: SymbolContext, at: datetime, max_quote_age: timedelta,
         position=None,
         loss_budget_usd=None,
         quote=quote,
+        series=None,  # the bot's running state: kept and appended by the trading thread
     )
 
 

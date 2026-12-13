@@ -973,3 +973,39 @@ def test_in_a_deciding_pre_market_the_recorder_and_the_preload_still_run(tmp_pat
     rig.evaluator.preload.tick = lambda day, now, rows: preloaded.append(rows)
     rig.evaluator.tick(Market([], recorder=Recorder()))
     assert recorded == [rig.now] and preloaded == [[]]
+
+
+def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp_path):
+    """The series is kept between minutes and appended (the same object), and always equals one
+    built from the context's bars; a replaced bar rebuilds it from the history."""
+    from tickr.strategy.series import SeriesNeeds, SymbolSeries
+
+    needs = SeriesNeeds((2, 4), (3,), 3, 2)
+    rig = Rig(tmp_path)
+    rig.strategy.series_needs = needs
+    rig.evaluator._needs = needs
+    rig.symbol("ABC")
+
+    def check(context: SymbolContext) -> SymbolSeries:
+        series = context.series
+        assert series is not None
+        built = SymbolSeries.of("ABC", context.bars, context.prior_sessions, needs)
+        assert (series.count, series.ema(2), series.ema(4), series.atr(3), series.vwap(),
+                series.tail(), series.session_tail(), series.relative_volume(5)) == (
+            built.count, built.ema(2), built.ema(4), built.atr(3), built.vwap(),
+            built.tail(), built.session_tail(), built.relative_volume(5))
+        return series
+
+    rig.evaluator.tick(Market(["ABC"]))
+    first = check(rig.strategy.seen[-1])
+    rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"), D("10.5"),
+                             D(11), D(5000))])
+    rig.now = NOW + timedelta(minutes=1)
+    rig.evaluator.tick(Market(["ABC"]))
+    second = check(rig.strategy.seen[-1])
+    assert second is first and second.count == len(rig.strategy.seen[-1].bars)
+    held = rig.source._bars["ABC"]
+    held[-3] = replace(held[-3], close=D("10.2"))  # a repair replaced a completed bar
+    rig.now = NOW + timedelta(minutes=2)
+    rig.evaluator.tick(Market(["ABC"]))
+    check(rig.strategy.seen[-1])

@@ -40,13 +40,14 @@ a fast mover reaches the strategy before its day's volume has built. The spread 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from decimal import Decimal
 from typing import Any
 
 from tickr.data.movers import Mover, MoverSettings, measure
-from tickr.strategy import indicators as ind
 from tickr.strategy import price_action_v1 as v1
 from tickr.strategy.base import Check, Decision, SymbolContext, Verdict
+from tickr.strategy.series import SeriesNeeds
 from tickr.types import Bar
 
 NAME = "price-action-v3"
@@ -109,9 +110,15 @@ def spike_checks(mover: Mover, age: int, valid: int, low_since: Decimal | None
 
 class PriceActionV3(v1.PriceActionV1):
     def __init__(self, settings: v1.Settings, movers: MoverSettings, valid: int) -> None:
-        super().__init__(settings)
         self.movers = movers
         self.valid = valid
+        super().__init__(settings)
+
+    def _needs(self) -> SeriesNeeds:
+        """v1's, plus the session bars `spike` looks at: the detector's window and the bars of
+        the signal's validity after it."""
+        base = super()._needs()
+        return replace(base, session_tail_bars=self.movers.lookback_bars + 1 + self.valid)
 
     def fast_mover(self, symbol: str, session_bars: Sequence[Bar]) -> Mover | None:
         """The fast mover of `session_bars` by this strategy's `[spike]` values, or None."""
@@ -143,21 +150,21 @@ class PriceActionV3(v1.PriceActionV1):
                          "admitted only while it has a valid upward spike"),)
 
     def evaluate(self, context: SymbolContext) -> Decision:
-        decision = super().evaluate(context)
+        series = self.series(context)
+        decision = super().evaluate(replace(context, series=series))  # built once
         if decision.verdict is not Verdict.IGNORE or len(decision.checks) < 2:
             return decision
         consistent, history = decision.checks[0], decision.checks[1]
         if not (consistent.passed and history.passed):
             return decision
-        bars = context.bars
-        found = self.spike(context.symbol, ind.current_session(bars))
+        found = self.spike(context.symbol, series.session_tail())
         if found is None:
             return decision
         mover, age, low_since = found
         checks = [consistent, history, *spike_checks(mover, age, self.valid, low_since)]
         if not all(c.passed for c in checks):
             return decision
-        atr = ind.atr_series(bars, self.settings.atr_period)[-1]
+        atr = series.atr(self.settings.atr_period)
         assert atr is not None  # guaranteed by history_bars
         checks.append(v1._check("atr", atr, ">", v1.ZERO))
         if not checks[-1].passed:
