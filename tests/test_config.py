@@ -567,9 +567,10 @@ def test_every_config_field_has_a_reader():
 
 def test_only_webull_adapter_imports_sdk():
     pattern = re.compile(r"^\s*(from|import)\s+webull", re.MULTILINE)
-    allowed = ROOT / "src" / "tickr" / "broker" / "webull.py"
+    package = ROOT / "src" / "tickr" / "broker" / "webull"
+    allowed = {package / "sdk.py", package / "events.py"}
     offenders = [str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.py")
-                 if p != allowed and pattern.search(p.read_text("utf-8"))]
+                 if p not in allowed and pattern.search(p.read_text("utf-8"))]
     assert offenders == []
 
 

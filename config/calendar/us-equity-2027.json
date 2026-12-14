@@ -1,5 +1,5 @@
 {
-  "schema": "webull-us-equity-session-calendar-v1",
+  "schema": "us-equity-session-calendar-v1",
   "market": "US",
   "timezone": "America/New_York",
   "coverage_start": "2027-01-01",

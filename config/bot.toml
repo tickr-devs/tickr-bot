@@ -124,7 +124,7 @@ stop_out_streak_limit = 0
 # broker whether the symbol may be opened now and refuses the entry when it is halted (INSTRUMENT_HALTED), close only
 # (INSTRUMENT_CLOSE_ONLY), denied (INSTRUMENT_DENIED) or not tradable (INSTRUMENT_NOT_TRADABLE), and when the answer is
 # missing, unknown or unreadable (TRADABILITY_UNKNOWN); exits are never checked. The broker adapter reads its broker's
-# own words into those states (broker/webull.py: two reads per admitted entry, counted in the request budget check,
+# own words into those states (broker/webull/adapter.py: two reads per admitted entry, counted in the request budget check,
 # TRADABILITY_BUDGET_UNAVAILABLE when they do not fit). false = off. Off until `tickr probe-tradability`
 # (docs/manual-trade.md) has checked the adapter's status lists against what the broker shows; read by safety and
 # runtime.entries.

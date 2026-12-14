@@ -6,6 +6,14 @@ balance, positions, open orders, Detail, order history and cash activities, plac
 stop replace, and the tradability check where the broker has one. Only the adapter imports its
 broker's SDK.
 
+The Webull adapter is the package `tickr.broker.webull`: `wire` (Webull's vocabulary, the
+`Transport` boundary, the tolerant readers and the order bodies, no I/O), `adapter`
+(`WebullBroker` and the instrument reads), `events` (gRPC trade events), `sdk` (the SDK transport)
+and the package itself (the factories built from config). Only `sdk` and `events` import the
+SDK, and only lazily. `tickr.broker.registry` maps a broker name to its adapter package
+(`ADAPTER_PACKAGES`) and returns the active environment's (`adapter(config)`); the CLI and the
+runtime build every broker through it and never name a broker.
+
 One running bot trades with one broker and one account. An environment names its broker:
 
 ```toml

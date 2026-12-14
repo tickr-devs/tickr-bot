@@ -218,7 +218,10 @@ NETWORK_MODULES = {"requests", "urllib3", "httpx", "aiohttp", "socket", "ssl", "
                    "smtplib", "webull", "anthropic", "h2"}
 # Who may import an outbound-network module, and why.
 NETWORK_IMPORTERS = {
-    "broker/webull.py": "the Webull adapter: every host comes from the allowlist (rule 9)",
+    "broker/webull/sdk.py": "the Webull adapter's SDK transport: every host comes from the "
+                            "allowlist (rule 9)",
+    "broker/webull/events.py": "the Webull adapter's gRPC trade events: host from the "
+                               "allowlist (rule 9)",
     "advisor/client.py": "the owner's offline advisor tool calls Anthropic; never imported "
                          "by the bot (checked below)",
     "model/massive.py": "the model's market data (Massive REST, flat files, stream): every host "
@@ -291,7 +294,7 @@ def test_only_the_webull_adapter_and_the_advisor_import_network_libraries():
     assert offenders == {}
     sdk = {path.relative_to(SRC).as_posix() for path in SRC.rglob("*.py")
            if any(n == "webull" or n.startswith("webull.") for n in imports(path))}
-    assert sdk == {"broker/webull.py"}  # hard rule 9
+    assert sdk == {"broker/webull/sdk.py", "broker/webull/events.py"}  # hard rule 9
 
 
 def test_the_bot_never_imports_the_advisor():
@@ -829,7 +832,7 @@ def test_only_the_f7_probe_builds_stop_limit_orders():
                     if any(isinstance(n, ast.Attribute) and n.attr == "STOP_LOSS_LIMIT"
                            and ast.unparse(n.value) == "OrderType"
                            for n in ast.walk(parsed(path)))})
-    assert users == ["broker/webull.py", "engine/session_probe.py"]
+    assert users == ["broker/webull/wire.py", "engine/session_probe.py"]
 
 
 def test_only_the_trailing_probe_builds_trailing_stops():
@@ -839,7 +842,7 @@ def test_only_the_trailing_probe_builds_trailing_stops():
                     if any(isinstance(n, ast.Attribute) and n.attr == "TRAILING_STOP_LOSS"
                            and ast.unparse(n.value) == "OrderType"
                            for n in ast.walk(parsed(path)))})
-    assert users == ["broker/webull.py", "engine/trailing_probe.py"]
+    assert users == ["broker/webull/wire.py", "engine/trailing_probe.py"]
 
 
 def test_only_the_f7_probe_sends_gtc_orders():

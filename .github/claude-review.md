@@ -48,7 +48,7 @@ This repository is the trading bot, its API and its model. Hold trading-critical
 hard rules in CLAUDE.md: the broker is the source of truth; no position without a broker-side
 stop; every place, cancel or replace is recorded durably before the call, sent once and never
 retried; Sandbox and Production differ only in config/bot.toml; every number lives in config
-with a comment; strategies never send orders or loosen risk; only src/tickr/broker/webull.py
+with a comment; strategies never send orders or loosen risk; only src/tickr/broker/webull/sdk.py and events.py
 imports the Webull SDK. A change to the API contract (src/tickr/api/schema, tests/api/fixtures,
 contract/) must be deliberate and regenerated with its tests. Ask for a test for every new
 behaviour and every fixed bug.

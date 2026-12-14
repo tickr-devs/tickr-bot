@@ -17,7 +17,7 @@ REPO_CALENDARS = Path(__file__).resolve().parents[1] / "config" / "calendar"
 
 SOURCE = "https://example.invalid/calendar"
 BASE = {
-    "schema": "webull-us-equity-session-calendar-v1",
+    "schema": "us-equity-session-calendar-v1",
     "market": "US",
     "timezone": "America/New_York",
     "coverage_start": "2026-01-01",

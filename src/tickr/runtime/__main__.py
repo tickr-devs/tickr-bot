@@ -48,6 +48,7 @@ from typing import Any
 
 from tickr import config as config_module
 from tickr.api import contract
+from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
@@ -211,8 +212,7 @@ def _token_probe(config_path: Path) -> TokenProbe:
                    token_pending_text(wait))
 
         try:
-            from tickr.broker.webull import check_token  # optional dependency
-            check_token(cfg, pending)
+            registry.adapter(cfg).check_token(cfg, pending)
         except BrokerError as exc:  # AdapterConfigError: names and causes only, no values
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - no usable token; the type is the cause
@@ -290,9 +290,9 @@ def _run_bot(config_path: Path, command: list[str]) -> int:
     return ended.return_code if ended.return_code > 0 else int(ExitCode.FAILED)
 
 
-def _webull_broker(cfg: config_module.Config, on_token_pending: Callable[[], None]) -> Broker:
-    from tickr.broker.webull import broker_from_config  # optional dependency
-    return broker_from_config(cfg, on_token_pending=on_token_pending)
+def _configured_broker(cfg: config_module.Config,
+                       on_token_pending: Callable[[], None]) -> Broker:
+    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=on_token_pending)
 
 
 def _utc_now() -> datetime:
@@ -302,7 +302,7 @@ def _utc_now() -> datetime:
 # Replaced in tests: the watchdog's broker factory, clock, sleep and command runner (its one
 # restart a day of the bot job). The watchdog only ever holds the broker through
 # watchdog.ReadOnlyBroker.
-WATCHDOG_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _webull_broker
+WATCHDOG_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _configured_broker
 WATCHDOG_NOW: Callable[[], datetime] = _utc_now
 WATCHDOG_SLEEP: Callable[[float], None] = time.sleep
 WATCHDOG_RUNNER: watchdog.Runner = watchdog.run_command
@@ -516,7 +516,7 @@ def _request_start(config_path: Path, cause: str) -> int:
 
 # Replaced in tests: the broker factory of `require-flat`; it is only ever held through
 # watchdog.ReadOnlyBroker (positions and open orders, nothing that sends).
-FLAT_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _webull_broker
+FLAT_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _configured_broker
 
 
 def _flat_read(cfg: config_module.Config) -> tuple[dict[str, object], int]:
