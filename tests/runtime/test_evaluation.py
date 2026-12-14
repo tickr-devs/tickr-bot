@@ -1042,3 +1042,15 @@ def test_a_cache_refusal_keeps_no_base_and_the_history_is_asked_again(tmp_path):
     rig.evaluator.tick(Market(["ABC"]))
     later = rig.strategy.seen[-1].series
     assert later.prior_count == 5 and later.count == 15 + 6
+
+
+def test_a_restart_mark_never_repeats_after_a_symbol_is_forgotten(tmp_path):
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    (first,) = rig.evaluator.contexts
+    rig.evaluator._kept.clear()  # forgotten: it left the candidates for minutes
+    rig.now = NOW + timedelta(minutes=1)
+    rig.evaluator.tick(Market(["ABC"]))
+    (back,) = rig.evaluator.contexts
+    assert back.first == 0 and back.restarts != first.restarts

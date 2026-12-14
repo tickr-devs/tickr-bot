@@ -44,6 +44,7 @@ ever ends the trading loop.
 
 from __future__ import annotations
 
+import itertools
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -153,7 +154,7 @@ class _Kept:
     series: SymbolSeries | None = None
     bars: list[Bar] = field(default_factory=list)
     used: datetime | None = None  # the minute (bar start) it was last evaluated on
-    restarts: int = 0  # reads that started the session again (`first` 0): observers compare
+    restarts: int = 0  # mark of the latest read from the session's first bar: observers compare
     first: int = 0  # the latest read: its bars are the session's `first` .. `count` - 1
     fresh: tuple[Bar, ...] = ()
 
@@ -191,6 +192,7 @@ class Evaluator:
         # The active strategy's running series per symbol (when it reads one).
         self._needs: SeriesNeeds | None = getattr(strategy, "series_needs", None)
         self._kept: dict[str, _Kept] = {}
+        self._restarts = itertools.count(1)
 
     def _journal(self, kind: str, body: dict[str, object]) -> None:
         with self.engine.store.transaction():
@@ -403,7 +405,7 @@ class Evaluator:
             if kept is None or kept.session_open != session_open:
                 kept = self._kept[symbol] = _Kept(session_open)
             if answer.first == 0:  # from the session's first bar
-                kept.restarts += 1
+                kept.restarts = next(self._restarts)  # never repeats, even after a forget
                 kept.bars = []
                 kept.series = None if kept.base is None else kept.base.copy()
             if kept.base is not None and kept.series is not None:

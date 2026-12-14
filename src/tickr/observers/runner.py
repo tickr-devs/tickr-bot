@@ -142,11 +142,12 @@ of those bars are the session's)."""
 class ObserverFeed:
     """One active evaluation for the observers: its context, and the session's bars as the
     evaluation read them: `fresh` are bars `first` .. `count` - 1 of the session (`first` 0:
-    read from the session's first bar). `restarts` counts the reads of this symbol that
-    started from the first bar, sent or not, so a restart the child never got is seen even
-    when it brought no new bar. `whole()` reads the history and the session so far (None when
-    it cannot now: the observers then skip this evaluation); it is called only for a symbol
-    the child does not hold up to `first` of the same restart."""
+    read from the session's first bar). `restarts` marks the latest read of this symbol that
+    started from the first bar, sent or not, with a value the caller never repeats, so a
+    restart the child never got is seen even when it brought no new bar. `whole()` reads the
+    history and the session so far (None when it cannot now: the observers then skip this
+    evaluation); it is called only for a symbol the child does not hold up to `first` of the
+    same restart."""
 
     context: SymbolContext
     first: int
