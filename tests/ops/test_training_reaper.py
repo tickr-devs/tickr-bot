@@ -1526,6 +1526,7 @@ def test_a_named_receipt_stored_first_is_adopted_by_the_fallback_writer(env):
         {"instance": "i-g", "run": RUN, "terminated_at": NOW + 30, "token": "xs1-other-r1"},
         {"basis": "guess", "instance": "i-g", "run": RUN, "terminated_at": NOW + 30, "token": TOK},
         {"instance": "i-g", "run": RUN, "terminated_at": "soon", "token": TOK},
+        {"instance": "i-g", "run": RUN, "terminated_at": NOW + 864000, "token": TOK},
     ],
 )
 def test_a_stored_receipt_of_another_dispatch_or_shape_keeps_the_hold(env, body):
@@ -1565,3 +1566,28 @@ def test_a_malformed_stored_reading_never_settles_a_machine_ec2_no_longer_lists(
     hb = run(ec2, s3, NOW + 60)
     assert RUN + "/dispatch/" + TOK + ".end" not in s3.objects
     assert hb["confirmed"] == [] and "i-g" in hb["pending"]
+    # never read terminated: reported as vanished, not as a terminated reading a later pass counts
+    assert hb["vanished"] == ["i-g"] and hb["held"] == []
+    assert hb["pending"]["i-g"]["why"] == "not listed, no termination seen"
+
+
+def test_a_bound_kept_by_a_heartbeat_without_its_basis_is_written_as_the_first_reading(env):
+    # a heartbeat of the earlier head kept the time of a failed receipt write without its basis:
+    # a time with no .term that equals the stored first reading's bound came from that reading
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    key = RUN + "/dispatch/" + TOK + ".end"
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    s3.fail_put = {key}
+    run(ec2, s3, NOW + 60)
+    s3.fail_put = set()
+    hb = json.loads(s3.objects[HB])
+    del hb["pending"]["i-g"]["basis"]
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    assert OB + "i-g.term" not in s3.objects
+    hb = run(ec2, s3, NOW + 120)
+    assert receipt(s3) == json.loads(
+        reaper.end_receipt("i-g", RUN, TOK, NOW + 60 + 1, "terminal_observed_by")
+    )
+    assert hb["confirmed"] == ["i-g"] and hb["pending"] == {}

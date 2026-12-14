@@ -108,11 +108,12 @@ def end_receipt(iid: str, run: str, token: str, t: int, basis: str = "ec2") -> b
     return (json.dumps(d, sort_keys=True) + "\n").encode()
 
 
-def stored_receipt(b: bytes, iid: str, run: str, token: str, launch) -> bool:
+def stored_receipt(b: bytes, iid: str, run: str, token: str, launch, now: int) -> bool:
     """A receipt another pass (or the launcher) already stored for THIS instance and dispatch: the
     earlier four-field layout, or the five-field one with a known basis, with an integer time not
-    before the machine's launch when that is known. It stands as the receipt (create-only: the
-    first writer wins) and the machine is settled from it; any other bytes keep the hold."""
+    before the machine's launch when that is known and not after this pass (now). It stands as
+    the receipt (create-only: the first writer wins) and the machine is settled from it; any
+    other bytes keep the hold."""
     try:
         d = json.loads(b)
     except ValueError:
@@ -128,6 +129,7 @@ def stored_receipt(b: bytes, iid: str, run: str, token: str, launch) -> bool:
         (d["instance"], d["run"], d["token"]) == (iid, run, token)
         and type(d["terminated_at"]) is int
         and (type(launch) is not int or d["terminated_at"] >= launch)
+        and d["terminated_at"] <= now + 1
     )
 
 
@@ -362,9 +364,19 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             }
             unstored.add(iid)
         if type(p.get("terminated_at")) is int:
+            from_term = iid in terms  # a stored <iid>.term (EC2's named time) wins
             terms.setdefault(iid, p["terminated_at"])
             if p.get("basis") in BASES:  # the basis of that time, carried with it (a first reading,
                 bases[iid] = p["basis"]  # not EC2's named time, keeps its basis on the retry)
+            elif (
+                not from_term
+                and isinstance(seen_end.get(iid), dict)
+                and seen_end[iid].get("seen_at") == p["terminated_at"]
+                and end_proof(seen_end[iid], iid, idents.get(iid, {}), now + pass_s)
+            ):
+                # a heartbeat written before the basis was kept: a time with no .term that is the
+                # stored first reading's bound came from that reading, not from EC2
+                bases[iid] = "terminal_observed_by"
     for iid in done:
         pending.pop(iid, None)
 
@@ -534,7 +546,7 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             if (
                 have is not None
                 and have != body
-                and stored_receipt(have, iid, run, tok, ident.get("launch"))
+                and stored_receipt(have, iid, run, tok, ident.get("launch"), now + pass_s)
             ):
                 have = body  # a whole receipt of this machine and dispatch stands
             if have != body:
@@ -643,7 +655,11 @@ def sweep(ec2, s3, cfg, now, prev_pending, prev_ok) -> dict:
             continue
         if inst is None:
             observe_gone(iid)  # a terminated reading an earlier pass kept in its heartbeat
-            if iid in terms or (iid in seen_end and idents[iid].get("first_state") in LIVE):
+            se_ = seen_end.get(iid)
+            se_ok = type(se_) is int or (
+                isinstance(se_, dict) and end_proof(se_, iid, idents[iid], now + pass_s)
+            )
+            if iid in terms or (se_ok and idents[iid].get("first_state") in LIVE):
                 # EC2 showed this exact id terminated at an earlier pass (stored); only its
                 # receipt or settle record was not durable then: written from that evidence
                 ended(iid, unseen=True)
