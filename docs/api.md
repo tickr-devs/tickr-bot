@@ -767,7 +767,10 @@ accepts; empty while no close is under way or stuck, and when the database canno
 close_and_stop or the session's flatten; the broker stop is being cancelled, as the close sends
 nothing before that), `selling` (a closing order works), `refused` (the broker refused the
 closing order: the stop is placed again and the close waits for the operator, fence
-`exit-refused`), `not_filled` (the close did not fill in time, fence `exit-not-filled`) or
+`exit-refused`), `not_filled` (the close did not fill in time, fence `exit-not-filled`; also when a cancel of one
+of the trade's orders was never confirmed or an order's Detail cannot be read, fences
+`cancel-unknown`, `cancel-failed`, `cancel-not-sent`, `detail-unreadable`, so the close never
+lingers at `cancelling_stop`) or
 `held` (asked outside the regular session: no closing order goes and the stop stays, fence
 `market-closed`). A stuck step wins over a working order. `sold_quantity` is what the trade's
 closing orders filled so far; `since` is when the stuck step's fence was set, `null` for
