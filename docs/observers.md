@@ -196,9 +196,14 @@ trading thread ran about 2x slower while observers worked and handing over a pas
 - The child forgets a symbol it has not been sent for `[observers] forget_symbol_seconds`
   (the bot forgets it too and sends the whole history again if it comes back), so memory follows
   the symbols in play, not every symbol seen today.
-- At most `[observers] history_sends_per_pass` whole histories go out in one pass; the rest of
-  that pass is dropped (`observers-dropped`) and those symbols get their history in a later pass,
-  so the first pass of the day never holds the trading thread on one large hand-over.
+- When the active strategy keeps a running series (`SymbolSeries`) that serves every observer
+  (its `series_needs` covers theirs), the child holds that series instead of bars: a symbol new to
+  it gets a copy of the bot's series (a few kilobytes, no history read), and each later minute
+  only its new bars, which the child folds in. The observers then evaluate on the same series
+  values as the active strategy, and the child keeps no day of bars.
+- Otherwise, at most `[observers] history_sends_per_pass` whole histories go out in one pass; the
+  rest of that pass is dropped (`observers-dropped`) and those symbols get their history in a
+  later pass, so the first pass of the day never holds the trading thread on one large hand-over.
 - The trading thread never waits on the child: answers come back over a one-way pipe read by a
   separate thread of the bot, so a child that dies in the middle of a message only makes that
   thread see the end of the pipe. The inbox never holds the bot's exit (its feeder thread is not

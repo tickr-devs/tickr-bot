@@ -1054,3 +1054,50 @@ def test_a_restart_mark_never_repeats_after_a_symbol_is_forgotten(tmp_path):
     rig.evaluator.tick(Market(["ABC"]))
     (back,) = rig.evaluator.contexts
     assert back.first == 0 and back.restarts != first.restarts
+
+
+def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
+    """Away for longer than the two minutes a series is kept, a symbol keeps its base: it comes
+    back with the session's bars folded into a copy of it, the same values as a series built
+    afresh, and no second history read."""
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    for minute in (1, 2, 3, 4):
+        rig.now = NOW + timedelta(minutes=minute)
+        rig.evaluator.tick(Market([]))
+    kept = rig.evaluator._kept["ABC"]
+    assert kept.base is not None and kept.series is None  # only the base while away
+    rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"),
+                             D("10.5"), D(11), D(5000))])
+    rig.now = NOW + timedelta(minutes=5)
+    rig.evaluator.tick(Market(["ABC"]))
+    assert len(bars_calls(rig, "bars_before")) == 1
+    back = rig.strategy.seen[-1].series
+    fresh = _series_rig(tmp_path / "fresh")
+    fresh.symbol("ABC")
+    fresh.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"),
+                               D("10.5"), D(11), D(5000))])
+    fresh.now = rig.now
+    fresh.evaluator.tick(Market(["ABC"]))
+    built = fresh.strategy.seen[-1].series
+    assert (back.count, back.session_count, back.ema(2), back.atr(3), back.tail()) == (
+        built.count, built.session_count, built.ema(2), built.atr(3), built.tail())
+    assert rig.evaluator.contexts[0].first == 0  # the observers take it whole
+
+
+def test_the_base_serves_every_window_of_its_trading_day_only(tmp_path):
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    base = rig.evaluator._kept["ABC"].base
+    bar_start = NOW.replace(second=0) - timedelta(minutes=1)
+    later_window = OPEN + timedelta(hours=7)  # another window's open, the same day
+    rig.evaluator._read(["ABC"], bar_start, later_window)
+    assert rig.evaluator._kept["ABC"].base is base
+    next_day = OPEN + timedelta(days=1)
+    rig.evaluator._read(["ABC"], bar_start, next_day)
+    assert rig.evaluator._kept["ABC"].base is None
+    rig.evaluator._kept["ABC"] = rig.evaluator._kept["ABC"].__class__(OPEN, base=base)
+    rig.evaluator._forget_series(bar_start + timedelta(days=1))
+    assert "ABC" not in rig.evaluator._kept  # an earlier day's base is dropped

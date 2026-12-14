@@ -423,6 +423,8 @@ pass is only the Detail and positions reads and the protection step (a discovery
 running on its own thread finishes; it never touches orders). One `evaluation-skipped` row marks
 the start of each such stretch. A loop pass whose market upkeep and strategy took longer than
 `[runtime] evaluation_budget_seconds` journals `evaluation-slow`; discovery is not part of it.
+The row splits the pass into `market_seconds` (upkeep), `evaluation_seconds` (the strategy) and
+`observers_seconds` (the hand-over to the observers), with how many symbols it evaluated (`evaluations`).
 
 Discovery runs on its own thread, one pass at a time, so a slow pass never delays Detail
 polling, stops or commands. Each `discovery` row has the pass's duration in `seconds`; a pass
