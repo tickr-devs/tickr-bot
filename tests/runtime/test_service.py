@@ -587,7 +587,7 @@ def test_cli_run_alerts_and_journals_a_pending_token(tmp_path, monkeypatch):
     store = Store.open(database, busy_timeout_seconds=0)
     (row,) = store.journal("alert")
     assert row.body["kind"] == "token-needs-confirmation"
-    assert str(cfg.environment.token_check_duration_seconds) in row.body["text"]
+    assert str(cfg.connection.token_check_duration_seconds) in row.body["text"]
     assert row.run_id == store.last_run()["run_id"]
     store.close()
 

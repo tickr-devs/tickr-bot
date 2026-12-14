@@ -91,7 +91,7 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
    work): they record the run without a version and print the cause.
 2. Data folder exists; free disk on it at least `[runtime] min_free_disk_mb`.
 3. Calendar knows today (New York date).
-4. Credential variables named in the active `[environments.*]` table are set. Only the names are
+4. Credential variables named in the active `[brokers.webull.<environment>]` table are set. Only the names are
    checked and reported, never the values.
 5. There is an alert channel (cause `alert-channel-missing`): Telegram is set up, that is
    `[alerts] bot_token_variable` or `chat_id_variable` is set. The same on every operating
@@ -112,7 +112,7 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
    failure is reported, but the bot still starts with entries off so it can protect positions.
 9. Broker token usable (only when no earlier check blocks the start and today has a session):
    the Webull SDK creates or checks the token. If Webull says it is PENDING, preflight alerts `token-needs-confirmation`
-   and waits up to `[environments.*] token_check_duration_seconds` for you to approve it in the
+   and waits up to `[brokers.webull.*] token_check_duration_seconds` for you to approve it in the
    Webull app. INVALID, EXPIRED, not approved in time, or any other token error fails the check
    with cause `token-unusable`. Where Webull has token checking off, this is one config read.
    `tickr run` alerts the same way (journaled as an `alert` record) if its token waits.

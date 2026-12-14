@@ -207,7 +207,7 @@ def test_open_orders_probe_keeps_every_order_working_reads_the_pages_then_cancel
     assert not broker.open_orders() and not broker.positions()  # every one cancelled after
     assert summary["verdict"] == pp.PASSED and summary["listed_of_placed"] == count
     assert summary["paged"] and summary["page_size"] == PAGE
-    assert broker.asked == [(CFG.environment.open_orders_max_pages,
+    assert broker.asked == [(CFG.connection.open_orders_max_pages,
                              CFG.orders.probe_client_order_id_prefix)]
     assert any(line.startswith("h2d_open_orders: passed") for line in world.lines)
 

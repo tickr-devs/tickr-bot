@@ -686,10 +686,27 @@ class OffsiteAlarmConfig:
 
 @dataclass(frozen=True)
 class EnvironmentConfig:
+    """`[environments.<name>]`: what an environment is, whatever its broker: the broker it
+    trades with, the trading gate and the broker keys entered on the site. How the adapter
+    connects there lives under the broker (`[brokers.webull.<name>]`)."""
+
     broker: str
     trading_enabled: bool
     requires_owner_authorization: bool
     authorization_file: str
+    # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
+    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
+    # no generation is checked.
+    credential_state_file: str
+    # Name of the env variable holding the credential generation this process was started with
+    # (a counter, not a credential); read by the trading gate when credential_state_file is set.
+    generation_variable: str
+
+
+@dataclass(frozen=True)
+class WebullConnectionConfig:
+    """`[brokers.webull.<environment>]`: how the Webull adapter connects in one environment."""
+
     http_host: str
     http_port: int
     events_host: str
@@ -709,13 +726,6 @@ class EnvironmentConfig:
     history_max_pages: int
     cash_activities_max_pages: int
     route_limits: dict[str, tuple[int, Decimal]]
-    # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
-    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
-    # no generation is checked.
-    credential_state_file: str
-    # Name of the env variable holding the credential generation this process was started with
-    # (a counter, not a credential); read by the trading gate when credential_state_file is set.
-    generation_variable: str
 
     @property
     def hosts(self) -> frozenset[str]:
@@ -749,6 +759,7 @@ class Config:
     parity: ParityConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
+    webull_connections: dict[str, WebullConnectionConfig]  # by environment name
     root: Path
     digest: str
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
@@ -766,6 +777,11 @@ class Config:
     def broker(self) -> BrokerProfileConfig:
         """The profile of the broker the active environment trades with."""
         return self.brokers[self.environment.broker]
+
+    @property
+    def connection(self) -> WebullConnectionConfig:
+        """How the Webull adapter connects in the active environment."""
+        return self.webull_connections[self.run.environment]
 
 
 _SECTIONS: dict[str, type] = {
@@ -864,21 +880,37 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
 BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
 
 
-def build_brokers(raw: Any) -> tuple[dict[str, BrokerProfileConfig], WebullProbeConfig]:
+def build_brokers(raw: Any, environments: dict[str, EnvironmentConfig],
+                  ) -> tuple[dict[str, BrokerProfileConfig], WebullProbeConfig,
+                             dict[str, WebullConnectionConfig]]:
     """`[brokers.*]`: one profile per broker the code has an adapter for, each with its probe
-    table. A broker without an adapter is refused, and so is a profile value no broker has."""
+    table and one connection table per environment that trades with it
+    (`[brokers.<name>.<environment>]`). A broker without an adapter is refused, and so is a
+    profile value no broker has, a missing connection table and one for no such environment."""
     if not isinstance(raw, dict) or not raw:
         raise ConfigError("[brokers] must define at least one broker")
     if unknown := sorted(set(raw) - set(BROKER_PROBES)):
         raise ConfigError(f"[brokers] has no adapter for: {', '.join(unknown)}")
     profiles: dict[str, BrokerProfileConfig] = {}
     probes: dict[str, Any] = {}
+    connections: dict[str, WebullConnectionConfig] = {}
     for name, table in raw.items():
         if not isinstance(table, dict):
             raise ConfigError(f"[brokers.{name}] must be a table")
         rest = dict(table)
         probes[name] = build_section(f"brokers.{name}.probe", rest.pop("probe", None),
                                      BROKER_PROBES[name])
+        for env_name, env in environments.items():
+            if env.broker != name:
+                continue
+            if env_name not in rest:
+                raise ConfigError(f"[brokers.{name}.{env_name}] is missing: "
+                                  f"[environments.{env_name}] trades with {name}")
+            connections[env_name] = build_section(f"brokers.{name}.{env_name}",
+                                                  rest.pop(env_name), WebullConnectionConfig)
+        if stray := sorted(k for k in rest if isinstance(rest[k], dict)):
+            raise ConfigError(f"[brokers.{name}] has tables for no environment trading with "
+                              f"it: {', '.join(stray)}")
         profile: BrokerProfileConfig = build_section(f"brokers.{name}", rest, BrokerProfileConfig)
         if not profile.display_name.strip():
             raise ConfigError(f"[brokers.{name}] display_name must not be empty")
@@ -894,7 +926,7 @@ def build_brokers(raw: Any) -> tuple[dict[str, BrokerProfileConfig], WebullProbe
                               "and at most 1 (0.01: cents)")
         profiles[name] = profile
     # Webull is the one broker with an adapter, so it is always here.
-    return profiles, probes["webull"]
+    return profiles, probes["webull"], connections
 
 
 def build_section(name: str, table: Any, cls: type) -> Any:
@@ -1020,7 +1052,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         for name, table in envs_raw.items()
     }
 
-    brokers, webull_probe = build_brokers(data["brokers"])
+    for name, env in environments.items():
+        if env.broker not in BROKER_PROBES:
+            raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
+                              f"{', '.join(BROKER_PROBES)}")
+    brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
@@ -1293,7 +1329,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[orders] history_fill_poll_seconds must be at least "
                           "detail_poll_seconds")
     for name, env in environments.items():
-        check_history_share(orders, brokers[env.broker], name, env)
+        check_history_share(orders, brokers[env.broker], name, env,
+                            webull_connections[name])
         if built["session"].regular_stop_trails and not brokers[env.broker].replaces_stops:
             raise ConfigError(f"[session] regular_stop_trails needs a broker that replaces a "
                               f"working stop's price: [brokers.{env.broker}] replaces_stops is "
@@ -1350,6 +1387,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         **built,
         webull_probe=webull_probe,
         environments=environments,
+        webull_connections=webull_connections,
         brokers=brokers,
         root=Path(root) if root is not None else path.resolve().parent.parent,
         digest=hashlib.sha256(raw_bytes).hexdigest(),
@@ -1416,19 +1454,19 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
 
 
 def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,
-                        env: EnvironmentConfig) -> None:
+                        env: EnvironmentConfig, connection: WebullConnectionConfig) -> None:
     """The engine's fill reads (the broker's `history_fill_max_pages` every `[orders]
     history_fill_poll_seconds`) must fit the order-history route limit of `env` on their own;
     a read our budget refuses (the display's reads share the route) is tried again the next
     step, nothing being sent."""
-    count, window = env.route_limits.get(HISTORY_ROUTE,
-                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
+    count, window = connection.route_limits.get(
+        HISTORY_ROUTE, (connection.requests_per_route_per_minute, SECONDS_PER_MINUTE))
     engine = broker.history_fill_max_pages * math.ceil(window / orders.history_fill_poll_seconds)
     if engine > count:
         raise ConfigError(
             f"[brokers.{env.broker}] history_fill_max_pages every [orders] "
             f"history_fill_poll_seconds ({engine} per {window} s) must fit the order-history "
-            f"route limit of [environments.{name}] ({count} per {window} s)")
+            f"route limit of [brokers.{env.broker}.{name}] ({count} per {window} s)")
 
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-\"\.]+)\s*=")
@@ -1517,8 +1555,8 @@ def credential_variables(config: Config) -> frozenset[str]:
                                 config.alerts.apns_key_id_variable,
                                 config.alerts.apns_team_id_variable,
                                 config.alerts.apns_key_variable) if name}
-    for env in config.environments.values():
-        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
+    for conn in config.webull_connections.values():
+        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable}
     return frozenset(names)
 
 

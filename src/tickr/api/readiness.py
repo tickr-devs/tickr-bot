@@ -35,6 +35,7 @@ from tickr.config import (
     Config,
     EnvironmentConfig,
     GateResult,
+    WebullConnectionConfig,
     _authorization_valid,
     credential_state,
     trading_gate,
@@ -95,7 +96,7 @@ def _gate(result: GateResult) -> api.Gate:
     return api.Gate(result.open, result.cause, reason.code, reason.params)
 
 
-def _keys(env: EnvironmentConfig, environ: Mapping[str, str]) -> bool | None:
+def _keys(env: WebullConnectionConfig, environ: Mapping[str, str]) -> bool | None:
     names = (env.app_key_variable, env.app_secret_variable, env.account_variable)
     present = [bool(environ.get(name)) for name in names]
     return True if all(present) else None if not any(present) else False
@@ -108,7 +109,8 @@ def _environment(cfg: Config, name: str,
     return api.EnvironmentReadinessV1(
         name=name, loaded=name == cfg.environment_name, trading_enabled=env.trading_enabled,
         requires_owner_authorization=env.requires_owner_authorization,
-        keys_present=_keys(env, environ), gate=_gate(trading_gate(as_loaded)),
+        keys_present=_keys(cfg.webull_connections[name], environ),
+        gate=_gate(trading_gate(as_loaded)),
         authorization=(_authorization(as_loaded, env) if env.requires_owner_authorization
                        else None))
 

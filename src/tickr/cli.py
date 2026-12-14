@@ -154,7 +154,7 @@ def _webull_broker(cfg: config_module.Config) -> Broker:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.environment.token_check_duration_seconds
+        wait = cfg.connection.token_check_duration_seconds
         print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
 
     return broker_from_config(cfg, on_token_pending=token_pending)
@@ -220,7 +220,7 @@ def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.environment.token_check_duration_seconds
+        wait = cfg.connection.token_check_duration_seconds
         print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
 
     return probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
@@ -1039,7 +1039,7 @@ def _run(path: Path) -> int:
 
             def token_pending() -> None:  # before the SDK waits for the owner (no engine yet)
                 outcome = alerter.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION, token_pending_text(
-                    cfg.environment.token_check_duration_seconds))
+                    cfg.connection.token_check_duration_seconds))
                 with store.transaction():
                     store.append(ALERT, outcome.journal_body(), run_id=run_id)
 

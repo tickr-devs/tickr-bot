@@ -792,7 +792,7 @@ the cause.
   the broker's own figures for the position, display only (null when absent or unreadable).
 - `fills`: today's orders with a fill, oldest first, from the broker's order history
   (`GET /trading/orders/historical-orders/list` with the day's `start_time`/`end_time` window, at most
-  `[environments.*] history_max_pages` pages, kept to the New York date), read on the same
+  `[brokers.webull.*] history_max_pages` pages, kept to the New York date), read on the same
   thread with the balance and under the same rules (`fills_read_at`, `fills-read-failed` journaled once per stretch, never
   blocks anything). Each has the broker's `side` and `type`, the filled `quantity`, the
   average fill `price`, `filled_at`, `fees_usd` (the sum of the broker's actual fees, null when

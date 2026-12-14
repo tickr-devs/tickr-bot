@@ -204,7 +204,7 @@ def _token_probe(config_path: Path) -> TokenProbe:
     """Preflight check 6 over the Webull adapter: alerts token-needs-confirmation when the SDK
     starts waiting for the owner; returns the cause when the token is not usable."""
     def probe(cfg: config_module.Config) -> str | None:
-        wait = cfg.environment.token_check_duration_seconds
+        wait = cfg.connection.token_check_duration_seconds
 
         def pending() -> None:
             _alert(config_path, cfg.environment_name, AlertKind.TOKEN_NEEDS_CONFIRMATION,
@@ -386,7 +386,7 @@ def _watchdog(config_path: Path) -> int:
 
     def token_pending() -> None:
         sentinel.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION,
-                    token_pending_text(cfg.environment.token_check_duration_seconds))
+                    token_pending_text(cfg.connection.token_check_duration_seconds))
 
     _push_threads(cfg, journal.write)
     status_path = cfg.root / cfg.run.data_dir / cfg.api.status_file
@@ -523,7 +523,7 @@ def _flat_read(cfg: config_module.Config) -> tuple[dict[str, object], int]:
     """One read-only broker read: the broker part of the `require-flat` record and its exit code."""
 
     def pending() -> None:
-        _emit("token-pending", {"wait_seconds": cfg.environment.token_check_duration_seconds})
+        _emit("token-pending", {"wait_seconds": cfg.connection.token_check_duration_seconds})
 
     try:
         broker = watchdog.ReadOnlyBroker(FLAT_BROKER(cfg, pending))

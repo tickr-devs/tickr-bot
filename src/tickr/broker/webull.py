@@ -1452,7 +1452,7 @@ class SdkTradeEventsSource:
 
 
 def trade_events_source_from_config(config: Config) -> SdkTradeEventsSource:
-    env = config.environment
+    env = config.connection
     return SdkTradeEventsSource(TradeEventsSettings(
         events_host=env.events_host, events_port=env.events_port, allowed_hosts=env.hosts,
         app_key_env=env.app_key_variable, app_secret_env=env.app_secret_variable,
@@ -1680,7 +1680,7 @@ class SdkTransport:
 
 
 def settings_from_config(config: Config) -> WebullSettings:
-    env = config.environment
+    env = config.connection
     return WebullSettings(
         trading_host=env.http_host,
         http_port=env.http_port,
@@ -1702,7 +1702,7 @@ def budget_from_config(
 ) -> RequestBudget:
     """The bot's (and every bot-side tool's) request budget: the active environment's route
     limits, the whole of each (no other process reads Webull market data)."""
-    env = config.environment
+    env = config.connection
     pause = float(env.rate_limit_cooldown_seconds)
     default = RouteLimit(env.requests_per_route_per_minute, SECONDS_PER_MINUTE, pause)
     limits = {
@@ -1734,13 +1734,13 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         transport if transport is not None
         else SdkTransport(settings_from_config(config), on_token_pending),
         budget if budget is not None else budget_from_config(config),
-        config.environment.open_orders_max_pages,
+        config.connection.open_orders_max_pages,
         capabilities_from_config(config),
         (config.orders.client_order_id_prefix, config.orders.probe_client_order_id_prefix),
         gate=lambda: trading_gate(config),
-        history_max_pages=config.environment.history_max_pages,
+        history_max_pages=config.connection.history_max_pages,
         history_fill_max_pages=config.broker.history_fill_max_pages,
-        cash_activities_max_pages=config.environment.cash_activities_max_pages,
+        cash_activities_max_pages=config.connection.cash_activities_max_pages,
     )
 
 

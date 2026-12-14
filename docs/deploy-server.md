@@ -31,7 +31,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 ## The API holds no Webull credential
 
 The API is the internet-facing container: it mounts no env file, holds no credential variable,
-and every environment's Webull token folder (`[environments.*] token_dir` under the data folder:
+and every environment's Webull token folder (`[brokers.webull.*] token_dir` under the data folder:
 `TICKR_TOKEN_DIR`, the active one, and `TICKR_OTHER_TOKEN_DIR` in `limits.env`) is covered in it
 by an empty read-only tmpfs. `render-systemd` refuses a bot.toml whose environment count differs
 from the masks compose.yaml has, or whose token folders are not plain, distinct folder names.
@@ -182,7 +182,7 @@ every release.
    differs from it). The image has no `.git`, so this is how every run and trade records the
    code it ran on; without it preflight fails with `code-version-unknown` and the bot refuses
    to start. CI's release image sets it to the commit.
-5. Token folder in the data folder (name from `[environments.*] token_dir`), then preflight:
+5. Token folder in the data folder (name from `[brokers.webull.*] token_dir`), then preflight:
    ```sh
    # compose as deploy-server.sh runs it: limits.env plus the bot.toml and env file paths
    C="env TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml TICKR_ENV_FILE_HOST=/run/tickr/env \

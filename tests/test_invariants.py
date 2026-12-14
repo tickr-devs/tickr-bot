@@ -194,7 +194,7 @@ def install_fake_webull(monkeypatch: pytest.MonkeyPatch, account: str) -> FakeWe
 def plant_canaries(monkeypatch: pytest.MonkeyPatch, cfg: config.Config) -> dict[str, str]:
     """A unique canary value in every credential variable the config names."""
     names = {cfg.advisor.api_key_variable}
-    for env in cfg.environments.values():
+    for env in cfg.webull_connections.values():
         names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
     values = {name: f"CANARY{i}Z{name.lower()[:6]}Q7" for i, name in enumerate(sorted(names))}
     for name, value in values.items():
@@ -314,7 +314,7 @@ def test_the_bot_never_imports_tickr_auth():
 
 def test_no_host_name_is_written_in_source():
     """Hosts live in config; a literal host in code could bypass the allowlist."""
-    hosts = {h for env in CFG.environments.values() for h in env.hosts}
+    hosts = {h for env in CFG.webull_connections.values() for h in env.hosts}
     domains = {h.split(".", 1)[1] for h in hosts} | {".".join(h.split(".")[-2:]) for h in hosts}
     offenders = [f"{p.relative_to(SRC)}: {d}" for p in SRC.rglob("*.py")
                  for d in sorted(domains) if d in p.read_text("utf-8")]
@@ -330,7 +330,7 @@ def test_every_adapter_request_goes_to_an_allowlisted_host(tmp_path, monkeypatch
 
     cfg = config.load(repo_copy(tmp_path, environment))
     canaries = plant_canaries(monkeypatch, cfg)
-    wire = install_fake_webull(monkeypatch, canaries[cfg.environment.account_variable])
+    wire = install_fake_webull(monkeypatch, canaries[cfg.connection.account_variable])
     monkeypatch.chdir(tmp_path)
     broker = bot_adapters(cfg)
     broker.account()
@@ -342,8 +342,8 @@ def test_every_adapter_request_goes_to_an_allowlisted_host(tmp_path, monkeypatch
                                   TimeInForce.DAY, TradingSession.REGULAR, limit_price=D("10.00")))
     except Exception:  # noqa: BLE001 - a closed gate refuses; only the hosts matter
         assert not gate.open
-    assert wire.calls and wire.hosts() <= cfg.environment.hosts
-    assert wire.hosts() == {cfg.environment.http_host}
+    assert wire.calls and wire.hosts() <= cfg.connection.hosts
+    assert wire.hosts() == {cfg.connection.http_host}
     assert bool(wire.trading_requests()) == gate.open
 
 
@@ -369,14 +369,14 @@ def test_no_credential_value_reaches_output_logs_files_or_the_database(
     if not config.trading_gate(cfg).open:
         pytest.skip("the configured environment's trading gate is closed")
     canaries = plant_canaries(monkeypatch, cfg)
-    account = canaries[cfg.environment.account_variable]
+    account = canaries[cfg.connection.account_variable]
     wire = install_fake_webull(monkeypatch, account)
     monkeypatch.chdir(tmp_path)  # anything written to the working folder is scanned too
     monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
     monkeypatch.setattr(cli, "NOTIFIER", lambda cfg: None)
 
     assert cli.main(["--config", str(bot_toml), "check-config"]) == 0
-    (cfg.root / cfg.run.data_dir / cfg.environment.token_dir).mkdir(parents=True, mode=0o700)
+    (cfg.root / cfg.run.data_dir / cfg.connection.token_dir).mkdir(parents=True, mode=0o700)
     runtime_main.main(["--config", str(bot_toml), "preflight"])
 
     # A protected trade through the real adapter, in the bot's own database.
@@ -446,7 +446,7 @@ def test_no_credential_value_reaches_output_logs_files_or_the_database(
         str(r.args) for r in caplog.records)
     assert [n for n, v in canaries.items() if v in text] == []
     assert files_with(tmp_path, list(canaries.values())) == []
-    assert wire.hosts() == {cfg.environment.http_host}
+    assert wire.hosts() == {cfg.connection.http_host}
 
 
 # --- (c) the trading gate ------------------------------------------------------------------------
@@ -489,7 +489,7 @@ def test_without_a_valid_authorization_no_path_sends_a_trading_request(
     cfg = config.load(bot_toml)
     assert cfg.environment.trading_enabled and not config.trading_gate(cfg).open
     canaries = plant_canaries(monkeypatch, cfg)
-    wire = install_fake_webull(monkeypatch, canaries[cfg.environment.account_variable])
+    wire = install_fake_webull(monkeypatch, canaries[cfg.connection.account_variable])
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
     monkeypatch.setattr(cli, "NOTIFIER", lambda cfg: None)
@@ -521,7 +521,7 @@ def test_without_a_valid_authorization_no_path_sends_a_trading_request(
 
     assert wire.trading_requests() == []
     assert any(path == "/trading/orders/open-orders/list" for _, _, path, _ in wire.calls)
-    assert wire.hosts() <= cfg.environment.hosts
+    assert wire.hosts() <= cfg.connection.hosts
 
 
 def enter_decision() -> Decision:
