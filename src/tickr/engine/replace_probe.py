@@ -1,7 +1,7 @@
 """Probe F5: move the price of the bot's own resting STOP_LOSS once, and report what Webull shows.
 
 For the manual probe only (docs/manual-trade.md). Tightening only, strictly below a
-fresh bid, at most `[probe] replace_max_move_usd`. The intent is journaled and a
+fresh bid, at most `[brokers.webull.probe] replace_max_move_usd`. The intent is journaled and a
 `replace-unresolved` operator fence is set BEFORE the request; the request is sent once and
 never resent. Afterwards Detail of the stop is polled and open orders are read, and only an
 unambiguous result changes our records:
@@ -129,7 +129,7 @@ def plan_replace(engine: Engine, market: QuoteSource, new: Decimal, now: datetim
         raise ManualRefused("new stop price must be in whole cents")
     if new <= current:
         raise ManualRefused(f"only tightening: new stop must be above the current {current}")
-    limit = engine.config.probe.replace_max_move_usd
+    limit = engine.config.webull_probe.replace_max_move_usd
     if new - current > limit:
         raise ManualRefused(f"move {new - current} USD exceeds {limit} USD")
 
@@ -200,7 +200,7 @@ def observe(engine: Engine, plan: ReplacePlan, *, sleep: Callable[[float], None]
         except BrokerError as exc:
             last = None
             out(f"Detail: read failed ({type(exc).__name__})")
-        if monotonic() - started >= engine.config.probe.replace_observe_seconds:
+        if monotonic() - started >= engine.config.webull_probe.replace_observe_seconds:
             break
     try:
         rows: list[OrderDetail] | None = [o for o in engine.broker.open_orders()

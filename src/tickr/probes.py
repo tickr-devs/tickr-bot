@@ -6,8 +6,8 @@ account, and the account id is never read by them).
 Section H, account read only (the adapter reads the account id itself; it is never printed):
 
 - `history` (H2): how many rows one order-history page holds and in which order they come, read
-  page by page up to `[probe] history_max_pages`. Next to a running bot only while its status
-  and last broker read show it flat (the bot's own history reads share the route).
+  page by page up to `[brokers.webull.probe] history_max_pages`. Next to a running bot only while
+  its status and last broker read show it flat (the bot's own history reads share the route).
 - `history-since` (H2b edges): whether the order history's window may end in the future (the
   next New York midnight) and whether it filters on placing time. Read only, flat as above.
 
@@ -140,13 +140,13 @@ def history_order(times: Sequence[str]) -> str:
 def history(cfg: Config, *, now: Clock, broker: Callable[[Config], Any],
             out: Callable[[str], None] = print) -> tuple[str, Path]:
     """H2: how many rows one order-history page holds and in which order, read page by page
-    (`[probe] history_max_pages`). Read only. Next to a running bot only while it is flat (its
-    own history reads share the route)."""
+    (`[brokers.webull.probe] history_max_pages`). Read only. Next to a running bot only while it is
+    flat (its own history reads share the route)."""
     _, lock_path = data_paths(cfg)
     if recorded_holder(lock_path) is not None:
         _refuse_while_exposed(cfg, now())
     started = now()
-    pages = broker(cfg).history_page_shapes(cfg.probe.history_max_pages)
+    pages = broker(cfg).history_page_shapes(cfg.webull_probe.history_max_pages)
     folder = evidence_folder(cfg, "history", started)
     for seq, page in enumerate(pages):
         _append(folder / "pages.jsonl", {"seq": seq, **page})

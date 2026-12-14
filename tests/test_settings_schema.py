@@ -209,8 +209,9 @@ def test_every_key_of_bot_toml_has_a_class():
 
 def test_class_lists_name_only_tables_and_keys_that_exist():
     document = tomllib.loads(FILES[schema.PLATFORM].read_text("utf-8"))
-    tables = {t for t, v in document.items() if t != "environments"} | {
-        f"environments.{e}" for e in document["environments"]}
+    nested = ("environments", "brokers")
+    tables = {t for t in document if t not in nested} | {
+        f"{t}.{name}" for t in nested for name in document[t]}
     assert set(CLASSES.tables) == tables
     assert set(CLASSES.keys) <= set(BOT_KEYS)
 

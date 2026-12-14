@@ -391,8 +391,9 @@ def _trade(args: argparse.Namespace) -> int:
     with _engine(args.config, opens_trades=True) as engine:
         engine.open_trade(plan.symbol, plan.quantity, plan.limit_price, plan.stop_price,
                           plan.planned_loss_usd,
-                          None if args.stop is not None else cfg.probe.stop_percent_below_fill)
-        code = _drive(engine, flatten_at, float(cfg.probe.hold_seconds))
+                          None if args.stop is not None
+                          else cfg.webull_probe.stop_percent_below_fill)
+        code = _drive(engine, flatten_at, float(cfg.webull_probe.hold_seconds))
         _report(engine)
     return code
 
@@ -636,13 +637,13 @@ def _probe_trade_events(args: argparse.Namespace) -> int:
     from tickr.engine import session_probe, trade_events_probe
 
     cfg = config_module.load(args.config)
-    minutes = cfg.probe.trade_events_minutes if args.minutes is None else args.minutes
+    minutes = cfg.webull_probe.trade_events_minutes if args.minutes is None else args.minutes
     if minutes <= 0:
         print("refused: --minutes must be above 0", file=sys.stderr)
         return 2
     settings = trade_events_probe.ProbeSettings(
         timedelta(minutes=minutes).total_seconds(),
-        float(cfg.probe.trade_events_reconnect_seconds),
+        float(cfg.webull_probe.trade_events_reconnect_seconds),
         float(cfg.orders.detail_poll_seconds), cfg.orders.detail_reads_per_step)
     _, lock_path = data_paths(cfg)
     pid = recorded_holder(lock_path)
@@ -1190,11 +1191,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check-config", help="validate config and show the trading gate")
     sub.add_parser("status", help="show environment, gate, bot liveness and last run")
-    trade = sub.add_parser("trade", help="one protected manual trade within the [probe] limits")
+    trade = sub.add_parser("trade", help="one protected manual trade within the "
+                           "[brokers.webull.probe] limits")
     trade.add_argument("symbol")
     trade.add_argument("--limit", type=_decimal, required=True, help="entry limit price, USD")
-    trade.add_argument("--stop", type=_decimal, help="stop price, USD (default from [probe])")
-    trade.add_argument("--quantity", type=_decimal, help="shares (default from [probe])")
+    trade.add_argument("--stop", type=_decimal,
+                       help="stop price, USD (default from [brokers.webull.probe])")
+    trade.add_argument("--quantity", type=_decimal,
+                       help="shares (default from [brokers.webull.probe])")
     replace = sub.add_parser("probe-replace-stop",
                              help="probe F5: tighten the open trade's stop once by replace")
     replace.add_argument("--to", type=_decimal, required=True, help="new stop price, USD")
@@ -1231,8 +1235,8 @@ def main(argv: list[str] | None = None) -> int:
     tradable.add_argument("symbols", nargs="+")
     events = sub.add_parser("probe-trade-events", help="read-only probe M3: record the "
                             "account's gRPC trade events next to the polling; sends no orders")
-    events.add_argument("--minutes", type=int, help="how long to listen (default [probe] "
-                        "trade_events_minutes)")
+    events.add_argument("--minutes", type=int, help="how long to listen (default "
+                        "[brokers.webull.probe] trade_events_minutes)")
     prev_day = sub.add_parser("probe-prev-day", help="read-only, overnight ([probe] "
                               "prev_day_*): when the previous session's Massive day files and "
                               "splits appear before the 04:00 ET start; sends no orders")

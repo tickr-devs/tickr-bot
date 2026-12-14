@@ -85,7 +85,7 @@ def test_places_far_limits_one_by_one_cancels_each_and_reads_the_pages(tmp_path:
     code, summary = world.run()
     assert code == sp.EXIT_ANSWERED
     sent = broker.sent
-    assert len(sent) == CFG.probe.paging_orders
+    assert len(sent) == CFG.webull_probe.paging_orders
     assert all(r.side is Side.BUY and r.order_type is OrderType.LIMIT
                and r.time_in_force is TimeInForce.DAY for r in sent)
     assert sent[0].limit_price == Decimal("8.00")  # 20 % below the 10.00 bid
@@ -94,10 +94,10 @@ def test_places_far_limits_one_by_one_cancels_each_and_reads_the_pages(tmp_path:
     intents = [s["client_order_id"] for s in world.steps() if s["step"] == "intent"]
     assert intents == [r.client_order_id for r in sent]  # each recorded before its send
     assert summary["verdict"] == pp.PASSED
-    assert summary["rows_per_page"] == [PAGE, CFG.probe.paging_orders - PAGE]
+    assert summary["rows_per_page"] == [PAGE, CFG.webull_probe.paging_orders - PAGE]
     assert summary["page_size"] == PAGE and summary["listed_of_placed"] == len(sent)
     assert summary["newest_first_in_each_page"] is True
-    assert broker.asked == [(CFG.probe.history_max_pages, POST_TIME.date(),
+    assert broker.asked == [(CFG.webull_probe.history_max_pages, POST_TIME.date(),
                              CFG.orders.probe_client_order_id_prefix)]
     assert "h2c_paging: passed" in world.lines[-1]
 
@@ -199,7 +199,7 @@ def test_open_orders_probe_keeps_every_order_working_reads_the_pages_then_cancel
     broker = OpenPagingBroker()
     world = World(tmp_path, broker)
     code, summary = run_open(world)
-    count = CFG.probe.open_orders_paging_orders
+    count = CFG.webull_probe.open_orders_paging_orders
     assert code == sp.EXIT_ANSWERED
     assert broker.working_when_read == count  # all working together when the list was read
     assert len(broker.sent) == count and len({r.limit_price for r in broker.sent}) == count
@@ -213,10 +213,10 @@ def test_open_orders_probe_keeps_every_order_working_reads_the_pages_then_cancel
 
 
 def test_open_orders_probe_on_one_page_is_answered(tmp_path):
-    world = World(tmp_path, OpenPagingBroker(page=CFG.probe.open_orders_paging_orders + 1))
+    world = World(tmp_path, OpenPagingBroker(page=CFG.webull_probe.open_orders_paging_orders + 1))
     code, summary = run_open(world)
     assert code == sp.EXIT_ANSWERED and summary["verdict"] == pp.PASSED
-    assert summary["rows_per_page"] == [CFG.probe.open_orders_paging_orders]
+    assert summary["rows_per_page"] == [CFG.webull_probe.open_orders_paging_orders]
     assert summary["page_size"] is None
 
 
@@ -274,7 +274,7 @@ def test_open_orders_probe_stops_placing_when_an_earlier_order_fills(tmp_path):
 
 def test_open_orders_probe_is_refused_too_close_to_the_session_end(tmp_path):
     world = World(tmp_path, OpenPagingBroker())
-    margin = timedelta(minutes=CFG.probe.open_orders_end_margin_minutes)
+    margin = timedelta(minutes=CFG.webull_probe.open_orders_end_margin_minutes)
     code = pp.run_open_orders(CFG, world.broker, world.market, SYMBOL, world.folder,
                               now=world.now, sleep=world.sleep, out=world.lines.append,
                               session=sp.POST,

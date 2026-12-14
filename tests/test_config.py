@@ -38,15 +38,15 @@ def test_the_shipped_config_keeps_twenty_slots_and_six_working_entries():
 
 def test_the_shipped_slots_fit_one_open_orders_page_and_the_read_budget():
     """At the shipped slot count every open order the bot can hold (each slot's stops plus the
-    working entries) fits the one open-orders page probe H2d saw listing all of its
-    `[probe] open_orders_paging_orders` (docs/webull-facts.md), so each open-orders read stays
-    one request. The loop makes at most one pass per `[orders] detail_poll_seconds`, and a pass
-    reads positions once and Detail at most `detail_reads_per_step` times whatever the slot
+    working entries) fits what one open-orders read of the active broker lists (`[brokers.*]
+    open_orders_per_read`; Webull's from probe H2d, docs/webull-facts.md), so each open-orders
+    read stays one request. The loop makes at most one pass per `[orders] detail_poll_seconds`, and
+    a pass reads positions once and Detail at most `detail_reads_per_step` times whatever the slot
     count: those reads fit every environment's route limit."""
     cfg = config.load(BOT)
     held = (cfg.risk.max_open_positions * cfg.orders.max_stops_per_trade
             + cfg.risk.max_working_entries)
-    assert held <= cfg.probe.open_orders_paging_orders
+    assert held <= cfg.broker.open_orders_per_read
     assert cfg.environment.open_orders_max_pages >= 1
     passes = Decimal(config.SECONDS_PER_MINUTE) / cfg.orders.detail_poll_seconds
     for env in cfg.environments.values():
@@ -142,7 +142,8 @@ SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
-    "history_max_pages": "different routes: [probe] probe H2, [environments.*] display read",
+    "history_max_pages": "different routes: [brokers.webull.probe] probe H2, [environments.*] "
+                         "display read",
     "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",

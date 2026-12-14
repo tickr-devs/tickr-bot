@@ -165,7 +165,6 @@ class SessionConfig:
 class OrdersConfig:
     client_order_id_prefix: str
     probe_client_order_id_prefix: str
-    client_order_id_max_length: int
     detail_poll_seconds: Decimal
     stop_retry_attempts: int
     stop_retry_spacing_seconds: Decimal
@@ -178,7 +177,6 @@ class OrdersConfig:
     stop_listing_polls: int
     stop_split_tick_share: Decimal
     history_fill_poll_seconds: Decimal
-    history_fill_max_pages: int
     detail_unreadable_seconds: Decimal
     max_exit_seconds: Decimal
     shutdown_deadline_seconds: Decimal
@@ -198,6 +196,21 @@ class OrdersConfig:
 
 @dataclass(frozen=True)
 class ProbeConfig:
+    """`[probe]`: settings shared by the probes (`evidence_dir`) and the Massive overnight probe
+    (`prev_day_*`, tickr.model.prevday_probe)."""
+
+    evidence_dir: str
+    prev_day_window_start: str
+    prev_day_window_end: str
+    prev_day_poll_seconds: int
+    prev_day_tick_prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WebullProbeConfig:
+    """`[brokers.webull.probe]`: the Webull probes (tickr probe-*, tickr trade): measurements of
+    the broker, never part of trading."""
+
     quantity: int
     max_price_usd: Decimal
     stop_percent_below_fill: Decimal
@@ -208,7 +221,6 @@ class ProbeConfig:
     hold_seconds: int
     replace_max_move_usd: Decimal
     replace_observe_seconds: int
-    evidence_dir: str
     extended_end_margin_minutes: int
     extended_max_quote_age_seconds: Decimal
     extended_far_stop_percent: Decimal
@@ -239,10 +251,18 @@ class ProbeConfig:
     open_orders_end_margin_minutes: int
     trade_events_minutes: int
     trade_events_reconnect_seconds: int
-    prev_day_window_start: str
-    prev_day_window_end: str
-    prev_day_poll_seconds: int
-    prev_day_tick_prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BrokerProfileConfig:
+    """`[brokers.<name>]`: the facts of one broker that the engine, the order ids and the
+    start-time checks depend on (each proven by a probe); an environment names its broker in
+    `[environments.*] broker`."""
+
+    display_name: str
+    client_order_id_max_length: int
+    open_orders_per_read: int
+    history_fill_max_pages: int
 
 
 # [api] system_services values: the machine services GET /system can report (docs/api.md).
@@ -663,6 +683,7 @@ class OffsiteAlarmConfig:
 
 @dataclass(frozen=True)
 class EnvironmentConfig:
+    broker: str
     trading_enabled: bool
     requires_owner_authorization: bool
     authorization_file: str
@@ -707,6 +728,7 @@ class Config:
     session: SessionConfig
     orders: OrdersConfig
     probe: ProbeConfig
+    webull_probe: WebullProbeConfig
     api: ApiConfig
     runtime: RuntimeConfig
     alerts: AlertsConfig
@@ -723,6 +745,7 @@ class Config:
     trailing_stop: TrailingStopConfig
     parity: ParityConfig
     environments: dict[str, EnvironmentConfig]
+    brokers: dict[str, BrokerProfileConfig]
     root: Path
     digest: str
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
@@ -735,6 +758,11 @@ class Config:
     @property
     def environment(self) -> EnvironmentConfig:
         return self.environments[self.run.environment]
+
+    @property
+    def broker(self) -> BrokerProfileConfig:
+        """The profile of the broker the active environment trades with."""
+        return self.brokers[self.environment.broker]
 
 
 _SECTIONS: dict[str, type] = {
@@ -827,6 +855,37 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     except ArithmeticError:
         return None
     return value if value.is_finite() and value >= 0 else None
+
+
+# The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
+BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
+
+
+def build_brokers(raw: Any) -> tuple[dict[str, BrokerProfileConfig], WebullProbeConfig]:
+    """`[brokers.*]`: one profile per broker the code has an adapter for, each with its probe
+    table. A broker without an adapter is refused, and so is a profile value no broker has."""
+    if not isinstance(raw, dict) or not raw:
+        raise ConfigError("[brokers] must define at least one broker")
+    if unknown := sorted(set(raw) - set(BROKER_PROBES)):
+        raise ConfigError(f"[brokers] has no adapter for: {', '.join(unknown)}")
+    profiles: dict[str, BrokerProfileConfig] = {}
+    probes: dict[str, Any] = {}
+    for name, table in raw.items():
+        if not isinstance(table, dict):
+            raise ConfigError(f"[brokers.{name}] must be a table")
+        rest = dict(table)
+        probes[name] = build_section(f"brokers.{name}.probe", rest.pop("probe", None),
+                                     BROKER_PROBES[name])
+        profile: BrokerProfileConfig = build_section(f"brokers.{name}", rest, BrokerProfileConfig)
+        if not profile.display_name.strip():
+            raise ConfigError(f"[brokers.{name}] display_name must not be empty")
+        if (profile.client_order_id_max_length < 1 or profile.open_orders_per_read < 1
+                or profile.history_fill_max_pages < 1):
+            raise ConfigError(f"[brokers.{name}] client_order_id_max_length, "
+                              "open_orders_per_read and history_fill_max_pages must be at least 1")
+        profiles[name] = profile
+    # Webull is the one broker with an adapter, so it is always here.
+    return profiles, probes["webull"]
 
 
 def build_section(name: str, table: Any, cls: type) -> Any:
@@ -932,7 +991,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
 
-    expected_tables = set(_SECTIONS) | {"environments"}
+    expected_tables = set(_SECTIONS) | {"environments", "brokers"}
     unknown = sorted(set(data) - expected_tables)
     missing = sorted(expected_tables - set(data))
     if unknown:
@@ -951,6 +1010,12 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         name: build_section(f"environments.{name}", table, EnvironmentConfig)
         for name, table in envs_raw.items()
     }
+
+    brokers, webull_probe = build_brokers(data["brokers"])
+    for name, env in environments.items():
+        if env.broker not in brokers:
+            raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
+                              f"{', '.join(brokers)}")
 
     run: RunConfig = built["run"]
     if run.environment not in environments:
@@ -1099,7 +1164,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if risk.symbol_cooldown_minutes_after_loss < 1:
         raise ConfigError("[risk] symbol_cooldown_minutes_after_loss must be at least 1; to "
                           "turn the cooldown off set symbol_cooldown_after_loss_enabled = false")
-    probe: ProbeConfig = built["probe"]
+    probe: WebullProbeConfig = webull_probe
     if (probe.trailing_wide_percent <= 0 or not probe.trailing_tight_percents
             or not probe.trailing_amount_steps_usd
             or min(probe.trailing_tight_percents + probe.trailing_amount_steps_usd) <= 0
@@ -1107,27 +1172,29 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or probe.trailing_trigger_seconds <= 0 or probe.trailing_unit_factor <= 1
             or probe.history_wait_seconds <= 0 or probe.listing_stops < 1
             or probe.listing_far_percent <= 0 or probe.listing_wait_seconds <= 0):
-        raise ConfigError("[probe] trailing_*, history_wait_seconds and listing_* values must be "
-                          "above 0 and trailing_unit_factor above 1")
+        raise ConfigError("[brokers.webull.probe] trailing_*, history_wait_seconds and listing_* "
+                          "values must be above 0 and trailing_unit_factor above 1")
     if max(probe.trailing_tight_percents) >= probe.trailing_wide_percent:
-        raise ConfigError("[probe] trailing_tight_percents must be below trailing_wide_percent")
+        raise ConfigError("[brokers.webull.probe] trailing_tight_percents must be below "
+                          "trailing_wide_percent")
     if probe.history_max_pages < 1:
-        raise ConfigError("[probe] history_max_pages must be at least 1")
+        raise ConfigError("[brokers.webull.probe] history_max_pages must be at least 1")
     if (probe.paging_orders < 1 or probe.open_orders_paging_orders < 1
             or probe.open_orders_end_margin_minutes < 1
             or not 0 < probe.paging_far_percent < PERCENT_WHOLE
             or probe.paging_send_interval_seconds <= 0):
-        raise ConfigError("[probe] paging_orders, open_orders_paging_orders, "
+        raise ConfigError("[brokers.webull.probe] paging_orders, open_orders_paging_orders, "
                           "open_orders_end_margin_minutes and paging_send_interval_seconds "
                           "must be above "
                           "0 and paging_far_percent between 0 and 100")
     for name, values in (("trailing_tight_percents", probe.trailing_tight_percents),
                          ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd)):
         if list(values) != sorted(set(values)):
-            raise ConfigError(f"[probe] {name} must be ascending, without repeats")
-    if (probe.prev_day_poll_seconds < 1 or not probe.prev_day_tick_prefixes
+            raise ConfigError(f"[brokers.webull.probe] {name} must be ascending, without repeats")
+    shared: ProbeConfig = built["probe"]
+    if (shared.prev_day_poll_seconds < 1 or not shared.prev_day_tick_prefixes
             or not all(re.fullmatch(r"\d{2}:\d{2}", w) for w in (
-                probe.prev_day_window_start, probe.prev_day_window_end))):
+                shared.prev_day_window_start, shared.prev_day_window_end))):
         raise ConfigError("[probe] prev_day_window_start/end must be HH:MM, "
                           "prev_day_poll_seconds at least 1, prev_day_tick_prefixes not empty")
     if risk.max_open_positions < 1:
@@ -1213,12 +1280,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     orders, api = built["orders"], built["api"]
     if not 0 < orders.stop_split_tick_share <= 1:
         raise ConfigError("[orders] stop_split_tick_share must be above 0 and at most 1")
-    if orders.history_fill_poll_seconds < orders.detail_poll_seconds \
-            or orders.history_fill_max_pages < 1:
+    if orders.history_fill_poll_seconds < orders.detail_poll_seconds:
         raise ConfigError("[orders] history_fill_poll_seconds must be at least "
-                          "detail_poll_seconds and history_fill_max_pages at least 1")
+                          "detail_poll_seconds")
     for name, env in environments.items():
-        check_history_share(orders, name, env)
+        check_history_share(orders, brokers[env.broker], name, env)
     if not orders.reconcile_interval_seconds < api.broker_read_warn_seconds \
             < orders.broker_read_max_age_seconds:
         raise ConfigError("[api] broker_read_warn_seconds must be above [orders] "
@@ -1269,7 +1335,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
 
     return Config(
         **built,
+        webull_probe=webull_probe,
         environments=environments,
+        brokers=brokers,
         root=Path(root) if root is not None else path.resolve().parent.parent,
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         renamed_keys=tuple(renamed),
@@ -1334,19 +1402,20 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] attributes_type and state_file must not be empty")
 
 
-def check_history_share(orders: OrdersConfig, name: str, env: EnvironmentConfig) -> None:
-    """The engine's fill reads (`[orders] history_fill_max_pages` every
-    history_fill_poll_seconds) must fit the order-history route limit of `env` on their own;
+def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,
+                        env: EnvironmentConfig) -> None:
+    """The engine's fill reads (the broker's `history_fill_max_pages` every `[orders]
+    history_fill_poll_seconds`) must fit the order-history route limit of `env` on their own;
     a read our budget refuses (the display's reads share the route) is tried again the next
     step, nothing being sent."""
     count, window = env.route_limits.get(HISTORY_ROUTE,
                                          (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-    engine = orders.history_fill_max_pages * math.ceil(window / orders.history_fill_poll_seconds)
+    engine = broker.history_fill_max_pages * math.ceil(window / orders.history_fill_poll_seconds)
     if engine > count:
         raise ConfigError(
-            f"[orders] history_fill_max_pages every history_fill_poll_seconds ({engine} per "
-            f"{window} s) must fit the order-history route limit of [environments.{name}] "
-            f"({count} per {window} s)")
+            f"[brokers.{env.broker}] history_fill_max_pages every [orders] "
+            f"history_fill_poll_seconds ({engine} per {window} s) must fit the order-history "
+            f"route limit of [environments.{name}] ({count} per {window} s)")
 
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-\"\.]+)\s*=")

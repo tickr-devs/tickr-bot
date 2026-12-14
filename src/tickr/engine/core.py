@@ -1058,7 +1058,7 @@ class Engine:
         n = self.store.next_counter(f"orders:{trade_id}")
         cid = (f"{self.config.orders.client_order_id_prefix}{self.run_id[:8]}-"
                f"{trade_id}-{_LEG_LETTER[leg]}{n}")
-        if len(cid) > self.config.orders.client_order_id_max_length:
+        if len(cid) > self.broker.capabilities.client_order_id_max_length:
             raise ValueError(f"client_order_id too long: {cid}")
         return cid
 
@@ -1811,7 +1811,7 @@ class Engine:
                 and now - self._history_read_at < float(orders.history_fill_poll_seconds)):
             return updated
         try:
-            rows = self.broker.order_history(set(entries), orders.history_fill_max_pages)
+            rows = self.broker.order_history(set(entries))
         except RateLimited as exc:
             # Our budget refused it (nothing sent; the display shares the route) or a 429
             # paused the route: tried again next step, the budget bounding it.

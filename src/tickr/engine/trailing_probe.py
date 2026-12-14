@@ -1,64 +1,66 @@
 """Probe T: does Webull's TRAILING_STOP_LOSS work as a broker-side stop for the bot.
 
 `tickr probe-trailing SYMBOL`, run by the owner on the Mac in the regular session, inside the
-`[probe] window_start`-`window_end` window (engine.manual.check_window), with the bot stopped
-and the account flat (docs/manual-trade.md, "Trailing-stop probe"). Several positions
+`[brokers.webull.probe] window_start`-`window_end` window (engine.manual.check_window), with the bot
+stopped and the account flat (docs/manual-trade.md, "Trailing-stop probe"). Several positions
 (backlog X1) want a trailing broker stop (rollout guide: 20 %); nothing in the bot sends one
 until this probe answered (docs/webull-facts.md, T1-T6). The order body is the SDK v3
 sample's: `trailing_type` PERCENTAGE, `trailing_stop_step`, `trigger_price_type` PRICE,
 DAY, session CORE.
 
 0. Listing of stops placed together (L2, before the entry, account flat):
-   `[probe] listing_stops` BUY STOP_LOSS DAY CORE orders of `[probe] quantity` share(s), each
-   `[probe] listing_far_percent` above the ask so none triggers (a buy stop needs no shares, so
-   the probe's one share is not over-reserved), each one tick above the one before (Webull
-   refuses an order identical to a working one, 417 OPENAPI_ORDER_RISK_RULE_DUPLICATE_ORDER_CHECK,
-   2026-11-17), sent back to back in one poll. The open orders
-   are read each poll for `[probe] listing_wait_seconds`: per stop, seconds from its place
-   answer to the first read listing it. Then each is cancelled and must show CANCELLED; the
-   bot's bulk stop check and its fills-together bound rely on this delay.
-   D1 (same step): two more far BUY stops at one price, of `[probe] quantity` and twice that:
-   does Webull accept a stop that differs from a working one only in quantity (the bot's stops
-   for one trade share a price; equal quantities at one price are refused, see above). Both
+   `[brokers.webull.probe] listing_stops` BUY STOP_LOSS DAY CORE orders of `[brokers.webull.probe]
+   quantity` share(s), each `[brokers.webull.probe] listing_far_percent` above the ask so none
+   triggers (a buy stop needs no shares, so the probe's one share is not over-reserved), each one
+   tick above the one before (Webull refuses an order identical to a working one, 417
+   OPENAPI_ORDER_RISK_RULE_DUPLICATE_ORDER_CHECK, 2026-11-17), sent back to back in one poll. The
+   open orders are read each poll for `[brokers.webull.probe] listing_wait_seconds`: per stop,
+   seconds from its place answer to the first read listing it. Then each is cancelled and must show
+   CANCELLED; the bot's bulk stop check and its fills-together bound rely on this delay.
+   D1 (same step): two more far BUY stops at one price, of `[brokers.webull.probe] quantity` and
+   twice that: does Webull accept a stop that differs from a working one only in quantity (the bot's
+   stops for one trade share a price; equal quantities at one price are refused, see above). Both
    are then cancelled and proven over.
-1. Entry: a BUY LIMIT DAY CORE for `[probe] quantity` shares at the ask. Unfilled within
-   `[probe] entry_wait_seconds`, it is cancelled and the probe ends. While it waits, Detail
-   and the positions are read each poll (P1: how long after Detail shows a fill the positions
-   read shows it; the bot's Detail priority for a moved symbol relies on it).
+1. Entry: a BUY LIMIT DAY CORE for `[brokers.webull.probe] quantity` shares at the ask. Unfilled
+   within `[brokers.webull.probe] entry_wait_seconds`, it is cancelled and the probe ends. While it
+   waits, Detail and the positions are read each poll (P1: how long after Detail shows a fill the
+   positions read shows it; the bot's Detail priority for a moved symbol relies on it).
    H1, how long after Detail shows a fill the order history shows it with the same filled
    quantity (one history read for all orders could replace a Detail read per fill when
    several entries fill together), is measured only after the trailing stop is placed, during
    its watch, so it never delays the stop.
 2. Wide trailing stop (T1 accepted, T2 unit, T3 follows the price, T4 open orders, T5 cancel):
    a SELL TRAILING_STOP_LOSS for the held quantity with `trailing_stop_step` =
-   `[probe] trailing_wide_percent` / 100 (the SDK sample's ratio form). Detail is read every
-   poll for `[probe] trailing_observe_seconds` with a quote each time: the stop price Detail
-   shows, compared with the bid, says which unit the step is in (T2: the distance is the
-   ratio, or it is the percent, or Detail shows no stop price) and whether the stop rises
+   `[brokers.webull.probe] trailing_wide_percent` / 100 (the SDK sample's ratio form). Detail is
+   read every poll for `[brokers.webull.probe] trailing_observe_seconds` with a quote each time: the
+   stop price Detail shows, compared with the bid, says which unit the step is in (T2: the distance
+   is the ratio, or it is the percent, or Detail shows no stop price) and whether the stop rises
    with the price (T3). The open orders are read each poll until they list it (T4, and L1:
    seconds from the place answer to the first listing; the bot verifies new stops from that
    list). Then it is cancelled and must show CANCELLED (T5); a trigger meanwhile is recorded
    as such.
 2b. Amount trailing stop (A1 accepted, A2 the stop lies `trailing_stop_step` USD under the
    price): a SELL TRAILING_STOP_LOSS with `trailing_type` AMOUNT and a step of the bid times
-   `[probe] trailing_wide_percent` in USD, watched like the wide one, then cancelled.
+   `[brokers.webull.probe] trailing_wide_percent` in USD, watched like the wide one, then cancelled.
 3. Tight trailing stop (T6 triggers; T7 the smallest percent Webull accepts): only when T2
-   found the unit, `[probe] trailing_tight_percents` in that unit, smallest first, until one
-   is accepted (0.5 % sent as 0.005 was refused with OPENAPI_PARAM_ERR on 2026-11-17); that
-   one is watched for `[probe] trailing_trigger_seconds`, and cancelled if still working.
-3b. Smallest amount (A3): if a share is still held, `[probe] trailing_amount_steps_usd`, smallest
-   first, until one is accepted; it is cancelled at once (a trigger meanwhile is recorded).
-4. Close: whatever is still held is sold with a LIMIT DAY CORE `[probe] trailing_close_percent`
-   below the bid, watched for `[orders] max_exit_seconds`; once Detail shows it filled, the
-   history is read each poll for H1 on a sell. Not filled: the probe says so loudly and exits
-   4; the owner closes it in the Webull app.
+   found the unit, `[brokers.webull.probe] trailing_tight_percents` in that unit, smallest first,
+   until one is accepted (0.5 % sent as 0.005 was refused with OPENAPI_PARAM_ERR on 2026-11-17);
+   that one is watched for `[brokers.webull.probe] trailing_trigger_seconds`, and cancelled if still
+   working.
+3b. Smallest amount (A3): if a share is still held, `[brokers.webull.probe]
+   trailing_amount_steps_usd`, smallest first, until one is accepted; it is cancelled at once (a
+   trigger meanwhile is recorded).
+4. Close: whatever is still held is sold with a LIMIT DAY CORE `[brokers.webull.probe]
+   trailing_close_percent` below the bid, watched for `[orders] max_exit_seconds`; once Detail shows
+   it filled, the history is read each poll for H1 on a sell. Not filled: the probe says so loudly
+   and exits 4; the owner closes it in the Webull app.
 
 The history and open-orders reads only read: they never decide an order or a verdict above.
 
 Hard rule 2: the shares are protected by the trailing stop under test, and between the fill and
 that stop, between the two stops, and after a stop that did not trigger, the probe holds
-`[probe] quantity` share(s) without a broker stop for at most a few minutes; proving whether a
-trailing stop protects is what the probe is for. It is a sender besides the engine
+`[brokers.webull.probe] quantity` share(s) without a broker stop for at most a few minutes; proving
+whether a trailing stop protects is what the probe is for. It is a sender besides the engine
 (tests/test_invariants.py names it). Hard rule 3: every order is written to the evidence file
 before its one request, never resent; an unknown outcome is read back by Detail (the plumbing
 of engine/session_probe.py). The probe holds the bot's lock and uses the probe order prefix.
@@ -186,7 +188,7 @@ class TrailingProbe(Probe):
     # None = not listed while it was watched.
     listed_after: float | None = None
     # L2: per stop placed together, seconds from its place answer to the first open-orders
-    # read listing it; None = not listed within `[probe] listing_wait_seconds`.
+    # read listing it; None = not listed within `[brokers.webull.probe] listing_wait_seconds`.
     listed_together: list[float | None] | None = None
     # L2: the listing stops that filled (should be none: they lie far above the ask).
     listing_filled: list[str] | None = None
@@ -198,13 +200,14 @@ class TrailingProbe(Probe):
     def _entry_history(self, *, final: bool = False) -> None:
         """One step of H1 for the entry, called each poll of the trailing stop's watch (after
         the stop is placed, so it never delays it): one history read while the entry's fill
-        is not yet shown and `[probe] history_wait_seconds` since Detail showed it have not
-        passed; past that wait, or not shown at the `final` call, it is recorded "not shown"."""
+        is not yet shown and `[brokers.webull.probe] history_wait_seconds` since Detail showed it
+        have not passed; past that wait, or not shown at the `final` call, it is recorded "not
+        shown"."""
         if self._entry_pending is None:
             return
         cid, filled, detail_at = self._entry_pending
         waited = (self.now() - detail_at).total_seconds()
-        if waited > self.config.probe.history_wait_seconds:
+        if waited > self.config.webull_probe.history_wait_seconds:
             self._record_history_lag("entry", detail_at, None)
         elif self._history_shows("entry", cid, filled):
             self._record_history_lag("entry", detail_at, self.now())
@@ -217,7 +220,7 @@ class TrailingProbe(Probe):
     def listing(self, quote: Quote) -> str:
         """Step 0 (L2): several far BUY stops sent together, the open orders read each poll
         until all are listed, then every one cancelled and proven over."""
-        probe = self.config.probe
+        probe = self.config.webull_probe
         stop = floor_tick(quote.ask * (1 + probe.listing_far_percent / PERCENT))
         stop += tick(stop)
         placed: list[tuple[str, datetime]] = []
@@ -264,7 +267,7 @@ class TrailingProbe(Probe):
         """D1: a far BUY stop, then a second at the same price for twice the quantity; the
         second's fate (accepted, or refused as a duplicate) is the answer. Both are then
         cancelled and proven over."""
-        probe = self.config.probe
+        probe = self.config.webull_probe
         stop = floor_tick(quote.ask * (1 + probe.listing_far_percent / PERCENT))
         stop += tick(stop)
         rows: list[OrderDetail | None] = []
@@ -317,13 +320,13 @@ class TrailingProbe(Probe):
 
     def history_after(self, name: str, cid: str, row: OrderDetail | None) -> None:
         """H1 for an order Detail just showed filled: the history each poll for
-        `[probe] history_wait_seconds` until it shows the same filled quantity."""
+        `[brokers.webull.probe] history_wait_seconds` until it shows the same filled quantity."""
         if row is None or row.filled_quantity <= 0:
             return
         detail_at = self.now()
         poll = float(self.config.orders.detail_poll_seconds)
         history_at = detail_at if self._history_shows(name, cid, row.filled_quantity) else None
-        for _ in range(int(self.config.probe.history_wait_seconds // poll)):
+        for _ in range(int(self.config.webull_probe.history_wait_seconds // poll)):
             if history_at is not None:
                 break
             self.sleep(poll)
@@ -354,10 +357,10 @@ class TrailingProbe(Probe):
         cid = self._cid("entry")
         price = floor_tick(quote.ask) if quote.ask == floor_tick(quote.ask) \
             else floor_tick(quote.ask) + tick(quote.ask)
-        if price > self.config.probe.max_price_usd:
-            raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+        if price > self.config.webull_probe.max_price_usd:
+            raise ManualRefused(f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
         sent = self.place("entry", self.request(cid, Side.BUY, OrderType.LIMIT,
-                                                Decimal(self.config.probe.quantity),
+                                                Decimal(self.config.webull_probe.quantity),
                                                 session=CORE, limit=price))
         if sent in (REFUSED, NOT_SENT):
             return sent
@@ -378,8 +381,9 @@ class TrailingProbe(Probe):
         absent = 0
         detail_at: datetime | None = None
         position_at: datetime | None = None
-        polls = max(1, int(self.config.probe.entry_wait_seconds // poll))
-        for n in range(polls + int(self.config.probe.extended_position_agree_seconds // poll)):
+        polls = max(1, int(self.config.webull_probe.entry_wait_seconds // poll))
+        agree = int(self.config.webull_probe.extended_position_agree_seconds // poll)
+        for n in range(polls + agree):
             self.sleep(poll)
             if detail_at is None:
                 read = self.detail("entry", cid)
@@ -499,14 +503,14 @@ class TrailingProbe(Probe):
     def wide(self) -> dict[str, str]:
         """Steps T1-T5 with the wide stop; the answers keyed by question."""
         name = "trailing-wide"
-        step = self.config.probe.trailing_wide_percent / PERCENT
+        step = self.config.webull_probe.trailing_wide_percent / PERCENT
         sent, cid = self._send_trailing(name, step)
         answers = {"t1_accepted": sent, "t2_unit": NOT_TESTED, "t3_follows": NOT_TESTED,
                    "t4_open_orders": NOT_TESTED, "t5_cancel": NOT_TESTED}
         if cid is None:
             return answers
         row, absent, seen = self._watch(name, cid,
-                                        float(self.config.probe.trailing_observe_seconds),
+                                        float(self.config.webull_probe.trailing_observe_seconds),
                                         listing=True)
         answers["t4_open_orders"] = (NOT_TESTED if row is None
                                      else LISTED if self.listed_after is not None
@@ -519,7 +523,8 @@ class TrailingProbe(Probe):
             answers["t1_accepted"] = f"{REFUSED} ({row.raw_status})"
         if seen:
             bid, stop = seen[0]
-            answers["t2_unit"] = unit_of(step, bid, stop, self.config.probe.trailing_unit_factor)
+            answers["t2_unit"] = unit_of(step, bid, stop,
+                                         self.config.webull_probe.trailing_unit_factor)
             answers["t3_follows"] = follows(seen)
         elif row is not None:
             answers["t2_unit"] = UNIT_NOT_SHOWN
@@ -543,7 +548,7 @@ class TrailingProbe(Probe):
         accepted (T7), and that one watched for a trigger (T6)."""
         if unit not in (UNIT_RATIO, UNIT_PERCENT):
             return {"t6_triggers": NOT_TESTED, "t7_smallest_percent": NOT_TESTED}
-        percents = list(self.config.probe.trailing_tight_percents)
+        percents = list(self.config.webull_probe.trailing_tight_percents)
         steps = [p / PERCENT if unit == UNIT_RATIO else p for p in percents]
         name = "trailing-tight"
         step, cid, refused = self._first_accepted(name, steps, TrailingType.PERCENTAGE)
@@ -556,7 +561,7 @@ class TrailingProbe(Probe):
             answers["t6_triggers"] = NOT_TESTED
             return answers
         row, absent, seen = self._watch(name, cid,
-                                        float(self.config.probe.trailing_trigger_seconds))
+                                        float(self.config.webull_probe.trailing_trigger_seconds))
         # T3 again: a tight stop moves a cent for about a cent of rise, so a stop price that
         # stays put while the bid rises says Detail does not show the trailing stop's level.
         answers["t3_tight_follows"] = follows(seen) if seen else UNIT_NOT_SHOWN
@@ -575,17 +580,18 @@ class TrailingProbe(Probe):
 
     def amount(self) -> dict[str, str]:
         """A1 and A2: a wide AMOUNT trailing stop, step = the bid times
-        `[probe] trailing_wide_percent`, in USD; watched like the wide one, then cancelled."""
+        `[brokers.webull.probe] trailing_wide_percent`, in USD; watched like the wide one, then
+        cancelled."""
         name = "trailing-amount"
         bid = self._bid(name)
         if bid is None:
             return {"a1_accepted": NOT_TESTED, "a2_distance": NOT_TESTED}
-        step = (bid * self.config.probe.trailing_wide_percent / PERCENT).quantize(CENT)
+        step = (bid * self.config.webull_probe.trailing_wide_percent / PERCENT).quantize(CENT)
         sent, cid = self._send_trailing(name, step, TrailingType.AMOUNT)
         answers = {"a1_accepted": sent, "a2_distance": NOT_TESTED}
         if cid is not None:
             row, absent, seen = self._watch(
-                name, cid, float(self.config.probe.trailing_observe_seconds))
+                name, cid, float(self.config.webull_probe.trailing_observe_seconds))
             if row is None:
                 answers["a1_accepted"] = UNKNOWN if sent == UNKNOWN else "not-in-detail"
             else:
@@ -594,7 +600,7 @@ class TrailingProbe(Probe):
                 first_bid, first_stop = seen[0]
                 distance = first_bid - first_stop
                 fits = (distance > 0 and max(distance, step) / min(distance, step)
-                        <= self.config.probe.trailing_unit_factor)
+                        <= self.config.webull_probe.trailing_unit_factor)
                 answers["a2_distance"] = (
                     f"{'usd' if fits else UNIT_UNCLEAR}: bid {first_bid}, stop {first_stop}")
             elif row is not None:
@@ -606,10 +612,10 @@ class TrailingProbe(Probe):
         return answers
 
     def smallest_amount(self) -> str:
-        """A3: the `[probe] trailing_amount_steps_usd` smallest first until Webull accepts
-        one; it is cancelled at once (a trigger meanwhile is recorded)."""
+        """A3: the `[brokers.webull.probe] trailing_amount_steps_usd` smallest first until Webull
+        accepts one; it is cancelled at once (a trigger meanwhile is recorded)."""
         name = "trailing-amount-min"
-        steps = list(self.config.probe.trailing_amount_steps_usd)
+        steps = list(self.config.webull_probe.trailing_amount_steps_usd)
         step, cid, refused = self._first_accepted(name, steps, TrailingType.AMOUNT)
         if cid is None:
             verdict = (NOT_TESTED if not refused else f"none of {steps} USD") + \
@@ -631,7 +637,8 @@ class TrailingProbe(Probe):
         except (ManualRefused, BrokerError, MarketDataError) as exc:
             self._log("close-not-sent", error=str(exc))
             return NOT_CLOSED
-        price = floor_tick(quote.bid * (1 - self.config.probe.trailing_close_percent / PERCENT))
+        price = floor_tick(
+            quote.bid * (1 - self.config.webull_probe.trailing_close_percent / PERCENT))
         cid = self._cid("close")
         request = self.request(cid, Side.SELL, OrderType.LIMIT, held, session=CORE,
                                limit=price)
@@ -658,8 +665,9 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
         try:
             require_flat(broker)
             quote = probe.quote()
-            if quote.ask > config.probe.max_price_usd:
-                raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+            if quote.ask > config.webull_probe.max_price_usd:
+                raise ManualRefused(
+                    f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
             summary["l2_listing"] = probe.listing(quote)
             summary["l2_listed_after_seconds"] = probe.listed_together
             summary["d1_same_price"] = probe.same_price(probe.quote())
@@ -667,7 +675,7 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
                 "BUY stops (the bot's stops are SELLs; L1 is one SELL sample); the first "
                 "open-orders read is one poll after the last place, so the smallest answer is "
                 f"'within {config.orders.detail_poll_seconds} s'; null = not listed within "
-                "[probe] listing_wait_seconds, or the stop filled (see l2_listing)")
+                "[brokers.webull.probe] listing_wait_seconds, or the stop filled (see l2_listing)")
             quote = probe.quote()
             summary["entry"] = probe.entry(quote)
             summary["p1_positions_lag_seconds"] = probe.lag
@@ -704,7 +712,7 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
         summary["h1_note"] = (
             "per filled order, seconds from Detail first showing the fill to the order history "
             "first showing the same filled quantity, poll-granular; null = not shown within "
-            "[probe] history_wait_seconds")
+            "[brokers.webull.probe] history_wait_seconds")
         summary["broker_after"] = after = probe.leftovers()
         summary["finished_at"] = now().isoformat()
         probe.evidence.summary(summary)

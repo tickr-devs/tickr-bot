@@ -420,15 +420,15 @@ def test_order_history_for_fills_stops_once_every_wanted_order_is_seen():
     page = copy.deepcopy(load("historical_orders_fill_and_stop.json").body)
     first = {**copy.deepcopy(page), "pagination_key": "k1"}
     b, t, _ = broker(WireResponse(200, first), WireResponse(200, page))
-    rows = b.order_history({"ap-6e324fb0-t1-e1"}, 3)
+    rows = b.order_history({"ap-6e324fb0-t1-e1"})
     assert [r for r, _ in t.sent] == [Route.HISTORY]  # found on the first page
     entry = next(r for r in rows if r.client_order_id == "ap-6e324fb0-t1-e1")
     assert (entry.filled_quantity, entry.average_fill_price) == (D(64), D("38.44"))
-    b, t, _ = broker(WireResponse(200, first), WireResponse(200, page))
-    assert b.order_history({"ap-elsewhere"}, 1) != []  # one page at most, nothing found
+    b, t, _ = broker(WireResponse(200, first), WireResponse(200, page), fill_pages=1)
+    assert b.order_history({"ap-elsewhere"}) != []  # one page at most, nothing found
     assert len(t.sent) == 1
     b, t, _ = broker(WireResponse(200, first), WireResponse(200, page))
-    b.order_history({"ap-elsewhere"}, 3)
+    b.order_history({"ap-elsewhere"})
     # today's window on every page, to the last page
     assert [p for _, p in t.sent] == [WINDOW, {**WINDOW, "pagination_key": "k1"}]
 
@@ -440,12 +440,12 @@ def test_order_history_for_fills_skips_foreign_rows_and_refuses_a_bad_own_row():
     foreign["orders"][0]["side"] = "SHORT_SOMETHING"
     body["data"].append(foreign)
     b, _, _ = broker(WireResponse(200, copy.deepcopy(body)))
-    assert {r.client_order_id for r in b.order_history({"ap-6e324fb0-t1-e1"}, 1)} == {
+    assert {r.client_order_id for r in b.order_history({"ap-6e324fb0-t1-e1"})} == {
         "ap-6e324fb0-t1-s2", "ap-6e324fb0-t1-e1"}
     del body["data"][1]["orders"][0]["filled_quantity"]
     b, _, _ = broker(WireResponse(200, body))
     with pytest.raises(MalformedResponse):
-        b.order_history({"ap-6e324fb0-t1-e1"}, 1)
+        b.order_history({"ap-6e324fb0-t1-e1"})
 
 
 def test_history_page_shapes_name_no_order_and_follow_the_pages():

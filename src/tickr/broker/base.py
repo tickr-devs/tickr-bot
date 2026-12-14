@@ -56,6 +56,16 @@ class ReplaceAck:
 
 
 @dataclass(frozen=True)
+class BrokerCapabilities:
+    """Facts of one broker that code outside its adapter depends on, each proven by a probe of
+    that broker (Webull's: docs/webull-facts.md). The adapter carries them, so the engine asks
+    the broker it trades with instead of knowing which broker that is."""
+
+    name: str  # the broker's name as the operator texts and the apps show it
+    client_order_id_max_length: int  # longest client order id the broker takes, characters
+
+
+@dataclass(frozen=True)
 class AccountSnapshot:
     account_present: bool
     trading_permitted: bool
@@ -124,6 +134,11 @@ class TradabilityReader(Protocol):
 
 
 class Broker(Protocol):
+    @property
+    def capabilities(self) -> BrokerCapabilities:
+        """This broker's facts (the profile in `[brokers.<name>]`)."""
+        ...
+
     def account(self) -> AccountSnapshot: ...
 
     def balance(self) -> AccountBalance:
@@ -144,9 +159,10 @@ class Broker(Protocol):
 
     def open_orders(self) -> list[OrderDetail]: ...
 
-    def order_history(self, wanted: Collection[str], max_pages: int) -> list[OrderDetail]:
+    def order_history(self, wanted: Collection[str]) -> list[OrderDetail]:
         """Our own rows of the order history (each shaped like its Detail), page by page until
-        every client order id in `wanted` was seen, the last page, or `max_pages` pages. Rows
+        every client order id in `wanted` was seen, the last page, or the adapter's page limit
+        for this read (`[brokers.<name>] history_fill_max_pages`). Rows
         it did not reach are simply absent: the caller learns nothing about them. Raises
         BrokerError (RateLimited included) when a page cannot be read."""
         ...

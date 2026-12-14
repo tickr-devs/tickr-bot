@@ -115,7 +115,7 @@ def test_history_probe_records_page_size_and_order(tmp_path):
     verdict, folder = probes.history(cfg, now=Clock().now, broker=lambda _: broker,
                                      out=lines.append)
     summary = json.loads((folder / probes.SUMMARY_FILE).read_text())
-    assert verdict == probes.PASSED and broker.asked == [cfg.probe.history_max_pages]
+    assert verdict == probes.PASSED and broker.asked == [cfg.webull_probe.history_max_pages]
     assert (summary["paging"], summary["page_size"], summary["order"]) == (
         probes.PAGED, 2, probes.NEWEST_FIRST)
     assert summary["rows_per_page"] == [2, 1] and not summary["last_page_has_next"]
