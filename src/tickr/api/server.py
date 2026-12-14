@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -801,7 +802,8 @@ class ApiServer(ThreadingHTTPServer):
         plan, plan_cause = bot_schedule(self.settings.schedule, now)
         return StatusResponseV1(
             served_at=now,
-            status=None if status is None else contract.served_status(status, self._run_facts()),
+            status=None if status is None else contract.served_status(
+                status, self._run_facts(), self._position_closes()),
             age_seconds=age,
             stale=stale,
             unavailable_cause=cause,
@@ -820,6 +822,14 @@ class ApiServer(ThreadingHTTPServer):
                        if day.clean.verdict is contract.CleanVerdict.CLEAN)
 
         return readiness_document(self.settings.readiness, self.clock(), clean_days)
+
+    def _position_closes(self) -> tuple[contract.PositionCloseV1, ...]:
+        """The closes under way from the bot's database; none when it cannot be read (display
+        only: the positions then show no close)."""
+        try:
+            return self.history.position_closes()
+        except (HistoryUnavailable, sqlite3.Error):
+            return ()
 
     def _run_facts(self) -> contract.RunFactsV1 | None:
         """The bot's run facts; None when the file is missing or unreadable (display only: the

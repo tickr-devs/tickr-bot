@@ -36,14 +36,18 @@ from tickr.calendar import (
 from tickr.config import Config
 from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
 from tickr.engine.core import (
+    OPEN_TRADE_STATES,
     ORDER_HELD,
     ORDER_OBSERVED,
     TRADE_OPENED,
     WINDOW_HANDED_OVER,
+    Fence,
     Leg,
     OrderRow,
     SendState,
+    TradeRow,
     order_from_row,
+    trade_from_row,
 )
 from tickr.risk.timers import WindowKind
 from tickr.store import DATABASE_FILE, IN_LIST_LIMIT, MIGRATIONS, Store, marks
@@ -458,6 +462,27 @@ class HistoryPaths:
                    config.orders.reconcile_max_gap_seconds)
 
 
+def close_of(trade: TradeRow, orders: Sequence[OrderRow],
+             fences: dict[str, str]) -> api.PositionCloseV1 | None:
+    """Where the close of `trade` is: a stuck close first (its fence says why and since when),
+    then a closing order working, then a close asked whose stop is still being cancelled (the
+    exit path sends the close only once the stop is gone); None while no close is asked or
+    stuck. `fences` maps each fence name to when it was set."""
+    exits = [o for o in orders if o.leg is Leg.EXIT]
+    sold = sum((o.filled_quantity for o in exits), Decimal(0))
+    for fence, step in ((Fence.EXIT_REFUSED, api.CloseStep.REFUSED),
+                        (Fence.EXIT_NOT_FILLED, api.CloseStep.NOT_FILLED),
+                        (Fence.MARKET_CLOSED, api.CloseStep.HELD)):
+        set_at = fences.get(f"{fence}:{trade.trade_id}")
+        if set_at is not None:
+            return api.PositionCloseV1(trade.symbol, step, sold, datetime.fromisoformat(set_at))
+    if any(o.live for o in exits):
+        return api.PositionCloseV1(trade.symbol, api.CloseStep.SELLING, sold, None)
+    if trade.exit_requested is not None:
+        return api.PositionCloseV1(trade.symbol, api.CloseStep.CANCELLING_STOP, sold, None)
+    return None
+
+
 class History:
     """Answers GET /days, /days/<date>, /bars and /performance. Thread safe; caches the last
     bars file read. Without `after`, day-v1 trades carry no prices after and no overshoot."""
@@ -497,6 +522,29 @@ class History:
             raise HistoryUnavailable(
                 f"database schema v{version}, this API reads v{len(MIGRATIONS)}")
         return store
+
+    def position_closes(self) -> tuple[api.PositionCloseV1, ...]:
+        """Every open trade whose close is under way or stuck (`close_of`), oldest first; none
+        while the database does not exist."""
+        store = self._open()
+        if store is None:
+            return ()
+        try:
+            trades = [trade_from_row(r) for r in store.query(
+                f"SELECT * FROM trades WHERE state IN ({marks(OPEN_TRADE_STATES)}) "
+                "ORDER BY opened_at, trade_id", OPEN_TRADE_STATES)]
+            fences = {r["name"]: r["set_at"] for r in store.query(
+                "SELECT name, set_at FROM fences")}
+            found = []
+            for trade in trades:
+                orders = [order_from_row(r) for r in store.query(
+                    "SELECT * FROM orders WHERE trade_id = ? ORDER BY rowid", (trade.trade_id,))]
+                close = close_of(trade, orders, fences)
+                if close is not None:
+                    found.append(close)
+            return tuple(found)
+        finally:
+            store.close()
 
     def entries(self, day: date, today: date) -> tuple[api.FlowStopV1, ...]:
         """Trades of this environment opened on `day` whose entry filled, oldest first, each

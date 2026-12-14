@@ -759,6 +759,22 @@ shipped: a reader takes a document without them as `null`.
 Every `positions` element (so also `position`) and every `trades_today` entry has `entry` and
 `entry_cause`, the first link of the protection chain (see "Entry send" below).
 
+GET /status also serves `closes` (added after version 1 shipped; GET /status only, read from the
+bot's database when the status is served, so status.json keeps the shape an older reader
+accepts; empty while no close is under way or stuck, and when the database cannot be read):
+`[{symbol, step, sold_quantity, since}]`, one per open position whose close is asked or stuck.
+`step` is `cancelling_stop` (a close was asked: an operator close, an emergency, a
+close_and_stop or the session's flatten; the broker stop is being cancelled, as the close sends
+nothing before that), `selling` (a closing order works), `refused` (the broker refused the
+closing order: the stop is placed again and the close waits for the operator, fence
+`exit-refused`), `not_filled` (the close did not fill in time, fence `exit-not-filled`) or
+`held` (asked outside the regular session: no closing order goes and the stop stays, fence
+`market-closed`). A stuck step wins over a working order. `sold_quantity` is what the trade's
+closing orders filled so far; `since` is when the stuck step's fence was set, `null` for
+`cancelling_stop` and `selling`. While the close works the position's `stop` may read `missing`:
+the close released it on purpose. A close that filled completely removes the position; its trade
+is then in `trades_today`.
+
 ### GET /quotes
 
 `quotes` is the bot's `quotes-v1` file: `{written_at, quotes: [{symbol, bid, ask, quoted_at,

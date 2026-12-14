@@ -217,6 +217,24 @@ class StopStep(StrEnum):
     STOPPED = "stopped"  # the drain ended: the last status this run writes
 
 
+class CloseStep(StrEnum):
+    """Where the close of one open position is (`PositionCloseV1`)."""
+
+    # A close was asked (an operator close, an emergency, a close_and_stop or the session's
+    # flatten); its broker stop is being cancelled, as the close sends nothing before that.
+    CANCELLING_STOP = "cancelling_stop"
+    SELLING = "selling"  # a closing order works; `sold_quantity` is what it filled so far
+    # The broker refused the closing order: the stop is placed again and the close waits for
+    # the operator (fence exit-refused).
+    REFUSED = "refused"
+    # The closing order did not fill in time: no other close is sent until the operator has
+    # looked (fence exit-not-filled).
+    NOT_FILLED = "not_filled"
+    # Asked outside the regular session: no closing order goes now and the stop stays
+    # (fence market-closed).
+    HELD = "held"
+
+
 # ---------------------------------------------------------------- status written by the bot
 
 
@@ -539,6 +557,17 @@ class ServedTradeV1(Trade):
 
 
 @dataclass(frozen=True)
+class PositionCloseV1:
+    """The close of one open position (`ServedStatusV1.closes`) while it is under way or stuck.
+    A close that filled completely removes the position; its trade is then in `trades_today`."""
+
+    symbol: str
+    step: CloseStep
+    sold_quantity: Decimal  # shares the trade's closing orders filled so far
+    since: datetime | None  # when the stuck step began (refused, not_filled, held); else null
+
+
+@dataclass(frozen=True)
 class ServedStatusV1(StatusV1):
     """The bot's status as GET /status serves it: status.json with the facts of the same run
     from the run facts file."""
@@ -559,6 +588,10 @@ class ServedStatusV1(StatusV1):
     # Added after v1 shipped: the broker this run trades with (RunFactsV1); null when the run
     # facts file is missing, unreadable or of another run, and from an older bot.
     broker_name: str | None = _added_later(None)
+    # Added after v1 shipped: every position whose close is under way or stuck, read from the
+    # bot's database when the status is served (status.json keeps the shape an older reader
+    # accepts); empty while none is, and when the database cannot be read.
+    closes: tuple[PositionCloseV1, ...] = _added_later(())
 
 
 def _init_values(document: Any, cls: type) -> dict[str, Any]:
@@ -572,8 +605,10 @@ def _served_trade(trade: Trade, versions: Mapping[str, str]) -> ServedTradeV1:
                                             versions.get(trade.entry.client_order_id or ""))})
 
 
-def served_status(status: StatusV1, facts: RunFactsV1 | None) -> ServedStatusV1:
-    """`status` with the facts of its own run: none when `facts` is missing or of another run."""
+def served_status(status: StatusV1, facts: RunFactsV1 | None,
+                  closes: tuple[PositionCloseV1, ...] = ()) -> ServedStatusV1:
+    """`status` with the facts of its own run (none when `facts` is missing or of another run)
+    and the closes under way."""
     if facts is None or status.run_id is None or facts.run_id != status.run_id:
         facts = None
     versions = ({} if facts is None else
@@ -587,7 +622,8 @@ def served_status(status: StatusV1, facts: RunFactsV1 | None) -> ServedStatusV1:
         "protection_in_force": () if facts is None else facts.protection_in_force,
         "realized_loss_week_usd": None if facts is None else facts.realized_loss_week_usd,
         "stop_out_streak": None if facts is None else facts.stop_out_streak,
-        "broker_name": None if facts is None else facts.broker_name})
+        "broker_name": None if facts is None else facts.broker_name,
+        "closes": closes})
 
 
 # ---------------------------------------------------------------- account written by the bot

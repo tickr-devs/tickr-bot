@@ -16,6 +16,7 @@ from baseline import load_baseline, write_baseline
 from tickr import cli, config
 from tickr.api import contract as api
 from tickr.api import reasons
+from tickr.api.history import close_of
 from tickr.broker.base import RateLimited
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
@@ -1801,3 +1802,50 @@ def test_a_position_whose_stop_the_bot_watches_says_so(tmp_path):
     position = bot.service.status().position
     assert position is not None and bot.engine.trade(t).trading_window is WindowKind.PRE
     assert position.stop == api.Stop(api.StopState.WATCHED, D("9.80"), None)
+
+
+def closes_now(bot: Bot) -> list[api.PositionCloseV1]:
+    """What GET /status serves as `closes`, from the bot's own database."""
+    fences = {name: set_at for name, _, set_at in bot.engine.fence_rows()}
+    found = [close_of(t, bot.engine.orders(t.trade_id), fences) for t in bot.engine.trades()]
+    return [c for c in found if c is not None]
+
+
+def test_each_step_of_a_position_close_is_served(tmp_path):
+    bot = Bot(tmp_path)
+    t = opened(bot)
+    bot.service.state = api.BotState.RUNNING
+    assert closes_now(bot) == []
+    bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    assert closes_now(bot) == [
+        api.PositionCloseV1("ABC", api.CloseStep.CANCELLING_STOP, D(0), None)]
+    while not any(o.leg is Leg.EXIT for o in bot.engine.orders(t)):
+        bot.engine.step()
+    (close,) = [o for o in bot.engine.orders(t) if o.leg is Leg.EXIT]
+    bot.broker.fill(close.client_order_id, D(1), D(10))
+    bot.engine.step()
+    assert closes_now(bot) == [api.PositionCloseV1("ABC", api.CloseStep.SELLING, D(1), None)]
+    bot.broker.fill(close.client_order_id, D(1), D(10))  # the other share
+    for _ in range(3):
+        bot.engine.step()
+    assert closes_now(bot) == []  # sold: the trade is in trades_today now
+    assert bot.service.status().positions == ()
+    (done,) = bot.service.status().trades_today
+    assert done.exit_reason == "operator-flatten"
+
+
+def test_a_refused_close_is_served_with_when_it_was_refused(tmp_path):
+    broker = Recorder()
+    bot = Bot(tmp_path, broker=broker)
+    t = opened(bot)
+    broker.script("refuse")
+    bot.service.state = api.BotState.RUNNING
+    bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    for _ in range(6):
+        bot.engine.step()
+    (close,) = closes_now(bot)
+    assert (close.step, close.sold_quantity) == (api.CloseStep.REFUSED, D(0))
+    (fence,) = [f for f in bot.service.status().fences if f.kind == f"{Fence.EXIT_REFUSED}:{t}"]
+    assert close.since == fence.since
