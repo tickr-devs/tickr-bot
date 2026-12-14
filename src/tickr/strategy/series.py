@@ -12,8 +12,9 @@ minute at a time.
 What a series keeps is what the strategy asked for in its `SeriesNeeds`: the EMA and ATR
 periods it reads, how many latest bars (of any session) and latest bars of the current session
 its setups look at, and the prior sessions' cumulative volume by minute for relative volume.
-Older bars are folded into the state and not kept, so one series is a few kilobytes whatever the
-history length.
+Older bars are folded into the state and not kept. The prior sessions are kept as one summed
+cumulative-volume profile (one number per distinct bar time of those sessions, a few hundred),
+so a series is some tens of kilobytes whatever the history length.
 
 The current session is the trailing bars that share the New York date of the latest bar
 (`indicators.current_session`): its sums restart when a bar of a new date is appended.
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import bisect
 import copy
+from array import array
 from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -49,13 +51,16 @@ class SeriesNeeds:
     """Latest bars kept, of any session (the setups' windows)."""
     session_tail_bars: int
     """Latest bars of the current session kept."""
+    volume_sessions: int = 0
+    """Prior sessions relative volume averages over (0: relative volume not read)."""
 
     def covers(self, other: SeriesNeeds) -> bool:
         """True when a series kept for these needs serves `other` too."""
         return (set(other.ema_periods) <= set(self.ema_periods)
                 and set(other.atr_periods) <= set(self.atr_periods)
                 and other.tail_bars <= self.tail_bars
-                and other.session_tail_bars <= self.session_tail_bars)
+                and other.session_tail_bars <= self.session_tail_bars
+                and other.volume_sessions in (0, self.volume_sessions))
 
 
 class _Ema:
@@ -93,29 +98,61 @@ class _Atr:
             self.value = (self.value * (self.period - 1) + true_range) / self.period
 
 
+WHOLE_LIMIT = 2**63  # a signed 64-bit array item holds whole numbers below this
+
+
 @dataclass(frozen=True)
 class _Profile:
-    """One prior session's cumulative volume by New York minute: `volumes[i]` is the volume of
-    the bars at or before `times[i]`."""
+    """The prior sessions' cumulative volume by New York time, summed over the sessions that
+    relative volume averages: `sums[i]` is `sum(cumulative_volume_until(session, times[i]) for
+    session in used)`, the numerator `indicators.relative_volume` divides by their count, for
+    every time a bar of a used session starts at (in microseconds of the day). Between two such
+    times the sum is the earlier one's; before the first it is zero. One entry per distinct bar
+    time, so a series keeps a few hundred numbers instead of the sessions' bars."""
 
-    times: tuple[time, ...]
-    volumes: tuple[Decimal, ...]
+    times: array[int]
+    sums: array[int] | tuple[Decimal, ...]
+    """Whole numbers written without exponent (as stock volumes are) as integers, 8 bytes each;
+    anything else as the Decimals themselves."""
 
     @classmethod
-    def of(cls, bars: Sequence[Bar]) -> _Profile:
-        times: list[time] = []
-        volumes: list[Decimal] = []
-        total = ZERO
-        for bar in bars:
-            total += bar.volume
-            times.append(bar.start.astimezone(NEW_YORK).time())
-            volumes.append(total)
-        return cls(tuple(times), tuple(volumes))
+    def of(cls, sessions: Sequence[Sequence[Bar]]) -> _Profile:
+        per_session = []
+        for bars in sessions:
+            # each session's volume by time, in time order (a bar list out of order sums the
+            # same whole-number volumes, Decimal addition being exact for them)
+            timed = sorted((_micros(bar.start.astimezone(NEW_YORK).time()), bar.volume)
+                           for bar in bars)
+            times, volumes, total = [], [], ZERO
+            for at, volume in timed:
+                total += volume
+                times.append(at)
+                volumes.append(total)
+            per_session.append((times, volumes))
+        every = sorted({at for times, _ in per_session for at in times})
+        sums = []
+        for at in every:
+            total = ZERO
+            for times, volumes in per_session:
+                index = bisect.bisect_right(times, at)
+                total += volumes[index - 1] if index else ZERO
+            sums.append(total)
+        whole = all(v.as_tuple().exponent == 0 and abs(v) < WHOLE_LIMIT for v in sums)
+        return cls(array("q", every), array("q", (int(v) for v in sums)) if whole
+                   else tuple(sums))
 
     def until(self, at: time) -> Decimal:
-        """`indicators.cumulative_volume_until` of the session at `at`."""
-        index = bisect.bisect_right(self.times, at)
-        return self.volumes[index - 1] if index else ZERO
+        """The sum over the used sessions of their volume at or before `at`."""
+        index = bisect.bisect_right(self.times, _micros(at))
+        if not index:
+            return ZERO
+        value = self.sums[index - 1]
+        return value if isinstance(value, Decimal) else Decimal(value)
+
+
+def _micros(at: time) -> int:
+    """Microseconds since midnight: orders New York times as `time` comparison does."""
+    return ((at.hour * 60 + at.minute) * 60 + at.second) * 1_000_000 + at.microsecond
 
 
 class SymbolSeries:
@@ -126,7 +163,9 @@ class SymbolSeries:
         self.symbol = symbol
         self.needs = needs
         self.prior_count = len(prior_sessions)
-        self._profiles = tuple(_Profile.of(s) for s in prior_sessions)
+        used = needs.volume_sessions
+        self._profile = (_Profile.of(prior_sessions[-used:])
+                         if used and len(prior_sessions) >= used else None)
         self.count = 0
         self.consistent = True
         self._emas = {p: _Ema(p) for p in needs.ema_periods}
@@ -223,12 +262,14 @@ class SymbolSeries:
         return self._session_price_volume / self.session_volume
 
     def relative_volume(self, sessions: int) -> Decimal | None:
-        """`indicators.relative_volume(current session, prior sessions, sessions)`."""
-        if self.session_count == 0 or self.prior_count < sessions:
+        """`indicators.relative_volume(current session, prior sessions, sessions)`, for the
+        `needs.volume_sessions` sessions (ValueError for another count)."""
+        if sessions != self.needs.volume_sessions:
+            raise ValueError(f"kept for {self.needs.volume_sessions} sessions, {sessions} asked")
+        if self.session_count == 0 or self._profile is None:
             return None
         assert self._session_time is not None
-        until = self._session_time
-        average = sum((p.until(until) for p in self._profiles[-sessions:]), ZERO) / sessions
+        average = self._profile.until(self._session_time) / sessions
         if average <= ZERO:
             return None
         return self.session_volume / average

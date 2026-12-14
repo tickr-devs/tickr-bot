@@ -980,7 +980,7 @@ def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp
     built from the context's bars; a replaced bar rebuilds it from the history."""
     from tickr.strategy.series import SeriesNeeds, SymbolSeries
 
-    needs = SeriesNeeds((2, 4), (3,), 3, 2)
+    needs = SeriesNeeds((2, 4), (3,), 3, 2, 5)
     rig = Rig(tmp_path)
     rig.strategy.series_needs = needs
     rig.evaluator._needs = needs
@@ -1009,3 +1009,31 @@ def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp
     rig.now = NOW + timedelta(minutes=2)
     rig.evaluator.tick(Market(["ABC"]))
     check(rig.strategy.seen[-1])
+
+
+def test_a_kept_series_does_not_keep_its_history_alive(tmp_path):
+    """The reader's memory cap bounds the histories: a kept series refers to its history only
+    weakly, and one built from a history no longer held is built again."""
+    import gc
+    import weakref
+
+    from tickr.strategy.series import SeriesNeeds
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+    rig = Rig(tmp_path)
+    rig.strategy.series_needs = needs
+    rig.evaluator._needs = needs
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    first = rig.strategy.seen[-1].series
+    history = rig.evaluator._kept["ABC"].history
+    assert history is not None and history() is not None
+    rig.strategy.seen.clear()
+    rig.evaluator.contexts = []
+    rig.evaluator.history._memory.clear()  # pushed out of the reader's memory
+    gc.collect()
+    assert history() is None
+    rig.now = NOW + timedelta(minutes=1)
+    rig.evaluator.tick(Market(["ABC"]))
+    assert rig.strategy.seen[-1].series is not first  # rebuilt from the history read again
+    assert isinstance(rig.evaluator._kept["ABC"].history, weakref.ref)

@@ -60,8 +60,12 @@ def test_every_value_equals_the_indicator_functions(seed):
     prior, today = history(rng)
     bars = [b for s in prior for b in s] + today
     series = SymbolSeries(SYMBOL, NEEDS, prior)
+    volume = {k: SymbolSeries(SYMBOL, replace(NEEDS, volume_sessions=k), prior)
+              for k in (1, 2, 3, 4)}
     for n, bar in enumerate(bars, start=1):
         series.append(bar)
+        for kept in volume.values():
+            kept.append(bar)
         upto = bars[:n]
         closes = [b.close for b in upto]
         session = ind.current_session(upto)
@@ -74,8 +78,8 @@ def test_every_value_equals_the_indicator_functions(seed):
         assert series.session_dollar_volume == ind.dollar_volume(session)
         assert series.session_count == len(session)
         for k in (1, 2, 3):
-            assert series.relative_volume(k) == ind.relative_volume(session, prior, k)
-        assert series.relative_volume(4) is None  # three prior sessions given
+            assert volume[k].relative_volume(k) == ind.relative_volume(session, prior, k)
+        assert volume[4].relative_volume(4) is None  # three prior sessions given
         assert series.tail() == tuple(upto[-NEEDS.tail_bars:])
         assert series.session_tail() == tuple(session[-NEEDS.session_tail_bars:])
 
@@ -102,10 +106,30 @@ def test_another_symbol_or_an_older_start_is_inconsistent_for_good():
     assert not other.consistent
 
 
+def test_relative_volume_only_for_the_sessions_kept():
+    prior, today = history(random.Random(4))
+    series = SymbolSeries.of(SYMBOL, today, prior, replace(NEEDS, volume_sessions=2))
+    with pytest.raises(ValueError):
+        series.relative_volume(3)
+
+
+def test_prior_sessions_out_of_time_order_give_the_same_relative_volume():
+    prior, today = history(random.Random(5))
+    shuffled = [list(reversed(s)) for s in prior]
+    needs = replace(NEEDS, volume_sessions=3)
+    ordered = SymbolSeries.of(SYMBOL, today, prior, needs)
+    assert SymbolSeries.of(SYMBOL, today, shuffled, needs).relative_volume(3) == (
+        ordered.relative_volume(3)) == ind.relative_volume(
+        ind.current_session(today), shuffled, 3)
+
+
 def test_needs_cover():
     assert NEEDS.covers(SeriesNeeds((9,), (14,), 6, 13))
     assert not NEEDS.covers(SeriesNeeds((10,), (14,), 6, 13))
     assert not NEEDS.covers(SeriesNeeds((9,), (14,), 7, 0))
+    five = replace(NEEDS, volume_sessions=5)
+    assert five.covers(NEEDS) and not NEEDS.covers(five)
+    assert not five.covers(replace(NEEDS, volume_sessions=4))
 
 
 def v3_strategy():
@@ -156,3 +180,12 @@ def test_a_series_that_does_not_serve_the_strategy_is_not_used():
     plain = SymbolContext(SYMBOL, bars, tuple(prior), sizing=SIZING)
     assert strategy.series(replace(plain, series=narrow)) is not narrow
     assert strategy.evaluate(replace(plain, series=narrow)) == strategy.evaluate(plain)
+
+
+@pytest.mark.parametrize("volume", ["1.5", "100.0", "7E+2"])
+def test_volumes_not_written_as_plain_whole_numbers_keep_their_decimals(volume):
+    prior, today = history(random.Random(6))
+    prior = [[replace(b, volume=Decimal(volume)) for b in s] for s in prior]
+    series = SymbolSeries.of(SYMBOL, today, prior, replace(NEEDS, volume_sessions=3))
+    expected = ind.relative_volume(ind.current_session(today), prior, 3)
+    assert str(series.relative_volume(3)) == str(expected)

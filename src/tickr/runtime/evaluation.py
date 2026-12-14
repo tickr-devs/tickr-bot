@@ -42,6 +42,7 @@ ever ends the trading loop.
 from __future__ import annotations
 
 import json
+import weakref
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -142,7 +143,7 @@ class _Kept:
     appended), then appended with each minute's new bars of the session (`folded`: the bars in
     it, the very objects the bar source returned)."""
 
-    history: SessionHistory | None
+    history: weakref.ref[SessionHistory] | None  # the history it was built from, not kept alive
     session_open: datetime
     base: SymbolSeries
     series: SymbolSeries
@@ -481,10 +482,12 @@ class Evaluator:
         session_open = self._session_open
         assert session_open is not None  # set with the session before any read
         kept = self._kept.get(symbol)
-        if kept is None or kept.history is not history or kept.session_open != session_open:
+        if kept is None or kept.session_open != session_open or (
+                (None if kept.history is None else kept.history()) is not history):
             base = SymbolSeries.of(symbol, () if history is None else history.bars, prior,
                                    self._needs)
-            kept = _Kept(history, session_open, base, base.copy(), (), today_bars[-1].start)
+            kept = _Kept(None if history is None else weakref.ref(history), session_open, base,
+                         base.copy(), (), today_bars[-1].start)
             self._kept[symbol] = kept
         held = kept.folded
         if len(today_bars) < len(held) or any(

@@ -315,7 +315,8 @@ class PriceActionV1:
         the latest bars of the longer setup window."""
         s = self.settings
         return SeriesNeeds((s.fast_ema_period, s.slow_ema_period), (s.atr_period,),
-                           max(s.lookback_bars + 1, s.impulse_bars + s.base_bars), 0)
+                           max(s.lookback_bars + 1, s.impulse_bars + s.base_bars), 0,
+                           s.relative_volume_sessions)
 
     def series(self, context: SymbolContext) -> SymbolSeries:
         """The platform's running series of the context when it serves this strategy, else
