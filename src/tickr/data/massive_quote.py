@@ -1,7 +1,8 @@
-"""One-off quotes from Massive REST for the manual probe commands (`tickr probe-*`,
-`tickr check-quote`): the last NBBO of each symbol asked, one request per symbol
-(`[massive] last_quote_path`). The bot itself takes every quote from the Massive stream
-(runtime.massive_market); nothing here runs in `tickr run`.
+"""One-off quotes from Massive REST: the last NBBO of each symbol asked, one request per symbol
+(`[massive] last_quote_path`), for the manual probe commands (`tickr probe-*`, `tickr
+check-quote`) and, in `tickr run`, for a bot-watched symbol whose live stream subscription has
+no book yet (runtime.extended_watch). Every other quote the bot uses comes from the Massive
+stream (runtime.massive_market).
 
 A quote without a positive bid and ask, a size or a time, or with the bid above the ask, is
 refused (`MarketDataError`), never filled in. The field names (`p`/`P` bid/ask, `s`/`S` sizes)
