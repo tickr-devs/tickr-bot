@@ -55,7 +55,7 @@ from tickr.broker.base import BrokerError
 from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerRow, ScreenerSession
-from tickr.data.history import HistoryRead, HistoryReader, SessionHistory
+from tickr.data.history import HistoryCause, HistoryRead, HistoryReader, SessionHistory
 from tickr.engine.core import Engine, Leg
 from tickr.observers.runner import ObserverFeed, Whole
 from tickr.runtime.entries import EntryDesk, daily_loss_room
@@ -152,7 +152,8 @@ class _Kept:
     base: SymbolSeries | None = None
     series: SymbolSeries | None = None
     bars: list[Bar] = field(default_factory=list)
-    used: datetime | None = None  # start of the latest bar it was evaluated on
+    used: datetime | None = None  # the minute (bar start) it was last evaluated on
+    restarts: int = 0  # reads that started the session again (`first` 0): observers compare
     first: int = 0  # the latest read: its bars are the session's `first` .. `count` - 1
     fresh: tuple[Bar, ...] = ()
 
@@ -359,6 +360,7 @@ class Evaluator:
             self._reloaded(bar_start, histories.reloads)
             for symbol in owns:
                 kept, history = read[symbol], None
+                kept.used = bar_start
                 if symbol in wanted:
                     error, history = self._history(histories, symbol, today)
                     if error is not None:
@@ -367,7 +369,9 @@ class Evaluator:
                                              "stage": stage + "history", "symbol": symbol,
                                              "error": error}, after + rest())
                         return True
-                    self._build(symbol, kept, history)
+                    refused = histories.refused.get(symbol)
+                    self._build(symbol, kept, history, lasting=refused is None
+                                or refused.cause != HistoryCause.CACHE)
                 if late is not None:
                     self._evaluate(symbol, kept, history, positions.get(symbol), now,
                                    session_open, late_quote=late.get(symbol), late=True)
@@ -399,30 +403,35 @@ class Evaluator:
             if kept is None or kept.session_open != session_open:
                 kept = self._kept[symbol] = _Kept(session_open)
             if answer.first == 0:  # from the session's first bar
+                kept.restarts += 1
                 kept.bars = []
                 kept.series = None if kept.base is None else kept.base.copy()
-            kept.bars.extend(answer.bars)
-            if kept.series is not None:
-                kept.series.extend(answer.bars)
-                if self._needs is not None:
-                    kept.bars = []  # in the series now
+            if kept.base is not None and kept.series is not None:
+                kept.series.extend(answer.bars)  # in the series: no bar list kept
+            else:
+                kept.bars.extend(answer.bars)
             kept.revision, kept.count = answer.revision, answer.count
             kept.first, kept.fresh = answer.first, answer.bars
             out[symbol] = kept
         return out
 
-    def _build(self, symbol: str, kept: _Kept, history: SessionHistory | None) -> None:
+    def _build(self, symbol: str, kept: _Kept, history: SessionHistory | None, *,
+               lasting: bool) -> None:
         """A series-reading strategy's base from the history (none when refused: the strategy
         then refuses for too little history, as on a bar list), and the series of the session
-        read so far. Nothing for a strategy that reads no series."""
+        read so far. Nothing for a strategy that reads no series. A refusal the reader does
+        not remember (`lasting` false: a cache file it could not use) keeps no base: this
+        minute's series is of the session alone, and the next minute asks the history again
+        with the session's bars still held."""
         if self._needs is None:
             return
         prior = () if history is None else tuple(history.bars_of(d) for d in history.sessions)
-        kept.base = SymbolSeries.of(symbol, () if history is None else history.bars, prior,
-                                    self._needs)
-        kept.series = kept.base.copy()
+        base = SymbolSeries.of(symbol, () if history is None else history.bars, prior,
+                               self._needs)
+        kept.series = base.copy()
         kept.series.extend(kept.bars)
-        kept.bars = []
+        if lasting:
+            kept.base, kept.bars = base, []
 
     def _reloaded(self, bar_start: datetime, count: int) -> None:
         """Add `count` histories read back from disk to the minute of `bar_start`; a minute
@@ -494,7 +503,6 @@ class Evaluator:
                                                      for d in history.sessions)
             bars = (() if history is None else tuple(history.bars)) + tuple(kept.bars)
             last = kept.bars[-1]
-        kept.used = last.start
         quote, previous = ((late_quote, None) if late
                            else self.inbox.latest_and_previous(symbol))
         if position is not None and not late:
@@ -529,7 +537,7 @@ class Evaluator:
                               now=self.now(), last_bar=last,
                               previous_quote=previous)
         self.contexts.append(ObserverFeed(
-            context, kept.first, kept.count, kept.fresh,
+            context, kept.first, kept.count, kept.fresh, kept.restarts,
             self._whole(symbol, kept.session_open, last.start) if series is not None
             else lambda whole=(bars, prior, kept.count): whole))
 

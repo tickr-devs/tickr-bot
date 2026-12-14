@@ -507,7 +507,7 @@ def test_an_evaluation_whose_history_cannot_be_read_now_is_dropped(tmp_path):
     fake = Fake()
     observers, _ = observer_set(tmp_path, fake)
     ctx = context()
-    (dropped,) = observers.on_evaluation(ObserverFeed(ctx, 0, 3, ctx.bars, lambda: None),
+    (dropped,) = observers.on_evaluation(ObserverFeed(ctx, 0, 3, ctx.bars, 1, lambda: None),
                                          START + 3 * M1)
     assert "history not readable now" in dropped.cause
     assert observers.on_evaluation(feed(ctx), START + 3 * M1) == ()  # whole the next time
@@ -645,3 +645,22 @@ def test_whole_histories_per_pass_are_capped_and_the_rest_wait(tmp_path):
     assert observers.on_evaluation(feed(SymbolContext("XYZ", bars(4, "XYZ"))), later) == ()
     assert settle(observers) == (dropped,) and observers.close(5)
     assert [s.symbol for s in fake.seen] == ["ABC", "ABC", "XYZ"]
+
+
+def test_a_restart_never_sent_is_seen_even_without_a_new_bar(tmp_path):
+    """A read that started the session again (a repaired bar) but was not sent leaves the
+    same count; its restart mark still makes the next send whole."""
+    from tickr.observers.runner import ObserverFeed
+
+    ctx = context(3)
+    encoder = _Encoder(timedelta.max)
+    sent, commit = encoder.message(ctx, ObserverFeed(ctx, 0, 3, ctx.bars, 1,
+                                                     lambda: (ctx.bars, (), 3)), START + 3 * M1)
+    commit()
+    repaired = replace(ctx, bars=(replace(ctx.bars[0], close=Decimal(11)), *ctx.bars[1:]))
+    unsent = ObserverFeed(repaired, 0, 3, repaired.bars, 2, lambda: (repaired.bars, (), 3))
+    assert encoder.message(repaired, unsent, START + 3 * M1) is not None  # never committed
+    later = ObserverFeed(repaired, 3, 3, (), 2, lambda: (repaired.bars, (), 3))
+    assert encoder.whole(later)
+    sent, _ = encoder.message(repaired, later, START + 4 * M1)
+    assert sent[5:7] == (0, repaired.bars)

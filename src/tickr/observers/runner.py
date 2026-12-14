@@ -142,14 +142,17 @@ of those bars are the session's)."""
 class ObserverFeed:
     """One active evaluation for the observers: its context, and the session's bars as the
     evaluation read them: `fresh` are bars `first` .. `count` - 1 of the session (`first` 0:
-    read from the session's first bar). `whole()` reads the history and the session so far
-    (None when it cannot now: the observers then skip this evaluation); it is called only for
-    a symbol the child does not hold up to `first`."""
+    read from the session's first bar). `restarts` counts the reads of this symbol that
+    started from the first bar, sent or not, so a restart the child never got is seen even
+    when it brought no new bar. `whole()` reads the history and the session so far (None when
+    it cannot now: the observers then skip this evaluation); it is called only for a symbol
+    the child does not hold up to `first` of the same restart."""
 
     context: SymbolContext
     first: int
     count: int
     fresh: tuple[Any, ...]
+    restarts: int
     whole: Callable[[], Whole | None]
 
 
@@ -160,7 +163,8 @@ class _Encoder:
 
     def __init__(self, forget_after: timedelta) -> None:
         self.forget_after = forget_after
-        self._held: dict[str, tuple[int, int]] = {}  # symbol -> (bars held, session bars held)
+        # symbol -> (bars held, session bars held, the feed's restarts when they were sent)
+        self._held: dict[str, tuple[int, int, int]] = {}
         self._last: dict[str, datetime] = {}
 
     def held(self, symbol: str) -> bool:
@@ -169,7 +173,8 @@ class _Encoder:
     def whole(self, feed: ObserverFeed) -> bool:
         """True when the next message of this symbol must carry its whole history."""
         held = self._held.get(feed.context.symbol)
-        return held is None or feed.first == 0 or held[1] != feed.first
+        return (held is None or feed.first == 0 or held[1] != feed.first
+                or held[2] != feed.restarts)
 
     def message(self, frozen: SymbolContext, feed: ObserverFeed,
                 at: datetime) -> tuple[tuple[Any, ...], Callable[[], None]] | None:
@@ -184,11 +189,11 @@ class _Encoder:
             if got is None:
                 return None
             tail, prior, session = got
-            base, held = 0, (len(tail), session)
+            base, held = 0, (len(tail), session, feed.restarts)
         else:
-            length, _ = self._held[symbol]
+            length = self._held[symbol][0]
             base, tail, prior = length, feed.fresh, None
-            held = (length + len(tail), feed.count)
+            held = (length + len(tail), feed.count, feed.restarts)
         message = ("eval", symbol, at, frozen.quote, prior, base, tail, tuple(stale),
                    frozen.session_open, frozen.sizing)
 

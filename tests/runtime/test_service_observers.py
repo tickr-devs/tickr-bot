@@ -66,7 +66,7 @@ class Evaluator:
         bars = tuple(context.bars)
         first = len(bars) if context.symbol in self.fed else 0
         self.fed.add(context.symbol)
-        return ObserverFeed(context, first, len(bars), bars[first:],
+        return ObserverFeed(context, first, len(bars), bars[first:], 1,
                             lambda: (bars, (), len(bars)))
 
 

@@ -150,7 +150,7 @@ def bars(n, symbol):
     return tuple(Bar(symbol, START + i * M1, p, p, p, p, Decimal(100)) for i in range(n))
 def feed(context):
     bars = context.bars
-    return ObserverFeed(context, 0, len(bars), bars, lambda: (bars, (), len(bars)))
+    return ObserverFeed(context, 0, len(bars), bars, 1, lambda: (bars, (), len(bars)))
 '''
 
 

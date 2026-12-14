@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from baseline import load_baseline
@@ -996,3 +997,48 @@ def test_the_observers_get_the_new_bars_and_the_whole_history_on_ask(tmp_path, s
     (later,) = rig.evaluator.contexts
     assert (later.first, later.count) == (5, 7)
     assert [b.start.minute for b in later.fresh] == [35, 36]
+
+
+def _series_rig(tmp_path, **kw) -> Rig:
+    from tickr.strategy.series import SeriesNeeds
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+    rig = Rig(tmp_path, **kw)
+    rig.strategy.series_needs = needs
+    rig.evaluator._needs = needs
+    return rig
+
+
+def test_a_quiet_symbol_keeps_its_series_while_it_is_evaluated(tmp_path):
+    """Kept by the minute it was evaluated in, not by its latest bar: a symbol with no new bar
+    for minutes reads its history once and builds its base once."""
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")  # its last bar is 09:35; nothing after
+    for minute in range(5):
+        rig.now = NOW + timedelta(minutes=minute)
+        rig.evaluator.tick(Market(["ABC"]))
+    assert len(rig.strategy.seen) == 5
+    assert len(bars_calls(rig, "bars_before")) == 1
+    assert len({id(c.series) for c in rig.strategy.seen}) == 1  # one series, never rebuilt
+
+
+def test_a_cache_refusal_keeps_no_base_and_the_history_is_asked_again(tmp_path):
+    """The reader does not remember a refusal of its own cache, so neither does the series:
+    the next minute asks the history again and builds the base with it."""
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    reader = rig.evaluator.history
+    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", "CACHE", "unreadable")},
+                           None, 0)]
+
+    def prior_sessions(symbols, before, sessions):
+        return answers.pop() if answers else reader.prior_sessions(symbols, before, sessions)
+
+    rig.evaluator.history = SimpleNamespace(prior_sessions=prior_sessions)
+    rig.evaluator.tick(Market(["ABC"]))
+    first = rig.strategy.seen[-1].series
+    assert first.prior_count == 0 and first.count == 5  # the session alone this minute
+    rig.now = NOW + timedelta(minutes=1)
+    rig.evaluator.tick(Market(["ABC"]))
+    later = rig.strategy.seen[-1].series
+    assert later.prior_count == 5 and later.count == 15 + 6

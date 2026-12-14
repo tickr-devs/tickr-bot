@@ -13,6 +13,7 @@ from tickr.strategy.base import SymbolContext
 class Feeder:
     def __init__(self) -> None:
         self.read: dict[str, tuple[Any, ...]] = {}
+        self.restarts: dict[str, int] = {}
 
     def __call__(self, context: SymbolContext) -> ObserverFeed:
         bars = tuple(context.bars)
@@ -20,5 +21,7 @@ class Feeder:
         held = self.read.get(context.symbol, ())
         first = len(held) if held and bars[:len(held)] == held else 0
         self.read[context.symbol] = bars
-        return ObserverFeed(context, first, len(bars), bars[first:],
+        restarts = self.restarts.get(context.symbol, 0) + (first == 0)
+        self.restarts[context.symbol] = restarts
+        return ObserverFeed(context, first, len(bars), bars[first:], restarts,
                             lambda: (bars, prior, len(bars)))
