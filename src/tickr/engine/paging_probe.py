@@ -7,14 +7,14 @@ forward when several entries fill together; with 20 slots a day holds more order
 rows one page was seen to hold, so the page size, the paging with a window and the rows' order
 must be known before the fills-together bound relies on it (review of #629).
 
-1. `[probe] paging_orders` BUY LIMIT DAY ALL orders of `[probe] quantity` share(s), each
-   `[probe] paging_far_percent` below the bid and one tick below the one before (Webull
-   refuses an order identical to a working one), so none can fill. Each is placed, read back by
-   Detail, cancelled and proven over before the next; one is sent every
-   `[probe] paging_send_interval_seconds`, within the place budget.
-2. Today's history window is read page by page (up to `[probe] history_max_pages`, the window
-   with every page): per page the row count, our rows, the place times in page order, whether a
-   next page is offered and which of this run's orders it lists.
+1. `[brokers.webull.probe] paging_orders` BUY LIMIT DAY ALL orders of `[brokers.webull.probe]
+   quantity` share(s), each `[brokers.webull.probe] paging_far_percent` below the bid and one tick
+   below the one before (Webull refuses an order identical to a working one), so none can fill. Each
+   is placed, read back by Detail, cancelled and proven over before the next; one is sent every
+   `[brokers.webull.probe] paging_send_interval_seconds`, within the place budget.
+2. Today's history window is read page by page (up to `[brokers.webull.probe] history_max_pages`,
+   the window with every page): per page the row count, our rows, the place times in page order,
+   whether a next page is offered and which of this run's orders it lists.
 
 Answers: the page size (the row count of a full page), whether paging with a window works (a
 second page, no repeated key, no row on two pages), whether every order of the run is listed,
@@ -93,7 +93,7 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
     """The two steps; returns the exit code. The caller holds the bot's lock. An order not
     proven over stops the run before any further order; the final broker read always runs and
     decides the exit code."""
-    probe_cfg = config.probe
+    probe_cfg = config.webull_probe
     started = now()
     probe = Probe(config, broker, market, symbol, Evidence(folder), now, sleep, out,
                   run_tag=f"{started.astimezone(UTC):%H%M%S}")
@@ -111,7 +111,8 @@ def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder
             require_flat(broker)
             quote = probe.quote()
             if quote.ask > probe_cfg.max_price_usd:
-                raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+                raise ManualRefused(
+                    f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
             limit = floor_tick(quote.bid * (1 - probe_cfg.paging_far_percent / PERCENT))
             poll = float(config.orders.detail_poll_seconds)
             for n in range(probe_cfg.paging_orders):
@@ -187,17 +188,17 @@ def open_page_answers(pages: list[dict[str, Any]], placed: list[str]) -> dict[st
 def run_open_orders(config: Config, broker: Broker, market: QuoteSource, symbol: str,
                     folder: Path, *, now: Clock, sleep: Sleep, out: Out, session: str,
                     session_end: datetime) -> int:
-    """Probe H2d: `[probe] open_orders_paging_orders` far BUY LIMIT orders placed one by one
-    and kept working, the open-orders list read page by page (up to the environment's
+    """Probe H2d: `[brokers.webull.probe] open_orders_paging_orders` far BUY LIMIT orders placed one
+    by one and kept working, the open-orders list read page by page (up to the environment's
     `open_orders_max_pages`), then every order cancelled and proven over, one by one. Each
     order is written to the evidence file before its one request, never resent; an unknown
     outcome is read back by Detail. An order Detail shows terminal while it should work
     (filled or rejected), or a share of the symbol held before the next order (an earlier
-    order filled), stops the placing at once; the cancels always run. Refused within `[probe]
-    open_orders_end_margin_minutes` of the session's end. Every order of the run stays in
-    that day's order history (H2c: one page held 87 rows). Returns the exit
+    order filled), stops the placing at once; the cancels always run. Refused within
+    `[brokers.webull.probe] open_orders_end_margin_minutes` of the session's end. Every order of the
+    run stays in that day's order history (H2c: one page held 87 rows). Returns the exit
     code; the caller holds the bot's lock."""
-    probe_cfg = config.probe
+    probe_cfg = config.webull_probe
     started = now()
     probe = Probe(config, broker, market, symbol, Evidence(folder), now, sleep, out,
                   run_tag=f"{started.astimezone(UTC):%H%M%S}")
@@ -221,7 +222,8 @@ def run_open_orders(config: Config, broker: Broker, market: QuoteSource, symbol:
             require_flat(broker)
             quote = probe.quote()
             if quote.ask > probe_cfg.max_price_usd:
-                raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+                raise ManualRefused(
+                    f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
             limit = floor_tick(quote.bid * (1 - probe_cfg.paging_far_percent / PERCENT))
             for n in range(probe_cfg.open_orders_paging_orders):
                 # Any earlier order may fill while later ones are placed (a falling stock, no

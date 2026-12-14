@@ -12,6 +12,7 @@ from tickr.broker.base import (
     AccountBalance,
     AccountSnapshot,
     Acknowledgement,
+    BrokerCapabilities,
     BrokerError,
     BrokerFill,
     CashTrade,
@@ -36,6 +37,10 @@ from tickr.types import (
 
 # Webull's refusal code for an order identical to a working one (docs/webull-facts.md).
 DUPLICATE_ORDER = "OPENAPI_ORDER_RISK_RULE_DUPLICATE_ORDER_CHECK"
+
+# The fake's default profile: Webull's (`[brokers.webull]` in config/bot.toml), so a test that
+# names no profile sees the broker the bot trades with.
+WEBULL_CAPABILITIES = BrokerCapabilities(name="Webull", client_order_id_max_length=32)
 
 
 @dataclass
@@ -79,6 +84,7 @@ class FakeBroker:
     tradability_reads: int = 0
     cent_rows: bool = False
     tradability_budget: bool = True  # what can_read_tradability() answers
+    capabilities: BrokerCapabilities = WEBULL_CAPABILITIES
 
     def script(self, *outcomes: str) -> None:
         self.outcomes.extend(outcomes)
@@ -126,7 +132,7 @@ class FakeBroker:
     def open_orders(self) -> list[OrderDetail]:
         return [self._row(o) for o in self.orders.values() if not o.state.terminal]
 
-    def order_history(self, wanted: Collection[str], max_pages: int) -> list[OrderDetail]:  # noqa: ARG002 - one page
+    def order_history(self, wanted: Collection[str]) -> list[OrderDetail]:  # noqa: ARG002 - one page
         """Every order, as Detail shows it, but those in `history_hidden` (not listed yet);
         raises BrokerError while `history_down`."""
         self.history_reads += 1

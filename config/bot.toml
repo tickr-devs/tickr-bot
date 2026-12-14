@@ -309,8 +309,6 @@ extended_exit_slow_seconds = 60
 client_order_id_prefix = "ap-"
 # Prefix of probe client order ids; leftovers with it block the bot start; read by runtime.
 probe_client_order_id_prefix = "probe-"
-# Maximum client order id length in characters (Webull US stock limit); read by orders.
-client_order_id_max_length = 32
 # Seconds between Detail polls of a working order; read by orders (must fit the request budget).
 detail_poll_seconds = 3
 # Extra attempts to place a rejected protective stop before exiting the position; read by protection.
@@ -343,16 +341,13 @@ stop_listing_polls = 2
 # parts are new and fit [orders] max_stops_per_trade; below it, or when they do not, the price moves a tick. 0.1:
 # a 2 % stop under 5 USD; read by the engine.
 stop_split_tick_share = 0.1
-# Seconds between the engine's order-history reads for fills (each up to history_fill_max_pages pages), made only
+# Seconds between the engine's order-history reads for fills (each up to the broker's [brokers.*] history_fill_max_pages pages), made only
 # while an entry of ours is working and more orders wait for Detail than [orders] detail_reads_per_step: entries
 # filling together are then all seen by one read instead of one Detail read each (a row counts only when it shows
 # more filled than recorded; Detail still finishes every order). Its pages must fit the order-history route limit on their own (checked at load; Sandbox 5 of
 # 10 per 60 s, leaving the display's history_max_pages every balance_read_seconds room); a read refused by our budget
 # is tried again the next step; read by the engine.
 history_fill_poll_seconds = 12
-# Most order-history pages one engine fill read takes before it stops (it stops as soon as every working entry was
-# seen); a page's size is unproven (no multi-page body recorded); read by the engine and the config check above.
-history_fill_max_pages = 1
 # Seconds an order's Detail reads may keep failing (no answered read in between) before the engine sets the
 # detail-unreadable fence (entries blocked, alert at once): the order's state is then unknown, a stop is no longer
 # counted as verified and an entry or close no longer excuses a quantity mismatch; read by the engine.
@@ -411,7 +406,26 @@ event_wake_reconnect_seconds = 5
 # others' reads by at most this (never starves them). Above 0; read by the engine.
 event_wake_head_start_seconds = 30
 
-[probe]
+[brokers.webull]
+# The Webull adapter's profile: facts of this broker that the engine, the order ids and the start-time checks depend
+# on, each proven by a probe (docs/webull-facts.md); an environment names its broker in [environments.*] broker.
+# Name of the broker as the operator texts and the apps show it; read by the engine's operator messages.
+display_name = "Webull"
+# Maximum client order id length in characters (Webull US stock limit); read by the engine and the adapter.
+client_order_id_max_length = 32
+# Open orders one open-orders read lists, count: probe H2d listed all of its [brokers.webull.probe]
+# open_orders_paging_orders on one page (docs/webull-facts.md); every open order the bot can hold must fit, so each
+# open-orders read stays one request; read by the start-time config test (tests/test_config.py).
+open_orders_per_read = 90
+# Most order-history pages one engine fill read takes before it stops (it stops as soon as every working entry was
+# seen); a page's size is unproven (no multi-page body recorded); its pages every [orders] history_fill_poll_seconds
+# must fit the order-history route limit of every environment trading with this broker (checked at load); read by the
+# adapter's order_history and that check.
+history_fill_max_pages = 1
+
+[brokers.webull.probe]
+# Settings of the Webull probes (tickr probe-* and tickr trade, docs/manual-trade.md): measurements of the broker,
+# never part of trading.
 # Shares per probe order; read by the probe command.
 quantity = 1
 # Maximum share price in USD for a probe symbol; read by the probe command.
@@ -432,8 +446,6 @@ hold_seconds = 60
 replace_max_move_usd = 0.50
 # Seconds Detail of the stop is polled after a probe-replace-stop request, one read per detail_poll_seconds; read by the probe-replace-stop command.
 replace_observe_seconds = 15
-# Folder for the evidence of `python -m tickr.probes` (one sub-folder per New York date and run), relative to [run] data_dir; read by the probes.
-evidence_dir = "probes"
 # probe-extended (F7): least minutes left in the pre-market or post-market when it starts, so all five steps (the close
 # being the fifth) fit before the session ends. Worst case from the code's waits, 978 s = 16.3 minutes before request
 # times: acceptance 3 x (extended_observe_seconds + [orders] max_exit_seconds) = 117, entry entry_wait_seconds +
@@ -519,8 +531,8 @@ paging_far_percent = 20
 # Probe H2c: seconds between two orders (each a place and a cancel: 30 sends a minute in Sandbox); read by
 # tickr.engine.paging_probe.
 paging_send_interval_seconds = 4
-# Probe H2d (tickr probe-open-orders-paging): far BUY LIMIT orders (each [probe] paging_far_percent below the bid, one
-# tick apart, sent [probe] paging_send_interval_seconds apart) kept working together while the open-orders list is
+# Probe H2d (tickr probe-open-orders-paging): far BUY LIMIT orders (each [brokers.webull.probe] paging_far_percent below the bid, one
+# tick apart, sent [brokers.webull.probe] paging_send_interval_seconds apart) kept working together while the open-orders list is
 # read, then cancelled one by one; at least the orders the bot can hold at 20 slots (20 x [orders] max_stops_per_trade
 # stops + [risk] max_working_entries entries = 86); a count; read by tickr.engine.paging_probe.
 open_orders_paging_orders = 90
@@ -535,6 +547,10 @@ trade_events_minutes = 10
 # itself resubscribes on (SDK 3.0.3 DefaultSubscribeRetryPolicy: fixed delay 5000 ms); read by
 # tickr.engine.trade_events_probe.
 trade_events_reconnect_seconds = 5
+
+[probe]
+# Folder for the evidence of `python -m tickr.probes` (one sub-folder per New York date and run), relative to [run] data_dir; read by the probes.
+evidence_dir = "probes"
 # Probe prev-day (tickr probe-prev-day): start of the overnight window, New York time HH:MM, in which it records when the
 # previous session's Massive files and splits become available before the bot's 04:00 ET start; read by
 # tickr.model.prevday_probe.
@@ -1817,6 +1833,9 @@ disk_poll_seconds = 0.5
 engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 
 [environments.sandbox]
+# The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
+# factory and the config checks.
+broker = "webull"
 # May this process send trading requests in this environment; read by the trading gate.
 trading_enabled = true
 # Trading additionally requires a valid owner authorization file; read by the trading gate.
@@ -1873,6 +1892,9 @@ credential_state_file = ""
 generation_variable = "WEBULL_SANDBOX_GENERATION"
 
 [environments.production]
+# The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
+# factory and the config checks.
+broker = "webull"
 # May this process send trading requests in this environment; false until the owner enables Production.
 trading_enabled = false
 # Trading additionally requires a valid owner authorization file; read by the trading gate.

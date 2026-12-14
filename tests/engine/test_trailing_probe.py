@@ -164,7 +164,7 @@ class World:
         return code, json.loads((self.folder / "summary.json").read_text("utf-8"))
 
 
-FACTOR = CFG.probe.trailing_unit_factor
+FACTOR = CFG.webull_probe.trailing_unit_factor
 
 
 @pytest.mark.parametrize("price, below_high, true_unit", [
@@ -248,7 +248,7 @@ def test_percent_unit_is_found_and_the_tight_step_sent_in_it(tmp_path: Path) -> 
     assert summary["t2_unit"] == tp.UNIT_PERCENT
     tight = [r for r in world.broker.sent if r.order_type is OrderType.TRAILING_STOP_LOSS
              and r.trailing_type is TrailingType.PERCENTAGE][-1]
-    assert tight.trailing_stop_step == CFG.probe.trailing_tight_percents[0]
+    assert tight.trailing_stop_step == CFG.webull_probe.trailing_tight_percents[0]
 
 
 def test_no_stop_price_in_detail_skips_the_trigger_test(tmp_path: Path) -> None:
@@ -317,11 +317,11 @@ def test_stops_placed_together_are_listed_measured_and_cancelled(tmp_path: Path,
     each poll until all are listed; every stop then cancelled and proven over."""
     world = World(tmp_path, listing_lag_polls=polls)
     code, summary = world.run()
-    n = CFG.probe.listing_stops
+    n = CFG.webull_probe.listing_stops
     stops = [r for r in world.broker.sent if r.order_type is OrderType.STOP_LOSS][:n]
     assert len(stops) == n and all(r.side is Side.BUY for r in stops)
     assert len({r.stop_price for r in stops}) == n  # one tick apart: none is a duplicate
-    assert all(r.stop_price > Decimal("10.02") * (1 + CFG.probe.listing_far_percent / 100)
+    assert all(r.stop_price > Decimal("10.02") * (1 + CFG.webull_probe.listing_far_percent / 100)
                for r in stops)
     entry = next(r for r in world.broker.sent if r.order_type is OrderType.LIMIT)
     assert world.broker.sent.index(stops[-1]) < world.broker.sent.index(entry)
@@ -339,8 +339,8 @@ def test_d1_says_whether_a_stop_differing_only_in_quantity_is_accepted(tmp_path:
     code, summary = world.run()
     assert summary["d1_same_price"].startswith(answer)
     same = [r for r in world.broker.sent if r.order_type is OrderType.STOP_LOSS][
-        CFG.probe.listing_stops:]
-    sent = [Decimal(CFG.probe.quantity), 2 * Decimal(CFG.probe.quantity)]
+        CFG.webull_probe.listing_stops:]
+    sent = [Decimal(CFG.webull_probe.quantity), 2 * Decimal(CFG.webull_probe.quantity)]
     assert [r.quantity for r in same] == (sent if answer == "accepted" else sent[:1])
     assert len({r.stop_price for r in same}) == 1
     assert all(o.state.terminal for o in world.broker.orders.values())
@@ -371,7 +371,7 @@ def test_a_step_acknowledged_then_rejected_is_not_taken_as_accepted(tmp_path: Pa
 def test_stops_never_listed_are_recorded_and_still_cancelled(tmp_path: Path) -> None:
     world = World(tmp_path, listing_lag_polls=1000)
     code, summary = world.run()
-    assert summary["l2_listed_after_seconds"] == [None] * CFG.probe.listing_stops
+    assert summary["l2_listed_after_seconds"] == [None] * CFG.webull_probe.listing_stops
     stops = [r for r in world.broker.sent if r.order_type is OrderType.STOP_LOSS]
     assert all(world.broker.orders[r.client_order_id].state is OrderState.CANCELLED
                for r in stops)
@@ -397,7 +397,7 @@ def test_order_body_matches_the_sdk_sample_and_refuses_misfits() -> None:
     request = OrderRequest("probe-x1", SYMBOL, Side.SELL, OrderType.TRAILING_STOP_LOSS,
                            Decimal(1), TimeInForce.DAY, TradingSession.REGULAR,
                            trailing_stop_step=Decimal("0.2"))
-    body = build_order_body(request, CFG.orders.client_order_id_max_length)
+    body = build_order_body(request, CFG.broker.client_order_id_max_length)
     assert (body["order_type"], body["trailing_type"], body["trailing_stop_step"],
             body["trigger_price_type"]) == ("TRAILING_STOP_LOSS", "PERCENTAGE", "0.2", "PRICE")
     assert "stop_price" not in body and "limit_price" not in body
@@ -405,14 +405,14 @@ def test_order_body_matches_the_sdk_sample_and_refuses_misfits() -> None:
                 replace(request, order_type=OrderType.STOP_LOSS, stop_price=Decimal(9)),
                 replace(request, trailing_stop_step=Decimal(0))):
         with pytest.raises(Refused):
-            build_order_body(bad, CFG.orders.client_order_id_max_length)
+            build_order_body(bad, CFG.broker.client_order_id_max_length)
 
 
 def test_an_amount_trailing_stop_is_sent_as_amount() -> None:
     request = OrderRequest("probe-x1", SYMBOL, Side.SELL, OrderType.TRAILING_STOP_LOSS,
                            Decimal(1), TimeInForce.DAY, TradingSession.REGULAR,
                            trailing_stop_step=Decimal("0.05"), trailing_type=TrailingType.AMOUNT)
-    body = build_order_body(request, CFG.orders.client_order_id_max_length)
+    body = build_order_body(request, CFG.broker.client_order_id_max_length)
     assert (body["trailing_type"], body["trailing_stop_step"]) == ("AMOUNT", "0.05")
 
 

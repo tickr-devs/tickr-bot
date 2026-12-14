@@ -11,6 +11,7 @@ import pytest
 
 from tickr.broker.base import (
     Broker,
+    BrokerCapabilities,
     BrokerError,
     OrderNotFound,
     OutcomeUnknown,
@@ -41,6 +42,7 @@ from tickr.types import (
 )
 
 MAX_CID = 32
+CAPABILITIES = BrokerCapabilities("Webull", MAX_CID)
 OWN = "ACCOUNT-UNDER-TEST"
 
 
@@ -71,12 +73,13 @@ PREFIXES = ("ap-", "probe-")
 WALL = datetime(2026, 11, 16, 21, 30, tzinfo=UTC)
 
 
-def broker(*responses, limit=DEFAULT_LIMIT, max_pages=3, gate=OPEN_GATE, wall=WALL):
+def broker(*responses, limit=DEFAULT_LIMIT, max_pages=3, fill_pages=3, gate=OPEN_GATE,
+           wall=WALL):
     transport = ScriptedTransport(*responses)
     budget = RequestBudget(limit, clock=lambda: 0.0)
-    b = WebullBroker(transport, budget, max_pages, MAX_CID, PREFIXES, lambda: gate,
-                     history_max_pages=max_pages, cash_activities_max_pages=max_pages,
-                     wall=lambda: wall)
+    b = WebullBroker(transport, budget, max_pages, CAPABILITIES, PREFIXES, lambda: gate,
+                     history_max_pages=max_pages, history_fill_max_pages=fill_pages,
+                     cash_activities_max_pages=max_pages, wall=lambda: wall)
     return b, transport, budget
 
 
@@ -405,9 +408,9 @@ def test_closed_gate_refuses_trading_requests_and_sends_nothing():
 def test_gate_is_asked_on_every_send():
     answers = [OPEN_GATE, GateResult(False, "authorization removed")]
     transport = ScriptedTransport(WireResponse(200, {"client_order_id": "ap-1", "order_id": "X"}))
-    b = WebullBroker(transport, RequestBudget(DEFAULT_LIMIT, clock=lambda: 0.0), 3, MAX_CID,
-                     PREFIXES, lambda: answers.pop(0), history_max_pages=3,
-                     cash_activities_max_pages=3)
+    b = WebullBroker(transport, RequestBudget(DEFAULT_LIMIT, clock=lambda: 0.0), 3,
+                     CAPABILITIES, PREFIXES, lambda: answers.pop(0), history_max_pages=3,
+                     history_fill_max_pages=3, cash_activities_max_pages=3)
     b.place(limit_buy())
     with pytest.raises(Refused):
         b.place(limit_buy("ap-2"))

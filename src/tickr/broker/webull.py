@@ -44,6 +44,7 @@ from tickr.broker.base import (
     AccountBalance,
     AccountSnapshot,
     Acknowledgement,
+    BrokerCapabilities,
     BrokerError,
     BrokerFill,
     CashTrade,
@@ -792,12 +793,13 @@ class WebullBroker:
         transport: Transport,
         budget: RequestBudget,
         open_orders_max_pages: int,
-        client_order_id_max_length: int,
+        capabilities: BrokerCapabilities,
         own_client_order_id_prefixes: tuple[str, ...],
         gate: Callable[[], GateResult],
         clock: Callable[[], float] = time.monotonic,
         *,
         history_max_pages: int,
+        history_fill_max_pages: int,
         cash_activities_max_pages: int,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
@@ -806,6 +808,9 @@ class WebullBroker:
         if history_max_pages < 1:
             raise AdapterConfigError("history_max_pages must be at least 1")
         self._history_max_pages = history_max_pages
+        if history_fill_max_pages < 1:
+            raise AdapterConfigError("history_fill_max_pages must be at least 1")
+        self._history_fill_max_pages = history_fill_max_pages
         if cash_activities_max_pages < 1:
             raise AdapterConfigError("cash_activities_max_pages must be at least 1")
         self._cash_activities_max_pages = cash_activities_max_pages
@@ -816,9 +821,14 @@ class WebullBroker:
         self._transport = transport
         self._budget = budget
         self._open_orders_max_pages = open_orders_max_pages
-        self._client_order_id_max_length = client_order_id_max_length
+        self._capabilities = capabilities
+        self._client_order_id_max_length = capabilities.client_order_id_max_length
         self._clock = clock
         self._wall = wall
+
+    @property
+    def capabilities(self) -> BrokerCapabilities:
+        return self._capabilities
 
     # -- plumbing -------------------------------------------------------------------------
 
@@ -968,18 +978,19 @@ class WebullBroker:
             params = {**window, "pagination_key": str(next_key)}
         raise BrokerReadFailed(Route.HISTORY.name, None, "PAGE_LIMIT_REACHED")
 
-    def order_history(self, wanted: Collection[str], max_pages: int) -> list[OrderDetail]:
+    def order_history(self, wanted: Collection[str]) -> list[OrderDetail]:
         """Today's history (New York date of now, `_history_window`, sent with every page;
         the bot trades intraday, so its working orders were all placed today), page by page
         by `pagination_key` until every id in `wanted` was seen, the last page or
-        `max_pages`; our own rows only (a foreign row we cannot parse is no concern here).
+        `history_fill_max_pages` pages; our own rows only (a foreign row we cannot parse is no
+        concern here).
         Called by the engine for fills arriving together (`Engine._read_history`)."""
         orders: list[OrderDetail] = []
         missing = set(wanted)
         window = self._history_window(ny_date_of(self._wall()))
         params: dict[str, Any] = dict(window)
         seen_keys: set[str] = set()
-        for _page in range(max_pages):
+        for _page in range(self._history_fill_max_pages):
             body = self._read(Route.HISTORY, params)
             rows, _foreign = read_order_rows(
                 body, self._transport.is_own_account, self._is_own_order, "history"
@@ -1707,6 +1718,12 @@ def check_token(config: Config, on_token_pending: Callable[[], None]) -> None:
     SdkTransport(settings_from_config(config), on_token_pending)
 
 
+def capabilities_from_config(config: Config) -> BrokerCapabilities:
+    """The active environment's broker profile (`[brokers.<name>]`) as the adapter carries it."""
+    profile = config.broker
+    return BrokerCapabilities(profile.display_name, profile.client_order_id_max_length)
+
+
 def broker_from_config(config: Config, transport: Transport | None = None,
                        budget: RequestBudget | None = None,
                        on_token_pending: Callable[[], None] = _no_token_hook) -> WebullBroker:
@@ -1717,10 +1734,11 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         else SdkTransport(settings_from_config(config), on_token_pending),
         budget if budget is not None else budget_from_config(config),
         config.environment.open_orders_max_pages,
-        config.orders.client_order_id_max_length,
+        capabilities_from_config(config),
         (config.orders.client_order_id_prefix, config.orders.probe_client_order_id_prefix),
         gate=lambda: trading_gate(config),
         history_max_pages=config.environment.history_max_pages,
+        history_fill_max_pages=config.broker.history_fill_max_pages,
         cash_activities_max_pages=config.environment.cash_activities_max_pages,
     )
 

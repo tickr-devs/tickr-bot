@@ -127,7 +127,7 @@ def test_a_stale_history_row_never_moves_a_fill_back(tmp_path):
     desk.step(6)
     assert entry(desk, SYMBOLS[0]).filled_quantity == D(6)
     listed = broker.orders[first.client_order_id]
-    broker.order_history = lambda wanted, pages: [replace(listed, filled_quantity=D(2))]
+    broker.order_history = lambda wanted: [replace(listed, filled_quantity=D(2))]
     desk.step(10)
     assert entry(desk, SYMBOLS[0]).filled_quantity == D(6)
 
@@ -140,7 +140,7 @@ def test_a_history_row_unlike_the_entry_as_sent_is_ignored_and_journaled(tmp_pat
     odd = replace(broker.orders[first.client_order_id], quantity=D(99),
                   filled_quantity=D(5), average_fill_price=D("10.05"))
     real = broker.order_history
-    broker.order_history = lambda wanted, pages: [*real(wanted, pages), odd]
+    broker.order_history = lambda wanted: [*real(wanted), odd]
     broker.order_detail = lambda cid, real_detail=broker.order_detail: (
         real_detail(cid) if cid != first.client_order_id
         else replace(odd, quantity=first.quantity, filled_quantity=D(0),
@@ -157,11 +157,11 @@ def test_a_read_refused_by_the_budget_is_tried_again_next_step(tmp_path):
     calls: list[int] = []
     real = broker.order_history
 
-    def refused_once(wanted, pages):
+    def refused_once(wanted):
         calls.append(1)
         if len(calls) == 1:
             raise RateLimited("budget")
-        return real(wanted, pages)
+        return real(wanted)
 
     broker.order_history = refused_once
     desk.step(2)
@@ -181,9 +181,9 @@ def test_a_history_fill_ahead_of_the_position_never_sizes_a_stop(tmp_path):
     ahead = replace(broker.orders[first.client_order_id], filled_quantity=first.quantity,
                     state=OrderState.FILLED)
     real_history, real_detail = broker.order_history, broker.order_detail
-    broker.order_history = lambda wanted, pages: [
+    broker.order_history = lambda wanted: [
         ahead if o.client_order_id == first.client_order_id else o
-        for o in real_history(wanted, pages)]
+        for o in real_history(wanted)]
 
     def unreadable(cid):
         if cid == first.client_order_id:
