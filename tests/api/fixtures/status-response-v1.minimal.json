@@ -46,7 +46,8 @@
     },
     "protection_in_force": [],
     "realized_loss_week_usd": null,
-    "stop_out_streak": null
+    "stop_out_streak": null,
+    "broker_name": null
   },
   "age_seconds": "0.250",
   "stale": false,

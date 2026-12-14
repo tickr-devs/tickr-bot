@@ -1577,7 +1577,8 @@ def test_close_and_stop_ends_on_an_operator_fence_on_one_of_its_orders(tmp_path)
         "and entry-stop stays on"))
     codes = api.to_jsonable(rec)["cause_codes"]
     assert [(c["code"], c["params"]) for c in codes] == [
-        ("stop_close_failed", {"trades": t, "fences": "cancel-failed"}), ("stop_close_kept", {})]
+        ("stop_close_failed", {"trades": t, "fences": "cancel-failed",
+                               "broker": "Webull"}), ("stop_close_kept", {})]
     assert bot.service.stopped_by is None and bot.service.status().stop_progress is None
 
 

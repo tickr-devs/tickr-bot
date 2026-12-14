@@ -1391,6 +1391,16 @@
                   "type": "null"
                 }
               ]
+            },
+            "broker_name": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [

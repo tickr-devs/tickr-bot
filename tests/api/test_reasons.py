@@ -48,7 +48,7 @@ FENCE_SHAPES = [
     ("order-conflict:c1", "broker shows 20 filled of 2 ABC BUY LIMIT, sent 2 ABC BUY LIMIT: "
      "not recorded; shares may be held without a stop: check it in the Webull app",
      "broker_fill_contradicts",
-     {"filled": "20", "quantity": "2", "sent": "2", "symbol": "ABC"}),
+     {"filled": "20", "quantity": "2", "sent": "2", "symbol": "ABC", "broker": "Webull"}),
     ("order-conflict:c1", "changed at the broker: 1 at stop 6.00, sent 2 at stop 9.80; not "
      "counted until it agrees", "stop_changed_at_broker",
      {"quantity": "1", "price": "6.00", "sent": "2", "sent_price": "9.80"}),
@@ -67,18 +67,18 @@ FENCE_SHAPES = [
      {"seconds": "31"}),
     ("unprotected-timeout:t1", "no verified stop for 31 s and a stop's Detail cannot be read: "
      "that stop is kept, nothing is sold; close the position in the Webull app",
-     "unprotected_stop_unreadable", {"seconds": "31"}),
+     "unprotected_stop_unreadable", {"seconds": "31", "broker": "Webull"}),
     ("unprotected-timeout:t1", "no verified stop for 31 s and the closing order was refused "
      "before: close the position in the Webull app", "unprotected_close_by_hand",
-     {"seconds": "31"}),
+     {"seconds": "31", "broker": "Webull"}),
     ("cancel-unknown:c1", "cancel unknown; waiting for Detail", "cancel_outcome_unknown",
      {"outcome": "unknown"}),
     ("cancel-unknown:c1", "crashed during cancel", "cancel_crashed", {}),
     ("detail-unreadable:c1", "Detail unreadable for 31 s: order state unknown; check it in "
-     "the Webull app", "detail_unreadable", {"seconds": "31"}),
+     "the Webull app", "detail_unreadable", {"seconds": "31", "broker": "Webull"}),
     ("detail-unreadable:c1", "stop cancel sent and its Detail unreadable for 30 s: the stop "
      "may be gone and nothing is sold; check the position in the Webull app",
-     "stop_cancel_unconfirmed", {"seconds": "30"}),
+     "stop_cancel_unconfirmed", {"seconds": "30", "broker": "Webull"}),
     ("cancel-not-sent:c1", "no cancel could be sent for 62 s (request budget)",
      "cancel_not_sent", {"seconds": "62"}),
     ("foreign-position:EFGH", "position not opened by this bot", "foreign_position", {}),
@@ -89,23 +89,23 @@ FENCE_SHAPES = [
      "replace_unresolved", {"stop_price": "11.85"}),
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "
      "unresolved replace; resolve it in the Webull app", "held_untracked_sell",
-     {"orders": "x1, x2", "symbol": "ABCD"}),
+     {"orders": "x1, x2", "symbol": "ABCD", "broker": "Webull"}),
     ("closing:t1", "a close sells 2 of 2; no stop while it works", "close_selling",
      {"selling": "2", "expected": "2"}),
     ("exit-not-filled:t1", "closing order c9 for 100 ABCD not filled after 120 s (filled 0, "
      "state accepted); nothing more is sent: look in the Webull app (halt? no buyers?)",
      "exit_not_filled", {"order": "c9", "quantity": "100", "symbol": "ABCD", "seconds": "120",
-                         "filled": "0", "state": "accepted"}),
+                         "filled": "0", "state": "accepted", "broker": "Webull"}),
     ("market-closed:t1", "100 of 100 ABCD not sent: before the regular open 09:30 ET; the stop "
      "stays. Close the position in the Webull app, or clear this fence in the next regular "
      "session and the bot sends the close", "close_not_sent",
-     {"quantity": "100", "expected": "100", "symbol": "ABCD", "open": "09:30"}),
+     {"quantity": "100", "expected": "100", "symbol": "ABCD", "open": "09:30", "broker": "Webull"}),
     ("market-closed:t1", "100 of 100 ABCD not sent: at or after 15:59:30 ET, 30 s before the "
      "regular close 16:00 ET of 2026-11-16; the stop stays. Close the position in the Webull "
      "app, or clear this fence in the next regular session and the bot sends the close",
      "close_not_sent", {"quantity": "100", "expected": "100", "symbol": "ABCD",
                         "cutoff": "15:59:30", "cutoff_seconds": "30", "close": "16:00",
-                        "day": "2026-11-16"}),
+                        "day": "2026-11-16", "broker": "Webull"}),
     ("disk-low", "less than 2048 MB free on the data disk: no new entry until there is room",
      "disk_low", {"mb": "2048"}),
     ("disk-low", "free space on the data disk unreadable (PermissionError): no new entry until "
@@ -121,9 +121,11 @@ def test_fence_shapes(name, text, code, params):
 @pytest.mark.parametrize(("name", "text", "code", "params"),
                          [row for row in FENCE_SHAPES if "Webull" in row[1]])
 def test_fence_shapes_read_the_same_for_any_broker_name(name, text, code, params):
-    """The texts name the broker the bot trades with; its name is no part of the code."""
+    """The texts name the broker the bot trades with: its name is a param, never part of
+    the code."""
     other = text.replace("Webull", "Some Broker")
-    assert reasons.fence_reason(name, other) == reasons.Reason(code, params)
+    assert reasons.fence_reason(name, other) == reasons.Reason(
+        code, {**params, "broker": "Some Broker"})
 
 
 @pytest.mark.parametrize(("name", "text"), [

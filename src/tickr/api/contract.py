@@ -515,6 +515,9 @@ class RunFactsV1:
     # Added after v1 shipped (backlog S3): the settings version of each of today's trades in
     # status `trades_today` that has one, as its `trade-opened` row journaled.
     trade_settings_versions: tuple[TradeSettingsVersion, ...] = _added_later(())
+    # Added after v1 shipped: the name of the broker this run trades with, as operator texts
+    # name it (`[brokers.<name>] display_name`).
+    broker_name: str | None = _added_later(None)
 
 
 @dataclass(frozen=True)
@@ -553,6 +556,9 @@ class ServedStatusV1(StatusV1):
     # run facts file is missing, unreadable or of another run, and from an older bot.
     realized_loss_week_usd: Decimal | None = _added_later(None)
     stop_out_streak: int | None = _added_later(None)
+    # Added after v1 shipped: the broker this run trades with (RunFactsV1); null when the run
+    # facts file is missing, unreadable or of another run, and from an older bot.
+    broker_name: str | None = _added_later(None)
 
 
 def _init_values(document: Any, cls: type) -> dict[str, Any]:
@@ -580,7 +586,8 @@ def served_status(status: StatusV1, facts: RunFactsV1 | None) -> ServedStatusV1:
         "trades_today": tuple(_served_trade(t, versions) for t in status.trades_today),
         "protection_in_force": () if facts is None else facts.protection_in_force,
         "realized_loss_week_usd": None if facts is None else facts.realized_loss_week_usd,
-        "stop_out_streak": None if facts is None else facts.stop_out_streak})
+        "stop_out_streak": None if facts is None else facts.stop_out_streak,
+        "broker_name": None if facts is None else facts.broker_name})
 
 
 # ---------------------------------------------------------------- account written by the bot

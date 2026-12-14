@@ -1240,7 +1240,8 @@ class Service:
                               protection_in_force=self._protection_in_force(),
                               settings_version=self.strategy.settings_version,
                               trade_settings_versions=self._trade_versions,
-                              realized_loss_week_usd=week_loss, stop_out_streak=streak)
+                              realized_loss_week_usd=week_loss, stop_out_streak=streak,
+                              broker_name=self.engine.broker_name)
 
     def write_run_facts(self) -> None:
         """At the start and after each change of what it holds (an adoption, a change of the

@@ -486,6 +486,9 @@ fallback). Each `params` is an object of plain-text values: numbers as written, 
 New York, days `YYYY-MM-DD`. Codes are read from the bot's own texts against the exact shapes
 it writes (`api/reasons.py`); a text of any other shape is code `unrecognized` with `{}`, and
 clients show the text.
+- `broker` (in every code whose text sends the operator to the broker, for example
+  `detail_unreadable`, `close_not_sent`, `stop_close_failed`): the broker's name as the text
+  says it (`[brokers.<name>] display_name`, "Webull"), so a client names the same broker.
 - `entry_block.params`: `outside_regular_session` `{open, close}` (the first enabled window's
   open and the last one's close); `before_first_entry` `{time}` (the open window's first entry);
   `after_last_entry` `{time}` (the open window's last entry); `strategy_not_extended` `{window}`
@@ -670,6 +673,10 @@ new trade's planned loss would cross it (`entry_block` `weekly_ceiling` once not
 `settings.risk.stop_out_streak_limit` above 0, entries are refused for the rest of the day once
 the streak reaches it (`stop_out_streak`). 0 = off (both ship off). Exits and stops are never
 blocked.
+
+`broker_name` (added after version 1 shipped; GET /status only, from the run facts file, `null`
+when that file is missing, unreadable or of another run, and from an older bot): the name of the
+broker the run trades with (`[brokers.<name>] display_name`), for client texts that name it.
 
 `working_entries` (added after version 1 shipped, 2026-11-26; a reader takes a status without it
 as empty) lists every own trade whose entry order is working with nothing filled yet, oldest
