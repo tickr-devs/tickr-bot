@@ -385,6 +385,31 @@ def test_the_engine_history_reads_must_follow_detail_and_fit_the_route(tmp_path,
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize("value", ["0", "-0.01", "0.05", "0.25"])
+def test_the_row_price_step_is_a_power_of_ten(tmp_path, value):
+    text = re.sub(r"(?m)^row_price_step = \S+", f"row_price_step = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="row_price_step"):
+        config.load(_copy(tmp_path, text))
+
+
+def test_the_stop_listing_polls_are_not_negative(tmp_path):
+    text = re.sub(r"(?m)^stop_listing_polls = \S+", "stop_listing_polls = -1",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="stop_listing_polls"):
+        config.load(_copy(tmp_path, text))
+
+
+def test_the_regular_trail_needs_a_broker_that_replaces_stops(tmp_path):
+    text = re.sub(r"(?m)^replaces_stops = \S+", "replaces_stops = false",
+                  re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = true",
+                         BOT.read_text("utf-8")))
+    with pytest.raises(config.ConfigError, match="regular_stop_trails needs a broker"):
+        config.load(_copy(tmp_path, text))
+    off = re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = false", text)
+    assert not config.load(_copy_in(tmp_path, "off", off)).broker.replaces_stops
+
+
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_detail_unreadable_wait_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^detail_unreadable_seconds = \S+", f"detail_unreadable_seconds = {value}",

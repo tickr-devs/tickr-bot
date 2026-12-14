@@ -16,13 +16,14 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any, Protocol
 
 from tickr.api import contract as api
 from tickr.broker.base import (
     AccountBalance,
     AccountSnapshot,
+    BrokerCapabilities,
     BrokerError,
     BrokerFill,
     CashTrade,
@@ -238,16 +239,13 @@ def record_reconcile(engine: Engine, disagreed_before: bool) -> bool:
     return disagree
 
 
-# One US cent (unit factor): the order rows state prices to the cent (probe 2026-11-16).
-CENT = Decimal("0.01")
-
-
-def exact_amount(fill: BrokerFill, cash: tuple[CashTrade, ...],
-                 fills: tuple[BrokerFill, ...]) -> Decimal | None:
+def exact_amount(fill: BrokerFill, cash: tuple[CashTrade, ...], fills: tuple[BrokerFill, ...],
+                 broker: BrokerCapabilities) -> Decimal | None:
     """The exact signed cash amount of `fill` (fees included; a buy is negative): the one
     TRADE cash activity of its symbol and side at its fill time (`biz_time` equals
-    `filled_time_at`, probe 2026-11-16), accepted only when the price it implies, to the
-    cent, is the order row's `filled_price`. None otherwise: before the activity is listed,
+    `filled_time_at`, probe 2026-11-16), accepted only when the price it implies, as
+    the broker's rows show it (`broker.shown_price`: Webull's to the cent), is the order row's
+    `filled_price`. None otherwise: before the activity is listed,
     or when an order filled in several executions lists one cash row per execution (unproven)
     and the row at the fill time covers only part of it. The order row's rounded price is
     then all there is. Stricter still: the day's cash rows of the fill's symbol and side
@@ -263,7 +261,7 @@ def exact_amount(fill: BrokerFill, cash: tuple[CashTrade, ...],
     if len(found) != 1:
         return None
     price = exact_price(fill, found[0].net_amount)
-    if price is None or price.quantize(CENT, rounding=ROUND_HALF_UP) != fill.filled_price:
+    if price is None or broker.shown_price(price) != fill.filled_price:
         return None
     return found[0].net_amount
 
@@ -279,7 +277,7 @@ def exact_price(fill: BrokerFill, amount: Decimal | None) -> Decimal | None:
 
 
 def exact_fill(order: OrderRow, fill: BrokerFill, snapshot: Balances,
-               ) -> tuple[Decimal, dict[str, Any]] | None:
+               broker: BrokerCapabilities) -> tuple[Decimal, dict[str, Any]] | None:
     """The exact average fill price of our finished `order` and the evidence for it, or None
     while it cannot be proven. `fill` is the order history's row with the order's client order
     id. Proven only when: the order is finished at the broker (no more fills can come); the
@@ -296,12 +294,12 @@ def exact_fill(order: OrderRow, fill: BrokerFill, snapshot: Balances,
             or fill.side != str(order.side)
             or fill.fees is None or fill.fees < 0):
         return None  # negative fees prove nothing: the order waits (alert `fees-unknown`)
-    amount = exact_amount(fill, snapshot.cash, snapshot.fills)
+    amount = exact_amount(fill, snapshot.cash, snapshot.fills, broker)
     if amount is None or (amount < 0) != (order.side is Side.BUY) or amount == 0:
         return None
     price = exact_price(fill, amount)
     if (price is None or price <= 0
-            or price.quantize(CENT, rounding=ROUND_HALF_UP) != order.average_fill_price):
+            or broker.shown_price(price) != order.average_fill_price):
         return None
     return price, {"net_amount": amount, "fees": fill.fees,
                    "filled_quantity": fill.filled_quantity,
@@ -375,7 +373,7 @@ def record_exact_fills(engine: Engine, snapshot: Balances) -> int:
         fill, cid = fills[0], order.client_order_id
         if fill.fees is not None and fill.fees < 0:
             _note_negative_fees(engine, order, fill.fees)
-        found = exact_fill(order, fill, snapshot)
+        found = exact_fill(order, fill, snapshot, engine.broker.capabilities)
         wrote = False
         if found is not None and fill.fees is not None:
             price, evidence = found
@@ -434,12 +432,14 @@ def account_document(engine: Engine, read_at: datetime,
         day_trades_left=None if b is None else b.day_trades_left,
         account_label=balances.label,
         fills_read_at=balances.fills_read_at,
-        fills=tuple(_fill(f, balances, f.client_order_id in ours) for f in balances.fills),
+        fills=tuple(_fill(f, balances, f.client_order_id in ours, engine.broker.capabilities)
+                    for f in balances.fills),
     )
 
 
-def _fill(f: BrokerFill, balances: Balances, ours: bool) -> api.AccountFill:
-    amount = exact_amount(f, balances.cash, balances.fills)
+def _fill(f: BrokerFill, balances: Balances, ours: bool,
+          broker: BrokerCapabilities) -> api.AccountFill:
+    amount = exact_amount(f, balances.cash, balances.fills, broker)
     return api.AccountFill(
         client_order_id=f.client_order_id, symbol=f.symbol, side=f.side, type=f.order_type,
         quantity=f.filled_quantity, price=f.filled_price, filled_at=f.filled_at,

@@ -242,7 +242,7 @@ def fill_together(desk: Desk, symbols: list[str]) -> list[int]:
 
 # The most working entries the start-time check lets through: one Detail read per fill, then
 # one open-orders read for the new stops, within `max_unprotected_seconds` less a poll.
-LISTED = CFG.orders.stop_listing_polls
+LISTED = CFG.broker.stop_listing_polls
 BURST = int((float(CFG.orders.max_unprotected_seconds) - POLL) / POLL) - 1 - LISTED
 
 

@@ -3,11 +3,12 @@ sells them once at market, and keeps the rest under its stop throughout."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal as D
 
 import pytest
 
-from tickr.broker.fake import FakeBroker
+from tickr.broker.fake import WEBULL_CAPABILITIES, FakeBroker
 from tickr.engine.core import Fence, Leg, ReduceState, TradeState, _stops_to_release
 from tickr.store import Store
 from tickr.types import OrderType, Side
@@ -32,8 +33,8 @@ def held(broker) -> D:
     return sum((p.quantity for p in broker.positions()), D(0))
 
 
-def scaled(store, qty="10", split="5"):
-    b = FakeBroker()
+def scaled(store, qty="10", split="5", b=None):
+    b = b or FakeBroker()
     e = make(store, b)
     t = e.open_trade("ABC", D(qty), D("10.00"), D("9.80"), D("2"),
                      scale_out_quantity=None if split is None else D(split))
@@ -67,6 +68,31 @@ def test_an_even_split_places_its_second_stop_one_tick_tighter(store):
     assert_single_sends(b)
 
 
+# A broker that takes a stop identical to a working one.
+TAKES_IDENTICAL = replace(WEBULL_CAPABILITIES, refuses_identical_stops=False)
+
+
+def test_a_broker_taking_identical_stops_gets_equal_pieces_at_the_planned_price(store):
+    """No tick higher and no journal when the broker's profile says an identical stop is
+    taken: both pieces rest at the trade's own stop price."""
+    b, e, t = scaled(store, b=FakeBroker(capabilities=TAKES_IDENTICAL))
+    stops = legs(e, t, Leg.STOP)
+    assert [(s.quantity, s.stop_price) for s in stops] == [(D(5), D("9.80")), (D(5), D("9.80"))]
+    assert all(e.order(s.client_order_id).verified for s in stops)
+    assert not store.journal("stop-price-distinct", "ABC")
+    assert_single_sends(b)
+
+
+def test_a_broker_taking_identical_stops_gets_no_quantity_split(store):
+    b, e, t = cheap_fills(store, 100, 100, b=FakeBroker(capabilities=TAKES_IDENTICAL))
+    stops = legs(e, t, Leg.STOP)
+    assert [(s.quantity, s.stop_price) for s in stops] == [(D(100), D("1.47")),
+                                                           (D(100), D("1.47"))]
+    assert working_stops(b) == D(200) and e.trade(t).stop_failures == 0
+    assert not store.journal("stop-quantity-split", t)
+    assert not store.journal("stop-price-distinct", "CHP")
+
+
 def test_equal_partial_fills_get_distinct_stops_and_no_refusal(store):
     b = FakeBroker()
     e = make(store, b)
@@ -82,10 +108,10 @@ def test_equal_partial_fills_get_distinct_stops_and_no_refusal(store):
     assert e.trade(t).stop_failures == 0
 
 
-def cheap_fills(store, *fills: int, size: int | None = None):
+def cheap_fills(store, *fills: int, size: int | None = None, b=None):
     """Entry 1.50, stop 1.47 (2 %): one cent is a third of the stop distance. The entry is
     for `size` shares (default: the fills' sum)."""
-    b = FakeBroker()
+    b = b or FakeBroker()
     e = make(store, b)
     t = e.open_trade("CHP", D(size or sum(fills)), D("1.50"), D("1.47"), D("9"))
     cid = legs(e, t, Leg.ENTRY)[0].client_order_id

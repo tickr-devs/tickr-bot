@@ -27,6 +27,15 @@ broker it trades with instead of knowing which broker that is.
 | `client_order_id_max_length` | longest client order id the broker takes | the engine and the adapter |
 | `open_orders_per_read` | open orders one open-orders read lists | `tests/test_config.py` (slots must fit) |
 | `history_fill_max_pages` | order-history pages one engine fill read takes | the adapter's `order_history` and the route-limit check at load |
+| `stop_listing_polls` | open-orders reads a new stop may be missing from after its place answer | the fills-together check at start (`runtime.jobtimes`) |
+| `row_price_step` | price step (a power of ten) the broker's order rows show stop, limit and fill prices at, rounded half up | the engine (row checks, the regular stop trail's target) and the exact-fill check (`capabilities.shown_price`) |
+| `refuses_identical_stops` | a stop identical to a working one is refused as a duplicate | the engine: an equal stop piece is split or moved a tick only then |
+| `replaces_stops` | a working stop's price changes on a replace request | the load check: `[session] regular_stop_trails` needs it |
+
+What the engine still assumes of every broker, and why that stays safe: no broker stop acts
+outside the regular session (outside it the bot-watched stop protects, which needs nothing of
+the broker but a marketable LIMIT), and a replace may answer with the same order or a new one
+(both are handled).
 
 The probe settings of a broker live under its profile, `[brokers.<name>.probe]`. `[probe]` keeps
 what is not a broker's: the evidence folder and the Massive overnight probe (`prev_day_*`).
