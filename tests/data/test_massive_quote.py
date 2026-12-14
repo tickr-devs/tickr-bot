@@ -87,3 +87,33 @@ def test_a_missing_key_refuses_before_any_request(monkeypatch):
     with pytest.raises(Exception, match=CFG.massive.api_key_variable):
         source(nbbo(), seen=seen).snapshot(["AAA"])
     assert seen == []
+
+
+@pytest.mark.parametrize("row", [{"i": [4]}, {"i": [1, 2]}, {"i": [8]}, {"c": [20]}])
+def test_a_row_the_stream_would_call_not_firm_is_refused(row):
+    with pytest.raises(MarketDataError, match="not a firm book"):
+        source(nbbo(**row)).snapshot(["AAA"])
+
+
+@pytest.mark.parametrize("row", [{"i": [1]}, {"c": [1, 3]}, {"i": [], "c": []}])
+def test_a_firm_row_with_codes_is_taken(row):
+    assert source(nbbo(**row)).snapshot(["AAA"])[0].bid == D("10.0")
+
+
+@pytest.mark.parametrize("row", [{"i": "4"}, {"c": [True]}, {"i": [1.5]}])
+def test_unreadable_codes_are_refused(row):
+    with pytest.raises(MarketDataError, match="unreadable"):
+        source(nbbo(**row)).snapshot(["AAA"])
+
+
+def test_the_watch_reads_with_its_own_timeout():
+    timeouts = []
+
+    def opener(request, timeout):
+        timeouts.append(timeout)
+        return Answer(json.dumps(nbbo()).encode())
+
+    MassiveLastQuote(CFG, opener, now=lambda: NOW,
+                     timeout_seconds=CFG.massive.watch_rest_timeout_seconds).snapshot(["AAA"])
+    MassiveLastQuote(CFG, opener, now=lambda: NOW).snapshot(["AAA"])
+    assert timeouts == [CFG.massive.watch_rest_timeout_seconds, CFG.massive.http_timeout_seconds]
