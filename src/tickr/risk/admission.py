@@ -665,7 +665,7 @@ def _check_budget(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
 def _check_tradability(i: AdmissionInputs, lim: AdmissionLimits) -> Admission | None:
     """Backlog T8, only when `lim.tradability_check` is on: the broker must say the symbol may
     be opened now. The broker adapter reads its broker's words into a TradabilityState (the
-    Webull words live in broker/webull.py); here each state maps to one cause: HALTED,
+    Webull words live in broker/webull/adapter.py); here each state maps to one cause: HALTED,
     CLOSE_ONLY and DENIED their own, NOT_TRADABLE INSTRUMENT_NOT_TRADABLE, and a missing or
     UNKNOWN answer TRADABILITY_UNKNOWN (refuse, never guess). Entries only: an exit never goes
     through admission."""

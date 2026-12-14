@@ -60,7 +60,7 @@ class TimeInForce(StrEnum):
 
 class TradingSession(StrEnum):
     """Which sessions an order may work in: the regular session only, or the extended hours
-    too. The broker adapter sends its broker's own word for each (broker/webull.py)."""
+    too. The broker adapter sends its broker's own word for each (broker/webull/wire.py)."""
 
     REGULAR = "REGULAR"
     EXTENDED = "EXTENDED"

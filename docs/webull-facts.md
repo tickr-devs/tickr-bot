@@ -213,7 +213,7 @@ From SDK 3.0.3 (`webull/trade/trade_events_client.py`, `trade/events/*`), read, 
   the SDK.
 - The SDK's client resubscribes forever, 5 s apart, after gRPC UNAVAILABLE, INTERNAL or UNKNOWN or
   a closed stream, and prints the request, signature and metadata to stdout (KD-3). Tickr never
-  constructs it: probe M3's `SdkTradeEventsSource` (broker/webull.py) sends the same signed
+  constructs it: probe M3's `SdkTradeEventsSource` (broker/webull/events.py) sends the same signed
   request through the SDK's stub and signer, once per connection, and leaves resubscribing to the
   probe.
 

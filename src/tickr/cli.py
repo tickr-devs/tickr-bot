@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tickr import config as config_module
+from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData, QuoteSource
@@ -148,15 +149,14 @@ def _diagnostics(args: argparse.Namespace) -> int:
     return 0
 
 
-def _webull_broker(cfg: config_module.Config) -> Broker:
-    from tickr.broker.webull import broker_from_config  # optional dependency
+def _configured_broker(cfg: config_module.Config) -> Broker:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
         wait = cfg.connection.token_check_duration_seconds
         print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
 
-    return broker_from_config(cfg, on_token_pending=token_pending)
+    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=token_pending)
 
 
 @dataclass(frozen=True)
@@ -180,11 +180,10 @@ class RunAdapters:
     stream_bars: Callable[[SessionCalendar], GapBarSink] | None = None
 
 
-def _webull_run_adapters(cfg: config_module.Config,
-                         on_stream_error: Callable[[str, Exception], None],
-                         on_token_pending: Callable[[], None]) -> RunAdapters:
-    from tickr.broker.webull import bot_adapters  # optional dependency
-    broker = bot_adapters(cfg, on_token_pending)
+def _configured_run_adapters(cfg: config_module.Config,
+                             on_stream_error: Callable[[str, Exception], None],
+                             on_token_pending: Callable[[], None]) -> RunAdapters:
+    broker = registry.adapter(cfg).bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
     # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
     # the lists' whole-market totals, both in the stream's bars slot
@@ -213,8 +212,7 @@ def _nothing() -> None:
 
 
 def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
-    """The Webull broker and Massive's one-off quotes for the manual probe commands."""
-    from tickr.broker.webull import probe_broker  # optional dependency
+    """The broker and Massive's one-off quotes for the manual probe commands."""
     from tickr.data.massive_quote import MassiveLastQuote
     from tickr.runtime.alerts import token_pending_text
 
@@ -222,7 +220,7 @@ def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
         wait = cfg.connection.token_check_duration_seconds
         print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
 
-    return probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
+    return registry.adapter(cfg).probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
 
 
 # Replaced in tests with fakes.
@@ -230,7 +228,7 @@ PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, QuoteSource]] = \
     _probe_adapters
 # Replaced in tests with fakes. Arguments: config, stream error sink, token-pending hook.
 RUN_ADAPTERS: Callable[[config_module.Config, Callable[[str, Exception], None],
-                        Callable[[], None]], RunAdapters] = _webull_run_adapters
+                        Callable[[], None]], RunAdapters] = _configured_run_adapters
 # The Massive market stream of a run (runtime.massive_feed); replaced in tests with fakes.
 MARKET_FEED: Callable[[config_module.Config, GapBarSink | None], MassiveFeed] = MassiveFeed
 
@@ -254,7 +252,7 @@ DISK_FREE: Callable[[Path], int] = _disk_free
 # Replaced in tests: the notifier `tickr run` alerts through (None = journal only).
 NOTIFIER: Callable[[config_module.Config], Any] = _default_notifier
 # Replaced in tests with a FakeBroker factory.
-BROKER_FACTORY: Callable[[config_module.Config], Broker] = _webull_broker
+BROKER_FACTORY: Callable[[config_module.Config], Broker] = _configured_broker
 NOW: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731
 SLEEP: Callable[[float], None] = time.sleep
 # Replaced in tests (with SLEEP and NOW) so `tickr run` can live a whole day on a fake clock.
@@ -594,13 +592,12 @@ def _probe_tradability(args: argparse.Namespace) -> int:
     return code
 
 
-def _webull_trade_events_source(cfg: config_module.Config) -> Any:
-    from tickr.broker.webull import trade_events_source_from_config  # optional dependency
-    return trade_events_source_from_config(cfg)
+def _configured_trade_events_source(cfg: config_module.Config) -> Any:
+    return registry.adapter(cfg).trade_events_source_from_config(cfg)
 
 
 # Replaced in tests with a fake event source.
-TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _webull_trade_events_source
+TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _configured_trade_events_source
 
 
 def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventWakes | None:

@@ -30,7 +30,7 @@ One Mac. One bot process (single writer), one SQLite database, one folder of dai
 ```
 Massive (REST + WebSocket market data)     Webull OpenAPI (HTTPS trading)
         |                                           |
-  data/, runtime/massive_*              broker/webull.py  <- only module importing the SDK
+  data/, runtime/massive_*              broker/webull/  <- only package importing the SDK
         |                                           |
   marketdata -> strategy (module) -> safety -> orders/protection/reconcile
         |                                           |
@@ -47,7 +47,7 @@ Rules:
 - Bulk market data never enters the trading database.
 - One OS file lock guarantees a single bot instance.
 
-Modules (`src/tickr/`): `config`, `store`, `broker/` (interface, `fake.py`, `webull.py`), `marketdata`, `strategy/` (interface + strategies), `safety`, `orders`, `runtime`, `api`, `cli`.
+Modules (`src/tickr/`): `config`, `store`, `broker/` (interface, `fake.py`, `webull/`), `marketdata`, `strategy/` (interface + strategies), `safety`, `orders`, `runtime`, `api`, `cli`.
 
 ## 4. Configuration
 

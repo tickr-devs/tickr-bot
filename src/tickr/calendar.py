@@ -23,7 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 # Protocol constants of the calendar file format (not tunable values).
-SCHEMA = "webull-us-equity-session-calendar-v1"
+SCHEMA = "us-equity-session-calendar-v1"
 MARKET = "US"
 TIMEZONE_NAME = "America/New_York"
 NEW_YORK = ZoneInfo(TIMEZONE_NAME)

@@ -85,7 +85,7 @@ def test_entry_reply_lost_and_the_order_never_created(tmp_path, monkeypatch):
 
 
 def test_a_429_on_the_stop_is_resolved_then_a_new_stop_is_placed(tmp_path, monkeypatch):
-    """A 429 on a trading request is an unknown outcome (broker/webull.py); here the stop was
+    """A 429 on a trading request is an unknown outcome (the Webull adapter); here the stop was
     not created. It is proven absent by reads, then one new stop goes out, well inside
     `max_unprotected_seconds`, so the position is not exited."""
     r = Rehearsal(tmp_path, monkeypatch, start="09:43")

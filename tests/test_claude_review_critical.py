@@ -26,7 +26,7 @@ def critical(path: str) -> bool:
 
 def test_known_critical_files_match() -> None:
     known = [
-        "src/tickr/broker/webull.py",
+        "src/tickr/broker/webull/adapter.py",
         "src/tickr/store.py",
         "src/tickr/config.py",
         "config/bot.toml",

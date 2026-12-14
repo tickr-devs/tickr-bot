@@ -186,7 +186,7 @@ def test_webull_words_map_to_one_state(given, state, detail):
 
 
 def test_a_blocked_profile_status_is_not_tradable(monkeypatch):
-    monkeypatch.setattr(webull, "BLOCKED_PROFILE_STATUSES", frozenset({"XX"}))
+    monkeypatch.setattr(webull.adapter, "BLOCKED_PROFILE_STATUSES", frozenset({"XX"}))
     assert answer(profile_status="XX") == Tradability(
         "ABCD", TradabilityState.NOT_TRADABLE, "profile status XX")
 
