@@ -1420,8 +1420,14 @@ def test_a_machine_held_by_the_earlier_reaper_settles_after_ec2_unlists_it(env):
     hb["time"] = NOW - 60
     hb["held"] = ["i-g"]
     hb["pending"] = {
-        "i-g": {"why": "terminated without a termination time", "since": NOW - 2400, "run": RUN,
-                "token": TOK, "kill_at": str(NOW + 3600), "launch": NOW - 3600}
+        "i-g": {
+            "why": "terminated without a termination time",
+            "since": NOW - 2400,
+            "run": RUN,
+            "token": TOK,
+            "kill_at": str(NOW + 3600),
+            "launch": NOW - 3600,
+        }
     }
     s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
     ec2.hidden.add("i-g")
@@ -1438,8 +1444,15 @@ def test_an_unlisted_id_without_a_kept_terminated_reading_stays_vanished(env):
     run(ec2, s3, NOW - 3000)
     hb = json.loads(s3.objects[HB])
     hb["time"] = NOW - 60
-    hb["pending"] = {"i-g": {"why": "seen shutting down", "since": NOW - 2400, "ack": NOW - 2400,
-                             "run": RUN, "token": TOK}}
+    hb["pending"] = {
+        "i-g": {
+            "why": "seen shutting down",
+            "since": NOW - 2400,
+            "ack": NOW - 2400,
+            "run": RUN,
+            "token": TOK,
+        }
+    }
     s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
     ec2.hidden.add("i-g")
     out = run(ec2, s3)
@@ -1457,3 +1470,124 @@ def test_an_earlier_four_field_receipt_of_the_same_dispatch_is_adopted(env):
     hb = run(ec2, s3, NOW + 60)
     assert json.loads(s3.objects[key]) == old and hb["pending"] == {} and hb["errors"] == []
     assert hb["confirmed"] == ["i-g"]
+
+
+def test_a_bound_kept_after_a_failed_receipt_write_keeps_its_basis_on_the_retry(env):
+    # the receipt of an undated termination fails to store once: the heartbeat keeps the time
+    # and its basis, and the retry writes the same upper bound with basis terminal_observed_by
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    key = RUN + "/dispatch/" + TOK + ".end"
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    s3.fail_put = {key}
+    hb = run(ec2, s3, NOW + 60)
+    assert hb["pending"]["i-g"]["basis"] == "terminal_observed_by"
+    s3.fail_put = set()
+    hb = run(ec2, s3, NOW + 120)
+    assert receipt(s3) == json.loads(
+        reaper.end_receipt("i-g", RUN, TOK, NOW + 60 + 1, "terminal_observed_by")
+    )
+    assert hb["confirmed"] == ["i-g"] and hb["pending"] == {}
+
+
+def test_a_stored_bound_receipt_is_adopted_when_the_settle_write_failed_and_ec2_names_a_time(env):
+    # the fallback receipt is stored, the settle record fails once, then EC2 names a time: the
+    # stored receipt of this machine and dispatch stands and the machine is settled from it
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    s3.fail_put = {OB + "i-g.done"}
+    run(ec2, s3, NOW + 60)
+    first = s3.objects[RUN + "/dispatch/" + TOK + ".end"]
+    s3.fail_put = set()
+    m["StateTransitionReason"] = "User initiated (2027-01-15 08:00:30 GMT)"
+    hb = run(ec2, s3, NOW + 120)
+    assert s3.objects[RUN + "/dispatch/" + TOK + ".end"] == first
+    assert hb["confirmed"] == ["i-g"] and hb["pending"] == {} and hb["errors"] == []
+
+
+def test_a_named_receipt_stored_first_is_adopted_by_the_fallback_writer(env):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    key = RUN + "/dispatch/" + TOK + ".end"
+    named = reaper.end_receipt("i-g", RUN, TOK, NOW + 30)  # another writer stored EC2's time
+    s3.objects[key] = named
+    hb = run(ec2, s3, NOW + 60)
+    assert s3.objects[key] == named and hb["confirmed"] == ["i-g"] and hb["errors"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"instance": "i-g", "run": RUN, "terminated_at": NOW + 30, "token": "xs1-other-r1"},
+        {"basis": "guess", "instance": "i-g", "run": RUN, "terminated_at": NOW + 30, "token": TOK},
+        {"instance": "i-g", "run": RUN, "terminated_at": "soon", "token": TOK},
+        {"instance": "i-g", "run": RUN, "terminated_at": NOW + 864000, "token": TOK},
+    ],
+)
+def test_a_stored_receipt_of_another_dispatch_or_shape_keeps_the_hold(env, body):
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    key = RUN + "/dispatch/" + TOK + ".end"
+    s3.objects[key] = (json.dumps(body, sort_keys=True) + "\n").encode()
+    hb = run(ec2, s3, NOW + 60)
+    assert "i-g" in hb["pending"] and hb["confirmed"] == []
+    assert any("exists with other bytes" in e for e in hb["errors"])
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        {
+            "instance": "i-g",
+            "run": RUN,
+            "token": TOK,
+            "seen_at": NOW + 30,
+            "state": "shutting-down",
+        },
+        {"instance": "i-g", "run": RUN, "token": TOK, "seen_at": NOW + 30},
+        {"instance": "i-g", "run": RUN, "token": TOK, "seen_at": NOW - 600, "state": "terminated"},
+    ],
+)
+def test_a_malformed_stored_reading_never_settles_a_machine_ec2_no_longer_lists(env, proof):
+    # a .seen-end that says shutting-down, lacks its state, or predates the first sighting is no
+    # evidence of an end: the unlisted machine stays unresolved and no receipt is written
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    s3.objects[OB + "i-g.seen-end"] = (json.dumps(proof, sort_keys=True) + "\n").encode()
+    ec2.hidden = {"i-g"}
+    hb = run(ec2, s3, NOW + 60)
+    assert RUN + "/dispatch/" + TOK + ".end" not in s3.objects
+    assert hb["confirmed"] == [] and "i-g" in hb["pending"]
+    # never read terminated: reported as vanished, not as a terminated reading a later pass counts
+    assert hb["vanished"] == ["i-g"] and hb["held"] == []
+    assert hb["pending"]["i-g"]["why"] == "not listed, no termination seen"
+
+
+def test_a_bound_kept_by_a_heartbeat_without_its_basis_is_written_as_the_first_reading(env):
+    # a heartbeat of the earlier head kept the time of a failed receipt write without its basis:
+    # a time with no .term that equals the stored first reading's bound came from that reading
+    m = inst("i-g", "running", kill_at=str(NOW + 3600), run=RUN, token=TOK)
+    key = RUN + "/dispatch/" + TOK + ".end"
+    ec2, s3 = FakeEC2([m]), FakeS3()
+    run(ec2, s3)
+    guest_end(m)
+    s3.fail_put = {key}
+    run(ec2, s3, NOW + 60)
+    s3.fail_put = set()
+    hb = json.loads(s3.objects[HB])
+    del hb["pending"]["i-g"]["basis"]
+    s3.objects[HB] = (json.dumps(hb, sort_keys=True) + "\n").encode()
+    assert OB + "i-g.term" not in s3.objects
+    hb = run(ec2, s3, NOW + 120)
+    assert receipt(s3) == json.loads(
+        reaper.end_receipt("i-g", RUN, TOK, NOW + 60 + 1, "terminal_observed_by")
+    )
+    assert hb["confirmed"] == ["i-g"] and hb["pending"] == {}
