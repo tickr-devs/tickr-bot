@@ -324,6 +324,9 @@ class SharedStream:
         # (connection, sent wall ns, params, "subscribe" or "resend")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
         self.links: list[Link] = []
+        # Receipt (wall ns) of the newest message of any kind on the current connection; None
+        # while no connection is open (`silent_seconds`).
+        self.last_message_ns: int | None = None
         self.statuses: list[tuple[int, str, str]] = []  # (receipt, status, message)
         self.counts: collections.Counter[str] = collections.Counter()
         self._open: dict[str, tuple[int, str]] = {}  # gap key -> (down, cause) until re-acked
@@ -597,6 +600,12 @@ class SharedStream:
         elif status == "success" and text.startswith(ACK_PREFIX):
             self._acked(text[len(ACK_PREFIX):], recv_ns, recv_mono)
 
+    def silent_seconds(self) -> float | None:
+        """Seconds since the current connection's newest message of any kind (or its opening),
+        None while no connection is open."""
+        last = self.last_message_ns
+        return None if last is None else max(0, self.clock() - last) / NS_PER_S
+
     def connected(self) -> bool:
         """Whether a connection is open and logged in now."""
         with self._lock:
@@ -624,6 +633,7 @@ class SharedStream:
                 conn = self._conn
                 self._live = (conn, ws)
                 self.links.append(Link(conn, self.clock(), self.mono(), self.offset()))
+                self.last_message_ns = self.links[-1].opened_ns
             try:
                 ws.send(json.dumps({"action": "auth",
                                     "params": credential(self.m.api_key_variable)}))
@@ -636,12 +646,14 @@ class SharedStream:
                         self._check_acks(ws, conn)
                         continue
                     recv_ns, recv_mono = self.clock(), self.mono()
+                    self.last_message_ns = recv_ns
                     self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
                     self._check_acks(ws, conn)
             finally:
                 with self._lock:
                     self._ws = None
                     self._live = None
+                    self.last_message_ns = None
                     self.links[-1].closed_ns, self.links[-1].closed_mono = (self.clock(),
                                                                            self.mono())
 

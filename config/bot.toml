@@ -1402,6 +1402,13 @@ stream_stats_log_seconds = 60
 # lag is never read as a quiet symbol. A chosen
 # bound, not measured; read by tickr.runtime.massive_feed.
 stream_lag_down_seconds = 10
+# Seconds the whole stream may send nothing (no message of any kind on the open connection: no bar, quote, trade or
+# status) before a bot-watched stop counts it as down: the watch reads an unchanged book as current, so a connection that
+# stays open but delivers nothing would otherwise serve its last book. Between 04:00 and 20:00 ET the full market's
+# minute bars (AM.*) arrive every minute and the followed symbols' quotes in between, so a minute and a half of silence
+# means the data stopped. A chosen bound, not measured (measure the largest gap between two messages of a full day);
+# read by tickr.runtime.extended_watch.
+stream_silent_seconds = 90
 # Seconds a symbol stays followed on the stream after the last read that asked for it (a discovery pass, the extended
 # watch); then its trades and quotes are unsubscribed unless it is an open position, a working entry, a WATCH symbol, a
 # candidate or an observer symbol. Keeps the followed set to what the lists hold now: a set that only grew reached 2,944

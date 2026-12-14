@@ -562,6 +562,7 @@ class MassiveConfig:
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
+    stream_silent_seconds: Decimal
     unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
@@ -1048,6 +1049,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.lists_load_retry_seconds <= 0
             or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
+            or massive.stream_silent_seconds <= 0
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
@@ -1061,7 +1063,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
                           "previous_closes_workers at least 1, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
-                          "stream_lag_down_seconds and unfollow_after_seconds above 0")
+                          "stream_lag_down_seconds, stream_silent_seconds and "
+                          "unfollow_after_seconds above 0")
     if not (md.max_candidates_per_minute <= md.max_bar_symbols_per_pass
             and md.max_bar_symbols_per_pass + built["risk"].max_open_positions
             <= massive.bars_kept_symbols):

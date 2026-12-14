@@ -44,6 +44,7 @@ class Feed(IdleFeed):
     def __init__(self) -> None:
         super().__init__()
         self.connected = True
+        self.quiet = False
         self.trades_wanted: dict[str, frozenset[str]] = {}
 
     def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
@@ -51,6 +52,9 @@ class Feed(IdleFeed):
 
     def up(self) -> bool:
         return self.connected
+
+    def silent(self) -> bool:
+        return self.quiet
 
 
 def ns(at: datetime) -> int:
@@ -175,6 +179,11 @@ def test_an_unchanged_book_is_served_whatever_its_age(rig: Rig) -> None:
     seen = rig.feed.quote("ABC")
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
     assert seen.quote.provider_time == NOW and not seen.stream_down
+    rig.market.quiet = True  # an open connection that sends nothing counts as a drop
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down
+    rig.market.quiet = False
     rig.market.connected = False  # a drop or a lag serves no book at all
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
