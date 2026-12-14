@@ -156,9 +156,54 @@ def test_a_failed_read_keeps_the_old_file(tmp_path):
         def listing(self, path, query):
             raise massive.ModelRefused("http_failed", "TimeoutError")
 
+    pauses: list[float] = []
     with pytest.raises(previous_closes.PreviousClosesRefused, match="http_failed"):
-        previous_closes.update(cfg, CALENDAR, NEXT, Broken(market, splits, set(names)))
+        previous_closes.update(cfg, CALENDAR, NEXT, Broken(market, splits, set(names)),
+                               sleep=pauses.append)
     assert previous_closes.path(cfg).read_text("utf-8") == before
+    attempts = cfg.massive.previous_closes_read_attempts
+    assert pauses == [float(cfg.massive.previous_closes_resend_seconds)] * (attempts - 1)
+
+
+class Flaky(Reads):
+    """Every listing fails `fails` times with `refusal` before it is answered."""
+
+    def __init__(self, *args, refusal, fails):
+        super().__init__(*args)
+        self.refusal, self.fails, self.seen = refusal, fails, {}
+
+    def listing(self, path, query):
+        key = (path, tuple(sorted(query.items())))
+        self.seen[key] = self.seen.get(key, 0) + 1
+        if self.seen[key] <= self.fails:
+            raise massive.ModelRefused(*self.refusal)
+        return super().listing(path, query)
+
+
+@pytest.mark.parametrize("refusal", [("http_failed", "URLError"), ("http_status", "429 /v2"),
+                                     ("http_status", "503 /v2")])
+def test_a_read_without_an_answer_is_sent_again(tmp_path, refusal):
+    cfg = _cfg(tmp_path)
+    days, market, names, splits = _world()
+    plain, pauses = tmp_path / "plain", []
+    plain.mkdir()
+    previous_closes.update(_cfg(plain), CALENDAR, TODAY, Reads(market, splits, set(names)))
+    flaky = Flaky(market, splits, set(names), refusal=refusal,
+                  fails=cfg.massive.previous_closes_read_attempts - 1)
+    previous_closes.update(cfg, CALENDAR, TODAY, flaky, sleep=pauses.append)
+    assert previous_closes.read(cfg, TODAY) == previous_closes.read(_cfg(plain), TODAY)
+    assert len(pauses) == len(flaky.seen) * (cfg.massive.previous_closes_read_attempts - 1)
+
+
+@pytest.mark.parametrize("refusal", [("http_status", "404 /v2"), ("not_found", "/v2"),
+                                     ("reference_unreadable", "a row")])
+def test_a_read_with_an_answer_is_not_sent_again(tmp_path, refusal):
+    cfg = _cfg(tmp_path)
+    days, market, names, splits = _world()
+    flaky, pauses = Flaky(market, splits, set(names), refusal=refusal, fails=1), []
+    with pytest.raises(previous_closes.PreviousClosesRefused, match=refusal[0]):
+        previous_closes.update(cfg, CALENDAR, TODAY, flaky, sleep=pauses.append)
+    assert pauses == [] and set(flaky.seen.values()) == {1}
 
 
 def _et(day, hour, minute=0):

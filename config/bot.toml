@@ -1437,6 +1437,13 @@ grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"
 # Minute-aggregates reads made at once by the previous-closes job (about one per traded ticker and session); a pace for
 # one short nightly job on Massive's unmetered REST plan, not a measured limit; read by tickr.data.previous_closes.
 previous_closes_workers = 16
+# Sends in all of one previous-closes read (count) that got no answer or a 429 or 5xx answer: one lost answer among the
+# job's thousands of reads otherwise refuses the whole nightly file (a Friday 20:00 ET run failed on one URLError). Reads
+# only, so a resend changes nothing at Massive; a chosen bound, not measured; read by tickr.data.previous_closes.
+previous_closes_read_attempts = 3
+# Seconds the previous-closes job waits before it sends such a read again; a chosen pause, not measured; read by
+# tickr.data.previous_closes.
+previous_closes_resend_seconds = 5
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new

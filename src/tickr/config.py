@@ -586,6 +586,8 @@ class MassiveConfig:
     unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
+    previous_closes_read_attempts: int
+    previous_closes_resend_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1115,6 +1117,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             < massive.bars_backfill_settle_seconds
             + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
             or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.previous_closes_read_attempts < 1
+            or massive.previous_closes_resend_seconds < 0
             or massive.lists_load_retry_seconds <= 0
             or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
@@ -1129,7 +1133,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "bars_stale_seconds above 0, bars_recent_minutes covering the "
                           "settle plus "
                           f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
-                          "previous_closes_workers at least 1, lists_load_retry_seconds, "
+                          "previous_closes_workers and previous_closes_read_attempts at least 1, "
+                          "previous_closes_resend_seconds not below 0, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
                           "stream_lag_down_seconds and unfollow_after_seconds above 0")
     if not (md.max_candidates_per_minute <= md.max_bar_symbols_per_pass
