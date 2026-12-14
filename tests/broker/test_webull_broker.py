@@ -42,7 +42,7 @@ from tickr.types import (
 )
 
 MAX_CID = 32
-CAPABILITIES = BrokerCapabilities("Webull", MAX_CID)
+CAPABILITIES = BrokerCapabilities("Webull", MAX_CID, D("0.01"), True)
 OWN = "ACCOUNT-UNDER-TEST"
 
 

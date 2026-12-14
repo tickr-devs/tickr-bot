@@ -97,6 +97,22 @@ def test_a_sub_dollar_stop_trails_in_cents_and_its_rounded_row_confirms_it(rig: 
     assert rig.engine.protects(stop) and not rig.engine.fences()
 
 
+def test_a_broker_showing_finer_prices_trails_on_its_own_row_step(rig: Rig) -> None:
+    """The trail target is cut to the broker's `row_price_step`, not to a fixed cent: rows
+    that show four decimals let the stop rise to 0.4054, which Webull's cent rows cannot show
+    apart from 0.41 (so the cent test above sends nothing at this bid)."""
+    rig.broker.capabilities = replace(rig.broker.capabilities, row_price_step=D("0.0001"))
+    t = sub_dollar(rig)
+    [stop] = stops(rig, t)
+    rig.bid = D("0.5287")
+    rig.run()
+    assert rig.broker.replaced == [(stop.client_order_id, D(377), D("0.4054"))]
+    rig.run(2)
+    [stop] = stops(rig, t)
+    assert (stop.stop_price, rig.engine.trade(t).stop_price) == (D("0.4054"), D("0.4054"))
+    assert kinds(rig, t)[-1] == "replace-confirmed" and not rig.engine.fences()
+
+
 def test_a_sub_dollar_replace_not_taken_is_told_by_the_rounded_old_price(rig: Rig) -> None:
     t = sub_dollar(rig)
     rig.broker.replace_outcomes.append("unknown-lost")  # the row keeps showing 0.40

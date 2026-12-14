@@ -225,11 +225,12 @@ def check_timings(config: Config) -> None:
     # working + 1 + that many polls for its verified stops; a poll is kept spare.
     poll = config.orders.detail_poll_seconds
     working = min(config.risk.max_working_entries, config.risk.max_open_positions)
-    burst = (working + 1 + config.orders.stop_listing_polls) * poll
+    burst = (working + 1 + config.broker.stop_listing_polls) * poll
     limit = config.orders.max_unprotected_seconds - poll
     if burst > limit:
         raise ConfigError(
-            f"([risk] max_working_entries + 1 + [orders] stop_listing_polls) x "
+            f"([risk] max_working_entries + 1 + [brokers.{config.environment.broker}] "
+            f"stop_listing_polls) x "
             f"detail_poll_seconds ({burst} s) must not exceed [orders] "
             f"max_unprotected_seconds less one poll ({limit} s): fills arriving together are "
             "read one at a time")

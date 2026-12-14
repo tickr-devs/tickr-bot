@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal
+from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from typing import Any
 
@@ -28,7 +28,7 @@ from tickr.calendar import CalendarRefused
 from tickr.config import Config, GateResult
 from tickr.engine import chase
 from tickr.risk import extended_exit, watched_stop
-from tickr.risk.ticks import CENT, tick
+from tickr.risk.ticks import tick
 from tickr.risk.timers import WindowKind
 from tickr.store import IN_LIST_LIMIT, Store, marks
 from tickr.types import (
@@ -357,12 +357,6 @@ class TradeRow:
     @property
     def reducing(self) -> bool:
         return self.reduce_state in (ReduceState.REQUESTED, ReduceState.SENT)
-
-
-def shown_price(price: Decimal) -> Decimal:
-    """A price as Webull's order rows show it: rounded to the cent, half up (a sub-dollar stop
-    sent at 0.4054 reads back 0.41; docs/webull-facts.md)."""
-    return price.quantize(CENT, rounding=ROUND_HALF_UP)
 
 
 def _dec(value: Any) -> Decimal | None:
@@ -1297,10 +1291,11 @@ class Engine:
         side or type, or a filled quantity below zero or above what we sent or above its own
         quantity (hard rule 7: nothing from it is recorded, so no stop or close is ever sized
         on it). `(False, cause)`: the order was changed at the broker: another quantity, or a
-        stop or limit price a cent or more away from ours (Detail shows prices rounded to the
-        cent, docs/webull-facts.md) that is not the price an unresolved replace of ours asked
-        for. Its state and fills are recorded (they never exceed what we sent), but while it
-        works it proves nothing (`protects`). A price the row does not show is not compared."""
+        stop or limit price a row step or more away from ours (Detail shows prices rounded to
+        the broker's `row_price_step`, Webull's to the cent, docs/webull-facts.md) that is not
+        the price an unresolved replace of ours asked for. Its state and fills are recorded
+        (they never exceed what we sent), but while it works it proves nothing (`protects`). A
+        price the row does not show is not compared."""
         if (detail.symbol != row.symbol or detail.side is not row.side
                 or detail.order_type is not row.order_type or detail.filled_quantity < 0
                 or detail.filled_quantity > row.quantity
@@ -1313,7 +1308,8 @@ class Engine:
         word, ours, shown = (("stop", row.stop_price, detail.stop_price)
                              if row.stop_price is not None
                              else ("limit", row.limit_price, detail.limit_price))
-        moved = (ours is not None and shown is not None and abs(shown - ours) >= CENT
+        moved = (ours is not None and shown is not None
+                 and abs(shown - ours) >= self.broker.capabilities.row_price_step
                  and shown not in self._replace_targets(row))
         if not moved and detail.quantity == row.quantity:
             return None
@@ -2400,10 +2396,13 @@ class Engine:
             return
         bid = seen.quote.bid
         target = watched_stop.trailed_stop(stop.stop_price, bid, distance)
-        # Detail and the open-orders list show a stop rounded to the cent: a target in cents,
-        # down, and on another cent than the stop shows, so a read tells the two prices apart.
-        target = None if target is None else target.quantize(CENT, rounding=ROUND_DOWN)
-        if target is None or target <= shown_price(stop.stop_price) or (
+        # Detail and the open-orders list show a stop rounded to the broker's row step (Webull:
+        # the cent): a target on that step, down, and on another step than the stop shows, so
+        # a read tells the two prices apart.
+        rows = self.broker.capabilities
+        target = None if target is None else target.quantize(rows.row_price_step,
+                                                             rounding=ROUND_DOWN)
+        if target is None or target <= rows.shown_price(stop.stop_price) or (
                 target - stop.stop_price) * HUNDRED < (
                 stop.stop_price * session.regular_trail_min_step_percent):
             return
@@ -2484,10 +2483,12 @@ class Engine:
                 "stop_price": shown, "by": TRAIL_BY,
                 "broker_order_id": detail.broker_order_id}, key=cid, run_id=self.run_id)
             return
-        # The row of the old price: within a cent of it, whatever way Webull rounds a half cent
-        # (the targets, whole cents above the cent the old stop shows, were matched first).
+        # The row of the old price: within a row step of it, whatever way the broker rounds a
+        # half step (the targets, whole steps above the one the old stop shows, were matched
+        # first).
         if (pending is not None and detail.stop_price is not None and row.stop_price is not None
-                and abs(detail.stop_price - row.stop_price) < CENT
+                and abs(detail.stop_price - row.stop_price)
+                < self.broker.capabilities.row_price_step
                 and self.monotonic() - pending[1]
                 >= float(self.config.session.regular_trail_confirm_seconds)):
             self._trailing.pop(cid)
@@ -2790,19 +2791,24 @@ class Engine:
         return parts
 
     def _stop_clashes(self, symbol: str, quantity: Decimal, price: Decimal) -> bool:
-        """A live SELL stop of ours in `symbol` with this quantity and stop price exists."""
-        return any(o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
-                   and o.quantity == quantity and o.stop_price == price
-                   for o in self.live_orders())
+        """A live SELL stop of ours in `symbol` with this quantity and stop price exists, and
+        the broker refuses a stop identical to a working one (`refuses_identical_stops`), so
+        a new one like it would be refused."""
+        return self.broker.capabilities.refuses_identical_stops and any(
+            o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
+            and o.quantity == quantity and o.stop_price == price for o in self.live_orders())
 
     def _distinct_stop_price(self, symbol: str, quantity: Decimal, price: Decimal) -> Decimal:
         """`price`, or one valid tick higher per clash, so that the new SELL stop is not
-        identical to a live one of ours in `symbol`: Webull refuses an order identical to a
-        working one (same quantity and stop price) as a duplicate, while a different quantity
-        or price is accepted (docs/webull-facts.md, probe T D1). Equal pieces (an even
+        identical to a live one of ours in `symbol`, when the broker refuses a stop identical
+        to a working one (`refuses_identical_stops`; Webull does: same quantity and stop price
+        is a duplicate), while a different quantity or price is accepted (docs/webull-facts.md,
+        probe T D1). Equal pieces (an even
         scale-out split, equal partial fills) would otherwise be refused and their shares left
         unstopped. Higher is tighter for a long, so the planned loss only shrinks; no live stop
         is cancelled or changed. Journaled when it moves the price."""
+        if not self.broker.capabilities.refuses_identical_stops:
+            return price
         taken = {o.stop_price for o in self.live_orders()
                  if o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
                  and o.quantity == quantity}

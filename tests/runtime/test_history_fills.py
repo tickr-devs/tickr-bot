@@ -28,7 +28,7 @@ from .test_several_positions import (
 pytestmark = pytest.mark.skipif(MAX < 2, reason="needs several slots")
 
 EVERY = float(CFG.orders.history_fill_poll_seconds)
-LISTED = CFG.orders.stop_listing_polls
+LISTED = CFG.broker.stop_listing_polls
 UNPROTECTED = float(CFG.orders.max_unprotected_seconds)
 
 

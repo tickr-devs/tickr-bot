@@ -1721,7 +1721,8 @@ def check_token(config: Config, on_token_pending: Callable[[], None]) -> None:
 def capabilities_from_config(config: Config) -> BrokerCapabilities:
     """The active environment's broker profile (`[brokers.<name>]`) as the adapter carries it."""
     profile = config.broker
-    return BrokerCapabilities(profile.display_name, profile.client_order_id_max_length)
+    return BrokerCapabilities(profile.display_name, profile.client_order_id_max_length,
+                              profile.row_price_step, profile.refuses_identical_stops)
 
 
 def broker_from_config(config: Config, transport: Transport | None = None,

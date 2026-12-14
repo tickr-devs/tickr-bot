@@ -87,7 +87,7 @@ buying_power_max_age_seconds = 15
 max_open_positions = 20
 # Most of our entries working at once, count (a working entry also takes a slot, so max_open_positions caps it too): only working entries can fill in the same
 # poll, and every one of them must get its verified stops within [orders] max_unprotected_seconds less a poll
-# ((entries + 1 + [orders] stop_listing_polls) x [orders] detail_poll_seconds: one Detail read per fill, then the
+# ((entries + 1 + [brokers.*] stop_listing_polls) x [orders] detail_poll_seconds: one Detail read per fill, then the
 # open-orders reads verifying the new stops; 6 at 3 s, 2 polls and 30 s; checked by runtime.jobtimes.check_timings).
 # An entry beyond it is refused (WORKING_ENTRY_LIMIT_REACHED); read by admission and the start-time checks.
 max_working_entries = 6
@@ -325,13 +325,9 @@ max_unprotected_seconds = 30
 # holds this many minus 2 is cancelled, so the last observation still fits; the session flatten cancels one stop at a
 # time (checked by runtime.jobtimes.check_timings, at least 3); read by the engine and the start-time checks.
 max_stops_per_trade = 4
-# Open-orders reads (one per [orders] detail_poll_seconds) a new stop may be missing from after it was placed: Webull
-# lists a stop 3.1-3.8 s after its place answer (probe T L1/L2, 2026-11-17, docs/webull-facts.md), longer than one
-# poll, so a read right after the place and the next one may both miss it: 2; the list is read every poll while a new
-# stop is unverified, and the start-time checks add this to the fills-together bound; read by runtime.jobtimes.check_timings.
-stop_listing_polls = 2
 # Share of a trade's stop distance (entry average fill less stop) from which one price tick counts as large: a new
-# stop piece identical to a live one (same quantity and price, which Webull refuses as a duplicate) is then placed as
+# stop piece identical to a live one (same quantity and price, which a broker with [brokers.*] refuses_identical_stops
+# refuses as a duplicate) is then placed as
 # quantity - 1 and 1 at the planned price instead of a tick higher (a cent is 0.67 % of a 1.50 USD stock), when both
 # parts are new and fit [orders] max_stops_per_trade; below it, or when they do not, the price moves a tick. 0.1:
 # a 2 % stop under 5 USD; read by the engine.
@@ -417,6 +413,22 @@ open_orders_per_read = 90
 # must fit the order-history route limit of every environment trading with this broker (checked at load); read by the
 # adapter's order_history and that check.
 history_fill_max_pages = 1
+# Open-orders reads (one per [orders] detail_poll_seconds) a new stop may be missing from after it was placed: Webull
+# lists a stop 3.1-3.8 s after its place answer (probe T L1/L2, 2026-11-17, docs/webull-facts.md), longer than one
+# poll, so a read right after the place and the next one may both miss it: 2; the list is read every poll while a new
+# stop is unverified, and the start-time checks add this to the fills-together bound; read by runtime.jobtimes.check_timings.
+stop_listing_polls = 2
+# Price step of the broker's order rows in USD: Detail, the open-orders list and the order history show stop, limit
+# and fill prices rounded to it, half up (a sub-dollar stop sent at 0.4054 reads back 0.41, docs/webull-facts.md);
+# the engine compares its own prices with the rows at this step; read by the engine and the exact-fill check.
+row_price_step = 0.01
+# Whether the broker refuses a new stop identical to a working one (same symbol, side, quantity and stop price) as a
+# duplicate: Webull does (probe T D1, docs/webull-facts.md), so the engine places such a stop piece split or a tick
+# higher ([orders] stop_split_tick_share); read by the engine.
+refuses_identical_stops = true
+# Whether the broker changes a working stop's price on a replace request (probe F5, docs/webull-facts.md: Webull edits
+# it in place); [session] regular_stop_trails needs it (checked at load); read by that check.
+replaces_stops = true
 
 [brokers.webull.probe]
 # Settings of the Webull probes (tickr probe-* and tickr trade, docs/manual-trade.md): measurements of the broker,

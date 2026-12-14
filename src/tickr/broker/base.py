@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol, runtime_checkable
 
 from tickr.types import ComboRole, OrderDetail, OrderRequest, Position, Tradability
@@ -63,6 +63,12 @@ class BrokerCapabilities:
 
     name: str  # the broker's name as the operator texts and the apps show it
     client_order_id_max_length: int  # longest client order id the broker takes, characters
+    row_price_step: Decimal  # USD step its order rows show prices at, rounded half up
+    refuses_identical_stops: bool  # a stop identical to a working one is refused as a duplicate
+
+    def shown_price(self, price: Decimal) -> Decimal:
+        """`price` as the broker's order rows show it: rounded to `row_price_step`, half up."""
+        return price.quantize(self.row_price_step, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)

@@ -173,7 +173,6 @@ class OrdersConfig:
     cancel_not_sent_alert_seconds: Decimal
     max_unprotected_seconds: Decimal
     max_stops_per_trade: int
-    stop_listing_polls: int
     stop_split_tick_share: Decimal
     history_fill_poll_seconds: Decimal
     detail_unreadable_seconds: Decimal
@@ -262,6 +261,10 @@ class BrokerProfileConfig:
     client_order_id_max_length: int
     open_orders_per_read: int
     history_fill_max_pages: int
+    stop_listing_polls: int
+    row_price_step: Decimal
+    refuses_identical_stops: bool
+    replaces_stops: bool
 
 
 # [api] system_services values: the machine services GET /system can report (docs/api.md).
@@ -888,6 +891,12 @@ def build_brokers(raw: Any) -> tuple[dict[str, BrokerProfileConfig], WebullProbe
                 or profile.history_fill_max_pages < 1):
             raise ConfigError(f"[brokers.{name}] client_order_id_max_length, "
                               "open_orders_per_read and history_fill_max_pages must be at least 1")
+        if profile.stop_listing_polls < 0:
+            raise ConfigError(f"[brokers.{name}] stop_listing_polls must not be negative")
+        step = profile.row_price_step.normalize()
+        if not 0 < step <= 1 or step != Decimal(1).scaleb(step.as_tuple().exponent):
+            raise ConfigError(f"[brokers.{name}] row_price_step must be a power of ten above 0 "
+                              "and at most 1 (0.01: cents)")
         profiles[name] = profile
     # Webull is the one broker with an adapter, so it is always here.
     return profiles, probes["webull"]
@@ -1294,6 +1303,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "detail_poll_seconds")
     for name, env in environments.items():
         check_history_share(orders, brokers[env.broker], name, env)
+        if built["session"].regular_stop_trails and not brokers[env.broker].replaces_stops:
+            raise ConfigError(f"[session] regular_stop_trails needs a broker that replaces a "
+                              f"working stop's price: [brokers.{env.broker}] replaces_stops is "
+                              f"false ([environments.{name}])")
     if not orders.reconcile_interval_seconds < api.broker_read_warn_seconds \
             < orders.broker_read_max_age_seconds:
         raise ConfigError("[api] broker_read_warn_seconds must be above [orders] "

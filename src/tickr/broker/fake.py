@@ -6,7 +6,7 @@ from collections import deque
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from tickr.broker.base import (
     AccountBalance,
@@ -23,7 +23,6 @@ from tickr.broker.base import (
     ReplaceAck,
 )
 from tickr.broker.enrollment import BrokerAccount, TokenState
-from tickr.risk.ticks import CENT
 from tickr.types import (
     ComboRole,
     OrderDetail,
@@ -40,7 +39,9 @@ DUPLICATE_ORDER = "OPENAPI_ORDER_RISK_RULE_DUPLICATE_ORDER_CHECK"
 
 # The fake's default profile: Webull's (`[brokers.webull]` in config/bot.toml), so a test that
 # names no profile sees the broker the bot trades with.
-WEBULL_CAPABILITIES = BrokerCapabilities(name="Webull", client_order_id_max_length=32)
+WEBULL_CAPABILITIES = BrokerCapabilities(name="Webull", client_order_id_max_length=32,
+                                         row_price_step=Decimal("0.01"),
+                                         refuses_identical_stops=True)
 
 
 @dataclass
@@ -54,8 +55,9 @@ class FakeBroker:
     `<old>-r` carries the new price), "refuse", "unknown" (changed, reply lost),
     "unknown-lost" (not changed), "rate-limited", "not-found".
 
-    With `cent_rows`, the order rows it returns show stop and limit prices rounded to the cent,
-    half up, as Webull's do for sub-dollar prices (docs/webull-facts.md)."""
+    With `cent_rows`, the order rows it returns show stop and limit prices as its profile's
+    rows do (`capabilities.shown_price`: Webull's round to the cent, half up,
+    docs/webull-facts.md)."""
 
     account_present: bool = True
     trading_permitted: bool = True
@@ -123,11 +125,11 @@ class FakeBroker:
         if not self.cent_rows:
             return order
 
-        def cents(price: Decimal | None) -> Decimal | None:
-            return None if price is None else price.quantize(CENT, rounding=ROUND_HALF_UP)
+        def shown(price: Decimal | None) -> Decimal | None:
+            return None if price is None else self.capabilities.shown_price(price)
 
-        return replace(order, stop_price=cents(order.stop_price),
-                       limit_price=cents(order.limit_price))
+        return replace(order, stop_price=shown(order.stop_price),
+                       limit_price=shown(order.limit_price))
 
     def open_orders(self) -> list[OrderDetail]:
         return [self._row(o) for o in self.orders.values() if not o.state.terminal]
@@ -168,14 +170,15 @@ class FakeBroker:
     def _book(self, request: OrderRequest) -> None:
         if request.client_order_id in self.orders:
             raise Refused("DUPLICATE", "client_order_id already used")
-        # Webull refuses a stop identical to a working one (probe T D1, docs/webull-facts.md;
-        # proven for STOP_LOSS orders only).
+        # A broker with `refuses_identical_stops` (Webull: probe T D1, docs/webull-facts.md;
+        # proven for STOP_LOSS orders only) refuses a stop identical to a working one.
         identity = (request.symbol, request.side, request.order_type, request.quantity,
                     request.stop_price, request.limit_price)
-        if request.order_type is OrderType.STOP_LOSS and any(
+        if (self.capabilities.refuses_identical_stops
+                and request.order_type is OrderType.STOP_LOSS and any(
                 not o.state.terminal and identity == (o.symbol, o.side, o.order_type, o.quantity,
                                                       o.stop_price, o.limit_price)
-                for o in self.orders.values()):
+                for o in self.orders.values())):
             raise Refused(DUPLICATE_ORDER, "identical to a working order")
         self.orders[request.client_order_id] = OrderDetail(
             client_order_id=request.client_order_id,
