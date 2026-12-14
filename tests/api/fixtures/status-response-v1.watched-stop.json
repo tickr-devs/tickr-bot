@@ -161,7 +161,8 @@
     ],
     "realized_loss_week_usd": "41.20",
     "stop_out_streak": 1,
-    "broker_name": "Webull"
+    "broker_name": "Webull",
+    "closes": []
   },
   "age_seconds": "2.000",
   "stale": false,

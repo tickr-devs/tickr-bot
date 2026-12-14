@@ -1401,6 +1401,49 @@
                   "type": "null"
                 }
               ]
+            },
+            "closes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "step": {
+                    "type": "string",
+                    "enum": [
+                      "cancelling_stop",
+                      "selling",
+                      "refused",
+                      "not_filled",
+                      "held"
+                    ]
+                  },
+                  "sold_quantity": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "since": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "symbol",
+                  "step",
+                  "sold_quantity",
+                  "since"
+                ],
+                "additionalProperties": false
+              }
             }
           },
           "required": [

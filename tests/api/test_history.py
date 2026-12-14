@@ -758,3 +758,30 @@ def test_day_session_is_null_where_the_calendar_cannot_answer():
     calendar = SessionCalendar.load(Path(__file__).resolve().parents[2] / "config" / "calendar")
     assert day_session(calendar, date(2025, 12, 31)) is None  # not covered
     assert day_session(None, date(2026, 11, 13)) is None  # calendar unreadable
+
+
+# ---------------------------------------------------------------- closes under way
+
+
+def test_position_closes_name_the_step_of_every_close_under_way_or_stuck(paths):
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        _trade_rows(store, run, "selling", None, "12.34", None, None, "10")
+        _order(store, "selling", "exit", "SELL", "MARKET", "4", "12.60")
+        store.execute("UPDATE trades SET state = 'exiting', exit_requested = 'operator-flatten' "
+                      "WHERE trade_id = 'selling'")
+        _trade_rows(store, run, "refused", None, "12.34", None, "11.90", "10")
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      ("exit-refused:refused", "closing order refused", OPEN.isoformat(),
+                       OPEN.timestamp()))
+        _trade_rows(store, run, "quiet", None, "12.34", None, "11.90", "10")
+    _trade(store, run, "closed", OPEN + timedelta(minutes=5))
+    closes = History(paths).position_closes()
+    assert [(c.step, c.sold_quantity, c.since) for c in closes] == [  # opened together: by id
+        (contract.CloseStep.REFUSED, Decimal("0"), OPEN),
+        (contract.CloseStep.SELLING, Decimal("4"), None)]
+
+
+def test_no_database_serves_no_closes(paths):
+    assert History(paths).position_closes() == ()

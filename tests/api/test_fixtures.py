@@ -253,6 +253,19 @@ def _broker() -> dict[str, object]:
     }
 
 
+def _closing(step: contract.CloseStep, sold: str,
+             since: datetime | None) -> contract.StatusResponseV1:
+    """The sample status as served while the close of its position is at `step`; a close that
+    works has no stop left (the exit path cancelled it before the sale)."""
+    stop = (POSITION.stop if since is not None
+            else contract.Stop(contract.StopState.MISSING, None, None))
+    position = replace(POSITION, stop=stop)
+    st = status(position=position, positions=(position,))
+    return replace(_response(st, Decimal("2.000"), False), status=contract.served_status(
+        st, run_facts(st.run_id or "", st.written_at),
+        (contract.PositionCloseV1(POSITION.symbol, step, Decimal(sold), since),)))
+
+
 def documents() -> dict[str, object]:
     minimal = status(entry_block=None, fences=(), position=None, trades_today=(),
                      recent_commands=(), run_id=None, result_today_gross_usd=Decimal("0"),
@@ -285,6 +298,11 @@ def documents() -> dict[str, object]:
         "status-response-v1.closing": _response(status(stop_progress=contract.StopProgress(
             "5d2a7c9e-1b3f-4a6d-8e0c-7f9b2d4a6c8e", contract.StopMode.CLOSE_AND_STOP,
             contract.StopStep.CLOSING_POSITIONS, T0, 1)), Decimal("2.000"), False),
+        # An operator close of one position: its stop is cancelled and the closing order has
+        # sold 4 of 10 so far.
+        "status-response-v1.close-selling": _closing(contract.CloseStep.SELLING, "4", None),
+        # The broker refused the closing order: the stop is placed again, the close waits.
+        "status-response-v1.close-refused": _closing(contract.CloseStep.REFUSED, "0", T0),
         # Stopped with a position left open (mode leave_open): the last status the bot wrote,
         # stale now, still lists the position as of the last broker read.
         "status-response-v1.stopped-left-open": _response(status(
