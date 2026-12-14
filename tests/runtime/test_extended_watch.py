@@ -5,6 +5,7 @@ down."""
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -23,6 +24,7 @@ from tickr.runtime.extended_watch import (
 )
 from tickr.runtime.massive_feed import IdleFeed
 from tickr.store import Store
+from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -342,3 +344,79 @@ def test_a_book_only_symbol_is_followed_and_its_prints_are_not_kept(rig: Rig) ->
     rig.feed.refresh(["REG"])  # 16:00: now watched, with the book already there
     seen = rig.feed.quote("REG")
     assert seen is not None and seen.quote is not None and seen.prints == ()
+
+
+class RestRig(Rig):
+    """A rig whose feed reads REST last NBBOs from `answers` (a symbol missing raises)."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__(tmp_path)
+        self.answers: dict[str, Quote] = {}
+        self.asked: list[str] = []
+        self.feed = ExtendedWatchFeed(CFG, self.market, self.store, "run1", lambda: self.now,
+                                      window_of, last_quote=self.read)
+
+    def read(self, symbol: str) -> Quote:
+        self.asked.append(symbol)
+        return self.answers[symbol]
+
+    def settle(self) -> None:
+        for _ in range(500):
+            with self.feed._rest_lock:
+                if not self.feed._rest_pending:
+                    return
+            threading.Event().wait(0.01)
+        raise AssertionError("REST reads still pending")
+
+
+@pytest.fixture
+def rest_rig(tmp_path: Path):
+    r = RestRig(tmp_path)
+    yield r
+    r.store.close()
+
+
+def test_a_quiet_symbol_without_a_stream_book_gets_the_rest_last_nbbo(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    old = NOW - timedelta(minutes=47)
+    rig.answers["ABC"] = Quote("ABC", D("28.36"), D("28.90"), D(1), D(1), old, NOW)
+    rig.feed.refresh(["ABC"])  # not acknowledged yet: nothing read
+    rig.settle()
+    assert rig.asked == []
+    rig.ack("ABC")
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC"]
+    rig.feed.refresh(["ABC"])  # served from the next pass
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("28.36")
+    assert rig.asked == ["ABC"]  # a book is there: no further read
+    rig.quote(bid="28.40")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("28.40")
+
+
+def test_a_failed_rest_read_is_sent_again_only_after_the_retry_pause(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    rig.ack("ABC")
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC"]  # failed (no answer), not sent again at once
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None
+    rig.now = NOW + timedelta(seconds=float(CFG.massive.watch_rest_retry_seconds))
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC", "ABC"]
+
+
+def test_no_rest_read_while_the_stream_is_down(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    rig.ack("ABC")
+    rig.market.connected = False
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == []

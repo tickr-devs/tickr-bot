@@ -107,6 +107,7 @@ class BotTicks:
         self.listener: TickListener | None = None
         self._lock = threading.Lock()
         self._books: dict[str, Quote] = {}
+        self._touched: dict[str, int] = {}  # symbol -> receipt (ns) of its newest live stream quote
         self._acked: dict[str, int] = {}  # key -> receipt time (ns) of its latest acknowledgment
         self._down: set[str] = set()  # keys whose stream dropped and is not acknowledged again
         self._watched: frozenset[str] = frozenset()
@@ -157,6 +158,7 @@ class BotTicks:
         if acked is None or recv_ns < acked:
             self.counts["quotes_not_on_live_subscription"] += 1
             return None
+        self._touched[symbol] = recv_ns
         if (_codes(row.get("indicators")) & QUOTE_BAD_INDICATORS
                 or QUOTE_BAD_CONDITION in _codes(row.get("conditions"))):
             self.counts["quotes_not_firm"] += 1
@@ -200,6 +202,19 @@ class BotTicks:
         """A key is live again only at its new acknowledgment (`subscribe`); nothing here."""
 
     # --- the bot side -----------------------------------------------------------------------
+
+    def seed(self, quote: Quote, sent_ns: int) -> bool:
+        """Take `quote`, a REST read of the symbol's last NBBO sent at `sent_ns` (wall clock),
+        as its book when its subscription is live, was acknowledged at or before `sent_ns` (no
+        change can fall between the read and the stream), it has no book and no stream quote
+        (taken or withdrawn) arrived after `sent_ns`; whether it was taken."""
+        with self._lock:
+            acked = self._acked_ns(quote.symbol)
+            if (acked is None or sent_ns < acked or quote.symbol in self._books
+                    or self._touched.get(quote.symbol, sent_ns) > sent_ns):
+                return False
+            self._books[quote.symbol] = quote
+            return True
 
     def clear_books(self) -> None:
         """Forget every book while the subscriptions stay live: each symbol has a book again

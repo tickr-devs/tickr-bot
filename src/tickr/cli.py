@@ -1053,9 +1053,12 @@ def _run(path: Path) -> int:
                 source = adapters.market
             else:
                 raise RuntimeError("run adapters give no market data")
+            from tickr.data.massive_quote import MassiveLastQuote
+            last_nbbo = MassiveLastQuote(cfg)  # a watched symbol's book until its stream quote
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,
-                window_of=lambda at: current_window(calendar, cfg.session, at))
+                window_of=lambda at: current_window(calendar, cfg.session, at),
+                last_quote=lambda symbol: last_nbbo.snapshot([symbol])[0])
             engine = Engine(store, adapters.broker, cfg, run_id,
                             lambda: config_module.trading_gate(cfg),
                             clock=lambda: NOW().timestamp(),
