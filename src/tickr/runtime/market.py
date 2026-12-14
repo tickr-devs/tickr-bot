@@ -1,17 +1,17 @@
 """Market data for the bot loop (spec 6): the L1 stream's events, the subscription set, stream
-health, discovery on its interval (each pass starting at a minute's start, its bars reads kept in
-`TodayBars` for the strategy's evaluation), and the market exit when the stream is lost with a
+health, discovery on its interval (each pass starting at a minute's start, each symbol's session
+kept between passes in `SessionFolds`), and the market exit when the stream is lost with a
 position.
 
-Stream callbacks arrive on the provider's thread. They only touch `StreamInbox` (a lock and a
-few dicts); everything that writes the database happens on the trading loop in `tick()`.
-Discovery passes run on their own thread (`DiscoveryWorker`, one pass at a time), so the
-loop's broker work never waits for their ~40 market-data reads. That thread only reads market
-data, appends capture records (`CaptureWriter`, one lock around every write) and fills
-`TodayBars` (one lock); the loop collects a finished pass on a later pass (`collect`, never
-waits) and does everything else itself: the journal, the discovery.jsonl pass record, the
-candidate list. Strategy evaluation is `runtime.evaluation`; the service copies its WATCH set
-into `watch`. The screener-signal observer (`observers.ignition`, optional) gets each pass's
+Stream callbacks arrive on the provider's thread. They only touch `StreamInbox` (a lock and a few
+dicts); everything that writes the database happens on the trading loop in `tick()`. Discovery
+passes run on their own thread (`DiscoveryWorker`, one pass at a time), so the loop's broker work
+never waits for their ~40 market-data reads. That thread only reads market data, appends capture
+records (`CaptureWriter`, one lock around every write) and folds the session bars (`SessionFolds`,
+one lock); the loop collects a finished pass on a later pass (`collect`, never waits) and does
+everything else itself: the journal, the discovery.jsonl pass record, the candidate list. Strategy
+evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`. The
+screener-signal observer (`observers.ignition`, optional) gets each pass's
 screener rows and snapshot quotes on the discovery thread and the stream's quotes on the
 provider's thread (it has its own lock); its open paper trades are followed on the stream.
 """
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -36,6 +36,7 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
+    SessionRead,
     StreamTrade,
 )
 from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
@@ -51,8 +52,8 @@ from tickr.data.discovery import (
     latest_refusals,
     pass_record,
 )
+from tickr.data.folds import SessionFolds
 from tickr.data.health import FanOut, StreamHealth, StreamState
-from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine, Leg
 from tickr.observers.ignition import Ignition
 from tickr.runtime.profiles import ProfileRecorder
@@ -213,6 +214,11 @@ class _StopsBetweenRequests:
         self._check()
         return self._source.bars(symbols, count, session=session)
 
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        self._check()
+        return self._source.session_bars(symbols, start, until, since)
+
 
 @dataclass(frozen=True)
 class DiscoveryOutcome:
@@ -368,7 +374,7 @@ class TradedQuotes:
 class MarketRuntime:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  health: StreamHealth, inbox: StreamInbox, capture: CaptureWriter | None,
-                 calendar: SessionCalendar | None, today_bars: TodayBars,
+                 calendar: SessionCalendar | None,
                  now: Callable[[], datetime], monotonic: Callable[[], float],
                  spawn: Spawn = daemon_thread, ignition: Ignition | None = None) -> None:
         self.engine = engine
@@ -378,7 +384,7 @@ class MarketRuntime:
         self.inbox = inbox
         self.capture = capture
         self.calendar = calendar
-        self.today_bars = today_bars  # discovery's bars reads, shared with the evaluation
+        self.session_folds = SessionFolds()  # each symbol's session, from pass to pass
         self.now = now
         self.monotonic = monotonic
         self.ignition = ignition
@@ -639,9 +645,8 @@ class MarketRuntime:
         the start of the minute the previous pass began in (the first pass of a minute starts
         a fraction of a second after it, so counting from the exact start would skip every
         other minute), except after the bot's very first pass, which may be mid-minute: then
-        from that exact start. With 60 s every pass starts at the start of a minute, so its
-        bars reads were sent after the minute just completed and the evaluation of that minute
-        reuses them (TodayBars). A pass still in flight at a minute's first pass skips that
+        from that exact start. With 60 s every pass starts at the start of a minute, so it
+        reads the minute just completed. A pass still in flight at a minute's first pass skips that
         minute (one pass at a time); `collect` takes the outcome on a later loop pass."""
         if not self._first_pass:
             return
@@ -670,15 +675,15 @@ class MarketRuntime:
         settings, screen, ignition = self.settings, self.screen, self.ignition
         tee = None if ignition is None else _Tee(self.capture, ignition)
         capture = self.capture if tee is None else tee
-        refused, checked, today_bars, clock, monotonic = (
-            self._refused_symbols, self._checked_symbols, self.today_bars, self.now,
+        refused, checked, folds, clock, monotonic = (
+            self._refused_symbols, self._checked_symbols, self.session_folds, self.now,
             self.monotonic)
 
         def job() -> DiscoveryOutcome:
             begun = monotonic()
             try:
                 result = discover(source, settings, screen, session_open, clock, capture,
-                                  refused, today_bars, checked, session)
+                                  refused, folds, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
             failed: Exception | None = None

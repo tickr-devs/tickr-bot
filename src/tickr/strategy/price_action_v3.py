@@ -47,7 +47,7 @@ from typing import Any
 from tickr.data.movers import Mover, MoverSettings, measure
 from tickr.strategy import price_action_v1 as v1
 from tickr.strategy.base import Check, Decision, SymbolContext, Verdict
-from tickr.strategy.series import SeriesNeeds
+from tickr.strategy.series import SeriesNeeds, SymbolSeries
 from tickr.types import Bar
 
 NAME = "price-action-v3"
@@ -145,6 +145,16 @@ class PriceActionV3(v1.PriceActionV1):
         if volume.passed or not session_bars:
             return (volume,)
         spike = self.spike(session_bars[-1].symbol, session_bars) is not None
+        return (v1._flag(SPIKE_RULE, spike,
+                         f"session dollar volume {volume.measured} below {volume.threshold}: "
+                         "admitted only while it has a valid upward spike"),)
+
+    def series_liquidity(self, series: SymbolSeries) -> tuple[Check, ...]:
+        volume = v1.session_dollar_volume_check(series.session_dollar_volume,
+                                                self.settings.min_dollar_volume_usd)
+        if volume.passed or series.session_count == 0:
+            return (volume,)
+        spike = self.spike(series.symbol, series.session_tail()) is not None
         return (v1._flag(SPIKE_RULE, spike,
                          f"session dollar volume {volume.measured} below {volume.threshold}: "
                          "admitted only while it has a valid upward spike"),)

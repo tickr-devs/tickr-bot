@@ -39,9 +39,10 @@ Each pass also measures the active strategy's fast movers (when the strategy def
 outcome: candidate, refused with its cause, or not reached when the pass stopped early.
 `pass_record` turns a result into the line the bot appends to the day's `discovery.jsonl`.
 
-Every bars read is also kept in `TodayBars` (data/todaybars.py) with the time it was sent, so the
-strategy's evaluation of a minute that was over before the read reuses it instead of reading the
-same symbols again.
+Bars are read through `SessionFolds` (data/folds.py): each symbol's session is kept as running
+state between passes, so a pass folds in only the minutes that are new, for every symbol whose
+quote passed (no cap). The active strategy's session rules then read that state
+(`series_liquidity`), or the session's bars for a strategy that reads no series.
 """
 
 from __future__ import annotations
@@ -63,9 +64,10 @@ from tickr.data.base import (
     ScreenerSession,
     read_without_refused,
 )
+from tickr.data.folds import Fold, SessionFolds
 from tickr.data.movers import Mover, Signal
-from tickr.data.todaybars import TodayBars
 from tickr.strategy.base import Check, FastMovers, Liquidity
+from tickr.strategy.series import SeriesNeeds
 from tickr.types import Bar, Quote
 
 BAR_LENGTH = timedelta(minutes=1)
@@ -137,6 +139,8 @@ class Candidate:
     instrument: Instrument
     quote: Quote
     session_bars: tuple[Bar, ...]
+    """The session's latest bars the strategy's session rules look at (`SeriesNeeds.
+    session_tail_bars`), or every bar of the session for a strategy that reads no series."""
 
 
 @dataclass(frozen=True)
@@ -204,7 +208,6 @@ class DiscoverySettings:
     max_quote_age: timedelta
     max_clock_skew: timedelta
     bars_per_symbol: int
-    max_bar_symbols: int  # most symbols one pass reads bars for, best first
     refused_symbol_recheck: timedelta  # a symbol refused as unknown is asked again after this
 
     @classmethod
@@ -217,7 +220,6 @@ class DiscoverySettings:
             max_quote_age=timedelta(seconds=float(config.risk.max_quote_age_seconds)),
             max_clock_skew=timedelta(seconds=float(config.risk.max_clock_skew_seconds)),
             bars_per_symbol=md.bars_per_symbol,
-            max_bar_symbols=md.max_bar_symbols_per_pass,
             refused_symbol_recheck=timedelta(seconds=float(md.refused_symbol_recheck_seconds)),
         )
 
@@ -450,26 +452,24 @@ def discover(
     clock: Callable[[], datetime],
     capture: CaptureSink | None = None,
     refused_symbols: RefusedSymbols | None = None,
-    today_bars: TodayBars | None = None,
+    session_folds: SessionFolds | None = None,
     checked_symbols: CheckedSymbols | None = None,
     trading_session: ScreenerSession = ScreenerSession.REGULAR,
 ) -> DiscoveryResult:
     """Run one discovery pass with `screen` (the active strategy) as the liquidity rules.
     `clock` returns the aware current time. `refused_symbols` carries the symbols refused as
-    unknown from pass to pass within the session (a fresh memory when None). Every bars read
-    is also kept in `today_bars` (with the time it was sent) for the strategy's evaluation.
+    unknown from pass to pass within the session (a fresh memory when None). `session_folds`
+    keeps each symbol's session state from pass to pass (a fresh one when None: every bar of
+    the session is folded this pass).
     `checked_symbols`
     carries when each symbol was last decided (a fresh memory when None): the pass reads the
     least recently decided first, and keeps its candidates in screener order. Bars are read for
-    at most `settings.max_bar_symbols` of the symbols whose quote passed, best first (screener
-    order); the others are not reached this pass. `trading_session`
+    every symbol whose quote passed, best first (screener order). `trading_session`
     is the trading session discovered in (from `session_open`): the gainers and losers rank by its
     change, and the bars read is of that session.
 
-    A bar counts as complete only when its minute ended before the request that returned it
-    was sent (that request's own send time), and the
-    same time goes to the candidate check, the capture and `today_bars`: an answer that
-    arrives late never turns the minute in progress into a closed one."""
+    A bar counts as complete only when its minute ended before the bars read was asked, so a
+    minute that ends while the pass runs is the next pass's."""
     memory = refused_symbols if refused_symbols is not None else RefusedSymbols()
     refused = memory.active(session_open, clock(), settings.refused_symbol_recheck)
     checks = checked_symbols if checked_symbols is not None else CheckedSymbols()
@@ -564,62 +564,50 @@ def discover(
     candidates: list[Candidate] = []
     entries = {i.symbol: (i, q) for i, q in quote_ok}
     unknown = []
-    # Each symbol's own read: its send time (a split read sends several).
-    sent_at: dict[str, datetime] = {}
+    needs: SeriesNeeds | None = getattr(screen, "series_needs", None)
+    folds = session_folds if session_folds is not None else SessionFolds()
+    read_at = clock()  # bars whose minute ended by now: the minute in progress is not one
+    found: dict[str, Fold] = {}
 
-    def read_bars(symbols: Sequence[str]) -> list[Bar]:
-        at = clock()  # right before the read
-        got = source.bars(symbols, settings.bars_per_symbol, session=trading_session)
-        sent_at.update(dict.fromkeys(symbols, at))
-        return got
+    def read_bars(symbols: Sequence[str]) -> list[Fold]:
+        got = folds.read(source, symbols, session_open, read_at, needs)
+        found.update(got)
+        return list(got.values())
 
-    # Best first (screener order), at most max_bar_symbols: the bar source keeps the whole day
-    # of every symbol one read asks for, so an unbounded read keeps every listed symbol's day.
-    # The rest are not reached this pass.
+    # Every symbol whose quote passed, best first (screener order).
     rank = {i.symbol: n for n, i in enumerate(universe)}
     barred = sorted((i.symbol for i, _ in quote_ok), key=rank.__getitem__)
-    barred = barred[:settings.max_bar_symbols]
     try:
-        bars = (read_without_refused(read_bars, barred, refused_by(Stage.BARS, unknown))
-                if barred else [])
+        if barred:
+            read_without_refused(read_bars, barred, refused_by(Stage.BARS, unknown))
     except DelayedData as exc:
         return result(candidates, Stopped(Stage.BARS, StopCause.DELAYED_DATA, str(exc)))
     barred = [s for s in barred if s not in unknown]
-    if today_bars is not None:
-        for at in sorted(set(sent_at[s] for s in barred)):
-            today_bars.put(session_open, [s for s in barred if sent_at[s] == at], bars, at)
-    completed = [b for b in bars if b.symbol in entries and b.symbol in sent_at
-                 and b.start + BAR_LENGTH <= sent_at[b.symbol]]
     if capture is not None:
-        capture.bars(completed, provider, clock(), session=extended)
-    by_symbol_bars: dict[str, list[Bar]] = {}
-    for bar in completed:  # grouped once: the pass stays linear in the bars read
-        by_symbol_bars.setdefault(bar.symbol, []).append(bar)
+        capture.bars([b for s in barred for b in found[s].new], provider, clock(),
+                     session=extended)
     for symbol in barred:
         instrument, quote = entries[symbol]
-        own = by_symbol_bars.get(symbol, [])
-        if not own:
-            rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
-                                        "0 bars", "at least one completed M1 bar",
-                                        Stage.BARS))
-            continue
-        session = completed_session_bars(own, session_open, sent_at[symbol])
-        if not session:
+        fold = found[symbol]
+        if fold.count == 0:
             rejections.append(Rejection(instrument.instrument_id, symbol, Cause.NO_BARS,
                                         "0 session bars",
                                         "at least one completed bar of this session",
                                         Stage.BARS))
             continue
+        series = fold.series
+        tail = series.session_tail() if fold.bars is None else tuple(fold.bars)
         if isinstance(screen, FastMovers):
-            mover = screen.fast_mover(symbol, session)
+            mover = screen.fast_mover(symbol, tail)
             if mover is not None:
                 movers.append(mover)
-        refusal = strategy_refusal(instrument, screen.session_liquidity(session), screen,
-                                   Stage.BARS)
+        rules = (screen.series_liquidity(series) if fold.bars is None
+                 else screen.session_liquidity(tail))
+        refusal = strategy_refusal(instrument, rules, screen, Stage.BARS)
         if refusal is not None:
             rejections.append(refusal)
             continue
-        candidates.append(Candidate(instrument, quote, session))
+        candidates.append(Candidate(instrument, quote, tail))
 
     return result(candidates, None)
 

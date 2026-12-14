@@ -10,6 +10,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 import pytest
+from feeds import Feeder
 
 from tickr import config
 from tickr.observers.errors import ObserverError
@@ -35,6 +36,14 @@ from tickr.strategy.base import (
 from tickr.types import Bar
 
 ROOT = Path(__file__).resolve().parent.parent.parent
+feed = Feeder()  # the evaluation's side: the bars each symbol was fed
+
+
+@pytest.fixture(autouse=True)
+def _fresh_feeds():
+    feed.read.clear()
+
+
 NY = ZoneInfo("America/New_York")
 M1 = timedelta(minutes=1)
 WINDOW = timedelta(minutes=3)
@@ -91,7 +100,7 @@ def test_each_observer_is_recorded_as_observer_without_the_position(tmp_path):
     at = START + 3 * M1 + timedelta(seconds=2)
     live_bars = list(bars())
     ctx = SymbolContext("ABC", live_bars, position=position)
-    assert observers.on_evaluation(ctx, at) == ()
+    assert observers.on_evaluation(feed(ctx), at) == ()
     live_bars.append(bars(4)[-1])  # the caller's list changes after the call
     assert settle(observers) == ()
     assert observers.close(5)
@@ -108,10 +117,10 @@ def test_each_observer_is_recorded_as_observer_without_the_position(tmp_path):
 def test_a_raising_observer_is_switched_off_and_others_continue(tmp_path):
     bad, good = Fake("bad", raises=RuntimeError("boom")), Fake("good")
     observers, log = observer_set(tmp_path, bad, good)
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     (failure,) = settle(observers)
     assert failure.identity == "bad v1" and "RuntimeError: boom" in failure.cause
-    observers.on_evaluation(context(4), START + 4 * M1)
+    observers.on_evaluation(feed(context(4)), START + 4 * M1)
     assert settle(observers) == ()
     assert [o.identity for o in observers.enabled] == ["good v1"]
     assert len(bad.seen) == 1 and len(good.seen) == 2
@@ -119,17 +128,17 @@ def test_a_raising_observer_is_switched_off_and_others_continue(tmp_path):
 
 def test_a_wrong_tag_is_a_contract_failure(tmp_path):
     observers, _ = observer_set(tmp_path, Fake("x", tag=("other", "9")))
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     (failure,) = settle(observers)
     assert failure.cause == "decision tagged other v9"
     assert observers.enabled == ()
-    assert observers.on_evaluation(context(4), START + 4 * M1) == ()  # nothing left to run
+    assert observers.on_evaluation(feed(context(4)), START + 4 * M1) == ()  # nothing left to run
 
 
 def test_a_slow_observer_is_recorded_then_switched_off(tmp_path):
     ticks = iter([0.0, 2.0])
     observers, log = observer_set(tmp_path, Fake("slow"), clock=lambda: next(ticks))
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     (failure,) = settle(observers)
     assert failure.cause.startswith("evaluation took 2.000 s")
     assert observers.close(5)
@@ -144,9 +153,9 @@ def test_a_slow_evaluation_alone_is_tolerated_only_slow_ones_in_a_row_switch_off
     observers, log = observer_set(tmp_path, Fake("slow"), clock=lambda: next(ticks),
                                   slow_in_row=2)
     for minute in range(3, 6):
-        observers.on_evaluation(context(minute), START + minute * M1)
+        observers.on_evaluation(feed(context(minute)), START + minute * M1)
         assert settle(observers) == ()
-    observers.on_evaluation(context(6), START + 6 * M1)
+    observers.on_evaluation(feed(context(6)), START + 6 * M1)
     (failure,) = settle(observers)
     assert failure.cause == "evaluation took 2.000 s, limit 0.5 s (2 in a row)"
     assert observers.close(5)
@@ -169,11 +178,11 @@ def test_a_hung_observer_never_blocks_the_caller_and_overflow_is_recorded(tmp_pa
     hung = Blocking()
     observers, _ = observer_set(tmp_path, hung, queue_size=2)
     started = monotonic()
-    assert observers.on_evaluation(context(3), START + 3 * M1) == ()
+    assert observers.on_evaluation(feed(context(3)), START + 3 * M1) == ()
     assert hung.entered.wait(5)  # the worker is now stuck inside evaluate()
-    assert observers.on_evaluation(context(4), START + 4 * M1) == ()
-    assert observers.on_evaluation(context(5), START + 5 * M1) == ()
-    (dropped,) = observers.on_evaluation(context(6), START + 6 * M1)
+    assert observers.on_evaluation(feed(context(4)), START + 4 * M1) == ()
+    assert observers.on_evaluation(feed(context(5)), START + 5 * M1) == ()
+    (dropped,) = observers.on_evaluation(feed(context(6)), START + 6 * M1)
     assert monotonic() - started < 1  # never waited on the observer
     assert dropped.identity == "all observers" and "queue full (2)" in dropped.cause
     assert not observers.close(0.05)  # still hung: reported, not waited on
@@ -186,7 +195,7 @@ def test_log_write_failure_switches_every_observer_off(tmp_path):
     blocker = tmp_path / "decisions"
     blocker.write_text("not a folder")
     observers, _ = observer_set(tmp_path, Fake("a"), Fake("b"))
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     failures = settle(observers)
     assert {f.identity for f in failures} == {"a v1", "b v1"}
     assert all("decision log write failed" in f.cause for f in failures)
@@ -196,14 +205,14 @@ def test_log_write_failure_switches_every_observer_off(tmp_path):
 def test_decision_time_before_bar_end_is_a_caller_error(tmp_path):
     observers, _ = observer_set(tmp_path, Fake())
     with pytest.raises(ValueError, match="before the bar completed"):
-        observers.on_evaluation(context(), START + 2 * M1)
+        observers.on_evaluation(feed(context()), START + 2 * M1)
 
 
 def test_log_rolls_over_by_new_york_day(tmp_path):
     observers, log = observer_set(tmp_path, Fake())
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     next_day = tuple(replace(b, start=b.start + timedelta(days=1)) for b in bars())
-    observers.on_evaluation(SymbolContext("ABC", next_day), next_day[-1].start + M1)
+    observers.on_evaluation(feed(SymbolContext("ABC", next_day)), next_day[-1].start + M1)
     assert settle(observers) == () and observers.close(5)
     for day in (date(2026, 11, 10), date(2026, 11, 11)):
         assert len(load_records([log.path(day)])) == 1
@@ -330,7 +339,7 @@ def test_real_strategy_variant_runs_as_observer(tmp_path):
     observers = ObserverSet(load_observers(cfg), DecisionLog(tmp_path / "d"), Decimal(5),
                             cfg.observers.queue_size, cfg.risk.max_quote_age_seconds,
                             cfg.risk.max_clock_skew_seconds)
-    assert observers.on_evaluation(context(), START + 3 * M1) == ()
+    assert observers.on_evaluation(feed(context()), START + 3 * M1) == ()
     assert settle(observers) == () and observers.close(5)
 
 
@@ -409,7 +418,7 @@ def test_observer_set_hands_observers_neither_budget_nor_stale_quote(tmp_path):
     observers, _ = observer_set(tmp_path, fake)
     at = START + 4 * M1
     stale = _quote_at(at - timedelta(seconds=6), at - timedelta(seconds=6))
-    observers.on_evaluation(replace(context(), quote=stale, loss_budget_usd=Decimal(3)), at)
+    observers.on_evaluation(feed(replace(context(), quote=stale, loss_budget_usd=Decimal(3))), at)
     assert settle(observers) == ()
     assert fake.seen[0].quote is None and fake.seen[0].loss_budget_usd is None
     assert observers.close(5)
@@ -419,11 +428,11 @@ def test_watching_follows_each_observers_latest_decision(tmp_path):
     watcher, ignorer = Fake(name="w"), Fake(name="i", verdict=Verdict.IGNORE)
     observers, _ = observer_set(tmp_path, watcher, ignorer)
     assert observers.watching(START + 3 * M1, WINDOW) == frozenset()
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     assert settle(observers) == ()
     assert observers.watching(START + 3 * M1, WINDOW) == {"ABC"}
     watcher.verdict = Verdict.IGNORE
-    observers.on_evaluation(context(4), START + 4 * M1)
+    observers.on_evaluation(feed(context(4)), START + 4 * M1)
     assert settle(observers) == () and observers.watching(START + 4 * M1, WINDOW) == frozenset()
     assert observers.close(5)
 
@@ -431,9 +440,9 @@ def test_watching_follows_each_observers_latest_decision(tmp_path):
 def test_watching_drops_a_symbol_no_longer_evaluated(tmp_path):
     watcher = Fake()
     observers, _ = observer_set(tmp_path, watcher)
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     other = SymbolContext("XYZ", bars(5, "XYZ"))
-    observers.on_evaluation(other, START + 5 * M1)  # two bars later, ABC not evaluated
+    observers.on_evaluation(feed(other), START + 5 * M1)  # two bars later, ABC not evaluated
     assert settle(observers) == ()
     # ABC's bar started at START + 2, more than three minutes before START + 6
     assert observers.watching(START + 6 * M1, WINDOW) == {"XYZ"}
@@ -444,7 +453,7 @@ def test_watching_ignores_a_switched_off_observer(tmp_path):
     bad = Fake(raises=ValueError("bug"))
     good = Fake(name="g", verdict=Verdict.IGNORE)
     observers, _ = observer_set(tmp_path, good, bad)
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     settle(observers)
     assert observers.watching(START + 3 * M1, WINDOW) == frozenset()
     assert observers.close(5)
@@ -452,7 +461,7 @@ def test_watching_ignores_a_switched_off_observer(tmp_path):
 
 def test_watching_empties_once_evaluation_stops(tmp_path):
     observers, _ = observer_set(tmp_path, Fake())
-    observers.on_evaluation(context(), START + 3 * M1)
+    observers.on_evaluation(feed(context()), START + 3 * M1)
     assert settle(observers) == ()
     assert observers.watching(START + 3 * M1, WINDOW) == {"ABC"}
     # after the close no new bars arrive
@@ -468,23 +477,42 @@ def test_the_worker_gets_only_new_bars_and_rebuilds_the_same_context(tmp_path):
     observers, _ = observer_set(tmp_path, fake)
     prior = (bars(2, "ABC"),)
     first = SymbolContext("ABC", bars(3), prior)
-    encoder = _Encoder(timedelta.max)  # what on_evaluation does, step by step
-    sent, commit = encoder.message(first, START + 3 * M1)
-    assert sent[4] == prior and sent[5:7] == (0, first.bars)  # everything, the first time
-    commit()
     grown = SymbolContext("ABC", bars(5), prior)
-    sent, _ = encoder.message(grown, START + 5 * M1)
-    assert sent[4] is None and sent[5:7] == (3, grown.bars[3:])  # only the two new bars
     revised = list(bars(5))
     revised[1] = replace(revised[1], close=Decimal(11))  # the provider revised an old bar
-    sent, _ = encoder.message(SymbolContext("ABC", tuple(revised), prior), START + 5 * M1)
-    assert sent[5:7] == (0, tuple(revised))  # all again
-    for ctx, at in ((first, START + 3 * M1), (grown, START + 5 * M1),
-                    (SymbolContext("ABC", tuple(revised), prior), START + 5 * M1)):
-        assert observers.on_evaluation(ctx, at) == ()
+    again = SymbolContext("ABC", tuple(revised), prior)
+    encoder = _Encoder(timedelta.max)  # what on_evaluation does, step by step
+    steps = Feeder()
+    sent, commit = encoder.message(first, steps(first), START + 3 * M1)
+    assert sent[4] == prior and sent[5:7] == (0, first.bars)  # everything, the first time
+    commit()
+    grown_feed = steps(grown)
+    sent, _ = encoder.message(grown, grown_feed, START + 5 * M1)
+    assert sent[4] is None and sent[5:7] == (3, grown.bars[3:])  # only the two new bars
+    lost = encoder.message(again, steps(again), START + 5 * M1)
+    assert lost is not None and lost[0][5:7] == (0, tuple(revised))  # all again
+    unsent = _Encoder(timedelta.max)
+    unsent.message(first, Feeder()(first), START + 3 * M1)  # never committed: a dropped send
+    assert unsent.whole(grown_feed)
+    for ctx, at in ((first, START + 3 * M1), (grown, START + 5 * M1), (again, START + 5 * M1)):
+        assert observers.on_evaluation(feed(ctx), at) == ()
     assert settle(observers) == () and observers.close(5)
     assert [s.bars for s in fake.seen] == [first.bars, grown.bars, tuple(revised)]
     assert all(s.prior_sessions == prior for s in fake.seen)
+
+
+def test_an_evaluation_whose_history_cannot_be_read_now_is_dropped(tmp_path):
+    from tickr.observers.runner import ObserverFeed
+
+    fake = Fake()
+    observers, _ = observer_set(tmp_path, fake)
+    ctx = context()
+    (dropped,) = observers.on_evaluation(ObserverFeed(ctx, 0, 3, ctx.bars, lambda: None),
+                                         START + 3 * M1)
+    assert "history not readable now" in dropped.cause
+    assert observers.on_evaluation(feed(ctx), START + 3 * M1) == ()  # whole the next time
+    assert settle(observers) == (dropped,) and observers.close(5)
+    assert len(fake.seen) == 1
 
 
 def test_the_worker_gets_the_platform_sizing_limits(tmp_path):
@@ -494,7 +522,7 @@ def test_the_worker_gets_the_platform_sizing_limits(tmp_path):
     limits = SizingLimits(Decimal(50), Decimal(1000))
     for sizing in (limits, None):
         ctx = SymbolContext("ABC", bars(3), (), sizing=sizing)
-        assert observers.on_evaluation(ctx, START + 3 * M1) == ()
+        assert observers.on_evaluation(feed(ctx), START + 3 * M1) == ()
         assert settle(observers) == ()
     assert observers.close(5)
     assert [s.sizing for s in fake.seen] == [limits, None]
@@ -505,7 +533,7 @@ def test_the_worker_gets_the_proven_session_open(tmp_path):
     observers, _ = observer_set(tmp_path, fake)
     for opened in (START, None):
         ctx = SymbolContext("ABC", bars(3), (), session_open=opened)
-        assert observers.on_evaluation(ctx, START + 3 * M1) == ()
+        assert observers.on_evaluation(feed(ctx), START + 3 * M1) == ()
         assert settle(observers) == ()
     assert observers.close(5)
     assert [s.session_open for s in fake.seen] == [START, None]
@@ -514,14 +542,14 @@ def test_the_worker_gets_the_proven_session_open(tmp_path):
 def test_a_dropped_evaluation_is_sent_whole_next_time(tmp_path):
     hung = Blocking()
     observers, _ = observer_set(tmp_path, hung, queue_size=1)
-    assert observers.on_evaluation(context(3), START + 3 * M1) == ()
+    assert observers.on_evaluation(feed(context(3)), START + 3 * M1) == ()
     assert hung.entered.wait(5)
-    assert observers.on_evaluation(context(4), START + 4 * M1) == ()  # waits in the queue
-    (dropped,) = observers.on_evaluation(context(5), START + 5 * M1)
+    assert observers.on_evaluation(feed(context(4)), START + 4 * M1) == ()  # waits in the queue
+    (dropped,) = observers.on_evaluation(feed(context(5)), START + 5 * M1)
     assert dropped.cause.startswith("queue full (1)")
     hung.release.set()
     assert observers.wait_idle(5)
-    assert observers.on_evaluation(context(6), START + 6 * M1) == ()
+    assert observers.on_evaluation(feed(context(6)), START + 6 * M1) == ()
     assert observers.wait_idle(5) and observers.close(5)
     assert [len(s.bars) for s in hung.seen] == [3, 4, 6]
 
@@ -543,7 +571,7 @@ def test_a_real_strategy_runs_in_the_observer_process(tmp_path):
     observers, log = _process_set(tmp_path)
     assert observers._process is not None
     for n in (3, 4, 5):
-        assert observers.on_evaluation(context(n), START + n * M1) == ()
+        assert observers.on_evaluation(feed(context(n)), START + n * M1) == ()
     assert settle(observers) == ()
     assert observers.close(10) and not observers._process.is_alive()
     records = load_records([log.path(date(2026, 11, 10))])
@@ -565,7 +593,7 @@ def test_an_observer_process_that_ends_is_reported_once(tmp_path):
     (failure,) = observers.take_failures()
     assert failure.identity == "all observers" and "observer process ended" in failure.cause
     assert observers.take_failures() == ()
-    assert observers.on_evaluation(context(), START + 3 * M1) == ()  # nothing is sent
+    assert observers.on_evaluation(feed(context()), START + 3 * M1) == ()  # nothing is sent
     assert observers.enabled == ()
     observers.close(1)
 
@@ -576,7 +604,7 @@ def test_a_repeated_ignore_is_written_once_until_the_decision_changes(tmp_path):
     for n, verdict in ((3, Verdict.IGNORE), (4, Verdict.IGNORE), (5, Verdict.IGNORE),
                        (6, Verdict.WATCH), (7, Verdict.IGNORE), (8, Verdict.IGNORE)):
         fake.verdict = verdict
-        assert observers.on_evaluation(context(n), START + n * M1) == ()
+        assert observers.on_evaluation(feed(context(n)), START + n * M1) == ()
         assert settle(observers) == ()
     assert observers.close(5)
     records = load_records([log.path(date(2026, 11, 10))])
@@ -593,11 +621,11 @@ def test_a_symbol_not_sent_for_a_while_is_forgotten_on_both_sides(tmp_path):
                             Decimal(1), lambda: 0.0,
                             limits=Limits(timedelta(minutes=10), 8))
     xyz = lambda n: SymbolContext("XYZ", bars(n, "XYZ"))  # noqa: E731
-    assert observers.on_evaluation(context(3), START + 3 * M1) == ()
-    assert observers.on_evaluation(xyz(15), START + 15 * M1) == ()  # ABC idle 12 minutes
+    assert observers.on_evaluation(feed(context(3)), START + 3 * M1) == ()
+    assert observers.on_evaluation(feed(xyz(15)), START + 15 * M1) == ()  # ABC idle 12 minutes
     assert settle(observers) == ()
     assert not observers._encoder.held("ABC") and observers._encoder.held("XYZ")
-    assert observers.on_evaluation(context(16), START + 16 * M1) == ()  # sent whole again
+    assert observers.on_evaluation(feed(context(16)), START + 16 * M1) == ()  # sent whole again
     assert settle(observers) == () and observers.close(5)
     assert [len(s.bars) for s in fake.seen] == [3, 15, 16]
 
@@ -609,11 +637,11 @@ def test_whole_histories_per_pass_are_capped_and_the_rest_wait(tmp_path):
                             Decimal(1), lambda: 0.0, limits=Limits(timedelta.max, 1))
     at = START + 3 * M1
     other = SymbolContext("XYZ", bars(3, "XYZ"))
-    assert observers.on_evaluation(context(3), at) == ()
-    (dropped,) = observers.on_evaluation(other, at)
+    assert observers.on_evaluation(feed(context(3)), at) == ()
+    (dropped,) = observers.on_evaluation(feed(other), at)
     assert dropped.cause.startswith("queue full (1 whole histories this pass)")
     later = START + 4 * M1
-    assert observers.on_evaluation(context(4), later) == ()  # a delta does not count
-    assert observers.on_evaluation(SymbolContext("XYZ", bars(4, "XYZ")), later) == ()
+    assert observers.on_evaluation(feed(context(4)), later) == ()  # a delta does not count
+    assert observers.on_evaluation(feed(SymbolContext("XYZ", bars(4, "XYZ"))), later) == ()
     assert settle(observers) == (dropped,) and observers.close(5)
     assert [s.symbol for s in fake.seen] == ["ABC", "ABC", "XYZ"]

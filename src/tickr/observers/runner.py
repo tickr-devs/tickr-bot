@@ -1,21 +1,23 @@
 """The engine hook: evaluate every observer on the context the active strategy just saw.
 
-`ObserverSet.on_evaluation(context, at)` is called once per active evaluation, after it, with
-the same SymbolContext and the decision time. It never evaluates anything on the caller's
-thread: it freezes the context (position removed: observers never hold one; no loss budget;
-only a quote admission would accept) and puts it on a bounded queue, without blocking. A worker
-evaluates the observers in order and appends each decision to the decision log with role
-`observer` (admission `not_evaluated` for ENTER). Records are compact: an observer's IGNORE of a
-symbol is written only when its cause (first failed rule) differs from that observer's previous
-record of the symbol, so a symbol refused all day for one reason costs one line, not one a
-minute; every WATCH, ENTER, HOLD and EXIT is written. So a slow or hung observer can never delay
-Detail polls, stops or exits on the trading thread.
+`ObserverSet.on_evaluation(feed, at)` is called once per active evaluation, after it, with the
+same SymbolContext (`ObserverFeed.context`) and the decision time. It never evaluates anything
+on the caller's thread: it freezes the context (position removed: observers never hold one; no
+loss budget; only a quote admission would accept) and puts it on a bounded queue, without
+blocking. A worker evaluates the observers in order and appends each decision to the decision
+log with role `observer` (admission `not_evaluated` for ENTER). Records are compact: an
+observer's IGNORE of a symbol is written only when its cause (first failed rule) differs from
+that observer's previous record of the symbol, so a symbol refused all day for one reason costs
+one line, not one a minute; every WATCH, ENTER, HOLD and EXIT is written. So a slow or hung
+observer can never delay Detail polls, stops or exits on the trading thread.
 
 The worker runs in a child process the bot owns (`ProcessSpec`), so observer evaluation never
 competes with the trading thread for the interpreter lock; tests may run the same worker on a
 thread instead. To keep what crosses to the child small, the caller sends per symbol only the
-bars it has not sent yet (all of them again when an earlier one changed: a provider revision)
-and the prior sessions only when they changed (once a day). The child keeps them, appends its
+bars it has not sent yet (`ObserverFeed`: the session's bars the evaluation read new), and
+the whole history (prior sessions and the session so far, read only then) when the child
+holds none of it or holds another start (an earlier bar changed: a provider revision, a
+dropped send, a new session). The caller keeps counts, never bars. The child keeps them, appends its
 records to the same decision file with whole-line appends (`DecisionLog`), and reports back
 which observers it switched off and which symbols each observer is watching.
 
@@ -131,61 +133,73 @@ class Limits:
     history_sends_per_pass: int
 
 
-def _same(sent: Sequence[Any], new: Sequence[Any]) -> bool:
-    """`new` starts with exactly what was `sent` (the same objects, or equal ones)."""
-    return len(new) >= len(sent) and all(a is b or a == b for a, b in zip(sent, new, strict=False))
+Whole = tuple[tuple[Any, ...], tuple[tuple[Any, ...], ...], int]
+"""(the bars an observer reads: history then the session so far, the prior sessions, how many
+of those bars are the session's)."""
+
+
+@dataclass(frozen=True)
+class ObserverFeed:
+    """One active evaluation for the observers: its context, and the session's bars as the
+    evaluation read them: `fresh` are bars `first` .. `count` - 1 of the session (`first` 0:
+    read from the session's first bar). `whole()` reads the history and the session so far
+    (None when it cannot now: the observers then skip this evaluation); it is called only for
+    a symbol the child does not hold up to `first`."""
+
+    context: SymbolContext
+    first: int
+    count: int
+    fresh: tuple[Any, ...]
+    whole: Callable[[], Whole | None]
 
 
 class _Encoder:
-    """Caller side: what of each symbol's bars and prior sessions the worker already has, and
-    when each symbol was last sent. A symbol not sent for `forget_after` is forgotten on both
-    sides (its name rides on the next message), so memory stays bounded."""
+    """Caller side: per symbol, how many bars the worker holds and how many of them are the
+    session's, and when it was last sent. A symbol not sent for `forget_after` is forgotten on
+    both sides (its name rides on the next message), so memory stays bounded."""
 
     def __init__(self, forget_after: timedelta) -> None:
         self.forget_after = forget_after
-        self._bars: dict[str, tuple[Any, ...]] = {}
-        self._prior: dict[str, tuple[tuple[Any, ...], ...]] = {}
+        self._held: dict[str, tuple[int, int]] = {}  # symbol -> (bars held, session bars held)
         self._last: dict[str, datetime] = {}
 
     def held(self, symbol: str) -> bool:
-        return symbol in self._bars
+        return symbol in self._held
 
-    def message(self, context: SymbolContext, at: datetime) -> tuple[tuple[Any, ...],
-                                                                    Callable[[], None]]:
-        """(message, commit): commit only once the message was queued. A whole message (no
-        bars held for the symbol, or an earlier bar changed) has base 0."""
+    def whole(self, feed: ObserverFeed) -> bool:
+        """True when the next message of this symbol must carry its whole history."""
+        held = self._held.get(feed.context.symbol)
+        return held is None or feed.first == 0 or held[1] != feed.first
+
+    def message(self, frozen: SymbolContext, feed: ObserverFeed,
+                at: datetime) -> tuple[tuple[Any, ...], Callable[[], None]] | None:
+        """(message, commit): commit only once the message was queued. A whole message has
+        base 0. None when the whole history cannot be read now."""
         stale = [s for s, last in self._last.items()
-                 if at - last > self.forget_after and s != context.symbol]
-        symbol = context.symbol
-        bars = tuple(context.bars)
-        prior = tuple(tuple(s) for s in context.prior_sessions)
-        sent_bars = self._bars.get(symbol)
-        sent_prior = self._prior.get(symbol)
-        if sent_bars is not None and _same(sent_bars, bars):
-            base, tail = len(sent_bars), bars[len(sent_bars):]
+                 if at - last > self.forget_after and s != frozen.symbol]
+        symbol = frozen.symbol
+        prior: tuple[tuple[Any, ...], ...] | None
+        if self.whole(feed):
+            got = feed.whole()
+            if got is None:
+                return None
+            tail, prior, session = got
+            base, held = 0, (len(tail), session)
         else:
-            base, tail = 0, bars
-        same_prior = sent_bars is not None and sent_prior is not None and len(
-            sent_prior) == len(prior) and all(
-            len(a) == len(b) and _same(a, b) for a, b in zip(sent_prior, prior, strict=True))
-        message = ("eval", symbol, at, context.quote, None if same_prior else prior, base, tail,
-                   tuple(stale), context.session_open, context.sizing)
+            length, _ = self._held[symbol]
+            base, tail, prior = length, feed.fresh, None
+            held = (length + len(tail), feed.count)
+        message = ("eval", symbol, at, frozen.quote, prior, base, tail, tuple(stale),
+                   frozen.session_open, frozen.sizing)
 
         def commit() -> None:
             for name in stale:
-                self._bars.pop(name, None)
-                self._prior.pop(name, None)
+                self._held.pop(name, None)
                 self._last.pop(name, None)
-            self._bars[symbol] = bars
-            self._prior[symbol] = prior
+            self._held[symbol] = held
             self._last[symbol] = at
 
         return message, commit
-
-    def whole(self, context: SymbolContext) -> bool:
-        """True when the next message of this symbol would carry its whole history."""
-        sent = self._bars.get(context.symbol)
-        return sent is None or not _same(sent, tuple(context.bars))
 
 
 class _Worker:
@@ -445,12 +459,14 @@ class ObserverSet:
 
     # ----------------------------------------------------------- caller (trading) thread
 
-    def on_evaluation(self, context: SymbolContext, at: datetime) -> tuple[ObserverFailure, ...]:
+    def on_evaluation(self, feed: ObserverFeed, at: datetime) -> tuple[ObserverFailure, ...]:
         """Queue one evaluation for every enabled observer; never blocks, never evaluates.
 
         Returns a failure only when the evaluation is dropped (`DROPPED`): the queue is full,
-        or this pass already sent `history_sends_per_pass` whole histories. `at` before the end
-        of the last bar is a caller bug (ValueError)."""
+        or this pass already sent `history_sends_per_pass` whole histories, or the whole
+        history could not be read now. `at` before the end of the last bar is a caller bug
+        (ValueError)."""
+        context = feed.context
         if not context.bars:
             raise ValueError("observers need at least one completed bar")
         if at < context.bars[-1].start + M1:
@@ -460,12 +476,15 @@ class ObserverSet:
         if at != self._pass:
             self._pass, self._whole_this_pass = at, 0
         frozen = freeze(context, at, self.max_quote_age, self.max_clock_skew)
-        whole = self._encoder.whole(frozen)
+        whole = self._encoder.whole(feed)
         if whole and self._whole_this_pass >= self.limits.history_sends_per_pass:
             return (self._dropped(at, context.symbol,
                                   f"{self.limits.history_sends_per_pass} whole histories "
                                   "this pass"),)
-        message, commit = self._encoder.message(frozen, at)
+        made = self._encoder.message(frozen, feed, at)
+        if made is None:
+            return (self._dropped(at, context.symbol, "history not readable now"),)
+        message, commit = made
         try:
             self._inbox.put_nowait(message)
         except queue.Full:

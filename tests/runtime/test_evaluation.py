@@ -15,7 +15,6 @@ from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, ScreenerRow
 from tickr.data.history import HistoryRead, HistoryReader, HistorySettings, HistoryUnavailable
-from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission as RecordAdmission
@@ -129,10 +128,9 @@ class Rig:
                          log=DecisionLog(self.dir))
         reader = history or HistoryReader(self.source, CALENDAR, HistorySettings.from_config(CFG),
                                           None)
-        self.today_bars = TodayBars()
         self.evaluator = Evaluator(self.engine, CFG, self.source, strategy=self.strategy,
                                    desk=desk, history=reader, inbox=self.inbox,
-                                   calendar=CALENDAR, today_bars=self.today_bars,
+                                   calendar=CALENDAR,
                                    now=lambda: self.now)
 
     def symbol(self, symbol: str, with_quote: bool = True) -> None:
@@ -155,7 +153,7 @@ def test_strategy_sees_prior_sessions_and_completed_regular_bars_only(tmp_path):
     today = [b for b in context.bars if b.start.date() == MONDAY]
     assert [b.start.minute for b in today] == [30, 31, 32, 33, 34]
     assert context.quote is not None and context.quote.ask == D("10.05")
-    assert rig.evaluator.contexts == [context]
+    assert [f.context for f in rig.evaluator.contexts] == [context]
 
 
 def test_the_strategy_gets_the_open_its_bars_are_proven_to_reach(tmp_path):
@@ -272,7 +270,7 @@ def restarted(rig: Rig) -> Evaluator:
                      log=DecisionLog(rig.dir))
     return Evaluator(rig.engine, CFG, rig.source, strategy=rig.strategy, desk=desk,
                      history=rig.evaluator.history, inbox=rig.inbox, calendar=CALENDAR,
-                     today_bars=rig.today_bars, now=lambda: rig.now)
+                     now=lambda: rig.now)
 
 
 @pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
@@ -366,7 +364,7 @@ def test_a_remainder_that_cannot_be_read_is_journaled_never_silent(tmp_path):
     rig = breakout(tmp_path)
     protect(rig)
     rig.source.delay_bars(D(15))
-    rig.evaluator.today_bars = TodayBars()  # as after a restart: the kept reads are gone
+    rig.evaluator._kept.clear()  # as after a restart: nothing kept
     rig.now += timedelta(seconds=20)
     rig.evaluator.tick(Market(list(BREAKOUT)))
     row = rig.store.journal(EVALUATION_STOPPED)[-1]
@@ -382,7 +380,7 @@ def test_a_strategy_exception_is_journaled_and_other_symbols_go_on(tmp_path):
     rig.evaluator.tick(Market(["BAD", "ABC"]))
     (row,) = rig.store.journal(STRATEGY_ERROR)
     assert row.body["symbol"] == "BAD" and row.body["error"] == "ValueError"
-    assert [c.symbol for c in rig.evaluator.contexts] == ["ABC"]
+    assert [f.context.symbol for f in rig.evaluator.contexts] == ["ABC"]
 
 
 class RefusingHistory:
@@ -479,16 +477,16 @@ def test_the_strategy_sizes_into_the_daily_room_only_above_the_minimum(tmp_path,
 
 def _reads_take(rig: Rig, delay: timedelta, quote_on_the_way: bool) -> None:
     """Make the bar read last `delay`, optionally with an L1 quote arriving during it."""
-    read = rig.source.bars
+    read = rig.source.session_bars
 
-    def slow(symbols, count, **kw):
+    def slow(symbols, start, until, since):
         rig.now += delay
         if quote_on_the_way:
             rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.05"), D(100), D(100),
                                      rig.now, rig.now))
-        return read(symbols, count, **kw)
+        return read(symbols, start, until, since)
 
-    rig.source.bars = slow
+    rig.source.session_bars = slow
     rig.evaluator.desk.last_broker_read_at = lambda: rig.now
 
 
@@ -523,32 +521,6 @@ def bars_calls(rig: Rig, method: str = "bars") -> list[tuple[str, ...]]:
     return [args for name, args in rig.source.calls if name == method]
 
 
-def test_bars_discovery_read_after_the_minute_closed_are_not_read_again(tmp_path):
-    rig = Rig(tmp_path)
-    for symbol in ("ABC", "DEF", "GHI"):
-        rig.symbol(symbol)
-    after = datetime(2026, 11, 16, 9, 35, 0, 500000, tzinfo=NEW_YORK)  # 09:34 was over
-    before = datetime(2026, 11, 16, 9, 34, 59, tzinfo=NEW_YORK)  # 09:34 still forming
-    rig.today_bars.put(OPEN, ["ABC"], rig.source.bars(["ABC"], 390), after)
-    rig.today_bars.put(OPEN, ["DEF"], rig.source.bars(["DEF"], 390), before)
-    rig.source.calls.clear()
-    rig.evaluator.tick(Market(["ABC", "DEF", "GHI"]))
-    assert bars_calls(rig) == [("DEF", "GHI")]  # ABC came from discovery's read
-    assert [c.symbol for c in rig.strategy.seen] == ["ABC", "DEF", "GHI"]
-    abc = [b.start.strftime("%H:%M") for b in rig.strategy.seen[0].bars
-           if b.start.date() == MONDAY]
-    assert abc == ["09:30", "09:31", "09:32", "09:33", "09:34"]  # never the forming 09:35
-
-
-def test_bars_kept_for_another_session_are_dropped(tmp_path):
-    rig = Rig(tmp_path)
-    rig.symbol("ABC")
-    rig.today_bars.put(OPEN - timedelta(days=3), ["ABC"], rig.source.bars(["ABC"], 390), NOW)
-    rig.source.calls.clear()
-    rig.evaluator.tick(Market(["ABC"]))
-    assert bars_calls(rig) == [("ABC",)]
-
-
 def test_history_for_new_symbols_goes_twenty_per_request(tmp_path):
     rig = Rig(tmp_path)
     symbols = [f"S{i:02d}" for i in range(45)]
@@ -566,41 +538,6 @@ def test_history_for_new_symbols_goes_twenty_per_request(tmp_path):
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(symbols))
     assert len(bars_calls(rig, "bars_before")) == 4  # the next minute: history from memory
-
-
-def test_a_minute_evaluates_at_most_the_capped_candidates_best_first(tmp_path):
-    rig = Rig(tmp_path)
-    cap = CFG.market_data.max_candidates_per_minute
-    symbols = [f"S{i:03d}" for i in range(cap + 11)]
-    for symbol in symbols:
-        rig.symbol(symbol)
-    rig.evaluator.watch = {symbols[-1]}  # a WATCH symbol is decided first and never capped
-    rig.evaluator.tick(Market(symbols))
-    seen = [c.symbol for c in rig.strategy.seen]
-    assert seen == [symbols[-1], *symbols[:cap]]
-    (row,) = rig.store.journal(evaluation.CANDIDATES_CAPPED)
-    assert row.body["candidates"] == cap + 10 and row.body["evaluated"] == cap
-    rig.now += timedelta(minutes=1)
-    rig.evaluator.tick(Market(symbols[:cap]))  # not over the cap: nothing journaled
-    assert len(rig.store.journal(evaluation.CANDIDATES_CAPPED)) == 1
-
-
-def test_a_remainder_put_aside_by_a_watch_entry_takes_only_the_capped_candidates(tmp_path):
-    rig = Rig(tmp_path)
-    cap = CFG.market_data.max_candidates_per_minute
-    symbols = [f"S{i:03d}" for i in range(cap + 30)]
-    for symbol in ["WAT", *symbols]:
-        rig.symbol(symbol)
-    rig.evaluator.watch = {"WAT"}
-    rig.strategy.verdicts["WAT"] = Verdict.ENTER
-    rig.evaluator.tick(Market(symbols))
-    (row,) = rig.store.journal(EVALUATION_STOPPED)
-    assert row.body["stage"] == "protect-first" and row.body["remaining"] == symbols[:cap]
-    (capped,) = rig.store.journal(evaluation.CANDIDATES_CAPPED)
-    assert capped.body["candidates"] == cap + 30 and capped.body["evaluated"] == cap
-    rig.strategy.seen.clear()
-    rig.evaluator.tick(Market(symbols))  # the remainder pass: the capped list only
-    assert [c.symbol for c in rig.strategy.seen] == symbols[:cap]
 
 
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
@@ -914,26 +851,24 @@ def test_a_strategy_sees_the_entry_stop_of_a_trailed_position(tmp_path):
 def test_in_the_pre_market_the_listed_strategy_decides_on_that_session_s_bars(tmp_path):
     from dataclasses import replace as dc_replace
 
-    from tickr.data.base import ScreenerSession
-
     rig = Rig(tmp_path)
     pre_open = datetime(2026, 11, 16, 4, 0, tzinfo=NEW_YORK)
     rig.now = datetime(2026, 11, 16, 4, 5, 20, tzinfo=NEW_YORK)
     rig.evaluator.config = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=True))
-    sessions: list[ScreenerSession] = []
-    read = rig.source.bars
+    starts: list[datetime] = []
+    read = rig.source.session_bars
 
-    def bars_of(symbols, count, *, session=ScreenerSession.REGULAR):
-        sessions.append(session)
-        return read(symbols, count, session=session)
+    def bars_of(symbols, start, until, since):
+        starts.append(start)
+        return read(symbols, start, until, since)
 
-    rig.source.bars = bars_of
+    rig.source.session_bars = bars_of
     rig.source.add_bars(prior_bars("ABC"))
     rig.source.add_bars(bars("ABC", pre_open, 6))  # 04:00-04:04 completed, 04:05 forming
     rig.inbox.on_quote(Quote("ABC", D("10.04"), D("10.05"), D(100), D(100), rig.now, rig.now))
     rig.evaluator.tick(Market(["ABC"]))
     (context,) = rig.strategy.seen
-    assert context.extended and sessions == [ScreenerSession.PRE]
+    assert context.extended and starts == [pre_open]
     today = [b for b in context.bars if b.start.date() == MONDAY]
     assert [b.start.minute for b in today] == [0, 1, 2, 3, 4]
 
@@ -977,7 +912,7 @@ def test_in_a_deciding_pre_market_the_recorder_and_the_preload_still_run(tmp_pat
 
 def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp_path):
     """The series is kept between minutes and appended (the same object), and always equals one
-    built from the context's bars; a replaced bar rebuilds it from the history."""
+    built from the history and the session's bars; a replaced bar rebuilds it from the base."""
     from tickr.strategy.series import SeriesNeeds, SymbolSeries
 
     needs = SeriesNeeds((2, 4), (3,), 3, 2, 5)
@@ -988,8 +923,13 @@ def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp
 
     def check(context: SymbolContext) -> SymbolSeries:
         series = context.series
-        assert series is not None
-        built = SymbolSeries.of("ABC", context.bars, context.prior_sessions, needs)
+        assert series is not None and context.bars == series.tail()
+        held = sorted((b for b in rig.source._bars["ABC"] if b.start <= series.last.start
+                       and (b.start.date() != MONDAY or b.start >= OPEN)),  # session only
+                      key=lambda b: b.start)
+        days = sorted({b.start.date() for b in held} - {MONDAY})
+        prior = tuple(tuple(b for b in held if b.start.date() == d) for d in days)
+        built = SymbolSeries.of("ABC", held, prior, needs)
         assert (series.count, series.ema(2), series.ema(4), series.atr(3), series.vwap(),
                 series.tail(), series.session_tail(), series.relative_volume(5)) == (
             built.count, built.ema(2), built.ema(4), built.atr(3), built.vwap(),
@@ -1003,7 +943,7 @@ def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp
     rig.now = NOW + timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     second = check(rig.strategy.seen[-1])
-    assert second is first and second.count == len(rig.strategy.seen[-1].bars)
+    assert second is first
     held = rig.source._bars["ABC"]
     held[-3] = replace(held[-3], close=D("10.2"))  # a repair replaced a completed bar
     rig.now = NOW + timedelta(minutes=2)
@@ -1011,12 +951,9 @@ def test_a_series_reading_strategy_gets_a_running_series_of_exactly_its_bars(tmp
     check(rig.strategy.seen[-1])
 
 
-def test_a_kept_series_does_not_keep_its_history_alive(tmp_path):
-    """The reader's memory cap bounds the histories: a kept series refers to its history only
-    weakly, and one built from a history no longer held is built again."""
-    import gc
-    import weakref
-
+def test_a_series_reading_strategy_reads_a_symbol_s_history_once_a_session(tmp_path):
+    """The series carries the history: a later minute reads only the session's new bars, even
+    when the reader no longer holds the history in memory."""
     from tickr.strategy.series import SeriesNeeds
 
     needs = SeriesNeeds((2,), (3,), 3, 2, 5)
@@ -1025,41 +962,37 @@ def test_a_kept_series_does_not_keep_its_history_alive(tmp_path):
     rig.evaluator._needs = needs
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
-    first = rig.strategy.seen[-1].series
-    history = rig.evaluator._kept["ABC"].history
-    assert history is not None and history() is not None
-    rig.strategy.seen.clear()
-    rig.evaluator.contexts = []
+    reads = len(bars_calls(rig, "bars_before"))
     rig.evaluator.history._memory.clear()  # pushed out of the reader's memory
-    gc.collect()
-    assert history() is None
     rig.now = NOW + timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
-    assert rig.strategy.seen[-1].series is not first  # rebuilt from the history read again
-    assert isinstance(rig.evaluator._kept["ABC"].history, weakref.ref)
+    assert len(rig.strategy.seen) == 2 and len(bars_calls(rig, "bars_before")) == reads
 
 
-def test_a_series_of_a_history_dropped_and_then_refused_is_built_with_no_history(tmp_path):
-    """A history the reader dropped is not "no history": when the next read refuses it, the
-    series is the one of no history, never the kept one of the dropped history."""
-    import gc
-
+@pytest.mark.parametrize("series", [True, False])
+def test_the_observers_get_the_new_bars_and_the_whole_history_on_ask(tmp_path, series):
+    """A strategy's context may carry only its latest bars (its series carries the rest): the
+    observers' feed gives the session's bars read new, and the history and session whole."""
     from tickr.strategy.series import SeriesNeeds
 
-    needs = SeriesNeeds((2,), (3,), 3, 2, 5)
     rig = Rig(tmp_path)
-    rig.strategy.series_needs = needs
-    rig.evaluator._needs = needs
+    if series:
+        needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+        rig.strategy.series_needs = needs
+        rig.evaluator._needs = needs
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
-    assert rig.strategy.seen[-1].series.prior_count == 5
-    rig.strategy.seen.clear()
-    rig.evaluator.contexts = []
-    rig.evaluator.history._memory.clear()
-    gc.collect()
-    assert rig.evaluator._kept["ABC"].history() is None
-    rig.evaluator._history = lambda read, symbol, today: (None, None)  # refused this minute
-    rig.now = NOW + timedelta(minutes=1)
+    (first,) = rig.evaluator.contexts
+    held = sorted(rig.source._bars["ABC"], key=lambda b: b.start)
+    session = [b for b in held if OPEN <= b.start < NOW.replace(second=0)]
+    history = [b for b in held if b.start.date() != MONDAY]
+    assert (first.first, first.count, first.fresh) == (0, 5, tuple(session))
+    bars_, prior, count = first.whole()
+    assert bars_ == tuple(history + session) and count == 5 and len(prior) == 5
+    rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"), D("10.5"),
+                             D(11), D(5000))])
+    rig.now = NOW + timedelta(minutes=2)
     rig.evaluator.tick(Market(["ABC"]))
-    series = rig.strategy.seen[-1].series
-    assert (series.prior_count, series.count, series.relative_volume(5)) == (0, 6, None)
+    (later,) = rig.evaluator.contexts
+    assert (later.first, later.count) == (5, 7)
+    assert [b.start.minute for b in later.fresh] == [35, 36]

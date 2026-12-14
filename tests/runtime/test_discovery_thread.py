@@ -238,7 +238,7 @@ class GateOver:
         return getattr(self.inner, name)
 
 
-def test_candidates_are_evaluated_from_the_collected_pass_without_reading_bars_again(tmp_path):
+def test_candidates_are_evaluated_from_the_collected_pass(tmp_path):
     from tickr.data.health import StreamHealth
     from tickr.runtime.market import MarketRuntime
 
@@ -250,7 +250,7 @@ def test_candidates_are_evaluated_from_the_collected_pass_without_reading_bars_a
     gate, threads = GateOver(rig.source), Threads()
     market = MarketRuntime(rig.engine, CFG, gate, health=StreamHealth.from_config(CFG),  # type: ignore[arg-type]
                            inbox=rig.inbox, capture=None, calendar=rig.evaluator.calendar,
-                           today_bars=rig.today_bars, now=lambda: rig.now,
+                           now=lambda: rig.now,
                            monotonic=lambda: 0.0, spawn=threads)
     market.screen = PassAll()
     market.tick(discover=False)  # as the service does with an evaluator
@@ -268,7 +268,6 @@ def test_candidates_are_evaluated_from_the_collected_pass_without_reading_bars_a
     assert market.candidates() == ["CAN"]
     rig.evaluator.tick(market)
     assert [c.symbol for c in rig.strategy.seen] == ["CAN"]
-    assert [c for c in rig.source.calls if c[0] == "bars"] == []  # discovery's read served
     today = [b.start for b in rig.strategy.seen[0].bars if b.start >= OPEN]
     assert today[-1] == datetime(2026, 11, 16, 9, 34, tzinfo=NEW_YORK)
     rig.evaluator.tick(market)
