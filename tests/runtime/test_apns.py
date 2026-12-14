@@ -39,6 +39,7 @@ from tickr.runtime.alerts import (
     ApnsNotifier,
     Channels,
     Delivery,
+    FeedNotifier,
     NoRecipient,
     NotifyError,
     ProviderToken,
@@ -196,6 +197,50 @@ def test_one_push_per_device_to_the_host_of_its_environment(store, environ):
         assert headers["apns-push-type"] == "alert" and headers["apns-priority"] == "10"
     # One provider token for both sends.
     assert len({_jwt(headers) for _, _, headers, _ in wire.calls}) == 1
+
+
+FAMILY_A, FAMILY_B = "a1" * 16, "b2" * 16  # two sign-ins' public ids (Session.family)
+
+
+def test_the_sign_in_an_alert_is_about_gets_no_push_of_it(store, environ, tmp_path):
+    """A device that just signed in is told nothing of its own sign-in; the others are, and
+    the feed line keeps that sign-in for the watchdog's relay."""
+    store.register("phone", replace(store.read()[("phone", ALERT)], family=FAMILY_A))
+    wire = Wire()
+    feed = tmp_path / "alerts.jsonl"
+    channels = Channels((), ((PUSH, notifier(store, environ, wire)),
+                             ("feed", FeedNotifier(feed))), spawn=lambda run: _Inline(run))
+    alerter = Alerter(CONFIG, "Tickr", channels)
+    alerter.alert(AlertKind.DEVICE_SESSION, "device 'phone' signed in", FAMILY_A)
+    assert [o.delivery for o in alerter.completed()] == [Delivery.SHOWN, Delivery.SHOWN]
+    assert [path for _, path, _, _ in wire.calls] == [APNS_PATH + MAC_TOKEN]
+    line = json.loads(feed.read_text("utf-8"))
+    assert line["device"] == FAMILY_A
+    assert watchdog._relayed_text(feed.read_bytes()) == (
+        f"device 'phone' signed in (at {line['at']})", FAMILY_A)
+
+
+def test_a_later_sign_in_under_the_same_name_is_still_told(store, environ):
+    """The name changed hands before the alert went out (a stolen grant signed in as 'phone',
+    then the owner signed in again as 'phone'): the owner's phone is pushed the alert about
+    the first sign-in, since only that sign-in's own tokens are spared."""
+    store.register("phone", replace(store.read()[("phone", ALERT)], family=FAMILY_B))
+    wire = Wire()
+    notifier(store, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_A)
+    assert sorted(path for _, path, _, _ in wire.calls) == [APNS_PATH + IOS_TOKEN,
+                                                            APNS_PATH + MAC_TOKEN]
+
+
+def test_an_alert_about_the_only_sign_in_pushes_nothing_and_is_no_failure(tmp_path, environ):
+    only = PushTokenStore(tmp_path / "data" / "only.json")
+    only.register("phone", PushToken(ALERT, IOS_TOKEN, "development", "bot.tickr.ios", IOS, AT,
+                                     family=FAMILY_A))
+    wire = Wire()
+    with pytest.raises(NoRecipient, match="apns-no-other-device"):
+        notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_A)
+    assert wire.calls == []
+    notifier(only, environ, wire).notify_kind(NORMAL.value, "T", "x", FAMILY_B)
+    assert [path for _, path, _, _ in wire.calls] == [APNS_PATH + IOS_TOKEN]
 
 
 def test_payload_of_a_normal_kind_and_of_a_locked_kind():
@@ -639,7 +684,7 @@ def test_an_ended_sign_in_is_said_once_in_the_feed_and_the_watchdog_relays_it(
     assert line["title"] == ENDED_TITLE
     assert line["text"].startswith("device 'tablet' signed out: it stopped refreshing")
     assert "e" * 64 not in lines[0]  # never a token
-    assert watchdog._relayed_text(lines[0].encode()) == f"{line['text']} (at {line['at']})"
+    assert watchdog._relayed_text(lines[0].encode()) == (f"{line['text']} (at {line['at']})", None)
 
 
 def test_the_default_push_channel_says_ended_sign_ins_in_its_feed(store, environ, tmp_path):

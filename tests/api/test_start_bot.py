@@ -260,7 +260,7 @@ def test_the_start_command_never_gets_a_credential_variable(api, settings, monke
     cfg = config.load(ROOT / "config" / "bot.toml")
     names = config.credential_variables(cfg)
     assert settings.start.scrub == names
-    env = cfg.environment
+    env = cfg.connection
     assert {env.app_key_variable, env.app_secret_variable, env.account_variable} <= names
     for name in names:
         monkeypatch.setenv(name, "dummy-not-a-secret")

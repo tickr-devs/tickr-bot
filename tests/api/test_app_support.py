@@ -10,7 +10,12 @@ import pytest
 from tickr import config
 from tickr.api import contract
 from tickr.api.contract import PushPlatform
-from tickr.api.server import make_remote_server, make_server, settings_from_config
+from tickr.api.server import (
+    LIVE_ACTIVITY,
+    make_remote_server,
+    make_server,
+    settings_from_config,
+)
 
 from .schema_check import errors
 from .test_remote import NOW, REMOTE, ROOT, paired, remote, with_remote_hosts
@@ -83,7 +88,7 @@ def test_app_support_takes_no_post(floored):
 ])
 def test_status_by_app_build(floored, header, status, code):
     _, _, remote_server, token = floored
-    resp, payload = remote(remote_server, "GET", "/status", token=token,
+    resp, payload = remote(remote_server, "GET", LIVE_ACTIVITY, token=token,
                            headers={HEADER: header})
     assert resp.status == status, payload
     if code is not None:
@@ -102,7 +107,7 @@ def test_old_build_queues_no_command(floored):
 
 def test_authentication_comes_before_the_build_check(floored):
     _, _, remote_server, _ = floored
-    resp, payload = remote(remote_server, "GET", "/status", token="not-the-token",
+    resp, payload = remote(remote_server, "GET", LIVE_ACTIVITY, token="not-the-token",
                            headers={HEADER: OLD})
     assert resp.status == 401 and doc(payload)["error"] == "unauthorized"
 
@@ -128,7 +133,7 @@ def test_no_minimum_needs_no_header(tmp_path):
         tmp_path, {PushPlatform.IOS: 0, PushPlatform.MACOS: 0})
     try:
         token = paired(remote_server, settings)
-        resp, payload = remote(remote_server, "GET", "/status", token=token)
+        resp, payload = remote(remote_server, "GET", LIVE_ACTIVITY, token=token)
         assert resp.status == 200, payload
     finally:
         for server in (remote_server, local):

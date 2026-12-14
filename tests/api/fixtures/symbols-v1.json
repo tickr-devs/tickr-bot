@@ -257,7 +257,7 @@
       "furthest": "bars",
       "stage": "bars",
       "state": "not_reached",
-      "cause": "REQUEST_BUDGET",
+      "cause": "DELAYED_DATA",
       "check": null,
       "detail": null,
       "verdict": null,

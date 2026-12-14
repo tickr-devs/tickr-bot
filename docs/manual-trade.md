@@ -7,7 +7,7 @@
 > and run `tickr` commands in the release image (`docker compose run --rm bot tickr ...`).
 
 Run on the owner's Mac, in market hours, in Sandbox (`[run] environment` in `config/bot.toml`).
-Credentials are read from the environment variables named in the active `[environments.*]` table.
+Credentials are read from the environment variables named in the active environment's `[brokers.webull.<environment>]` table.
 For the Monday 2026-11-16 probe day, follow "Probe day" below from top to bottom.
 
 ## One-time setup (fresh clone)
@@ -16,11 +16,11 @@ For the Monday 2026-11-16 probe day, follow "Probe day" below from top to bottom
 gh repo clone valentyn-dymaretskyi/Tickr ~/Development/Tickr && cd ~/Development/Tickr
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.12 or newer
 pip install -e ".[webull,dev]"
-mkdir -p data/webull-token-sandbox                         # [run] data_dir / [environments.sandbox] token_dir
+mkdir -p data/webull-token-sandbox                         # [run] data_dir / [brokers.webull.sandbox] token_dir
 ```
 
 The Sandbox variables (`WEBULL_SANDBOX_APP_KEY`, `WEBULL_SANDBOX_APP_SECRET`,
-`WEBULL_SANDBOX_ACCOUNT_ID`, names from `[environments.sandbox]`) live in
+`WEBULL_SANDBOX_ACCOUNT_ID`, names from `[brokers.webull.sandbox]`) live in
 `~/.config/tickr/env`, the same file the launchd jobs load (docs/operations.md, one-time
 setup step 2). Never type the values on the command line or put them in the repo.
 
@@ -48,11 +48,10 @@ visible.
 ```
 tickr check-config
 tickr status                                 # environment, gate, bot pid, last run
-tickr check-quote SYMBOL                     # read-only: is the snapshot quote fresh?
-tickr probe-quote-sources SYM [SYM...]       # read-only probe Q1: which read is fresh outside RTH
+tickr check-quote SYMBOL                     # read-only: is the Massive quote fresh?
 tickr probe-tradability SYM [SYM...]         # read-only probe T8: how a halt or a non-tradable stock shows
 tickr probe-prev-day [--summary]             # read-only, overnight: when the previous session's data appears
-tickr trade SYMBOL --limit 12.34            # quantity and stop default from [probe]
+tickr trade SYMBOL --limit 12.34            # quantity and stop default from [brokers.webull.probe]
 tickr trade SYMBOL --limit 12.34 --stop 12.10
 tickr probe-replace-stop --to 12.20          # probe F5, see below
 tickr probe-extended SYMBOL                  # probe F7, pre/post-market only, see below
@@ -70,7 +69,7 @@ filled; for `probe-replace-stop`: see the F5 results).
 Stop price: without `--stop`, the planned-loss check uses the worst case (2 % below the
 limit), and the stop actually placed is `stop_percent_below_fill` below the real average fill, rounded down to the cent.
 
-What `trade` does: refuses outside the regular session, outside `[probe] window_start..window_end`
+What `trade` does: refuses outside the regular session, outside `[brokers.webull.probe] window_start..window_end`
 (10:00-15:30 ET) or after the last-entry time; refuses a price above `max_price_usd` (50) or a
 planned loss above `max_loss_usd` (5). Then: LIMIT BUY (DAY, core session) -> on every observed
 fill a SELL STOP_LOSS for exactly that quantity -> once the stop is seen working, hold
@@ -123,7 +122,7 @@ accepted while holding the shares, do GTC SELL stops far under the bid (STOP_LOS
 STOP_LOSS_LIMIT CORE and ALL) get accepted there, and does a SELL stop trigger there. Details: `src/tickr/engine/session_probe.py`.
 
 When: in the pre-market or the post-market (16:00-20:00 ET), at least
-`[probe] extended_end_margin_minutes` before that session ends; it refuses at any other time. The
+`[brokers.webull.probe] extended_end_margin_minutes` before that session ends; it refuses at any other time. The
 bot job runs from 04:00 ET (`[runtime] bot_start_local`) through the post-market, recording the
 screener lists, so either session needs it stopped and kept from restarting (step 1); afterwards
 restart it the same day, or the rest of that day's lists are not recorded.
@@ -140,17 +139,17 @@ by the probe's result (a few cents).
    `launchctl disable gui/$(id -u)/local.tickr.bot`. The account must be flat: no position, no
    open order. After step 5: `launchctl enable gui/$(id -u)/local.tickr.bot` and
    `launchctl kickstart gui/$(id -u)/local.tickr.bot`.
-2. Pick a liquid common stock priced under `[probe] max_price_usd` that trades in this session
+2. Pick a liquid common stock priced under `[brokers.webull.probe] max_price_usd` that trades in this session
    (a large name), and check its quote: `tickr check-quote SYM`. Its bid must be less than
-   1 / (1 - `[probe] extended_far_stop_percent` / 100) times the session's reference close (with
+   1 / (1 - `[brokers.webull.probe] extended_far_stop_percent` / 100) times the session's reference close (with
    20: less than 25 % above it; the previous regular close in the pre-market, today's in the
    post-market), so step 3's SELL stop-limit lies under that close; a top gainer usually is not.
    `check-quote` applies the entry rule (`[risk] max_quote_age_seconds`); after hours even
    active stocks' quotes are minutes old (2026-11-16: 9-700 s), so expect STALE there. The probe
-   uses its own limit, `[probe] extended_max_quote_age_seconds`: pick a stock whose age is
+   uses its own limit, `[brokers.webull.probe] extended_max_quote_age_seconds`: pick a stock whose age is
    below it.
 3. `mkdir -p data/probe-extended && tickr probe-extended SYM 2>&1 | tee -i data/probe-extended/run.txt`.
-   It takes about 5 minutes. It buys `[probe] quantity` share(s) at the ask and sells them again.
+   It takes about 5 minutes. It buys `[brokers.webull.probe] quantity` share(s) at the ask and sells them again.
 4. Exit 0: answered. Exit 4: something is left; the OPERATOR line names it. Cancel the named
    probe orders and sell what is held in the Webull app now (LIMIT, extended hours on). Exit 3:
    refused, nothing sent; the line says why.
@@ -164,13 +163,13 @@ day's window, whether every order is listed exactly once, and the rows' order. T
 bound waits for it before slots are raised. Details: `src/tickr/engine/paging_probe.py`.
 
 When, and the bot: as for the extended-hours probe above (pre-market or post-market, bot stopped
-and kept from restarting, account flat; the same step 1). It places `[probe] paging_orders` BUY
-LIMIT orders of `[probe] quantity` share(s), `[probe] paging_far_percent` below the bid so none
+and kept from restarting, account flat; the same step 1). It places `[brokers.webull.probe] paging_orders` BUY
+LIMIT orders of `[brokers.webull.probe] quantity` share(s), `[brokers.webull.probe] paging_far_percent` below the bid so none
 fills, one at a time, each cancelled and proven over before the next, then reads the history.
 It takes about 9 minutes and buys nothing.
 
 1. Step 1 of the extended-hours probe.
-2. A liquid stock under `[probe] max_price_usd` whose quote is fresh enough (step 2 above).
+2. A liquid stock under `[brokers.webull.probe] max_price_usd` whose quote is fresh enough (step 2 above).
 3. `mkdir -p data/probe-paging && tickr probe-history-paging SYM 2>&1 | tee -i data/probe-paging/run.txt`.
 4. Exit 0: answered (the `h2c_paging` line). Exit 4: a probe order is left; cancel it in the
    Webull app. Exit 3: refused, nothing sent.
@@ -185,17 +184,17 @@ this list every poll to verify new stops and to reconcile; more pages than
 `open_orders_max_pages` refuse the read (`PAGE_LIMIT_REACHED`, a broker-read fence). Slots are
 not raised to 20 before it is answered. Details: `src/tickr/engine/paging_probe.py`.
 
-When, and the bot: as for the history paging probe above. It places `[probe]
-open_orders_paging_orders` BUY LIMIT orders, `[probe] paging_far_percent` below the bid and
+When, and the bot: as for the history paging probe above. It places `[brokers.webull.probe]
+open_orders_paging_orders` BUY LIMIT orders, `[brokers.webull.probe] paging_far_percent` below the bid and
 one tick apart so none fills, and keeps them all working; then it reads the list and cancels
 every order, proving each over. Before each order it reads the position: a share held (an
 earlier order filled) stops the placing and goes to the cancels. It is refused with less than
-`[probe] open_orders_end_margin_minutes` left in the session. It takes about 20 minutes and
+`[brokers.webull.probe] open_orders_end_margin_minutes` left in the session. It takes about 20 minutes and
 buys nothing; its orders stay in that day's order history. If it is
 interrupted, cancel every working `probe-` order in the Webull app before starting the bot.
 
 1. Step 1 of the extended-hours probe.
-2. A liquid stock under `[probe] max_price_usd` whose quote is fresh enough (step 2 above).
+2. A liquid stock under `[brokers.webull.probe] max_price_usd` whose quote is fresh enough (step 2 above).
 3. `mkdir -p data/probe-open-orders && tickr probe-open-orders-paging SYM 2>&1 | tee -i data/probe-open-orders/run.txt`.
 4. Exit 0: answered (the `h2d_open_orders` line). Exit 4: a probe order or share is left;
    cancel or sell it in the Webull app. Exit 3: refused, nothing sent.
@@ -209,16 +208,16 @@ fill while the bot is down is protected without the bot. Webull has no expiring 
 force is DAY or GTC only), so there is no GTD fallback to test. Details:
 `src/tickr/engine/attached_probe.py`.
 
-When: in the regular session inside the `[probe]` window, bot stopped, account flat. It is a
+When: in the regular session inside the `[brokers.webull.probe]` window, bot stopped, account flat. It is a
 short sitting of its own (the F7 probe runs in the post-market): stop and disable the bot, run
 the probe, then enable and kickstart the bot, so the day loses only those few minutes.
 
 1. Stop the bot and keep its job from starting, as in step 1 of the F7 probe above; re-enable
    and kickstart it after step 4. The account must be flat.
-2. Pick a liquid common stock under `[probe] max_price_usd`; check `tickr check-quote SYM`.
+2. Pick a liquid common stock under `[brokers.webull.probe] max_price_usd`; check `tickr check-quote SYM`.
 3. `mkdir -p data/probe-attached && tickr probe-attached-stop SYM 2>&1 | tee -i data/probe-attached/run.txt`.
    About 3 minutes. Two shapes far from the market first (nothing can fill: stop-only, then the
-   documented bracket), then one combo at the ask that buys `[probe] quantity` share(s), reads
+   documented bracket), then one combo at the ask that buys `[brokers.webull.probe] quantity` share(s), reads
    its stop leg until it works, cancels it and sells the share.
 4. Exit 0: answered. Exit 4: something is left; the OPERATOR line names it (cancel the named
    probe orders, sell what is held in the Webull app). Exit 3: refused, nothing sent.
@@ -231,7 +230,7 @@ for several positions (backlog X1, rollout guide: a 20 % trail), how long the po
 lags a fill (P1), how long the order history lags a fill (H1: whether one history read can tell
 the bot about several fills at once) how long a new stop takes to be listed in open orders
 (L1), and how long several stops placed together take (L2: before the entry,
-`[probe] listing_stops` BUY stops far above the ask, then cancelled; the bot's slot count waits
+`[brokers.webull.probe] listing_stops` BUY stops far above the ask, then cancelled; the bot's slot count waits
 for this answer). H1 and L1 only read. Questions (docs/webull-facts.md, "T"): T1 is a SELL TRAILING_STOP_LOSS
 (PERCENTAGE, DAY, CORE) accepted; T2 which unit `trailing_stop_step` is read in (0.2 = 20 % or
 0.2 %), from the stop price Detail shows; T3 does that stop price rise with the price; T4 is it
@@ -240,37 +239,19 @@ percent accepted; A1-A3 the same with `trailing_type` AMOUNT (a USD step) and th
 accepted; D1 whether a second stop at the same price with another quantity is accepted. Details:
 `src/tickr/engine/trailing_probe.py`.
 
-When: in the regular session, between `[probe] window_start` and `window_end`, account flat and
+When: in the regular session, between `[brokers.webull.probe] window_start` and `window_end`, account flat and
 the bot stopped (it holds the lock for its whole run). It takes about 10 minutes and buys
-`[probe] quantity` share(s) at the ask (the L2 buy stops lie `[probe] listing_far_percent`
+`[brokers.webull.probe] quantity` share(s) at the ask (the L2 buy stops lie `[brokers.webull.probe] listing_far_percent`
 above the ask and are cancelled within a minute); the shares are under the trailing stop being tested, and for
 a few seconds between orders without one.
 
 1. Stop the bot and keep its job from starting, as in step 1 of the extended-hours probe.
-2. Pick a liquid common stock under `[probe] max_price_usd` that moves (a large name);
+2. Pick a liquid common stock under `[brokers.webull.probe] max_price_usd` that moves (a large name);
    `tickr check-quote SYM` must say fresh.
 3. `mkdir -p data/probe-trailing && tickr probe-trailing SYM 2>&1 | tee -i data/probe-trailing/run.txt`.
 4. Exit 0: answered. Exit 4: something is left; cancel the named probe orders and sell what is
    held in the Webull app now. Exit 3: refused, nothing sent.
 5. Paste `run.txt` and the `summary.json` it names into the project chat; restart the bot as in
-   the extended-hours probe.
-
-## Tick-stream probe (K)
-
-`python -m tickr.probes tick SYM [SYM...]` answers whether the L1 stream delivers trade-by-trade
-TICK messages (price, volume, time, side) on our OpenAPI entitlement, and how many symbols one
-connection may hold for TICK (QUOTE allows 100). It only subscribes and counts; it sends no
-order and reads no account. Details: `src/tickr/engine/tick_probe.py`, docs/webull-facts.md "K".
-
-When: while the market trades (the regular session is best; trades must happen for ticks to
-arrive), with the bot stopped: only one device may hold the market-data entitlement, so the
-probe refuses while a bot process is in the lock. About 3 minutes.
-
-1. Stop the bot and keep its job from starting, as in step 1 of the extended-hours probe.
-2. `mkdir -p data/probe-tick && python -m tickr.probes tick SOFI NIO AAPL SPY QQQ 2>&1 | tee -i data/probe-tick/run.txt`.
-3. Exit 0: both answered. Exit 4: one is not (for example no messages at all: market quiet).
-   Exit 3: refused, nothing sent.
-4. Paste `run.txt` and the `summary.json` it names into the project chat; restart the bot as in
    the extended-hours probe.
 
 ## Tradability probe (T8)
@@ -279,7 +260,7 @@ probe refuses while a bot process is in the lock. About 3 minutes.
 instrument (docs/webull-facts.md, the open fact "how a halt or a non-tradable instrument
 shows"). The tradability check before an entry (`[risk] tradability_check_enabled`, backlog T8)
 stays off until this has run. It is read only: it sends no orders and reads no account. Per run
-it sends one snapshot read and one instrument profile read for all the symbols together, then
+it sends one instrument profile read for all the symbols together, then
 one `GET /trade/instrument` per profile row (per `instrument_id`). Every answer is kept as
 received, refusals included, in `tradability.jsonl` of
 `<data_dir>/<[probe] evidence_dir>/<NY date>/tradability-<UTC time>/`; nothing is retried.
@@ -298,22 +279,20 @@ When: in the regular session (a halt only shows while the market trades), on a d
    (with the real symbols). Exit 0: every read answered; 3: one was not (throttled or no
    response; the others are still recorded); 2: not a symbol.
 3. What to look for in the printed lines (`absent: ...` names a field the answer did not have):
-   - `snapshot`: `trade_status` and `list_status` of each symbol (seen so far: `trade_status`
-     `ATH`, `CLS`); does the halted one differ, and does it still have `bid`, `ask`,
-     `quote_time`? A refused snapshot (an unknown or OTC symbol) is an answer too.
    - `profiles`: `status` of each row (seen OC, CO, NT): what does the halted one and the OTC
      one show?
    - `trade-instrument <symbol> <instrument_id>`: `trade_policy` (ALL, CLOSE_ONLY or DENIED per
      the SDK) and `forbid_reason`, or the error code the route gives. Never answered before:
      its whole body is the evidence (is it a bare object, or wrapped in `data`?).
 4. Paste `run.txt` and the `tradability.jsonl` it names into the project chat. From them the
-   owner decides the `[risk]` profile status lists and whether to turn the check on.
+   owner decides the profile status lists (`ENTRY_PROFILE_STATUSES`, `BLOCKED_PROFILE_STATUSES` in
+   broker/webull/adapter.py) and whether to turn the check on.
 ## Trade-events probe (M3)
 
 `tickr probe-trade-events [--minutes N]` answers whether Webull's gRPC trade events (order and
 position changes pushed to us) are fast and reliable enough to replace part of the polling
 (backlog M3). It only subscribes and reads; it sends no order. Without `--minutes` it listens
-for `[probe] trade_events_minutes`. Details: `src/tickr/engine/trade_events_probe.py`,
+for `[brokers.webull.probe] trade_events_minutes`. Details: `src/tickr/engine/trade_events_probe.py`,
 docs/webull-facts.md "M3 trade events".
 
 It records every event raw (the account id replaced by `<account>`) with the time it arrived.
@@ -392,7 +371,7 @@ chat at the end; an agent then writes webull-facts.md and the fixtures from them
    `trade`, `exit` and `resume` print every fence still set when they end.)
 3. Save the read script (once). It only reads and sends no orders. It prints raw bodies with
    the account id replaced by `<account>`, and takes its own request budget from the active
-   `[environments.*]` route limits (docs/webull-facts.md, Rate limits). That budget does not
+   `[brokers.webull.*]` route limits (docs/webull-facts.md, Rate limits). That budget does not
    see the trade command's reads, so the steps below keep the script to a few reads while a
    trade runs. A refused or throttled read prints `not read (...)` and is never retried.
    Output goes to the screen and, through `tee -i`, to a file (`-i`: a Ctrl-C reaches only
@@ -406,13 +385,13 @@ from collections import namedtuple
 from datetime import UTC, datetime
 from tickr import config
 from tickr.broker.base import BrokerError
-from tickr.broker.webull import (Route, SdkTransport, budget_from_config, send_once,
-                                    settings_from_config)
+from tickr.broker.webull import (INSTRUMENT_CATEGORY, Route, SdkTransport, budget_from_config,
+                                    send_once, settings_from_config)
 
 cfg = config.load("config/bot.toml")
 transport = SdkTransport(settings_from_config(cfg))
-budget = budget_from_config(cfg)  # this process's own [environments.*] route limits
-category = cfg.market_data.screener_category
+budget = budget_from_config(cfg)  # this process's own [brokers.webull.*] route limits
+category = INSTRUMENT_CATEGORY
 # Not an Tickr route, so the transport adds account_id to its query (output is scrubbed).
 TRADE_INSTRUMENT = namedtuple("R", "name method path mutating")(
     "TRADE_INSTRUMENT", "GET", "/trade/instrument", False)
@@ -428,9 +407,8 @@ def show(label, route, params):
     return response.body
 
 mode, args = sys.argv[1], sys.argv[2:]
-if mode == "raw":    # raw SYMBOL...: snapshot, profiles, trade instrument, positions, open orders
+if mode == "raw":    # raw SYMBOL...: profiles, trade instrument, positions, open orders
     symbols = ",".join(args)
-    show("snapshot", Route.SNAPSHOT, {"symbols": symbols, "category": category})
     body = show("profiles", Route.PROFILES, {"symbols": symbols, "category": category})
     for row in body if isinstance(body, list) else (body or {}).get("data", []):
         iid = row.get("instrument_id") if isinstance(row, dict) else None
@@ -467,26 +445,28 @@ elif mode == "watch":    # watch SYMBOL: open orders every 10 s for 10 minutes
 EOF
 ```
 
-Pick the trade symbol now: a liquid common stock priced under 50 USD (`[probe] max_price_usd`).
+Pick the trade symbol now: a liquid common stock priced under 50 USD (`[brokers.webull.probe] max_price_usd`).
 Below, `SYM` is that symbol.
 
-### Step 0, right after 09:30: are Sandbox quotes real time?
+### Step 0, right after 09:30: is the quote fresh?
 
 ```
 tickr check-quote SYM 2>&1 | tee -i data/probe-2026-11-16/0-check-quote.txt
 ```
 
-It reads one snapshot quote through the same path as `probe-replace-stop` and sends no orders.
+It reads one Massive last quote through the same path as `probe-replace-stop` and sends no orders.
+Outside liquid hours the last NBBO is often older than the quote-age limit, so the probes refuse
+more often than they did with the Webull snapshot; that is the safe side. The quote's field
+mapping (bid/ask, sizes) comes from Massive's documentation: compare one `check-quote` with the
+stream's book before a probe that sends an order relies on it.
 It prints `SYM: bid B ask A, provider time T, age N s, limit 5 s`, then:
 
 - `OK: quote is N s old (limit 5 s)` (exit 0): quotes are fresh enough; go on.
 - `STALE: quote is N s old ...: the probes will refuse; the quotes may be delayed` (exit 3), or
   `refused: quote read failed: ...` / `refused: no quote for SYM` on stderr (exit 3): run it
-  once more a minute later on another liquid symbol. If it still says STALE (an age near 900 s
-  means the 15-minute delay), skip step 3 (F5 refuses on a stale quote). Steps 1, 2 and 4
+  once more a minute later on another liquid symbol. If it still says STALE,
+  skip step 3 (F5 refuses on a stale quote). Steps 1, 2 and 4
   still run; take the step 2 limit price from the Webull app.
-
-Answers: "whether our Sandbox quotes are real time" (Market data entitlement).
 
 ### Step 1, after 09:30: tradability and halts (read-only)
 
@@ -499,8 +479,6 @@ Look up a currently halted US stock on the Nasdaq trade-halts page
 
 (Leave `HALTED` out if nothing is halted.) What each block answers:
 
-- `snapshot`: `trade_status` and `list_status` per symbol, and whether a halted symbol still
-  has `bid`/`ask`/`quote_time` (a row without them gives the bot no quote).
 - `profiles`: `status` per row (seen OC, CO, NT; what does a halted stock show?) and the two
   OPENW rows.
 - `trade instrument <symbol> <id>`: `GET /trade/instrument` per instrument id:
@@ -584,7 +562,7 @@ the end), so the marker is the watcher: the first line listing the `ap-` STOP_LO
 6. Terminal B (no trade command runs now): positions and open orders while held (F9):
    `.venv/bin/python data/probe_reads.py raw SYM 2>&1 | tee -i data/probe-2026-11-16/3-held.txt`
 7. Look up the bid in the app. Pick a new stop above the current stop, below the bid, at most
-   `[probe] replace_max_move_usd` (0.50) above the current stop, whole cents.
+   `[brokers.webull.probe] replace_max_move_usd` (0.50) above the current stop, whole cents.
 8. Terminal A: `tickr probe-replace-stop --to NEW_STOP 2>&1 | tee -i data/probe-2026-11-16/3-replace.txt`.
    It refuses (exit 3, nothing sent) unless: gate open, inside the probe window, exactly one
    open trade with no exit requested, no fence, the broker position equals our records, one
@@ -642,10 +620,7 @@ F5 results:
 
 Each open fact in docs/webull-facts.md, the output that answers it, and its file:
 
-- Sandbox quotes real time or delayed: step 0 `age` (`0-check-quote.txt`).
-- A raw snapshot during the regular session: `1-tradability.txt`.
-- Halt / non-tradable instrument: snapshot `trade_status`, `list_status`, missing bid/ask;
-  profile `status` (OC/CO/NT and a halted stock); `/trade/instrument` `trade_policy`,
+- Halt / non-tradable instrument: profile `status` (OC/CO/NT and a halted stock); `/trade/instrument` `trade_policy`,
   `forbid_reason` (`1-tradability.txt`).
 - F1 fill and its Detail shape, fees: the entry's Detail (`2-after.txt`).
 - F2 STOP_LOSS SELL accepted and listed in RTH, `stop_price` field name: `2-held.txt` and the

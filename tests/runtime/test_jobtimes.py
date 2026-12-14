@@ -133,40 +133,33 @@ def test_watchdog_after_the_bot_or_a_warning_below_the_floor_refused(config_path
         jobtimes.schedule(config_module.load(config_path).runtime)
 
 
-def _with_charts(cfg: config_module.Config, enabled: bool) -> config_module.Config:
+def test_the_chart_feed_reads_the_massive_key_only(config_path):
     from dataclasses import replace
 
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=enabled))
-
-
-def test_chart_feed_credential_variables_are_the_active_key_and_secret_only(config_path):
-    cfg = _with_charts(config_module.load(config_path), True)
-    env = cfg.environment
-    names = jobtimes.chart_feed_credential_variables(cfg)
-    assert names == (env.app_key_variable, env.app_secret_variable)
-    others = config_module.credential_variables(cfg) - set(names)
-    assert env.account_variable in others and not others & set(names)
-
-
-@pytest.mark.parametrize("key,value,match", [
-    ("app_key_variable", "KEY; touch /tmp/x", "shell variable name"),
-    ("app_secret_variable", "$(id)", "shell variable name"),
-    ("app_secret_variable", "", "shell variable name"),
-    ("app_key_variable", "ACCOUNT_SAME", "three different names"),
-])
-def test_chart_feed_credential_variables_refuse_unsafe_or_shared_names(config_path, key, value,
-                                                                       match):
-    from dataclasses import replace
-
-    cfg = _with_charts(config_module.load(config_path), True)
-    env = cfg.environment
-    changed = {key: value}
-    if value == "ACCOUNT_SAME":
-        changed = {key: env.account_variable}
-    bad = replace(cfg, environments={**cfg.environments,
-                                     cfg.environment_name: replace(env, **changed)})
-    with pytest.raises(config_module.ConfigError, match=match):
+    cfg = config_module.load(config_path)
+    assert cfg.chart.massive_enabled
+    assert jobtimes.chart_feed_credential_variables(cfg) == (cfg.massive.api_key_variable,)
+    env = cfg.connection
+    assert not {env.app_key_variable, env.app_secret_variable, env.account_variable} & set(
+        jobtimes.chart_feed_credential_variables(cfg))
+    bad = replace(cfg, massive=replace(cfg.massive, api_key_variable="K; id"))
+    with pytest.raises(config_module.ConfigError, match="shell variable name"):
         jobtimes.chart_feed_credential_variables(bad)
+    off = replace(cfg, chart=replace(cfg.chart, massive_enabled=False))
+    assert jobtimes.chart_feed_credential_variables(off) == ()
+
+
+def test_the_nightly_fetch_reads_the_massive_key_only(config_path):
+    from dataclasses import replace
+
+    cfg = config_module.load(config_path)
+    assert jobtimes.nightly_credential_variables(cfg) == (cfg.massive.api_key_variable,)
+    env = cfg.connection
+    for bad, match in ((env.app_key_variable, "broker credential"),
+                       ("KEY; id", "shell variable name")):
+        changed = replace(cfg, massive=replace(cfg.massive, api_key_variable=bad))
+        with pytest.raises(config_module.ConfigError, match=match):
+            jobtimes.nightly_credential_variables(changed)
 
 
 def test_start_grace_must_cover_the_token_wait(config_path):
@@ -176,3 +169,40 @@ def test_start_grace_must_cover_the_token_wait(config_path):
     with pytest.raises(config_module.ConfigError, match="watchdog_start_grace_seconds"):
         jobtimes.check_timings(config_module.load(config_path))
 
+
+
+def test_the_watchdog_bounds_follow_the_days_last_window(config_path):
+    from dataclasses import replace
+
+    from tickr.runtime.jobtimes import check_timings, flattening_windows
+
+    base = config_module.load(config_path)
+    cfg = replace(base, session=replace(base.session, premarket_enabled=True,
+                                        postmarket_enabled=True, carry_across_sessions=True))
+    assert flattening_windows(cfg.session) == ((
+        "post-market", cfg.session.postmarket_last_entry_minutes_before_close,
+        cfg.session.postmarket_flatten_minutes_before_close),)
+    regular = replace(cfg.session, premarket_enabled=False, postmarket_enabled=False)
+    assert flattening_windows(regular) == ((
+        "regular", cfg.session.last_entry_minutes_before_close,
+        cfg.session.flatten_minutes_before_close),)
+    split = replace(cfg.session, carry_across_sessions=False)
+    assert [name for name, _, _ in flattening_windows(split)] == [
+        "pre-market", "regular", "post-market"]
+    # A restart lead that fits the post-market's 30-minute gap but not the regular 10 minutes.
+    late = replace(cfg, runtime=replace(cfg.runtime, watchdog_restart_before_flatten_seconds=900))
+    check_timings(late)
+    with pytest.raises(config_module.ConfigError, match="regular last-entry-to-flatten"):
+        check_timings(replace(late, session=regular))
+
+
+def test_the_regular_flatten_bounds_hold_while_its_trades_carry_on(config_path):
+    from dataclasses import replace
+
+    base = config_module.load(config_path)
+    carried = replace(base.session, premarket_enabled=True, postmarket_enabled=True,
+                      carry_across_sessions=True)
+    cutoff_minutes = base.session.close_order_cutoff_seconds // 60
+    short = replace(carried, flatten_minutes_before_close=cutoff_minutes)
+    with pytest.raises(config_module.ConfigError, match="close_order_cutoff_seconds"):
+        jobtimes.check_timings(replace(base, session=short))

@@ -19,7 +19,8 @@ from pathlib import Path
 from tickr.api import contract as api
 from tickr.api.causes import safe_cause
 from tickr.calendar import CalendarCause, CalendarRefused, SessionCalendar, ny_date_of
-from tickr.config import Config
+from tickr.config import Config, SessionConfig
+from tickr.risk.timers import trading_windows
 from tickr.runtime.jobtimes import NIGHTLY_OUTCOME_FILE, LocalTime, schedule
 from tickr.runtime.watch import BACKUP, BACKUP_FAILED
 from tickr.store import DATABASE_FILE, Store
@@ -34,8 +35,7 @@ class JobsSettings:
     database: Path
     calendar: Path  # the session calendar's folder
     reconcile_interval_seconds: Decimal
-    last_entry_minutes_before_close: int
-    flatten_minutes_before_close: int
+    session: SessionConfig  # [session]: the day's trading windows and their cutoffs
     half_days_enabled: bool
     launchd: tuple[api.LaunchdJobV1, ...]
     nightly_outcome: Path  # the nightly job's nightly.json
@@ -49,8 +49,7 @@ class JobsSettings:
             database=config.root / config.run.data_dir / DATABASE_FILE,
             calendar=(config.root / config.session.calendar_file).parent,
             reconcile_interval_seconds=Decimal(config.orders.reconcile_interval_seconds),
-            last_entry_minutes_before_close=config.session.last_entry_minutes_before_close,
-            flatten_minutes_before_close=config.session.flatten_minutes_before_close,
+            session=config.session,
             half_days_enabled=config.session.half_days_enabled,
             launchd=(api.LaunchdJobV1("preflight", _hhmm(plan.preflight), days),
                      api.LaunchdJobV1("bot", _hhmm(plan.bot), days),
@@ -77,6 +76,7 @@ def jobs_document(settings: JobsSettings, response: api.StatusResponseV1) -> api
     started, backup = _from_database(settings, status.run_id if status is not None else None)
     session, cause = _session(settings, now)
     next_session, next_cause = _next_session(settings, now)
+    boundary, boundary_cause = _day_boundary(settings, now)
     return api.JobsV1(
         served_at=now,
         bot_state=status.bot_state if status is not None else None,
@@ -90,6 +90,8 @@ def jobs_document(settings: JobsSettings, response: api.StatusResponseV1) -> api
         nightly_fetch=_nightly(settings.nightly_outcome),
         next_session=next_session,
         next_session_cause=next_cause,
+        day_boundary=boundary,
+        day_boundary_cause=boundary_cause,
     )
 
 
@@ -147,13 +149,13 @@ def _session(settings: JobsSettings,
              now: datetime) -> tuple[api.SessionTimesV1 | None, str | None]:
     try:
         day = SessionCalendar.load(settings.calendar).day_at(now)
-        times = day.session_times(settings.last_entry_minutes_before_close,
-                                  settings.flatten_minutes_before_close)
+        last = trading_windows(day, settings.session)[-1]  # the day's last enabled window
     except CalendarRefused as exc:
         return None, safe_cause(exc)
     if day.half_day and not settings.half_days_enabled:  # as preflight and admission decide
         return None, f"no session {day.ny_date}: half day, half_days_enabled = false"
-    return api.SessionTimesV1(day.ny_date, day.regular_open, times.last_entry, times.flatten,
+    assert last.flatten is not None  # the day's last window always flattens (trading_windows)
+    return api.SessionTimesV1(day.ny_date, day.regular_open, last.last_entry, last.flatten,
                               day.regular_close, day.premarket_open, day.extended_close), None
 
 
@@ -180,6 +182,35 @@ def _next_session(settings: JobsSettings,
                 kind = api.SessionKind.HALF_DAY if day.half_day else api.SessionKind.REGULAR
                 return api.NextSessionV1(day.ny_date, day.regular_open, day.regular_close,
                                          kind), None
+    except CalendarRefused as exc:
+        return None, safe_cause(exc)
+    return None, (f"no regular session within {settings.next_session_search_days} days after "
+                  f"{today.isoformat()}")
+
+
+def _day_boundary(settings: JobsSettings,
+                  now: datetime) -> tuple[api.DayBoundaryV1 | None, str | None]:
+    """The next edge of the bot's trading day after `now` (api.DayBoundaryV1): the end of the
+    day `now` is in, else the start of the next day the bot trades, looked for over
+    `[api] next_session_search_days` days from today; any other calendar refusal is the cause."""
+    try:
+        calendar = SessionCalendar.load(settings.calendar)
+        today = ny_date_of(now)
+        for ahead in range(settings.next_session_search_days + 1):
+            try:
+                day = calendar.day(today + timedelta(days=ahead))
+            except CalendarRefused as refused:
+                if refused.cause in _NO_SESSION:
+                    continue
+                raise
+            if day.half_day and not settings.half_days_enabled:  # a day the bot does not trade
+                continue
+            windows = trading_windows(day, settings.session)
+            opens, closes = windows[0].opens, windows[-1].closes
+            if now < opens:
+                return api.DayBoundaryV1(api.DayBoundaryKind.OPENS, opens), None
+            if now < closes:
+                return api.DayBoundaryV1(api.DayBoundaryKind.CLOSES, closes), None
     except CalendarRefused as exc:
         return None, safe_cause(exc)
     return None, (f"no regular session within {settings.next_session_search_days} days after "

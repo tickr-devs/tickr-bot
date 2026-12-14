@@ -30,27 +30,26 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
 
 
 def test_the_shipped_config_keeps_twenty_slots_and_six_working_entries():
-    """20 slots since 2026-11-27 (as many as Webull's limits allow, probe H2d
-    recorded; docs/decisions.md), and as many entries working at once as the fills-together
-    bound allows."""
+    """20 slots, the trading rule's position cap (docs/decisions.md), and as many entries
+    working at once as the fills-together bound allows."""
     risk = config.load(BOT).risk
     assert (risk.max_open_positions, risk.max_working_entries) == (20, 6)
 
 
 def test_the_shipped_slots_fit_one_open_orders_page_and_the_read_budget():
     """At the shipped slot count every open order the bot can hold (each slot's stops plus the
-    working entries) fits the one open-orders page probe H2d saw listing all of its
-    `[probe] open_orders_paging_orders` (docs/webull-facts.md), so each open-orders read stays
-    one request. The loop makes at most one pass per `[orders] detail_poll_seconds`, and a pass
-    reads positions once and Detail at most `detail_reads_per_step` times whatever the slot
+    working entries) fits what one open-orders read of the active broker lists (`[brokers.*]
+    open_orders_per_read`; Webull's from probe H2d, docs/webull-facts.md), so each open-orders
+    read stays one request. The loop makes at most one pass per `[orders] detail_poll_seconds`, and
+    a pass reads positions once and Detail at most `detail_reads_per_step` times whatever the slot
     count: those reads fit every environment's route limit."""
     cfg = config.load(BOT)
     held = (cfg.risk.max_open_positions * cfg.orders.max_stops_per_trade
             + cfg.risk.max_working_entries)
-    assert held <= cfg.probe.open_orders_paging_orders
-    assert cfg.environment.open_orders_max_pages >= 1
+    assert held <= cfg.broker.open_orders_per_read
+    assert cfg.connection.open_orders_max_pages >= 1
     passes = Decimal(config.SECONDS_PER_MINUTE) / cfg.orders.detail_poll_seconds
-    for env in cfg.environments.values():
+    for env in cfg.webull_connections.values():
         for route, per_pass in ((Route.POSITIONS, 1),
                                 (Route.ORDER_DETAIL, cfg.orders.detail_reads_per_step)):
             count, window = env.route_limits.get(
@@ -128,9 +127,12 @@ def test_hash_inside_string_is_not_a_comment():
 
 
 def test_environments_have_identical_keys():
-    envs = tomllib.loads(BOT.read_text("utf-8"))["environments"]
+    data = tomllib.loads(BOT.read_text("utf-8"))
+    envs = data["environments"]
     key_sets = {name: set(table) for name, table in envs.items()}
     assert len({frozenset(k) for k in key_sets.values()}) == 1, key_sets
+    connections = {name: set(data["brokers"]["webull"][name]) for name in envs}
+    assert len({frozenset(k) for k in connections.values()}) == 1, connections
 
 
 # Every setting has one source of truth (backlog T7). A key name that sits in two
@@ -143,7 +145,8 @@ SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
-    "history_max_pages": "different routes: [probe] probe H2, [environments.*] display read",
+    "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
+                         "[brokers.webull.<environment>] display read",
     "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
@@ -169,7 +172,11 @@ def _key_homes(table: dict, source: str, path: tuple[str, ...] = ()) -> list[tup
     found: list[tuple[str, Home]] = []
     for key, value in table.items():
         if isinstance(value, dict):
-            name = "*" if path[-1:] == ("environments",) else key
+            # One environment's table: [environments.<name>] or a broker's connection table
+            # [brokers.<broker>.<name>] (every table under a broker but its probe settings).
+            per_environment = (path[-1:] == ("environments",)
+                               or (len(path) == 2 and path[0] == "brokers" and key != "probe"))
+            name = "*" if per_environment else key
             found += _key_homes(value, source, (*path, name))
         elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             for item in value:
@@ -316,8 +323,10 @@ def test_backup_retry_delay_must_be_positive(tmp_path, value):
 
 
 @pytest.mark.parametrize(("key", "value", "cause"), [
-    ("stale_after_seconds", "60", "stale_after_seconds must be above"),
-    ("keepalive_seconds", "-1", "keepalive_seconds must be 0")])
+    ("stale_after_seconds", "15", "stale_after_seconds must be above"),
+    ("keepalive_seconds", "-1", "keepalive_seconds must be 0"),
+    ("keepalive_seconds", "3", r"keepalive_seconds must be above \[api\] poll_seconds"),
+    ("routine_priority", "7", "routine_priority must be 5 or 10")])
 def test_the_stale_date_must_outlast_the_keep_alive(tmp_path, key, value, cause):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match=cause):
@@ -340,6 +349,15 @@ def test_stop_held_proof_interval_must_be_positive(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize("key", ["event_wake_connect_seconds", "event_wake_reconnect_seconds",
+                                 "event_wake_head_start_seconds"])
+@pytest.mark.parametrize("value", ["0", "-5"])
+def test_trade_event_wake_seconds_must_be_positive(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=f"{key} must be above 0"):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("value", ["0", "-0.1", "1.5"])
 def test_the_stop_split_tick_share_is_a_share(tmp_path, value):
     text = re.sub(r"(?m)^stop_split_tick_share = \S+", f"stop_split_tick_share = {value}",
@@ -357,6 +375,31 @@ def test_the_engine_history_reads_must_follow_detail_and_fit_the_route(tmp_path,
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match="history_fill"):
         config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize("value", ["0", "-0.01", "0.05", "0.25", "10"])
+def test_the_row_price_step_is_a_power_of_ten(tmp_path, value):
+    text = re.sub(r"(?m)^row_price_step = \S+", f"row_price_step = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="row_price_step"):
+        config.load(_copy(tmp_path, text))
+
+
+def test_the_stop_listing_polls_are_not_negative(tmp_path):
+    text = re.sub(r"(?m)^stop_listing_polls = \S+", "stop_listing_polls = -1",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="stop_listing_polls"):
+        config.load(_copy(tmp_path, text))
+
+
+def test_the_regular_trail_needs_a_broker_that_replaces_stops(tmp_path):
+    text = re.sub(r"(?m)^replaces_stops = \S+", "replaces_stops = false",
+                  re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = true",
+                         BOT.read_text("utf-8")))
+    with pytest.raises(config.ConfigError, match="regular_stop_trails needs a broker"):
+        config.load(_copy(tmp_path, text))
+    off = re.sub(r"(?m)^regular_stop_trails = \S+", "regular_stop_trails = false", text)
+    assert not config.load(_copy_in(tmp_path, "off", off)).broker.replaces_stops
 
 
 @pytest.mark.parametrize("value", ["0", "-5"])
@@ -524,9 +567,10 @@ def test_every_config_field_has_a_reader():
 
 def test_only_webull_adapter_imports_sdk():
     pattern = re.compile(r"^\s*(from|import)\s+webull", re.MULTILINE)
-    allowed = ROOT / "src" / "tickr" / "broker" / "webull.py"
+    package = ROOT / "src" / "tickr" / "broker" / "webull"
+    allowed = {package / "sdk.py", package / "events.py"}
     offenders = [str(p.relative_to(ROOT)) for p in (ROOT / "src").rglob("*.py")
-                 if p != allowed and pattern.search(p.read_text("utf-8"))]
+                 if p not in allowed and pattern.search(p.read_text("utf-8"))]
     assert offenders == []
 
 
@@ -573,7 +617,8 @@ def test_cli_status_with_run(tmp_path, capsys):
 
 def test_route_limits_parsed():
     cfg = config.load(BOT)
-    gated = next(e for e in cfg.environments.values() if e.requires_owner_authorization)
+    gated = next(cfg.webull_connections[n] for n, e in cfg.environments.items()
+                 if e.requires_owner_authorization)
     assert gated.route_limits["/trading/orders/get"] == (2, config.Decimal(2))
 
 
@@ -623,19 +668,10 @@ def test_cli_status_refuses_schema_mismatch(tmp_path, capsys):
     db.close()
 
 
-def test_candidates_must_leave_the_reserved_stream_slots(tmp_path):
-    text = BOT.read_text("utf-8").replace("candidate_subscriptions = 5",
-                                          "candidate_subscriptions = 81")
-    path = _copy(tmp_path, text)
-    with pytest.raises(config.ConfigError, match="stream_reserved_symbols"):
-        config.load(path)
-
-
 @pytest.mark.parametrize("old,new", [
     ("stream_ticks_buffer = 50000", "stream_ticks_buffer = 0"),
-    ("stream_ticks_retry_seconds = 60", "stream_ticks_retry_seconds = 0"),
 ])
-def test_stream_ticks_buffer_and_retry_must_be_positive(tmp_path, old, new):
+def test_stream_ticks_buffer_must_be_positive(tmp_path, old, new):
     text = BOT.read_text("utf-8")
     assert old in text
     path = _copy(tmp_path, text.replace(old, new))
@@ -676,54 +712,21 @@ def _copy_in(tmp_path: Path, name: str, text: str) -> Path:
     return _copy(tmp_path / name, text)
 
 
-def _chart_on(text: str | None = None) -> str:
-    return (text or BOT.read_text("utf-8")).replace("webull_enabled = false",
-                                                    "webull_enabled = true", 1)
-
-
-def _chart_off(text: str | None = None) -> str:
-    return (text or BOT.read_text("utf-8")).replace("webull_enabled = true",
-                                                    "webull_enabled = false", 1)
-
-
-def test_chart_slice_is_checked_when_the_config_loads(tmp_path):
-    """With the chart on, its slice must fit below every environment's bars limit, counted per
-    60 s: refused at load, not later when the bot builds its budget."""
-    loaded = config.load(_copy_in(tmp_path, "ok", _chart_on()))
-    assert loaded.chart.webull_enabled
-    smallest = min(e.requests_per_route_per_minute for e in loaded.environments.values())
-    too_big = f"requests_per_minute = {smallest}"
-    text = BOT.read_text("utf-8").replace("\nrequests_per_minute = 4", "\n" + too_big, 1)
-    text = text.replace("quiet_requests_per_minute = 12", f"quiet_{too_big}", 1)
-    off = config.load(_copy_in(tmp_path, "off", _chart_off(text)))
-    assert off.chart.requests_per_minute == off.chart.quiet_requests_per_minute == smallest
-    with pytest.raises(config.ConfigError, match="must be below the bars route limit"):
-        config.load(_copy_in(tmp_path, "big", _chart_on(text)))
-    # The quiet-hours slice alone may not empty the bot's bars limit either.
-    quiet = BOT.read_text("utf-8").replace("quiet_requests_per_minute = 12", f"quiet_{too_big}", 1)
-    with pytest.raises(config.ConfigError, match="must be below the bars route limit"):
-        config.load(_copy_in(tmp_path, "quiet-big", _chart_on(quiet)))
-    # ...and is never smaller than the daytime one.
-    smaller = BOT.read_text("utf-8").replace("quiet_requests_per_minute = 12",
-                                             "quiet_requests_per_minute = 3", 1)
-    with pytest.raises(config.ConfigError, match="at least requests_per_minute"):
-        config.load(_copy_in(tmp_path, "quiet-small", smaller))
-    window = BOT.read_text("utf-8").replace(
-        SANDBOX_ROUTE_LIMITS, f'route_limits = {{ "{config.BARS_ROUTE}" = [50, 30] }}', 1)
-    window_off = config.load(_copy_in(tmp_path, "window-off", _chart_off(window)))
-    assert window_off.chart.webull_enabled is False
-    with pytest.raises(config.ConfigError, match="per 60 s"):
-        config.load(_copy_in(tmp_path, "window", _chart_on(window)))
-
-
-def test_bars_route_constant_is_the_adapter_route():
-    from tickr.broker.webull import Route
-    assert Route.BARS.path == config.BARS_ROUTE
+def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
+    text = BOT.read_text("utf-8").replace("read_timeout_seconds = 15", "read_timeout_seconds = 20",
+                                          1)
+    with pytest.raises(config.ConfigError, match="feed_answer_timeout_seconds must be above"):
+        config.load(_copy_in(tmp_path, "slow", text))
+    zero = BOT.read_text("utf-8").replace("read_timeout_seconds = 15", "read_timeout_seconds = 0",
+                                          1)
+    with pytest.raises(config.ConfigError, match="read_timeout_seconds must be at least 1"):
+        config.load(_copy_in(tmp_path, "zero", zero))
 
 
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
-    text = BOT.read_text("utf-8").replace('cache_dir = "chart"', f'cache_dir = "{bad}"', 1)
+    text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',
+                                          1)
     with pytest.raises(config.ConfigError, match="cache_dir must be one plain folder"):
         config.load(_copy(tmp_path, text))
 
@@ -758,17 +761,7 @@ def test_current_bot_toml_uses_no_old_key_names():
         assert config.load(BOT).renamed_keys == ()
 
 
-@pytest.mark.parametrize("reserve", ["-1", "30", "31"])
-def test_discovery_bars_reserve_must_leave_discovery_some_requests(tmp_path, reserve):
-    text = re.sub(r"(?m)^discovery_bars_reserve_requests = \d+",
-                  f"discovery_bars_reserve_requests = {reserve}", BOT.read_text("utf-8"))
-    with pytest.raises(config.ConfigError, match="discovery_bars_reserve_requests"):
-        config.load(_copy(tmp_path, text))
-
-
 @pytest.mark.parametrize("key, value, match", [
-    ("premarket_enabled", "true", "premarket_enabled = true is not supported"),
-    ("postmarket_enabled", "true", "postmarket_enabled = true is not supported"),
     ("premarket_size_fraction", "5", "premarket_size_fraction"),
     ("postmarket_size_fraction", "0", "postmarket_size_fraction"),
     ("postmarket_flatten_minutes_before_close", "300", "postmarket: needs"),

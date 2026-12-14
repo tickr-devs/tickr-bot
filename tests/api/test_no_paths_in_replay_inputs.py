@@ -58,13 +58,12 @@ def test_a_broken_calendar_folder_is_refused_without_its_path(tmp_path, calendar
     with pytest.raises(NoInputs) as refused:
         observer_results.load_calendar(paths(tmp_path, calendar=folder))
     no_path(str(refused.value), tmp_path)
-    assert isinstance(Closes(folder).close(DAY), str)
-    no_path(Closes(folder).close(DAY), tmp_path)
+    assert isinstance(Closes(folder).close(DAY, ()), str)
+    no_path(Closes(folder).close(DAY, ()), tmp_path)
 
 
 def test_jobs_name_a_broken_calendar_without_its_path(tmp_path):
-    settings = SimpleNamespace(calendar=tmp_path / "gone", last_entry_minutes_before_close=1,
-                               flatten_minutes_before_close=1, half_days_enabled=True)
+    settings = SimpleNamespace(calendar=tmp_path / "gone", session=None, half_days_enabled=True)
     times, cause = jobs._session(settings, T0)  # noqa: SLF001
     assert times is None and cause
     no_path(cause, tmp_path)

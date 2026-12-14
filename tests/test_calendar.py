@@ -17,7 +17,7 @@ REPO_CALENDARS = Path(__file__).resolve().parents[1] / "config" / "calendar"
 
 SOURCE = "https://example.invalid/calendar"
 BASE = {
-    "schema": "webull-us-equity-session-calendar-v1",
+    "schema": "us-equity-session-calendar-v1",
     "market": "US",
     "timezone": "America/New_York",
     "coverage_start": "2026-01-01",
@@ -191,6 +191,15 @@ def test_in_regular_session_bounds(cal):
     assert day.in_regular_session(day.regular_open.astimezone(UTC))
     assert day.in_regular_session(ny(2026, 7, 15, 15, 59))
     assert not day.in_regular_session(ny(2026, 7, 15, 16, 0))
+
+
+def test_in_trading_day_bounds(cal):
+    day = cal.day(date(2026, 7, 15))
+    assert not day.in_trading_day(ny(2026, 7, 15, 3, 59))
+    assert day.in_trading_day(ny(2026, 7, 15, 4, 0))
+    assert day.in_trading_day(ny(2026, 7, 15, 16, 30))
+    assert day.in_trading_day(ny(2026, 7, 15, 19, 59))
+    assert not day.in_trading_day(ny(2026, 7, 15, 20, 0))
 
 
 # ----------------------------------------------------------------- refusals

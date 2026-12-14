@@ -43,6 +43,9 @@ SIGNALS = ("volume_ratio", "move_atr", "dollar_volume_ratio")
 # Where a refusal of each discovery stage leaves the symbol (data.discovery.Stage values).
 _DROPPED_AT = {"screener": S.UNIVERSE, "snapshot": S.QUOTE, "bars": S.BARS}
 NEVER_VERIFIED = "never_verified"
+# The cause a refused stop carries (FlowStopState.REFUSED), distinct from the admission's
+# `refused` in the same field.
+STOP_REFUSED = "stop_refused"
 
 
 def discovery_path(capture: Path, day: date) -> Path | None:
@@ -97,11 +100,15 @@ def _detail(measured: Any, threshold: Any) -> str:
 
 # Why a pass stopped before deciding a symbol (`data.discovery.StopCause`), as the code a row's
 # `cause` carries; the stage is the row's own.
-_STOP_CAUSES = {StopCause.BUDGET.value: api.NotReachedCause.REQUEST_BUDGET,
-                StopCause.DELAYED_DATA.value: api.NotReachedCause.DELAYED_DATA}
+_STOP_CAUSES = {StopCause.DELAYED_DATA.value: api.NotReachedCause.DELAYED_DATA}
+# Stop causes of records written by older versions, whose cause no longer exists (a request
+# budget of the old market-data provider): the row says not reached, with no cause code.
+_RETIRED_STOP_CAUSES = frozenset({"budget"})
 
 
-def _stop_cause(raw: Any) -> api.NotReachedCause:
+def _stop_cause(raw: Any) -> api.NotReachedCause | None:
+    if isinstance(raw, str) and raw in _RETIRED_STOP_CAUSES:
+        return None
     try:
         return _STOP_CAUSES[raw]
     except (KeyError, TypeError):
@@ -340,8 +347,16 @@ def symbols_document(day: date, folded: DiscoveryFolded, chips: Sequence[api.Flo
             if stop.state is api.FlowStopState.VERIFIED:
                 furthest = S.STOP
                 now = _Outcome(S.STOP, api.SymbolState.PASSED, stop.stop_confirmed_at)
+            elif stop.state is api.FlowStopState.WATCHED:
+                furthest = S.STOP
+                now = _Outcome(S.STOP, api.SymbolState.PASSED, stop.filled_at)
             elif stop.state is api.FlowStopState.PENDING:
                 now = _Outcome(S.STOP, api.SymbolState.WAITING, stop.filled_at)
+            elif stop.state is api.FlowStopState.REFUSED:
+                # Still open, the trade waits for a stop (the engine retries or exits); closed,
+                # it never had one.
+                now = _Outcome(S.STOP, api.SymbolState.WAITING if stop.closed_at is None
+                               else api.SymbolState.DROPPED, stop.filled_at, STOP_REFUSED)
             else:
                 now = _Outcome(S.STOP, api.SymbolState.DROPPED, stop.filled_at,
                                stop.state.value)

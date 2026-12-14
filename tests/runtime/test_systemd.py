@@ -135,22 +135,26 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     assert ("TICKR_ENV_ONLY: ${TICKR_CHART_FEED_ENV_VARIABLES?run render-systemd and load its "
             "limits.env}\n") in feed
     assert "TICKR_ENV_FILE: /run/tickr/env\n" in feed
+    # The nightly fetch reads Massive only: it gets the Massive key and no broker credential.
+    nightly = _service_block(repo, "nightly-fetch")
+    assert ("TICKR_ENV_ONLY: ${TICKR_NIGHTLY_ENV_VARIABLES?run render-systemd and load its "
+            "limits.env}\n") in nightly
+    assert "TICKR_ENV_FILE: /run/tickr/env\n" in nightly
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
                                                                      tmp_path):
     cfg = _pinned(config_path)
-    env = cfg.environment
+    env = cfg.connection
     values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
-    assert cfg.chart.webull_enabled
-    assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == (
-        f"{env.app_key_variable},{env.app_secret_variable}")
-    assert env.account_variable not in values["TICKR_CHART_FEED_ENV_VARIABLES"]
+    assert cfg.chart.massive_enabled
+    assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == cfg.massive.api_key_variable
     assert values["TICKR_TOKEN_DIR"] == env.token_dir
-    others = [e.token_dir for n, e in cfg.environments.items() if n != cfg.run.environment]
+    others = [e.token_dir for n, e in cfg.webull_connections.items()
+              if n != cfg.run.environment]
     assert [values["TICKR_OTHER_TOKEN_DIR"]] == others
     text = config_path.read_text("utf-8")
-    text, count = re.subn(r"(?m)^webull_enabled = true", "webull_enabled = false", text)
+    text, count = re.subn(r"(?m)^massive_enabled = true", "massive_enabled = false", text)
     assert count == 1
     config_path.write_text(text, "utf-8")
     off = systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
@@ -162,8 +166,8 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
 def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, token_dir, active):
     cfg = _pinned(config_path)
     text = config_path.read_text("utf-8")
-    env = cfg.environment if active else next(
-        e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    env = cfg.connection if active else next(
+        e for n, e in cfg.webull_connections.items() if n != cfg.run.environment)
     old = f'token_dir = "{env.token_dir}"'
     assert old in text
     config_path.write_text(text.replace(old, f'token_dir = "{token_dir}"'), "utf-8")
@@ -173,11 +177,11 @@ def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, to
 
 def test_token_folders_shared_between_environments_are_refused(config_path):
     cfg = _pinned(config_path)
-    other = next(e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    other = next(e for n, e in cfg.webull_connections.items() if n != cfg.run.environment)
     text = config_path.read_text("utf-8")
     old = f'token_dir = "{other.token_dir}"'
     assert old in text
-    config_path.write_text(text.replace(old, f'token_dir = "{cfg.environment.token_dir}"'),
+    config_path.write_text(text.replace(old, f'token_dir = "{cfg.connection.token_dir}"'),
                            "utf-8")
     with pytest.raises(config_module.ConfigError, match="must differ"):
         systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
@@ -398,14 +402,22 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
         '      [ -z "$state" ] || [ "$state" = running ] || rm -f "$ctr" ;;\n'
         f'    *" -p tickr --profile jobs ps --status running -q watchdog")\n'
         '      [ -z "${WATCHDOG_PS_FAILS:-}" ] || exit 1\n'
+        f'      [ ! -f {tmp_path}/watchdog-image ] \\\n'
+        '        || [ -z "${WATCHDOG_PS2_FAILS:-}" ] || exit 1\n'
         f'      grep -qx running {tmp_path}/watchdog-container 2>/dev/null && echo 4567cdef ;;\n'
         f'    *" -p tickr --profile jobs up -d watchdog")\n'
         '      [ -z "${WATCHDOG_UP_FAILS:-}" ] || exit 1\n'
         f'      grep -qx running {tmp_path}/watchdog-container || exit 1\n'
-        f'      grep -m1 "^TICKR_IMAGE=" "$3" > {tmp_path}/watchdog-image ;;\n'
+        f'      grep -m1 "^TICKR_IMAGE=" "$3" > {tmp_path}/watchdog-image\n'
+        '      [ -z "${WATCHDOG_GONE_AFTER_UP:-}" ] \\\n'
+        f'        || echo exited > {tmp_path}/watchdog-container ;;\n'
         '    *) exit 1 ;;\n'
         '  esac\n'
         '  exit 0\n'
+        'fi\n'
+        'if [ "$1 $2 $3 $4" = "inspect -f {{.HostConfig.RestartPolicy.Name}} 4567cdef" ]; then\n'
+        '  [ -z "${WATCHDOG_INSPECT_FAILS:-}" ] || exit 1\n'
+        '  echo "${WATCHDOG_POLICY-unless-stopped}"; exit 0\n'
         'fi\n'
         '[ "$1" = run ] || exit 1\n'
         'case " $* " in *" --pull never "*) ;; *) exit 1 ;; esac\n'
@@ -445,7 +457,12 @@ def _fake_server(tmp_path: Path, flat: bool) -> tuple[Path, Path, Path, Path]:
     mounted = tmp_path / "mountpoint"
     mounted.write_text('#!/bin/sh\n[ "$1" = -q ] && [ ! -e "$2/.not-mounted" ]\n', "utf-8")
     systemctl = tmp_path / "systemctl"
-    systemctl.write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/systemctl.log\n', "utf-8")
+    # `is-enabled tickr-watchdog.service` answers enabled (WATCHDOG_DISABLED: disabled).
+    systemctl.write_text(
+        f'#!/bin/sh\necho "$@" >> {tmp_path}/systemctl.log\n'
+        'if [ "$*" = "is-enabled tickr-watchdog.service" ]; then\n'
+        '  [ -z "${WATCHDOG_DISABLED:-}" ] || { echo disabled; exit 1; }; echo enabled\n'
+        'fi\n', "utf-8")
     for script in (docker, systemctl, mounted):
         script.chmod(script.stat().st_mode | stat.S_IXUSR)
     units, etc = tmp_path / "units", tmp_path / "etc"
@@ -788,12 +805,35 @@ def test_deploy_script_leaves_a_stopped_watchdog_to_its_timer(tmp_path):
 
 @pytest.mark.parametrize(("extra", "cause"), [
     ({"WATCHDOG_PS_FAILS": "1"}, "watchdog-state-unknown"),
-    ({"WATCHDOG_UP_FAILS": "1"}, "watchdog-not-recreated")])
+    ({"WATCHDOG_UP_FAILS": "1"}, "watchdog-not-recreated"),
+    ({"WATCHDOG_PS2_FAILS": "1"}, "watchdog-state-unknown"),
+    ({"WATCHDOG_INSPECT_FAILS": "1"}, "watchdog-state-unknown"),
+    ({"WATCHDOG_GONE_AFTER_UP": "1"}, "watchdog-not-running"),
+    ({"WATCHDOG_POLICY": "no"}, "watchdog-restart-policy"),
+    ({"WATCHDOG_POLICY": ""}, "watchdog-restart-policy")])
 def test_deploy_script_refuses_when_the_watchdog_cannot_be_read_or_recreated(tmp_path, extra,
                                                                             cause):
     done = _deploy_with_watchdog(tmp_path, running=True, **extra)
     assert done.returncode == 1 and f"refused: {cause}:" in done.stderr
     assert not (tmp_path / "systemctl.log").exists()  # systemd not reloaded, nothing restarted
+
+
+def test_deploy_script_checks_the_watchdog_restart_policy_after_recreating_it(tmp_path):
+    done = _deploy_with_watchdog(tmp_path, running=True)
+    assert done.returncode == 0, done.stderr
+    calls = _calls(tmp_path)
+    up = next(c for c in calls if c.startswith("compose ") and " up " in c)
+    inspect = "inspect -f {{.HostConfig.RestartPolicy.Name}} 4567cdef"
+    assert inspect in calls and calls.index(up) < calls.index(inspect)
+
+
+def test_deploy_script_refuses_when_the_watchdog_is_not_enabled_at_boot(tmp_path):
+    # A reboot would then start no watchdog when Docker's own early start is refused.
+    done = _deploy(tmp_path, flat=True, WATCHDOG_DISABLED="1")
+    assert done.returncode == 1 and "refused: watchdog-not-enabled:" in done.stderr
+    log = (tmp_path / "systemctl.log").read_text("utf-8")
+    assert re.search(r"(?m)^enable .*tickr-watchdog\.service", log)
+    assert log.rstrip().endswith("is-enabled tickr-watchdog.service")
 
 
 def test_deploy_script_refuses_when_the_database_cannot_be_migrated(tmp_path):
@@ -812,12 +852,12 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     rendered = (out / "limits.env").read_text("utf-8")
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
-                        f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.environment.app_key_variable},"
-                        f"{cfg.environment.app_secret_variable}\n"
-                        f"TICKR_TOKEN_DIR={cfg.environment.token_dir}\n"
+                        f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
+                        f"TICKR_TOKEN_DIR={cfg.connection.token_dir}\n"
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"
+                        f"TICKR_NIGHTLY_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
                         "TICKR_DATA_HOST=/srv/tickr/data\n"
                         f"TICKR_AUTH_SYNC_HOST={cfg.api.auth_sync_host_dir}\n"
                         "TICKR_AUTH_SYNC_MOUNT=/run/tickr-auth-sync\n"
@@ -1195,6 +1235,7 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_TOKEN_DIR": "webull-token-sandbox",
                   "TICKR_OTHER_TOKEN_DIR": "webull-token-production",
                   "TICKR_NIGHTLY_OUT": "data/nightly", "TICKR_NIGHTLY_SEED": "data/backtest",
+                  "TICKR_NIGHTLY_ENV_VARIABLES": "M",
                   "TICKR_DATA_HOST": "/srv/tickr/data",
                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync",
                   "TICKR_AUTH_SYNC_MOUNT": "/run/tickr-auth-sync"}
@@ -1259,3 +1300,38 @@ def test_a_socket_folder_that_is_not_a_plain_absolute_path_below_root_is_refused
     config_path.write_text(text.replace(old, f'{key} = "{value}"'), "utf-8")
     with pytest.raises(config_module.ConfigError, match=key):
         systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
+
+
+@pytest.mark.skipif(not _has_compose(), reason="docker compose is not installed here "
+                    "(ci.yml's docker-image job runs the same check)")
+def test_every_single_file_bind_refuses_a_missing_source_instead_of_making_a_folder():
+    # Docker restarts the unless-stopped services at boot, possibly before tickr-secrets.service
+    # has written /run/tickr/env: a bind that may create its source would leave a root-owned
+    # folder there, and tickr-secrets could never write the file again.
+    done = _compose_config("--format", "json", **COMPOSE_VALUES, TICKR_IMAGE=IMAGE)
+    assert done.returncode == 0, done.stderr
+    files = {COMPOSE_VALUES["TICKR_CONFIG_HOST"], COMPOSE_VALUES["TICKR_ENV_FILE_HOST"]}
+    assert _file_binds(json.loads(done.stdout), files) >= 8  # bot.toml everywhere, env in jobs
+    auth_values = {"TICKR_AUTH_IMAGE": IMAGE, "TICKR_AUTH_UID": "1501",
+                   "TICKR_AUTH_CONFIG_HOST": "/srv/tickr/auth/etc/auth.toml",
+                   "TICKR_AUTH_ENV_HOST": "/run/tickr-auth/env",
+                   "TICKR_AUTH_DATA_HOST": "/srv/tickr/auth/data",
+                   "TICKR_AUTH_SYNC_HOST": "/srv/tickr/auth/sync"}
+    auth = subprocess.run(
+        ["docker", "compose", "-f", str(ROOT / "ops" / "auth" / "compose.yaml"), "config",
+         "--format", "json"], capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/nonexistent", **auth_values})
+    assert auth.returncode == 0, auth.stderr
+    assert _file_binds(json.loads(auth.stdout), {auth_values["TICKR_AUTH_CONFIG_HOST"],
+                                                 auth_values["TICKR_AUTH_ENV_HOST"]}) == 2
+
+
+def _file_binds(project: dict, files: set[str]) -> int:
+    """How many binds of `files` the compose project has; each must refuse a missing source."""
+    seen = 0
+    for name, service in project["services"].items():
+        for volume in service.get("volumes", []):
+            if volume["type"] == "bind" and volume["source"] in files:
+                seen += 1
+                assert volume.get("bind", {}).get("create_host_path") is False, (name, volume)
+    return seen

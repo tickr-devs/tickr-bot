@@ -135,6 +135,16 @@ token has expired; renew it at POST /session/refresh". The refresh token lives
 `remote_session_max_seconds` after `POST /session`: after that the device signs in again. Only
 SHA-256 digests of both tokens are kept in the device list; neither is logged or echoed.
 
+While `[api] auth_sync_enabled` is true, `POST /session` (before the grant is spent),
+`POST /session/refresh` (before the refresh token is retired) and every bearer or browser request
+on the remote port of a tickr.bot sign-in first ask tickr-auth's authority checkpoint
+(docs/auth.md, the gate): `401 unauthorized` when the account may not sign in
+(`not_eligible`, `unknown_account`), the sign-in or grant is below the account's known security
+version (`version_behind`) or the sign-in is not bound to an account (`unbound_session`),
+`503 unavailable` for every other cause (stale, pending, uninitialized, unreadable, blocked,
+distrusted). The cause is named in `cause`; nothing is spent on a refusal. `DELETE /session`,
+`DELETE /push-token` and `POST /web/session/end` are never gated.
+
 `POST /session/refresh` (remote port only, no bearer token): body exactly
 `{"refresh_token": "<token>"}`. `200` with a new `session-v1`: both tokens are new, and the
 presented refresh token is retired in the same atomic write of the device list, made before the
@@ -174,7 +184,14 @@ handed to the bot's account with mode 0600; the bot never holds the token and ti
 reads the file. A new token means a new secret value, the file written again, and both services
 restarted. Body exactly
 `{"event_id": "<letters, digits, dash, up to 64>", "account": "<one of remote_signin_accounts>",
-"security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>"}`. Under the
+"security_version": <integer >= 1>, "cause": "<lowercase and underscore, up to 32>",
+"generation": "<32 lowercase hex>", "revision": <integer >= 1>}`: the last two are tickr-auth's
+store identity and the store revision of the change. While `[api] auth_sync_enabled` is false a
+body without those two is also read (a tickr-auth older than this format); once it is true it is
+a `400`, and after the floor the event is applied to the authority checkpoint (docs/auth.md),
+`503 unavailable` when that file cannot be written. Deploy the bot before tickr-auth: an
+older bot refuses the new body, and tickr-auth keeps the account without grants until it is
+accepted. Under the
 pairing locks the account's floor rises to the version (written first), every sign-in below it and
 every unbound one is removed from the device list in one write, their open challenges are voided,
 their push tokens dropped and push tokens of any device no longer listed, or bound to an earlier
@@ -279,6 +296,67 @@ forwarded: one carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or Tailscale's
 headers came through `tailscale serve`, whose caller chose its `Host`, and gets `403
 forbidden_host`. So a copy of the Simulator's file opens nothing from the tailnet.
 
+## Live socket
+
+The apps hold one WebSocket to the remote port while they are in the foreground: `GET /live`
+with `Upgrade: websocket` (api/live.py). It carries the API's own routes: no document is defined
+for the socket alone.
+
+**Opening.** Only on the remote port (the local port answers 404), never with an `Origin` header
+(403: an app sends none, a browser always does), and only with what any request there needs:
+the device's bearer token and the `Tickr-App` header, checked by the same code and counted by the
+same failed-token limit. A refusal is the usual JSON error before any upgrade (401, 403, 409,
+429 with `Retry-After`, 503). A plain `GET /live` without the upgrade is 400. Over
+`[api] live_max_sockets` open sockets the upgrade is 503; a device's upgrade over
+`live_max_sockets_per_device` closes that device's oldest socket (4409).
+
+**Frames.** Text frames, one JSON object each, schemas `live-*-v1`. When the app offers
+permessage-deflate (RFC 7692), as Apple's URLSession does, the socket agrees it and every frame is
+deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about tenfold.
+
+| Frame | Direction | What it is |
+|---|---|---|
+| `hello` | bot -> app | first frame: protocol, epoch (a new one per API process: every `rev` restarts), server clock, when the socket's access token expires, beat and silence limits |
+| `request` | app -> bot | one route: `method` (GET, POST, PUT), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
+| `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
+| `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
+| `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
+| `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
+
+Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
+`/commands/start-bot`, `/commands/challenge`, `/lab/replay`, `/advisor/decision`,
+`/settings/validate`, `/settings/apply`, `/settings/rollback` (POST) and `/alerts/routing` (PUT).
+Sign-in, refresh, sign-out, pairing and push tokens stay HTTP, and so does `GET /live-activity`
+(the iPhone reads it while it leaves the front). On the remote port a served read or write sent
+as plain HTTP is a 404 `not_found` once its token passed: the apps read and command only here.
+The local port and the Simulator's loopback keep every route on HTTP. Another route is a 404 reply; a
+frame with an unknown `type` or out-of-shape fields is a 400 reply; a frame without an `id` or
+not a JSON object closes the socket (1008), as does a binary frame (1003) and more than
+`live_frames_per_minute` frames (4429).
+
+A request runs through the same handler code as over HTTP, with the socket's device: same
+validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
+the first answer; the other writes have no remembered answer and are never re-sent on their own).
+Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read;
+the watches of `live_fast_watch_paths` build on `live_fast_read_workers` threads of their own, so a
+slow read (a past day built for the first time) never holds back the status and the quotes.
+
+**Watches.** Each watched route is built again every `live_fast_watch_seconds` (the routes of
+`live_fast_watch_paths`) or `live_watch_seconds`, whatever its files say, so an answer that depends
+on the clock (a stale status) changes on time. Only a changed answer (status and body) is sent; a
+failed build is sent with its error status. A `beat` names every watch's last build, so an app
+can tell a route that is no longer built from one that did not change.
+
+**Closing.** The device is checked again (same device entry and sign-in, revocation floor,
+access expiry, sign-in authority, app floor) before every write and every
+`live_auth_recheck_seconds`; these checks present no new credential and count nothing against the
+failed-token limit. Close codes: 4401 the access token expired or was renewed (`POST
+/session/refresh` closes the device's sockets at once; the app opens a new one with the new
+token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
+the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
+4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
+
 ## Wire rules
 
 - Money, prices and quantities are decimal strings (`"12.34"`), never JSON numbers.
@@ -310,10 +388,10 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
-| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data (`pending` while its budget lets it read only part); `400`, `429` `rate_limited` (only when the budget cannot say when it refills), `503` `unavailable`. |
+| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data; `400`, `503` `unavailable`. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
-| GET | `/quotes` | `200` `quotes-response-v1`: the newest valid L1 quote of every symbol on the bot's quote stream (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
+| GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
 | GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired: the apps keep a lost send's `Idempotency-Key` at most this long (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
 | GET | `/config` | `200` `config-v1`: the configuration file the API was started with, as it is on disk now, read-only. Every `[section]` in file order, each key with its value as written (TOML text) and the comment above it. `valid`/`error`: whether the file loads now, as the next start would. `changed_since_start`: the file differs from the one this API loaded (running processes keep the old values until restarted). The file holds credential variable names only, never values. `503 unavailable` when the API was started without a file path (the demo) or the file is unreadable. |
 | GET | `/settings/schema` | `200` `settings-schema-v1`: every owner setting of the settings schema with its kind, unit, bounds, step, group, words in English and Spanish, when a change applies, the direction that needs Face ID and whether it needs retraining, plus the rules across settings (read-only; see Owner settings below). `503 unavailable` when `[api] settings_schema_file` cannot be read. |
@@ -323,7 +401,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/settings/rollback` | Body `{"version": <n>, "base": [...], "biometric_confirmed": true\|false}`. Sets every key changed after version `n` (0: before the first) back to its value at `n`, through the same rules and answers as apply; `404` without version `n`. |
 | GET | `/settings/history` | `200` `settings-history-v1`: every journaled settings version, oldest first; `503` when the history file is unreadable. |
 | GET | `/jobs` | `200` `jobs-v1`: the bot's scheduled work for the Settings jobs strip (read-only; see GET /jobs below). |
-| GET | `/system` | `200` `system-v1`: the apps' System card: the Webull link, the latest preflight (the 03:30 morning check), model training progress, the trained model's switch and state (`model`), and the machine's own services (on a Mac the watchdog with its restarts and the no-sleep hold), read-only (see GET /system below). |
+| GET | `/system` | `200` `system-v1`: the apps' System card: the broker and stream links, the latest preflight (the 03:30 morning check), model training progress, the trained model's switch and state (`model`), and the machine's own services (on a Mac the watchdog with its restarts and the no-sleep hold), read-only (see GET /system below). |
 | GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). |
 | GET | `/alerts` | `200` `alerts-v1`: the notification settings: each owner-facing channel and whether the latest preflight proved it works, and every alert kind with its group, whether it is locked on, and the channels it goes to (see Notification settings below). |
 | PUT | `/alerts/routing` | Body `{"kind": "<alert kind>", "channel": "telegram"\|"push", "on": true\|false}`, or a non-empty array of such objects. Changes those cells of the owner's alert routing, all or nothing (every change is checked first, then one write): `200` `alerts-v1`; `400 bad_request` for an unknown kind or channel, the same cell twice in one array (cause `repeated-cell: ...`) or another body; `409 conflict` for a locked kind turned off (cause `locked-kind: ...`) or a routing file that cannot be used. Changes are checked in order and the first bad one is refused (a change out of shape in an array: cause `bad-change: ...`); a refusal writes nothing, and in an array its cause names that change's position (`change <n>:`, from 0; not for an empty array or an unusable file). Not a bot command. |
@@ -334,7 +412,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/advisor/decision` | Body `{"run": "<run id>", "verdict": "accepted"\|"rejected"}`. Records the owner's review of a proposal or idea (a note, nothing is deployed): `200` `advisor-runs-v1`; `404 not_found` without that run; `409 conflict` for a refused, no-change or unreadable run. Not a bot command. |
 | GET | `/lab/replay` | `200` `lab-replay-v1`: the Lab's latest SIMULATED replay of a strategy version (and the one compared with it) over the last sessions of fetched data or one day, plus the versions and days a run may ask for (see Lab replay below). |
 | POST | `/lab/replay` | Body `{}` or `{"version", "compare", "day"}` (any of them). Starts that replay: `202` `lab-replay-v1` (state `running`), or `409 conflict` with the cause it cannot start now. Not a bot command: nothing goes to the inbox. |
-| GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the regular session. |
+| GET | `/trades/whatif?date=<YYYY-MM-DD>&symbol=<ticker>&version=<folder>` | `200` `trade-whatif-v1`: what strategy folder `version` would have done on that symbol and day, SIMULATED from the captured bars (see Another version on one trade below). `409 conflict` during the bot's trading day (pre-market open to extended close). |
 | GET | `/explain?symbol=<ticker>` | `200` `explain-v1`: the latest decision of the active strategy recorded today for one symbol, with every check. `404 not_found` when none is recorded today. |
 | GET | `/observers?date=<YYYY-MM-DD>` | `200` `observers-v1`: every configured observer with its recorded decisions of that date (default today), oldest first, its simulated day result and simulated trades. |
 | GET | `/decisions?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `decisions-v1`: every decision recorded for one symbol on one date (active strategy and observers, marked), oldest first, with checks. |
@@ -356,7 +434,7 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 `unauthorized` 401 (remote request without the paired token),
 `biometric_required` 403 (a settings change that loosens protection without `biometric_confirmed`),
 `length_required` 411, `payload_too_large` 413, `unsupported_media_type` 415, `bad_request` 400,
-`too_many_pending` 429, `rate_limited` 429 (GET /chart: its request budget is spent and cannot say when it refills),
+`too_many_pending` 429,
 `auth_rate_limited` 429 with `Retry-After` (remote port: too many failed authentications from this address, see
 "Failed authentication limit"),
 `conflict` 409 (an `Idempotency-Key` already used for another command; a Lab replay that cannot
@@ -395,7 +473,8 @@ is set after a stop-bot, which refuses every scheduled start until Start (`opera
 code and `attention` says how to show it. `attention: true` is a real block (trading gate,
 operator pause, a fence: the code is the fence name with `_`, a daily ceiling, strategy not
 loaded, `calendar_unknown`). `attention: false` is an ordinary state that passes on its own:
-`no_session_today`, `outside_regular_session`, `after_last_entry`, `own_trade_open`.
+`no_session_today`, `outside_regular_session`, `before_first_entry`, `after_last_entry`,
+`strategy_not_extended`, `own_trade_open`.
 `fences[].kind` is the bot's fence name, with its key after a colon when it has one
 (`foreign-position:ABCD`, `foreign-order:<client order id>`, `broker-read-failed:open-orders`,
 `unprotected:<trade>`): match the part before the colon.
@@ -407,7 +486,14 @@ fallback). Each `params` is an object of plain-text values: numbers as written, 
 New York, days `YYYY-MM-DD`. Codes are read from the bot's own texts against the exact shapes
 it writes (`api/reasons.py`); a text of any other shape is code `unrecognized` with `{}`, and
 clients show the text.
-- `entry_block.params`: `outside_regular_session` `{open, close}`; `after_last_entry` `{time}`;
+- `broker` (in every code whose text sends the operator to the broker, for example
+  `detail_unreadable`, `close_not_sent`, `stop_close_failed`): the broker's name as the text
+  says it (`[brokers.<name>] display_name`, "Webull"), so a client names the same broker.
+- `entry_block.params`: `outside_regular_session` `{open, close}` (the first enabled window's
+  open and the last one's close); `before_first_entry` `{time}` (the open window's first entry);
+  `after_last_entry` `{time}` (the open window's last entry); `strategy_not_extended` `{window}`
+  (`pre-market`, `post-market`: the active strategy is not in `[strategy]
+  extended_hours_strategies`);
   `daily_ceiling` `{limit_usd, min_room_usd}`; `weekly_ceiling` `{limit_usd}`;
   `stop_out_streak` `{count, limit}`; `no_session_today` `{day}` (`weekend`,
   `holiday`, `half_day`); `calendar_unknown` `{calendar}` (`not_loaded`, or the calendar or
@@ -526,11 +612,9 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `universe_conflicting_rows`, `universe_exchange`, `universe_currency`,
   `universe_type_unknown`, `universe_type` (each {measured});
 - latest size: `binding_not_proven`; chart: `no_chart_bars` {interval, source, symbol, range};
-- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] webull_enabled = false`),
-  `chart_check_not_run` {environment}, `chart_check_not_passed` {verdict, environment},
-  `chart_check_unreadable` {folder, error}, `chart_check_error` {error} (the chart probe C1
-  gate), `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
-  a read's `chart_read_budget` {detail} (429), `chart_data_delayed` {minutes, symbols, or
+- GET /chart's error-v1 `cause`: the source `chart_off` (`[chart] massive_enabled = false`),
+  `chart_starting`, `chart_client_failed` {error, and detail for the bot's own refusal};
+  a read's `chart_data_delayed` {minutes, symbols, or
   detail}, `chart_symbol_unknown` {detail}, `chart_read_failed` {error, detail}, a calendar's
   `calendar_error` {detail}; the query's `chart_symbol_invalid` {symbol},
   `chart_interval_invalid` {allowed}, `chart_range_invalid` {allowed}, `chart_pair_not_served`
@@ -589,6 +673,10 @@ new trade's planned loss would cross it (`entry_block` `weekly_ceiling` once not
 `settings.risk.stop_out_streak_limit` above 0, entries are refused for the rest of the day once
 the streak reaches it (`stop_out_streak`). 0 = off (both ship off). Exits and stops are never
 blocked.
+
+`broker_name` (added after version 1 shipped; GET /status only, from the run facts file, `null`
+when that file is missing, unreadable or of another run, and from an older bot): the name of the
+broker the run trades with (`[brokers.<name>] display_name`), for client texts that name it.
 
 `working_entries` (added after version 1 shipped, 2026-11-26; a reader takes a status without it
 as empty) lists every own trade whose entry order is working with nothing filled yet, oldest
@@ -674,7 +762,7 @@ Every `positions` element (so also `position`) and every `trades_today` entry ha
 ### GET /quotes
 
 `quotes` is the bot's `quotes-v1` file: `{written_at, quotes: [{symbol, bid, ask, quoted_at,
-received_at}]}`, every symbol on its L1 quote stream (open positions, the strategy's WATCH
+received_at}]}`, every symbol on its quote stream (open positions, the strategy's WATCH
 symbols, candidates and observer symbols) whose newest quote is valid (a bid above zero and not
 above the ask), by symbol. `quoted_at` is the provider's time, `received_at` the bot's. A thread
 of its own looks at the stream every `[api] quotes_write_seconds` and rewrites the file (temp
@@ -711,7 +799,7 @@ the cause.
   the broker's own figures for the position, display only (null when absent or unreadable).
 - `fills`: today's orders with a fill, oldest first, from the broker's order history
   (`GET /trading/orders/historical-orders/list` with the day's `start_time`/`end_time` window, at most
-  `[environments.*] history_max_pages` pages, kept to the New York date), read on the same
+  `[brokers.webull.*] history_max_pages` pages, kept to the New York date), read on the same
   thread with the balance and under the same rules (`fills_read_at`, `fills-read-failed` journaled once per stretch, never
   blocks anything). Each has the broker's `side` and `type`, the filled `quantity`, the
   average fill `price`, `filled_at`, `fees_usd` (the sum of the broker's actual fees, null when
@@ -724,9 +812,10 @@ the cause.
   (`BUY`/`SELL`; `MARKET`/`LIMIT`/`STOP_LOSS`; `ACCEPTED`, `PARTIALLY_FILLED`, ...). `ours` is
   true when the client order id is one of the bot's own. `limit_price` is the broker's, read on
   LIMIT rows only (null on every other type).
-- `matches_records` is true only when the broker's positions equal what the bot's open trades
-  expect and its open orders are exactly the bot's live orders (the same test as the day-end
-  record), AND no fence says otherwise: foreign position or order, quantity mismatch,
+- `matches_records` is true only when the broker's positions in the symbols of the bot's open
+  trades equal what those trades expect and its open orders that are the bot's are exactly the
+  bot's live orders (the same test as the day-end record; a manual position or order is the
+  owner's and left out, docs/decisions.md), AND no fence says otherwise: quantity mismatch,
   resurrected, unknown send outcome, order missing, unknown order status, over-protected.
   `mismatch` lists those fences' causes (`name: cause; ...`), or one plain sentence when only
   the comparison fails. `resurrected` is an operator fence that stays until it is cleared, so
@@ -760,10 +849,12 @@ fill-weighted averages, `stop_price` is the first protective stop sent (null if 
 1 R = `planned_loss_usd`. Each trade, each `/days` entry and `/days/<date>` carry `result_net_usd`, the
 result after the broker's fees exactly as status counts it (see `trades_today` above); null for a
 trade whose fees are not recorded (every trade before 2026-11-16) and for a day with such a trade.
-Apps show the net result where present, else the gross. Bars come from the capture files
-(`<capture_dir>/<environment>/<date>/bars.jsonl`): one bar per start time, the last version
-received when the provider revised one. On today's file a last line still being written is not
-read yet. Only M1 is served; clients aggregate M5/M15 and compute indicators themselves.
+Apps show the net result where present, else the gross. Bars come from the capture files of the
+whole trading day: `<capture_dir>/<environment>/<date>/bars.jsonl` (the regular session) and
+`bars-extended.jsonl` beside it (the pre-market's and post-market's, each record naming its
+`session`); a start in both keeps the regular file's bar, and `has_bars` is true with either
+file. One bar per start time, the last version received when the provider revised one. On
+today's files a last line still being written is not read yet. Only M1 is served; clients aggregate M5/M15 and compute indicators themselves.
 Query strings take exactly the documented parameters, each once; anything else is `bad_request`.
 
 #### Clean day
@@ -776,11 +867,16 @@ configured environment, bucketed by the New York date of their journal time. Dis
 "clean": {
   "verdict": "not_clean",
   "cause": null,
-  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502], "count": 1}],
+  "causes": [{"kind": "safety_exit", "text": "exit stream-lost for trade t7", "journal_seqs": [8502], "count": 1,
+              "symbols": ["KLMN"], "first_at": "2026-11-12T15:42:10.000Z", "last_at": "2026-11-12T15:42:10.000Z",
+              "impact_seconds": null,
+              "occurrences": [{"at": "2026-11-12T15:42:10.000Z", "ended_at": null, "symbol": "KLMN",
+                               "text": "exit stream-lost for trade t7"}]}],
   "reconcile_rows": 82,
   "first_reconcile_at": "2026-11-12T14:20:01.000Z",
   "last_reconcile_at": "2026-11-12T21:05:00.000Z",
-  "day_end_seq": 8890
+  "day_end_seq": 8890,
+  "own_symbols": ["UK"]
 }
 ```
 
@@ -797,8 +893,11 @@ configured environment, bucketed by the New York date of their journal time. Dis
   the rows (`journal.seq`) that prove it:
   - `reconcile_mismatch`: a `reconcile-checked` row with `matches_records` false that date (a
     reconciliation that saw an unknown order outcome counts too: account-v1 calls that a
-    mismatch), or a `fence-set` row that date of `foreign-position`, `foreign-order`,
-    `quantity-mismatch`, `resurrected`, `order-missing` or `over-protected`;
+    mismatch), or a `fence-set` row that date of `quantity-mismatch`, `resurrected`,
+    `order-missing` or `over-protected`. A position or open order the bot did not open
+    (`foreign-position`, `foreign-order`) is a manual trade, the owner's (docs/decisions.md),
+    and never a cause: reconcile-checked rows written before account-v1 left those fences out
+    of `mismatch` read as matching when every part of their `mismatch` names one;
   - `unknown_order_outcome`: an `unknown-order`, `status-unknown`, `cancel-unknown`,
     `replace-unresolved`, `detail-unreadable` or `order-conflict` fence set before the end of
     the date and not cleared by then (also
@@ -809,13 +908,33 @@ configured environment, bucketed by the New York date of their journal time. Dis
   - `safety_exit`: an `exit-requested` row that date with cause `stop-rejected`,
     `unprotected-too-long` or `stream-lost`, or an `emergency` command row (any outcome). A
     session flatten or an operator flatten is not a fault;
-  - `day_end_not_clean`: the date's `day-end` row has `day_clean` false (not flat, records not
-    agreeing, or a trade still open).
+  - `day_end_not_clean`: the date's `day-end` row has `day_clean` false (the bot's own
+    positions or orders left, records not agreeing, or a trade still open; a manual trade left
+    open does not count since that row's `day_clean` leaves it out).
 - `count` (added after version 1 shipped) says how many of what the kind is about: for
   `unknown_order_outcome` the orders still unresolved at the date's end, for
   `day_end_not_clean` the trades the day-end row reports open (`null` when that row does not
-  give a whole number), for every other kind its fault rows (for `reconcile_mismatch`, the
-  mismatching passes and mismatch fences).
+  give a whole number), for every other kind its occurrences.
+- `occurrences` (added after version 1 shipped), oldest first: each time the cause happened,
+  `{at, ended_at, symbol, text}`. The rows of one fence's stretch (its `fence-set` row, the
+  reconcile rows that name it, the `unprotected-position` alerts about it, one per channel, also
+  one journaled after the clear) are one occurrence from the fence's set (which may be an
+  earlier date) to its clear; an `unprotected_position` occurrence ends at its trade's close
+  when that comes first (an operator fence such as `stop-rejected` stays until it is cleared by
+  hand); a run of reconcile rows that disagree with
+  no fence named is one, from its first row to the next row that does not; every other fault
+  row is one. `ended_at` is null when the end is not in the journal (still set, or the kind has
+  none). `symbol` is the trade's or order's the occurrence is about, null when the journal
+  names neither. `text` is the bot's own words, for reference; the apps describe a cause from
+  its kind and these facts.
+- `symbols` (sorted, once each), `first_at` and `last_at` sum the occurrences up.
+  `impact_seconds`: for `reconcile_mismatch` the seconds of that date the records differed
+  (new entries were held), for `unprotected_position` the seconds a position had no verified
+  stop, overlaps counted once and only that date's part; null for other kinds and when an
+  occurrence has no `ended_at`.
+- `own_symbols` (added after version 1 shipped): the symbols of positions the bot did not open
+  held that date (a `foreign-position` fence set at any time that date, whenever it was set,
+  and those named by older reconcile rows), sorted; shown as a plain line, never a cause.
 - Otherwise `unknown` with one `cause`, checked in this order: the date is today or later
   (`the day is not over`, even with faults already recorded), no `reconcile-checked` row that
   date (`not recorded: ...`), no `day-end` row (the bot was not running after the flatten
@@ -892,7 +1011,9 @@ Computed by the reader from what the bot already records; `null` means unknown, 
 #### Prices after, overshoot and what if
 
 Display only (`day-v1` trades and `skipped-v1` rows): computed by the API from the captured M1
-bars (`bars.jsonl` or its `.gz`) and the session calendar; never read by the bot, the risk
+bars of the whole trading day (`bars.jsonl` and `bars-extended.jsonl`, or their `.gz`; the
+what-if replays `bars.jsonl` only, the regular session the replay engine runs) and the session
+calendar; never read by the bot, the risk
 checks or the daily-loss path (`closed_trades` fills them with `prices_after: []` and the
 cause `not read on this path`). `null` means unknown, never zero; every `null` has a cause.
 Code: `src/tickr/api/after.py`.
@@ -904,8 +1025,11 @@ Code: `src/tickr/api/after.py`.
   trade, `closed_at` (the journal time the bot recorded the close, at or after the exit fill)
   and `exit_price`; for a skipped signal, its decision bar start `at` and that bar's close, so
   a point is the bar ending `minutes` after the decision bar ends (the price research
-  `outcomes` measures). A point is `null` with `cause`: `the session ended at <close>` (`at`
-  at or after the regular close; post-market bars are never used), `no bar recorded for
+  `outcomes` measures), read from the whole trading day's captured bars (pre-market, regular
+  session and post-market). The day ends at the extended close when the symbol has a bar at or
+  after the regular close that day, else at the regular close (a symbol not read in the
+  post-market keeps its points up to 16:00). A point is `null` with `cause`: `the session ended
+  at <close>` (`at` at or after that end), `no bar recorded for
   <symbol> that day`, `the bars end at <last bar start>` (also today, until the bars arrive),
   `no bar recorded for the minute <minute>` (a minute without a bar is never filled from
   another minute), `session calendar unreadable: ...`, `calendar refuses <date>: ...`. A
@@ -917,7 +1041,7 @@ Code: `src/tickr/api/after.py`.
   the exit in the trade's favour (long only): the highest high of the captured bars that start
   after the minute of `closed_at` (that minute's bar is left out: it may hold prices from before
   the exit) up to the bar covering `closed_at` + the longest `price_after_minutes`, or the last
-  bar before the regular close if that is sooner, minus `exit_price`, in USD per share. Signed:
+  bar before that end if that is sooner, minus `exit_price`, in USD per share. Signed:
   below 0 the price never came back to the exit. `overshoot_r` = `overshoot_usd x quantity /
   planned_loss_usd`, rounded half-even to `[api] after_r_decimal_places`. `null` with the
   cause when the symbol has no bar that day, the bars end before the window does, no bar was
@@ -948,7 +1072,10 @@ trade on the bars the history reader already caches.
 #### Entry send
 
 The protection chain per position is: entry sent once -> filled -> broker stop verified
-(`stop`). `entry` (status `Position` and `Trade`, `day-v1` trades) is its first link, read from
+(`stop`). Outside the regular session Webull takes no stop that acts, so there the last link
+is the stop the bot watches itself: `stop.state` `watched` (with the watched stop's `price`,
+no `client_order_id`) for a trade of the pre-market or post-market, and for one handed to the
+regular session until its broker stop is verified. Added after version 1 shipped. `entry` (status `Position` and `Trade`, `day-v1` trades) is its first link, read from
 the journal rows the engine writes for the trade's entry order (`journal.key` = its client
 order id; the engine records every send durably before the HTTP call, sends it once and never
 retries it):
@@ -1146,9 +1273,9 @@ reads and writes nothing for it.
 - `launchd`: the preflight, bot and watchdog jobs as configured: `local_time` "HH:MM" in the Mac's
   own time zone and launchd `weekdays` (1 = Monday ... 5 = Friday). No next time is computed: the
   API does not guess the Mac's time zone rules, and the session calendar still decides each day.
-- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` and
-  `regular_close`, and the calendar's extended hours `premarket_open` and `extended_close`
-  (shown, not traded), or null with `session_cause` (a weekend, a closure, a half day with
+- `session`: today's New York date with `regular_open`, `last_entry_at`, `flatten_at` (those of
+  the day's last enabled trading window: the post-market's when it is on) and `regular_close`,
+  and the calendar's extended hours `premarket_open` and `extended_close`, or null with `session_cause` (a weekend, a closure, a half day with
   `half_days_enabled = false`, a calendar that does not cover today). `premarket_open` and
   `extended_close` were added after version 1 shipped: a reader takes a session without them as
   having unknown extended hours; the bot always writes them.
@@ -1160,6 +1287,15 @@ reads and writes nothing for it.
   day not covered by any calendar file, an invalid file, or no session within `[api]
   next_session_search_days` days (`no_next_session`). Added after version 1 shipped (with its
   cause fields): a reader takes a document without it as null.
+- `day_boundary`: the next edge of the bot's trading day after `served_at`, `{kind, at}`:
+  `closes` with the end of the day `served_at` is in, else `opens` with the start of the next
+  day the bot trades (a half day only with `half_days_enabled`). The day is the enabled windows
+  of `[session]`: the pre-market open to the extended close with both extended sessions on, the
+  regular session alone with both off. Display only, for the apps' headline countdown: the apps
+  count to `at` and show `kind`, deciding nothing by the clock. Null with `day_boundary_cause`
+  (and `day_boundary_cause_codes`) when the calendar cannot answer, as for `next_session`.
+  Added after version 1 shipped (with its cause fields): a reader takes a document without it
+  as null.
 - `nightly_fetch`: the nightly backtest-data refresh's last outcome, from its `nightly.json`
   (docs/backtest.md, "Nightly"): `finished_at`, `last_day` (where the Lab's data now ends),
   `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped (the
@@ -1275,8 +1411,6 @@ name, `tests/test_config.py`.)
     a host without machine services (`[api] system_services = "none"`).
   Then, for each environment that requires owner authorization:
   - `keys`: `keys_present` (`unknown` when null).
-  - `data_probe`: chart probe C1 recorded as passed for that environment (the hard gate of
-    `docs/webull-facts.md` section C; `probes.chart_client_gate`). C2 is not a gate there.
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 
@@ -1487,9 +1621,10 @@ reading the file, since no publisher runs to update or end it. On
   fees are unknown, plus every open position's `unrealized_cents`; the closed trades alone
   while an open position has none; a closed trade is an event, the open share moves with the
   price refresh only);
-  `positions` `[{symbol, last, stop, target, unrealized_cents, stop_verified}]` with prices as decimal
-  strings, `stop_verified` true only while the broker shows that stop working (the app promises
-  broker stops in the silent bot's footnote only when every row's is true), `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
+  `positions` `[{symbol, last, stop, target, unrealized_cents, stop_verified, stop_watched}]` with prices as decimal
+  strings, `stop_verified` true only while the broker shows that stop working, `stop_watched`
+  true while the bot itself watches that stop (status stop state `watched`; added after
+  version 1 shipped, false in an older state file), `last` the live bid and `unrealized_cents` (bid - entry) x quantity as the apps
   value a position (a bid the apps would show as live: `[api] live_quote_max_age_seconds`),
   else both from the broker's account read (null while it lacks them or is stale), `stop` null without a stop, `target` always null until the bot has a
   profit target (backlog T13); `stops_confirmed_at` (unix seconds of the last broker read with
@@ -1497,9 +1632,21 @@ reading the file, since no publisher runs to update or end it. On
   alarm: the unprotected fence's reason code, or `bot_silent`; open: `bot_answering` on the first
   update after a silence; `contract/codes.json` `live_activity_reasons` lists the activity's own
   codes); `alarm_symbol` (alarm: the first position whose stop is not verified); `status_at`
-  (unix seconds the bot wrote the last status read fresh: "Bot silent since", "Last update").
-  An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
+  (unix seconds the bot wrote the last status read fresh: "Bot silent since", "Last update");
+  `silent_stops` (the `bot_silent` alarm only, else null): `broker` when every position's stop
+  is verified at the broker, none is watched by the bot, and the regular session is open (a
+  broker stop acts only then), else `none`; decided by the watchdog when it pushes the alarm,
+  and again when the regular session opens or closes, so the app shows it as sent. Added after
+  version 1 shipped. An app older than `status_at` ignores the key; one that does not know `bot_silent` shows the
   alarm with "Other reason".
+  `pushed_at` (unix seconds this content was pushed: a start, an update or a keep-alive) and
+  `refresh_at` (when the next push is due at the latest: `pushed_at` plus `[live_activity]
+  keepalive_seconds`; the keep-alive is sent up to one `[api] poll_seconds` before it, never
+  after, delivery time aside), so the card counts "Refresh m:ss" down to the next push and starts over
+  on each one; `refresh_at` is null when no push is due (keep-alives off, the silent alarm, the
+  end), both are null in the off-server alarm and in a state file written before them. Routine
+  pushes (a price refresh, at least `pnl_refresh_seconds` after the last push, and the
+  keep-alive) go at `[live_activity] routine_priority`. Added after version 1 shipped.
 
 ### GET /journal (read-only)
 
@@ -1560,9 +1707,9 @@ session only). It starts `python -m tickr.backtest run --last-sessions N` (`--la
 writing into `[api] lab_replay_results_dir`; a comparison starts the second child when the first
 ends, never both at once. The bot reads nothing of it. One run at a time, shared by both
 listeners; each start deletes the previous run. It is refused (`409 conflict`, one cause) while a
-run is going, during the regular session of a trading day when
-`[api] lab_replay_outside_session_only = true` (the cause names the regular close it waits for:
-"refused during the regular session until <time> (...)"), without fetched data (`pool.csv`), for a day that
+run is going, during the bot's trading day (pre-market open to extended close) when
+`[api] lab_replay_outside_session_only = true` (the cause names the extended close it waits for:
+"refused during the bot's trading day until <time> (...)"), without fetched data (`pool.csv`), for a day that
 is not in it, for a folder that is missing, unreadable or has no module, when `compare` names the
 first version again, or when the API was started without its config file path (the demo). Any
 other key or a non-string value is `400 bad_request`.
@@ -1570,7 +1717,7 @@ other key or a non-string value is `400 bad_request`.
 - `state`: `idle` (no run yet), `running`, `done` (with `summary`) or `failed` (with `cause`:
   the backtest's own refusal line, `backtest refused: ...`, paths relative to the repo).
 - `available_at`: while `[api] lab_replay_outside_session_only` refuses a start because the
-  regular session is open, the regular close (when a start is allowed again); null when the
+  bot's trading day is on, the extended close (when a start is allowed again); null when the
   session rule allows a start now or the calendar cannot say (a start then refuses with the
   calendar's cause). The apps rest the start button with this time instead of finding out by a
   refused POST. Added after version 1 shipped: a reader takes a document without it as null.
@@ -1607,8 +1754,8 @@ Code: `src/tickr/api/trade_whatif.py`.
 
 - All three query parameters are required; `symbol` is a ticker without `/`, `version` a single
   folder name. Anything else is `400 bad_request`.
-- Refused (`409 conflict`) during the regular session of a trading day when
-  `[api] trade_whatif_outside_session_only = true`.
+- Refused (`409 conflict`) during the bot's trading day (pre-market open to extended close)
+  when `[api] trade_whatif_outside_session_only = true`.
 - `signals`: what the simulation did with each ENTER of that day (`filled`, `missed`,
   `rejected`, `ignored`). `trades`: each simulated trade of that day (`signal_at`, `opened_at`,
   `entry_price`, `stop`, `closed_at`, `exit_price`, `exit_reason`, `result_r` per share, and the
@@ -1634,24 +1781,18 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   each bar `{start, open, high, low, close, volume, extended, session}`, oldest first; `session`
   (added after version 1 shipped) is the part of the day by the calendar, `pre`, `regular` or
   `after`, for 1m/5m/30m/1h candles and null for daily ones. `source` names the
-  provider (`webull`, or the demo's own). `cached_at` is when the oldest data in the answer was read
+  provider (`massive`, or the demo's own). `cached_at` is when the oldest data in the answer was read
   from it (the answer's time when nothing was read). `cause` is null, or says why `bars` is empty
-  (no data for that symbol and range); it is null while `pending`.
+  (no data for that symbol and range).
 - `previous_after_candles` (added after version 1 shipped; absent = null): on a `1d` range while
   its session runs, how many after-hours candles of the asked interval the session before it had,
   so the apps reserve as many slots for today's after-hours (mockup v113: those prints are sparse,
   the whole 16:00-20:00 would leave a wide empty band). Read after the answer's own session, from
-  the disk cache once that day has settled; null after the session, on other ranges, or when the
-  budget refused that one read (the answer itself is never held back for it).
-- `pending` (added after version 1 shipped; absent in older documents = null): null when the
-  answer is complete, else `{read, total, retry_after_seconds}`: the chart's budget let it read
-  only `read` of `total` parts, and asking again after `retry_after_seconds` (a decimal string,
-  the budget's own wait, rounded up to the millisecond) reads more. For `1d`/`5d` the parts are
-  the range's sessions (1 or 5) and `bars` holds the newest `read` of them; for `1m`/`3m`/`1y` the
-  one daily-series request, so `read` 0 of `total` 1 and `bars` empty. The apps draw what is there
-  with a progress line ("Loading 3 of 5 days") and ask again after the wait.
+  the disk cache once that day has settled; null after the session or on other ranges.
+- `pending` was removed: the chart's source has no request budget, so an answer is complete or
+  refused. Older apps that decode it read null.
 - Sessions: a session is the calendar's day from the pre-market open (04:00) to the extended close
-  (20:00; 17:00 on half days); a 1d/5d range counts sessions whose pre-market has begun and reads them newest first, one
+  (20:00; 17:00 on half days); a 1d/5d range counts sessions whose pre-market has begun and reads them, one
   request per uncached session. Pre- and
   post-market bars are included and `extended: true`, decided by the session calendar; a bar the
   provider labels differently from the calendar, or one outside the day's sessions, refuses the
@@ -1661,7 +1802,7 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Daily candles: one D bar per New York date; `1w` (from Monday) and `1mo` (from the 1st) are
   merged from them; their `start` is 00:00 New York time of the candle's first calendar day and
   `extended` is false. The range start is moved back to the start of its week or month, so the
-  first candle is whole. Daily bars are forward-adjusted, minute bars are not (SDK docstring).
+  first candle is whole. Daily bars are split-adjusted, minute bars are not.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact decimals.
 - Cache: a session's M1 bars are kept on disk under `<data_dir>/<[chart] cache_dir>/
@@ -1672,31 +1813,15 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   session the daily series is kept until the next pre-market opens.
 - Pruning: the disk cache grows by one file per symbol and settled day charted (about 100 KB each
   at most); `tickr maintain --apply` deletes day files older than `[chart] cache_max_age_days`
-  (docs/operations.md). A pruned day is read from Webull again when charted.
-- Budget: the chart has its own request budget, `[chart] requests_per_minute` per 60 s, never the
-  bot's; while no session runs (from a minute after the extended close to a minute before the next
-  pre-market, weekends and holidays) it is `[chart] quiet_requests_per_minute`, and the bot side
-  gives that much up meanwhile, so the two together stay within one bars route limit. A 1d/5d range costs at most one request per uncached session, a daily range one, so a
-  cold 5d can need more than one window. When the budget refuses a read, reading stops: the answer
-  is `200` with what was read so far and `pending` (above); for 1d/5d that is the newest sessions
-  up to the refused one, one contiguous run (an older session behind it is not added even when it
-  is cached). Every session read is cached as usual, so the next ask after the wait reads only
-  what is missing. Only a refusal that cannot say when the budget refills is `429 rate_limited`;
-  nothing is queued or retried.
-  With the chart on, the bot's own budget for the bars route is lowered by the same number, so the
-  two processes together never pass one route limit (docs/webull-facts.md, section C).
-- Off by default: `[chart] webull_enabled = false` answers every chart `503 unavailable` with that
-  cause. Turned on, the API first looks for the chart probe C1: until the newest
-  `python -m tickr.probes chart-client` run recorded for the environment (`summary.json`
-  under `<data_dir>/<[probe] evidence_dir>/`) says `passed`, it builds no Webull client and every
-  chart is `503 unavailable` with that cause; it looks once, when it starts. After that,
-  `python -m tickr.api` builds its own Webull market-data client in a
-  background thread once it serves (status and commands never wait for it, even while the token
-  awaits confirmation): it needs the app key and secret in its environment (the launchd job and
-  the container do not load them for the API today) and uses the environment's token folder; it
-  never reads the account id and refuses any non-market-data route. Until the client is ready
-  `/chart` answers `503` "starting"; if it cannot be built, `503` with the cause. The gate for
-  turning it on is in docs/webull-facts.md, section C (C1 and C2, C1 in that environment). `tickr demo` serves its simulated world here (regular session only).
+  (docs/operations.md). A pruned day is read from Massive again when charted.
+- Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
+  (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
+  per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
+  daily bars. A failed read of any session refuses the answer (`503 unavailable`, no chart with
+  a gap); the sessions read before it stay cached. Nothing is queued or retried.
+- Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
+  Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
+  `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
 - Delayed data (`delay_minutes` not 0), a failed read or a calendar refusal is `503 unavailable`
   with the cause.
 
@@ -1962,8 +2087,9 @@ value is derived from what the bot already records; nothing is written, the brok
 read. Archived (`.gz`) files are read the same way; a last line still being written today is
 not read yet.
 
-`chips`: one per symbol a screener listed that day, from the captured `screener.jsonl`, most
-recently listed first (within a discovery pass: gainers, losers, top actives, each by rank).
+`chips`: one per symbol a screener listed that day, from the captured `screener.jsonl` (every
+discovery pass: the regular session's and, when the active strategy decides there, the pre-market's
+and post-market's, whose records also name their `session`), most recently listed first (within a discovery pass: gainers, losers, top actives, each by rank).
 - `sources`: every screener that listed it that day: `GAINERS` `LOSERS` `TOP_ACTIVES`.
 - `ranks`: `{kind, rank}` per screener in `sources` order: its rank (1 is first) in the
   latest list of that screener that held it. Added later; older bots omit it.
@@ -1977,16 +2103,23 @@ recently listed first (within a discovery pass: gainers, losers, top actives, ea
   journals only each pass's totals, so the API applies the discovery code's own `merge` and
   `universe_cause` again to every captured pass (the rows of one screener read share a receipt
   time; a pass reads gainers, losers, top actives in that order), with the allowed lists of
-  `[market_data]` as the API loaded them. The active strategy's liquidity refusals at discovery
+  `[market_data]` as the API loaded them. Those lists name listing-exchange MICs; a row
+  captured from the Webull lists (days before the lists came from Massive) names its exchange
+  in Webull's codes, which are read as their MICs first (`NSQ`/`NMS`/`NAS` XNAS, `NYSE`/`NYS`
+  XNYS, `ASE` XASE, `PSE` ARCX); any other code is judged as captured. The active strategy's liquidity refusals at discovery
   (spread, dollar volume) and halts are not recorded per symbol and are not shown.
 
-`stages`: always six, in this order, each `{stage, count, symbols}` (distinct symbols, sorted):
+`stages`: always six, in this order, each `{stage, count, symbols}` (`symbols`: distinct, sorted):
 - `screeners`: every chip; `universe`: the chips with `excluded_cause` `null`;
 - `strategy`: symbols with a decision of the active strategy (role `active`) that day;
 - `risk`: symbols with an active `ENTER` whose admission is `taken`;
-- `order`: symbols of trades of this environment opened that day whose entry order filled
-  (the bot database);
-- `stop`: those whose stop is `verified` (below).
+- `order`: trades of this environment opened that day whose entry order filled (the bot
+  database);
+- `stop`: those whose stop is `verified` or `watched` (below).
+`count` is distinct symbols for the first four stages and trades for `order` and `stop` (a
+symbol bought twice in a day counts twice; its `symbols` entry stays one), so `order`'s count
+equals the number of `stops` and the stop kinds there add up to it. Before this change the
+last two also counted distinct symbols.
 
 `stops`: one per trade in `order`, oldest first (then by trade id), `{trade_id, symbol,
 state}`. `state` is its own enum, not status-v1's stop state:
@@ -1995,7 +2128,19 @@ state}`. `state` is its own enum, not status-v1's stop state:
 - `pending`: no such read yet, and the trade is still open and the date is today;
 - `never_verified`: no such read, and the trade is closed (a rejected stop on a flattened
   trade, a stop that filled before any read saw it working) or the date is past;
+- `watched`: no such read, and the trade was held outside the regular session, where Webull
+  takes no stop that acts: its trading window is pre-market or post-market, or it was handed
+  between windows (a `window-handed-over` journal row). The bot watched its stop itself
+  (`risk.watched_stop`). Takes the place of `pending` and `never_verified`; added after
+  version 1 shipped;
+- `refused`: no such read, and the broker refused one of the trade's stops (the place was
+  refused, or a Detail read showed it `REJECTED`). Takes the place of `pending` and
+  `never_verified` (a regular trade whose stop was refused is `refused` whether it is still
+  open or closed); added after version 1 shipped;
 - `unknown`: its journal rows cannot be read.
+The order of precedence is `verified`, `watched`, `refused`, then `pending` or
+`never_verified`. An app shows `pending` as "waiting for the broker" and `never_verified` as
+"closed before its stop was confirmed".
 The live state of an open position's stop (`missing` included) is in `/status`.
 Added after v1 shipped (null in an older document): `filled_at` (the first read showing the
 entry filled), `stop_confirmed_at` (the first read showing a stop working after it) and
@@ -2106,7 +2251,8 @@ Each row:
   decision always replaces a pass's `waiting`.
 - `cause`: the discovery refusal code (`SECURITY_TYPE_NOT_ALLOWED`, `QUOTE_STALE`,
   `STRATEGY_LIQUIDITY`, ...), `IGNORE`, the admission (`refused`, `not_evaluated`), the stop
-  state (`never_verified`, `unknown`), or the stopped pass's `<stage> <cause>`; `null` otherwise.
+  state (`never_verified`, `stop_refused`, `unknown`; `stop_refused` is `waiting` while the
+  trade is open and `dropped` once it is closed), or the stopped pass's `<stage> <cause>`; `null` otherwise.
 - `check`: the failed strategy check (rounded like `/watching`) when a rule dropped it;
   `detail` otherwise: `measured (needs threshold)` of a platform refusal, the admission's cause
   or the stopped pass's detail.
@@ -2123,9 +2269,7 @@ Each row:
   - `decided_at`, `strategy` (`name@version`) and `checks`: the active strategy's latest decision
     on it and every check of that decision, rounded like `check`.
   - `checked_at`: when a discovery pass last decided it past the screeners this session (refused
-    at the quote or bars stage, or kept as a candidate); `null` when none has. Under a lasting
-    request-budget deficit each pass reads the least recently decided symbols first, so a
-    `not_reached` row's `checked_at` says how old its last check is.
+    at the quote or bars stage, or kept as a candidate); `null` when none has.
 
 `as_of` is the end of the latest pass; `null` with `as_of_cause` when none is recorded for the
 day. A malformed capture line is `503 unavailable`.

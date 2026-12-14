@@ -20,9 +20,10 @@ from tickr import config
 from tickr.api import contract, devices, stepup
 from tickr.api.server import make_remote_server, make_server, settings_from_config
 from tickr.config import ConfigError
-from tickr.runtime.alerts import Alerter
+from tickr.runtime.alerts import Alerter, FeedNotifier
 from tickr.runtime.push_tokens import StoreError, parse_registration
 
+from .live_call import over_live
 from .test_remote import REMOTE, _serve, remote, with_remote_hosts
 from .test_risk_alert import Recorder
 from .test_server import ROOT, Clock, doc
@@ -93,6 +94,26 @@ def test_a_grant_buys_a_token_pair_that_reads_the_bot(settings, serve, alerts):
     ((title, text),) = alerts.shown
     assert title.endswith("device-session") and f"'{NAME}' signed in" in text
     assert token not in text and GRANTS["tokens"]["valid"] not in text
+
+
+def test_the_sign_in_alert_names_its_sign_in_so_its_own_app_gets_no_push(
+        settings, serve, tmp_path):
+    """The feed line of a sign-in carries that sign-in's family (never only the name, which can
+    change hands); the watchdog relays it to every app but that sign-in's."""
+    server = serve(settings)
+    path = tmp_path / "feed.jsonl"
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    server.alerter = Alerter(cfg.alerts, "Tickr", FeedNotifier(path))
+    assert sign_in(server)[0].status == 200
+    server.alerter.flush()
+    (line,) = [json.loads(raw) for raw in path.read_text("utf-8").splitlines()]
+    family = stored_family(settings)
+    assert line["device"] == family and f"'{NAME}' signed in" in line["text"]
+
+
+def stored_family(settings):
+    (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
+    return device.session.family
 
 
 def test_a_grant_buys_one_token_only_across_a_restart(settings, serve):
@@ -539,8 +560,8 @@ def _signed_in_with_key(server, name=NAME, case="valid"):
 
 
 def challenge(server, token, body=None):
-    return remote(server, "POST", "/commands/challenge", token=token,
-                  body={"kind": "live-on"} if body is None else body)
+    return over_live(server, "POST", "/commands/challenge", token,
+                     body={"kind": "live-on"} if body is None else body)
 
 
 def test_a_device_with_a_step_up_key_gets_a_one_use_challenge(settings, serve):

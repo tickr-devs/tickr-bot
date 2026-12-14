@@ -191,7 +191,6 @@
               "preflight",
               "unattended_safeguard",
               "keys",
-              "data_probe",
               "trading_enabled",
               "authorization"
             ]

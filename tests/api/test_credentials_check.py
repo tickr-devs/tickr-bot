@@ -16,7 +16,7 @@ from .test_server import ROOT
 
 def _cfg(charts: bool) -> config.Config:
     cfg = config.load(ROOT / "config" / "bot.toml")
-    return replace(cfg, chart=replace(cfg.chart, webull_enabled=charts))
+    return replace(cfg, chart=replace(cfg.chart, massive_enabled=charts))
 
 
 class Recorder:
@@ -44,17 +44,17 @@ def test_without_any_credential_is_quiet(capsys):
 
 @pytest.mark.parametrize("charts", [True, False])
 def test_the_chart_key_and_secret_alert_charts_on_or_off(charts):
-    # The chart's Webull client lives in the chart feed: the API holds no credential at all.
+    # The chart's Massive client lives in the chart feed: the API holds no credential at all.
     cfg = _cfg(charts)
-    env = cfg.environment
-    environ = {env.app_key_variable: "dummy", env.app_secret_variable: "dummy"}
+    env = cfg.connection
+    environ = {env.app_key_variable: "dummy", cfg.massive.api_key_variable: "dummy"}
     assert unexpected_credentials(cfg, environ) == tuple(sorted(environ))
     assert len(_check(cfg, environ).shown) == 1
 
 
 def test_charts_off_with_the_key_alerts_with_names_only(capsys):
     cfg = _cfg(False)
-    env = cfg.environment
+    env = cfg.connection
     environ = {env.app_key_variable: "dummy-value-1", env.app_secret_variable: "dummy-value-2"}
     recorder = _check(cfg, environ)
     expected = tuple(sorted((env.app_key_variable, env.app_secret_variable)))
@@ -76,4 +76,4 @@ def test_the_account_or_another_credential_alerts():
 
 def test_an_empty_variable_is_not_held():
     cfg = _cfg(False)
-    assert unexpected_credentials(cfg, {cfg.environment.account_variable: ""}) == ()
+    assert unexpected_credentials(cfg, {cfg.connection.account_variable: ""}) == ()

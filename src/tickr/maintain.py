@@ -1,8 +1,13 @@
 """`tickr maintain`: archive closed days' capture and decision files, prune the chart and
 history caches, delete very old archives (off by default), checkpoint the database.
 
-Run with the bot stopped: the command holds the bot's SingleInstanceLock for its whole run and
-refuses when another process has it. Dry run by default; `--apply` acts.
+It runs beside a running bot (the server's nightly job starts it while the bot process is up):
+it touches only finished days (never today, never a day without its `day-end` row or on or after
+an open trade's day), cache files the bot no longer reads, and old chart files. Its own lock
+(`maintain.lock`) keeps two runs apart. When the bot's lock is free it is held for the run too,
+so no bot starts meanwhile, and the database checkpoint truncates the WAL; while a bot runs the
+checkpoint is passive (it never waits for or blocks the bot's writes). Dry run by default;
+`--apply` acts.
 
 A day folder (`<capture_dir|decisions_dir>/<environment>/<NY date>/`) has its `*.jsonl` files
 compressed in place to `*.jsonl.gz` (`tickr.archive.compress`; every reader opens both) only
@@ -14,7 +19,7 @@ when all of these hold, otherwise it is kept with one printed cause:
 
 Chart cache (`<[chart] cache_dir>/<environment>/<symbol>/<NY date>.json`, written by the API):
 day files older than `[chart] cache_max_age_days` before today are deleted (a later chart of that
-day reads it from Webull again). Symbol folders are left in place, even empty, so a running API
+day reads it from Massive again). Symbol folders are left in place, even empty, so a running API
 never loses the folder it is writing into.
 
 History cache (`<[market_data] history_dir>/<environment>/<NY date asked on>/`, written by the
@@ -261,20 +266,24 @@ def stale_chart_files(cfg: Config, today: date) -> list[tuple[Path, int]]:
     return stale
 
 
-def checkpoint(database: Path) -> str:
-    """WAL checkpoint (TRUNCATE): moves committed pages into the database file, deletes no row."""
+def checkpoint(database: Path, *, bot_running: bool = False) -> str:
+    """WAL checkpoint: moves committed pages into the database file, deletes no row. TRUNCATE
+    with the bot stopped; PASSIVE while it runs, so the bot's writes never wait on it."""
+    mode = "PASSIVE" if bot_running else "TRUNCATE"
     db = sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)
     try:
-        busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        busy, _, _ = db.execute(f"PRAGMA wal_checkpoint({mode})").fetchone()
     finally:
         db.close()
+    if bot_running:
+        return "passive (the bot runs): what no reader still needs was moved"
     return "done" if busy == 0 else "incomplete: another reader is open (the API?); harmless"
 
 
 def run(cfg: Config, calendar: SessionCalendar, database: Path, today: date, *,
-        apply: bool, out: Callable[[str], None]) -> int:
+        apply: bool, out: Callable[[str], None], bot_running: bool = False) -> int:
     """Print (and with `apply` do) the plan. Exit 0 done, 1 an archive or delete failed (it
-    stops)."""
+    stops). `bot_running`: a bot holds its lock, so the checkpoint is passive."""
     oldest_open, ended = _journal_facts(database, cfg.environment_name)
     keep_day = keep_from(calendar, today, cfg.run.maintain_keep_sessions)
     plans = plan(cfg, keep_day, oldest_open, ended)
@@ -319,7 +328,8 @@ def run(cfg: Config, calendar: SessionCalendar, database: Path, today: date, *,
     wal = database.with_name(database.name + WAL_SUFFIX)
     wal_size = wal.stat().st_size if wal.is_file() else 0
     if apply:
-        out(f"database checkpoint ({wal_size} WAL bytes): {checkpoint(database)}")
+        out(f"database checkpoint ({wal_size} WAL bytes): "
+            f"{checkpoint(database, bot_running=bot_running)}")
     else:
         out(f"would checkpoint the database ({wal_size} WAL bytes); dry run, run with --apply")
     return 0

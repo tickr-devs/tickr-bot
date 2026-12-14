@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol, runtime_checkable
 
 from tickr.types import ComboRole, OrderDetail, OrderRequest, Position, Tradability
@@ -53,6 +53,22 @@ class ReplaceAck:
 
     client_order_id: str | None
     broker_order_id: str | None
+
+
+@dataclass(frozen=True)
+class BrokerCapabilities:
+    """Facts of one broker that code outside its adapter depends on, each proven by a probe of
+    that broker (Webull's: docs/webull-facts.md). The adapter carries them, so the engine asks
+    the broker it trades with instead of knowing which broker that is."""
+
+    name: str  # the broker's name as the operator texts and the apps show it
+    client_order_id_max_length: int  # longest client order id the broker takes, characters
+    row_price_step: Decimal  # USD step its order rows show prices at, rounded half up
+    refuses_identical_stops: bool  # a stop identical to a working one is refused as a duplicate
+
+    def shown_price(self, price: Decimal) -> Decimal:
+        """`price` as the broker's order rows show it: rounded to `row_price_step`, half up."""
+        return price.quantize(self.row_price_step, rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True)
@@ -124,6 +140,11 @@ class TradabilityReader(Protocol):
 
 
 class Broker(Protocol):
+    @property
+    def capabilities(self) -> BrokerCapabilities:
+        """This broker's facts (the profile in `[brokers.<name>]`)."""
+        ...
+
     def account(self) -> AccountSnapshot: ...
 
     def balance(self) -> AccountBalance:
@@ -144,9 +165,10 @@ class Broker(Protocol):
 
     def open_orders(self) -> list[OrderDetail]: ...
 
-    def order_history(self, wanted: Collection[str], max_pages: int) -> list[OrderDetail]:
+    def order_history(self, wanted: Collection[str]) -> list[OrderDetail]:
         """Our own rows of the order history (each shaped like its Detail), page by page until
-        every client order id in `wanted` was seen, the last page, or `max_pages` pages. Rows
+        every client order id in `wanted` was seen, the last page, or the adapter's page limit
+        for this read (`[brokers.<name>] history_fill_max_pages`). Rows
         it did not reach are simply absent: the caller learns nothing about them. Raises
         BrokerError (RateLimited included) when a page cannot be read."""
         ...

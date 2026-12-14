@@ -122,7 +122,6 @@ P = schema.PLATFORM
     ({"risk.min_daily_room_usd": 5000}, [("risk.min_daily_room_usd", Cause.RULE_BROKEN)]),
     ({"risk.max_daily_loss_usd": 10}, [("risk.min_daily_room_usd", Cause.RULE_BROKEN)]),
     ({"risk.max_daily_loss_usd": 0}, [("risk.max_daily_loss_usd", Cause.BELOW_MINIMUM)]),
-    ({"risk.max_open_positions": 10_000}, [("risk.max_open_positions", Cause.RULE_BROKEN)]),
 ])
 def test_platform_draft_refusals(draft, expected):
     assert _causes(P, draft) == expected
@@ -131,9 +130,9 @@ def test_platform_draft_refusals(draft, expected):
 def test_strategy_rule_and_a_missing_rule_value():
     assert _causes(schema.PA3, {"indicators.fast_ema_period": 20}) == [
         ("indicators.fast_ema_period", Cause.RULE_BROKEN)]
-    refusals = schema.validate(SETTINGS, P, {"risk.max_open_positions": 2}, {})
+    refusals = schema.validate(SETTINGS, P, {"risk.min_daily_room_usd": 2}, {})
     assert [(r.key, r.cause) for r in refusals] == [
-        ("market_data.stream_reserved_symbols", Cause.VALUE_MISSING)]
+        ("risk.max_daily_loss_usd", Cause.VALUE_MISSING)]
 
 
 def test_loosening_protection_waits_for_the_next_session_and_needs_face_id():
@@ -210,8 +209,9 @@ def test_every_key_of_bot_toml_has_a_class():
 
 def test_class_lists_name_only_tables_and_keys_that_exist():
     document = tomllib.loads(FILES[schema.PLATFORM].read_text("utf-8"))
-    tables = {t for t, v in document.items() if t != "environments"} | {
-        f"environments.{e}" for e in document["environments"]}
+    nested = ("environments", "brokers")
+    tables = {t for t in document if t not in nested} | {
+        f"{t}.{name}" for t in nested for name in document[t]}
     assert set(CLASSES.tables) == tables
     assert set(CLASSES.keys) <= set(BOT_KEYS)
 
@@ -290,8 +290,8 @@ def test_only_the_exact_spelling_of_a_record_is_owner(key):
 
 
 def test_a_file_key_with_slashes_under_a_closed_table_is_closed():
-    keys = [k for k in BOT_KEYS if k.startswith("environments.") and "/" in k]
-    assert keys, "bot.toml has route_limits keys with slashes under [environments.*]"
+    keys = [k for k in BOT_KEYS if k.startswith("brokers.webull.") and "/" in k]
+    assert keys, "bot.toml has route_limits keys with slashes under [brokers.webull.*]"
     assert all(schema.classify(CLASSES, schema.PLATFORM, k) is schema.SettingClass.CLOSED
                for k in keys)
 

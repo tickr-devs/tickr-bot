@@ -129,17 +129,62 @@ def test_today_is_unknown_until_it_is_over(tmp_path):
     assert journal.verdict(today=NEXT).verdict is api.CleanVerdict.CLEAN
 
 
-def test_a_mismatching_pass_and_a_mismatch_fence_are_not_clean_with_their_rows(tmp_path):
+def _trade(journal: Journal, trade_id: str, symbol: str) -> None:
+    """A trade row, so an occurrence about the trade names its symbol."""
+    with journal.store.transaction():
+        journal.store.execute(
+            "INSERT INTO trades(trade_id, run_id, symbol, state, entry_quantity, "
+            "entry_limit_price, stop_price, planned_loss_usd, opened_at) "
+            "VALUES (?, ?, ?, 'open', '1', '1', '1', '1', ?)",
+            (trade_id, journal.run, symbol, OPEN.isoformat()))
+
+
+def test_a_mismatch_fence_is_one_occurrence_with_its_symbol_rows_and_paused_time(tmp_path):
     journal = _clean_day(tmp_path)
-    journal.at(OPEN + timedelta(hours=1))
-    bad = journal.reconcile(False, "foreign-order:m1: open order not in our records")
-    fence = journal.row("fence-set", {"cause": "open order not in our records"},
-                        key=f"{Fence.FOREIGN_ORDER}:m1")
+    _trade(journal, "t1", "ABCD")
+    name = f"{Fence.QUANTITY_MISMATCH}:t1"
+    fence = journal.at(OPEN + timedelta(hours=1)).row(
+        "fence-set", {"cause": "broker holds 3, Detail says 2"}, key=name)
+    bad = journal.at(OPEN + timedelta(hours=1, seconds=5)).reconcile(
+        False, f"{name}: broker holds 3, Detail says 2")
+    again = journal.at(OPEN + timedelta(hours=1, minutes=2)).reconcile(
+        False, f"{name}: broker holds 3, Detail says 2")
+    journal.at(OPEN + timedelta(hours=1, minutes=4)).row("fence-cleared", {}, key=name)
     found = journal.verdict()
     assert found.verdict is api.CleanVerdict.NOT_CLEAN and found.cause is None
     (cause,) = found.causes
-    assert cause.kind is Kind.RECONCILE_MISMATCH and cause.journal_seqs == (bad, fence)
-    assert "foreign-order:m1" in cause.text
+    assert cause.kind is Kind.RECONCILE_MISMATCH and cause.journal_seqs == (fence, bad, again)
+    assert (cause.count, cause.symbols, cause.impact_seconds) == (1, ("ABCD",), 240)
+    (occurrence,) = cause.occurrences
+    assert (occurrence.at, occurrence.ended_at, occurrence.symbol) == (
+        OPEN + timedelta(hours=1), OPEN + timedelta(hours=1, minutes=4), "ABCD")
+    assert cause.first_at == cause.last_at == OPEN + timedelta(hours=1)
+
+
+def test_the_owners_own_trades_are_no_cause_but_are_named(tmp_path):
+    """A position or order the bot did not open is a manual trade (docs/decisions.md): rows
+    written before the mismatch left foreign fences out still read as matching."""
+    journal = _clean_day(tmp_path)
+    journal.at(OPEN + timedelta(hours=1))
+    journal.reconcile(False, "foreign-position:UK: position not opened by this bot; "
+                             "foreign-order:m1: open order not in our records")
+    journal.row("fence-set", {"cause": "open order not in our records"},
+                key=f"{Fence.FOREIGN_ORDER}:m1")
+    journal.row("fence-set", {"cause": "position not opened by this bot"},
+                key=f"{Fence.FOREIGN_POSITION}:SOFI")
+    found = journal.verdict()
+    assert (found.verdict, found.causes) == (api.CleanVerdict.CLEAN, ())
+    assert found.own_symbols == ("SOFI", "UK")
+
+
+def test_reconcile_rows_that_disagree_with_no_fence_are_one_occurrence_per_run(tmp_path):
+    journal = _clean_day(tmp_path)
+    first = journal.at(OPEN + timedelta(hours=1)).reconcile(False, account.NOT_AGREED)
+    second = journal.at(OPEN + timedelta(hours=1, minutes=1)).reconcile(False, account.NOT_AGREED)
+    journal.at(OPEN + timedelta(hours=1, minutes=3)).reconcile()
+    (cause,) = journal.verdict().causes
+    assert (cause.count, cause.journal_seqs, cause.impact_seconds) == (1, (first, second), 180)
+    assert cause.occurrences[0].symbol is None
 
 
 def test_an_unknown_outcome_counts_only_while_unresolved_at_the_end_of_the_day(tmp_path):
@@ -166,9 +211,10 @@ def test_an_unknown_outcome_counts_only_while_unresolved_at_the_end_of_the_day(t
 def test_each_cause_counts_what_its_kind_is_about(tmp_path):
     journal = Journal(tmp_path)
     journal.session()
-    journal.at(OPEN + timedelta(hours=1))
-    journal.reconcile(False, "a")
-    journal.reconcile(False, "b")
+    # Two runs of disagreeing rows, an agreeing row between them.
+    journal.at(OPEN + timedelta(hours=1)).reconcile(False, "a")
+    journal.at(OPEN + timedelta(hours=1, minutes=1)).reconcile()
+    journal.at(OPEN + timedelta(hours=1, minutes=2)).reconcile(False, "b")
     for order in ("ap-1-e1", "ap-2-e1"):
         journal.row("fence-set", {"cause": "crashed during send"},
                     f"{Fence.UNKNOWN_ORDER}:{order}")
@@ -211,8 +257,9 @@ def test_a_fault_makes_a_day_not_clean_even_before_reconcile_rows_were_recorded(
     seq = journal.row("exit-requested", {"cause": "stop-rejected"}, "t1")
     found = journal.verdict()
     assert found.verdict is api.CleanVerdict.NOT_CLEAN
-    assert found.causes == (api.CleanCause(Kind.SAFETY_EXIT, "exit stop-rejected for trade t1",
-                                           (seq,), 1),)
+    (cause,) = found.causes
+    assert (cause.kind, cause.text, cause.journal_seqs, cause.count) == (
+        Kind.SAFETY_EXIT, "exit stop-rejected for trade t1", (seq,), 1)
 
 
 def test_another_environment_and_another_day_are_not_read(tmp_path):
@@ -337,3 +384,105 @@ def test_a_kept_fold_starts_over_on_another_database_file(tmp_path):
     found = clean_days(other.store, "sandbox", [DAY], TODAY, CALENDAR, MAX_GAP, fold)
     assert found == clean_days(other.store, "sandbox", [DAY], TODAY, CALENDAR, MAX_GAP)
     assert found[DAY].verdict is api.CleanVerdict.NOT_CLEAN
+
+
+def test_an_unprotected_alert_is_one_occurrence_of_its_fence_with_the_time_without_a_stop(
+        tmp_path):
+    """The alert names the short `unprotected` fence it is about (runtime.watch); its rows,
+    one per channel, and the fence's stretch are one occurrence."""
+    journal = _clean_day(tmp_path)
+    _trade(journal, "t1", "KLMN")
+    name = f"{Fence.UNPROTECTED}:t1"
+    journal.at(OPEN + timedelta(hours=1)).row("fence-set", {"cause": "verified stop covers 0 "
+                                                            "of 2"}, key=name)
+    journal.at(OPEN + timedelta(hours=1, seconds=30))
+    alerts = [journal.row("alert", {"kind": "unprotected-position",
+                                    "text": f"{name}: verified stop covers 0 of 2"})
+              for _ in ("telegram", "push")]
+    journal.at(OPEN + timedelta(hours=1, seconds=38)).row("fence-cleared", {}, key=name)
+    (cause,) = journal.verdict().causes
+    assert cause.kind is Kind.UNPROTECTED_POSITION and cause.journal_seqs == tuple(alerts)
+    assert (cause.count, cause.symbols, cause.impact_seconds) == (1, ("KLMN",), 38)
+    (occurrence,) = cause.occurrences
+    assert occurrence.at == OPEN + timedelta(hours=1)
+
+
+def test_a_channels_alert_row_journaled_after_the_clear_joins_its_fences_occurrence(tmp_path):
+    journal = _clean_day(tmp_path)
+    _trade(journal, "t1", "KLMN")
+    name = f"{Fence.UNPROTECTED}:t1"
+    journal.at(OPEN + timedelta(hours=1)).row("fence-set", {"cause": "x"}, key=name)
+    text = f"{name}: verified stop covers 0 of 2"
+    journal.at(OPEN + timedelta(hours=1, seconds=30)).row(
+        "alert", {"kind": "unprotected-position", "text": text})
+    journal.at(OPEN + timedelta(hours=1, seconds=38)).row("fence-cleared", {}, key=name)
+    journal.at(OPEN + timedelta(hours=1, seconds=45)).row(  # the slower channel's send ended
+        "alert", {"kind": "unprotected-position", "text": text})
+    (cause,) = journal.verdict().causes
+    assert (cause.count, cause.impact_seconds) == (1, 38)
+
+
+def test_an_operator_fence_ends_with_its_trades_close_not_its_clear(tmp_path):
+    """stop-rejected stays until the operator clears it: the time without a stop ends when the
+    safety exit closed the trade."""
+    journal = _clean_day(tmp_path)
+    _trade(journal, "t1", "KLMN")
+    name = f"{Fence.STOP_REJECTED}:t1"
+    journal.at(OPEN + timedelta(hours=1)).row("fence-set", {"cause": "x"}, key=name)
+    with journal.store.transaction():
+        journal.store.execute("UPDATE trades SET closed_at = ? WHERE trade_id = 't1'",
+                              ((OPEN + timedelta(hours=1, seconds=9)).isoformat(),))
+    journal.at(OPEN + timedelta(hours=4)).row("fence-cleared", {"by": "operator"}, key=name)
+    (cause,) = journal.verdict().causes
+    assert cause.impact_seconds == 9
+    assert cause.occurrences[0].ended_at == OPEN + timedelta(hours=1, seconds=9)
+
+
+def test_a_manual_position_is_named_every_date_it_is_held(tmp_path):
+    journal = _clean_day(tmp_path)
+    name = f"{Fence.FOREIGN_POSITION}:UK"
+    journal.at(OPEN + timedelta(hours=1)).row("fence-set", {"cause": "x"}, key=name)
+    journal.session(NEXT)
+    journal.day_end(NEXT)
+    later = date(2026, 11, 18)
+    journal.session(later)
+    journal.at(datetime(2026, 11, 18, 11, tzinfo=NEW_YORK)).row("fence-cleared", {}, key=name)
+    journal.day_end(later)
+    after = date(2026, 11, 19)
+    journal.session(after)
+    journal.day_end(after)
+    assert [journal.verdict(d).own_symbols for d in (DAY, NEXT, later, after)] == [
+        ("UK",), ("UK",), ("UK",), ()]
+    assert journal.verdict(NEXT).verdict is api.CleanVerdict.CLEAN
+
+
+def test_an_unknown_outcome_named_by_reconcile_rows_ends_at_its_clear(tmp_path):
+    journal = _clean_day(tmp_path)
+    name = f"{Fence.UNKNOWN_ORDER}:ap-1-e1"
+    journal.at(OPEN + timedelta(hours=1)).row("fence-set", {"cause": "crashed during send"},
+                                              key=name)
+    journal.at(OPEN + timedelta(hours=1, seconds=5)).reconcile(
+        False, f"{name}: crashed during send")
+    journal.at(OPEN + timedelta(hours=1, minutes=1)).row("fence-cleared", {}, key=name)
+    (cause,) = journal.verdict().causes
+    assert cause.kind is Kind.RECONCILE_MISMATCH
+    assert (cause.count, cause.impact_seconds) == (1, 60)
+
+
+def test_reconcile_rows_of_two_stretches_of_one_fence_are_two_occurrences(tmp_path):
+    """The first stretch began the day before: no fence-set row this date names it."""
+    journal = Journal(tmp_path)
+    name = f"{Fence.QUANTITY_MISMATCH}:t1"
+    journal.at(OPEN - timedelta(hours=12)).row("fence-set", {"cause": "x"}, key=name)
+    journal.session()
+    journal.at(OPEN + timedelta(minutes=1)).reconcile(False, f"{name}: x")
+    journal.at(OPEN + timedelta(minutes=2)).row("fence-cleared", {}, key=name)
+    journal.at(OPEN + timedelta(hours=2)).row("fence-set", {"cause": "x"}, key=name)
+    journal.at(OPEN + timedelta(hours=2, minutes=1)).reconcile(False, f"{name}: x")
+    journal.at(OPEN + timedelta(hours=2, minutes=3)).row("fence-cleared", {}, key=name)
+    journal.day_end()
+    (cause,) = journal.verdict().causes
+    starts = [o.at for o in cause.occurrences]
+    assert starts == [OPEN - timedelta(hours=12), OPEN + timedelta(hours=2)]
+    # Of the first stretch only this date's part counts: midnight to 09:32.
+    assert cause.impact_seconds == (9 * 3600 + 32 * 60) + 3 * 60

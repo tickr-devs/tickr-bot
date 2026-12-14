@@ -64,7 +64,9 @@ _READ_KINDS = (_RUN_STARTED, _RUN_ENDED, _TRADE_OPENED, _ORDER_OBSERVED, _ORDER_
 _FILLED = "FILLED"  # OrderState.FILLED as the journal body writes it
 _REJECTED = "REJECTED"  # OrderState.REJECTED
 _FENCE_KEY = ":"  # "<fence>:<key>" (engine/core.py fence names)
-_ROUTINE_FENCE = "unprotected"  # Fence.UNPROTECTED: set at every entry fill (DayEventKind)
+# Fence.UNPROTECTED (set at every entry fill) and Fence.CLOSING (set at every close): the
+# fill and exit events already say it (DayEventKind).
+_ROUTINE_FENCES = frozenset({"unprotected", "closing"})
 _STOP_LEG = "stop"  # Leg.STOP
 _SQL_BATCH = 500  # keys per IN (...) query, under SQLite's bound-parameter limit
 
@@ -137,7 +139,7 @@ def _events(rows: list[sqlite3.Row], orders: dict[str, sqlite3.Row],
                 continue
             body = {"quantity": order["quantity"], "stop_price": order["stop_price"]}
         if (kind in (_FENCE_SET, _FENCE_CLEARED)
-                and (key or "").partition(_FENCE_KEY)[0] == _ROUTINE_FENCE):
+                and (key or "").partition(_FENCE_KEY)[0] in _ROUTINE_FENCES):
             continue
         what, fields = _read(kind, key, body)
         symbol = fields.pop("symbol", None) or (None if about is None else about["symbol"])

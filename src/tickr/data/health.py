@@ -21,7 +21,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 
 from tickr.config import Config
-from tickr.data.base import QuoteListener, StreamNotice, StreamTrade
+from tickr.data.base import QuoteListener, StreamTrade
 from tickr.types import Quote
 
 
@@ -72,6 +72,9 @@ class StreamHealth:
             return self._transport
 
     # -- QuoteListener
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """Freshness counts quotes that arrived; a withdrawn book changes none of it."""
+
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
             if quote.symbol not in self._tracked or not self._transport.up:
@@ -85,9 +88,6 @@ class StreamHealth:
             # Quotes from before a transport change never prove the new connection works.
             self._last.clear()
             self._transport = TransportStatus(up, at, detail)
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        """Notice counters are captured for research; they never decide health."""
 
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades are captured for research; they never decide health."""
@@ -138,11 +138,11 @@ class FanOut:
     def on_quote(self, quote: Quote) -> None:
         self._each("quote", lambda listener: listener.on_quote(quote))
 
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        self._each("quote", lambda listener: listener.on_quote_withdrawn(symbol))
+
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         self._each("transport", lambda listener: listener.on_transport(up, at, detail))
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        self._each("notice", lambda listener: listener.on_notice(notice))
 
     def on_trade(self, trade: StreamTrade) -> None:
         self._each("trade", lambda listener: listener.on_trade(trade))

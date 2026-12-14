@@ -37,7 +37,7 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
     assert unread == []
 
 
-@pytest.mark.parametrize(("name", "text", "code", "params"), [
+FENCE_SHAPES = [
     ("startup-reconcile", "startup reconciliation pending", "startup_reconcile_pending", {}),
     ("broker-read-failed", "positions read failed: TimeoutError", "positions_read_failed",
      {"error": "TimeoutError"}),
@@ -48,7 +48,7 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
     ("order-conflict:c1", "broker shows 20 filled of 2 ABC BUY LIMIT, sent 2 ABC BUY LIMIT: "
      "not recorded; shares may be held without a stop: check it in the Webull app",
      "broker_fill_contradicts",
-     {"filled": "20", "quantity": "2", "sent": "2", "symbol": "ABC"}),
+     {"filled": "20", "quantity": "2", "sent": "2", "symbol": "ABC", "broker": "Webull"}),
     ("order-conflict:c1", "changed at the broker: 1 at stop 6.00, sent 2 at stop 9.80; not "
      "counted until it agrees", "stop_changed_at_broker",
      {"quantity": "1", "price": "6.00", "sent": "2", "sent_price": "9.80"}),
@@ -67,18 +67,18 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
      {"seconds": "31"}),
     ("unprotected-timeout:t1", "no verified stop for 31 s and a stop's Detail cannot be read: "
      "that stop is kept, nothing is sold; close the position in the Webull app",
-     "unprotected_stop_unreadable", {"seconds": "31"}),
+     "unprotected_stop_unreadable", {"seconds": "31", "broker": "Webull"}),
     ("unprotected-timeout:t1", "no verified stop for 31 s and the closing order was refused "
      "before: close the position in the Webull app", "unprotected_close_by_hand",
-     {"seconds": "31"}),
+     {"seconds": "31", "broker": "Webull"}),
     ("cancel-unknown:c1", "cancel unknown; waiting for Detail", "cancel_outcome_unknown",
      {"outcome": "unknown"}),
     ("cancel-unknown:c1", "crashed during cancel", "cancel_crashed", {}),
     ("detail-unreadable:c1", "Detail unreadable for 31 s: order state unknown; check it in "
-     "the Webull app", "detail_unreadable", {"seconds": "31"}),
+     "the Webull app", "detail_unreadable", {"seconds": "31", "broker": "Webull"}),
     ("detail-unreadable:c1", "stop cancel sent and its Detail unreadable for 30 s: the stop "
      "may be gone and nothing is sold; check the position in the Webull app",
-     "stop_cancel_unconfirmed", {"seconds": "30"}),
+     "stop_cancel_unconfirmed", {"seconds": "30", "broker": "Webull"}),
     ("cancel-not-sent:c1", "no cancel could be sent for 62 s (request budget)",
      "cancel_not_sent", {"seconds": "62"}),
     ("foreign-position:EFGH", "position not opened by this bot", "foreign_position", {}),
@@ -89,28 +89,43 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
      "replace_unresolved", {"stop_price": "11.85"}),
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "
      "unresolved replace; resolve it in the Webull app", "held_untracked_sell",
-     {"orders": "x1, x2", "symbol": "ABCD"}),
+     {"orders": "x1, x2", "symbol": "ABCD", "broker": "Webull"}),
+    ("closing:t1", "a close sells 2 of 2; no stop while it works", "close_selling",
+     {"selling": "2", "expected": "2"}),
     ("exit-not-filled:t1", "closing order c9 for 100 ABCD not filled after 120 s (filled 0, "
      "state accepted); nothing more is sent: look in the Webull app (halt? no buyers?)",
      "exit_not_filled", {"order": "c9", "quantity": "100", "symbol": "ABCD", "seconds": "120",
-                         "filled": "0", "state": "accepted"}),
+                         "filled": "0", "state": "accepted", "broker": "Webull"}),
     ("market-closed:t1", "100 of 100 ABCD not sent: before the regular open 09:30 ET; the stop "
      "stays. Close the position in the Webull app, or clear this fence in the next regular "
      "session and the bot sends the close", "close_not_sent",
-     {"quantity": "100", "expected": "100", "symbol": "ABCD", "open": "09:30"}),
+     {"quantity": "100", "expected": "100", "symbol": "ABCD", "open": "09:30", "broker": "Webull"}),
     ("market-closed:t1", "100 of 100 ABCD not sent: at or after 15:59:30 ET, 30 s before the "
      "regular close 16:00 ET of 2026-11-16; the stop stays. Close the position in the Webull "
      "app, or clear this fence in the next regular session and the bot sends the close",
      "close_not_sent", {"quantity": "100", "expected": "100", "symbol": "ABCD",
                         "cutoff": "15:59:30", "cutoff_seconds": "30", "close": "16:00",
-                        "day": "2026-11-16"}),
+                        "day": "2026-11-16", "broker": "Webull"}),
     ("disk-low", "less than 2048 MB free on the data disk: no new entry until there is room",
      "disk_low", {"mb": "2048"}),
     ("disk-low", "free space on the data disk unreadable (PermissionError): no new entry until "
      "it reads", "disk_unknown", {"error": "PermissionError"}),
-])
+]
+
+
+@pytest.mark.parametrize(("name", "text", "code", "params"), FENCE_SHAPES)
 def test_fence_shapes(name, text, code, params):
     assert reasons.fence_reason(name, text) == reasons.Reason(code, params)
+
+
+@pytest.mark.parametrize(("name", "text", "code", "params"),
+                         [row for row in FENCE_SHAPES if "Webull" in row[1]])
+def test_fence_shapes_read_the_same_for_any_broker_name(name, text, code, params):
+    """The texts name the broker the bot trades with: its name is a param, never part of
+    the code."""
+    other = text.replace("Webull", "Some Broker")
+    assert reasons.fence_reason(name, other) == reasons.Reason(
+        code, {**params, "broker": "Some Broker"})
 
 
 @pytest.mark.parametrize(("name", "text"), [
@@ -313,9 +328,9 @@ REFUSAL_SAMPLES = (
     "[observers] strategy_modules is malformed",
     "calendar: 2026-11-16 is not in the calendar",
     "calendar unreadable: [Errno 2] No such file",
-    "refused during the regular session until 2026-11-16T21:00:00.000Z "
+    "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
     "([api] lab_replay_outside_session_only)",
-    "refused during the regular session until 2026-11-16T21:00:00.000Z "
+    "refused during the bot's trading day until 2026-11-17T01:00:00.000Z "
     "([api] trade_whatif_outside_session_only)",
     "no start command is configured on this machine ([api] start_bot_command is empty): start "
     "the bot where it runs",
@@ -367,29 +382,17 @@ def test_every_refusal_the_apps_show_has_a_code(text):
 # ---------------------------------------------------------------- causes the apps show as text
 
 SRC = API.parent
-# How to pass the chart's probe C1 (probes.chart_client_gate).
-CHART_CHECK_HOW = ("run `python -m tickr.probes chart-client SYMBOL` next to the running bot, then "
-                   "start the API again")
 # One example of every cause the API can put in these fields, as the bot writes it.
 FIELD_SAMPLES = {
     # GET /chart's error-v1 cause: refused, off, starting or failed (api/chart.py, its query in
-    # api/server.py, its source in api/__main__.py and probes.chart_client_gate)
+    # api/server.py, its source in tickr.chartfeed)
     "chart error cause": (
-        "chart market data is off ([chart] webull_enabled = false)",
-        "chart market data is off: chart probe C1 is not recorded for sandbox; " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1 last ended 'failed' for sandbox "
-        "(2026-11-16T15:00:00+00:00); " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1: 20261116-chart-client-1 cannot be read "
-        "(PermissionError); remove that run's folder, then " + CHART_CHECK_HOW,
-        "chart market data is off: chart probe C1: 20261116-chart-client-1/summary.json cannot "
-        "be read (KeyError); remove that run's folder, then " + CHART_CHECK_HOW,
-        "chart market data is off: the chart probe C1 gate failed (OSError)",
-        "chart market data is starting: its Webull client is still being built",
+        "chart market data is off ([chart] massive_enabled = false)",
+        "chart market data is starting: its client is still being built",
         "chart market data unavailable: client build failed (RuntimeError)",
-        "chart market data unavailable: ConfigError: WEBULL_APP_KEY is not set",
+        "chart market data unavailable: HistoryUnavailable: credential_missing: ABCD M1 bars",
         "chart market data unavailable: FeedSilent: the chart feed has not shown it is serving "
         "within [chart] feed_answer_timeout_seconds",
-        "chart read budget: market-data-bars: HTTP 429",
         "market data is delayed: data delayed by 15 min for ABCD",
         "market data read failed: SymbolsRefused: HTTP 417 INVALID_SYMBOL",
         "market data read failed: BrokerError: timeout",
@@ -432,7 +435,7 @@ FIELD_SAMPLES = {
     "jobs nightly cause": (
         "the nightly fetch has not run yet",
         "nightly.json unreadable (JSONDecodeError)",
-        "refused during the regular session",
+        "refused during the bot's trading day",
         "1200 MB free, below [backtest] nightly_min_free_disk_mb 5000",
         "no current/pool.csv yet: pass --seed with a folder made by fetch-all",
         "/data/backtest/current/pool.csv is empty",
@@ -475,7 +478,7 @@ FIELD_SAMPLES = {
     ),
     "flow binding_cause": (
         "not proven by the record: the planned loss, the notional cap or the daily room",),
-    "chart cause": ("no 5m bars from webull for ABCD in range 1d",),
+    "chart cause": ("no 5m bars from massive for ABCD in range 1d",),
     "advisor runs cause": (
         "no advisor run yet: the proposals folder does not exist",
         "proposals folder unreadable (PermissionError)",
@@ -600,8 +603,8 @@ CAUSE_WRITERS = (
     ("api/server.py", "_query", ("BadQuery",)),
     ("chartfeed.py", "FEED_NOT_READY", ()),
     ("chartfeed.py", "FEED_SILENT", ()),
-    ("chartfeed.py", "run", ("=cause", "=refused", "write_state")),
-    ("probes.py", "chart_client_gate", ("return", "=how", "=remove")),
+    ("chartfeed.py", "CHART_OFF", ()),
+    ("chartfeed.py", "run", ("=cause", "write_state")),
     ("api/advisor.py", "NO_FOLDER", ()), ("api/advisor.py", "advisor_document", ("AdvisorRunsV1",)),
     ("api/advisor.py", "read_run", ("Unreadable",)), ("api/advisor.py", "_json", ("Unreadable",)),
     ("advisor/proposal.py", "parse_reply", ("AdvisorError", "append")),
@@ -619,9 +622,8 @@ _LETTER = re.compile(r"[A-Za-z]")
 
 
 # Texts in those calls that are not a cause: the exit reason an emergency's flatten records,
-# and a chart refusal's error-v1 code and the attribute its retry time is read from.
-NOT_CAUSES = {"operator-emergency", "bad_request", "unavailable", "rate_limited",
-              "retry_after_seconds"}
+# and a chart refusal's error-v1 code.
+NOT_CAUSES = {"operator-emergency", "bad_request", "unavailable"}
 
 
 def _pieces(node) -> list[str]:
@@ -676,7 +678,7 @@ def test_every_written_cause_of_these_fields_has_a_sample():
 
 def test_a_chart_refusal_carries_its_code_and_values():
     """GET /chart's 503 says why in the reader's language: the apps never show the bot's words
-    ("[chart] webull_enabled = false") for a chart that is off, starting or refused."""
+    ("[chart] massive_enabled = false") for a chart that is off, starting or refused."""
     from tickr.api.__main__ import CHART_STARTING
     from tickr.api.chart import OFF_CAUSE
 

@@ -144,7 +144,7 @@ def test_the_webull_combo_body_carries_each_leg_with_its_role():
     from tickr.types import OrderRequest, TimeInForce, TradingSession
 
     leg = OrderRequest("p-stop", SYMBOL, Side.SELL, OrderType.STOP_LOSS, Decimal(1),
-                       TimeInForce.DAY, TradingSession.CORE, stop_price=Decimal("9.80"))
+                       TimeInForce.DAY, TradingSession.REGULAR, stop_price=Decimal("9.80"))
     body = build_order_body(leg, 32, ComboRole.STOP_LOSS.value)
     assert body["combo_type"] == "STOP_LOSS" and body["client_order_id"] == "p-stop"
     with pytest.raises(Refused, match="longer"):

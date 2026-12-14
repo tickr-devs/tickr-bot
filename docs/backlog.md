@@ -223,7 +223,7 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   by the shared feature code. Covers: top-500 lists built from the live Massive full-market stream
   (not Webull screener lists); SPY and QQQ; 20-day history loaded before the open from Massive
   grouped daily bars (today the bot keeps only `[market_data] history_sessions` = 5 for its own
-  candidates, from Webull); live trades and quotes for the 59 tick numbers; Benzinga news and
+  candidates); live trades and quotes for the 59 tick numbers; Benzinga news and
   earnings if those groups stay; SEC shares and float. Webull stays for orders and positions only.
   Ongoing cost: Massive Advanced 199 USD a month, plus 99 USD a month per Benzinga add-on kept; a
   paid group stays in the final model only if its measured gain clearly exceeds its monthly price.
@@ -266,7 +266,7 @@ All sessions (the thread "Enable premarket and after-hours trading" owns X4):
   protection at 09:30 (broker stop confirmed, else close) and at 16:00, session ALL or CORE per
   order; (4) the watchdog for an extended position, the app "watched by the bot" badge (mockup
   first) and lifting the load refusal. Waiting on the owner: probe Q1 in a pre-market (one command
-  any morning 04:00-09:30 ET); a pre-market stop probe (decision C, decisions.md 2026-12-02, which
+  any morning 04:00-09:30 ET); decision C (decisions.md 2026-12-02, which
   also settled normal size, 2 % spread, 2 confirm checks and a trailing watched stop; still open: exit
   offset steps, watch gap and blind counts measured first); a Sandbox probe of
   a DAY order with session ALL in each session and across 09:30 and 16:00.
@@ -482,7 +482,7 @@ every stage: income goes up AND losses go down, on both validation periods.
   predictions were computed; no targets were read), with a date-guard test. Status: in progress
   (model plan thread).
 - **R39** Bars-only top-gainer detector: corrected figures and a parity fixture
-  against Webull's gainer list. Status: proposed, low priority.
+  against a reference gainer list. Status: proposed, low priority.
 - **R40** Sealed-window guard, next touch: check the Eastern trading date on every
   contributing record, including range queries and cached summaries; the operations path reads only
   the bot's own execution records; research and replay refuse to ingest its outputs; an
@@ -536,14 +536,15 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   addresses and the firewall rules; (2) an IAM principal limited to FromAddress signin@tickr.bot,
   with owner-run steps to create and rotate its key; (3) the activation pull request, with an
   independent review. Status: waiting on the owner (resume after the model is trained).
-- **W20** One product name for people: every text a person sees says "tickr.bot", not "Tickr";
+- **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
   Left: (1) bot alert titles shown in push and Telegram: `ALERT_TITLE` (api/__main__.py), `TITLE`
   (runtime/__main__.py), `ENDED_TITLE` (runtime/alerts.py) and the CLI alerter's "Tickr {env}"
   (cli.py), one source for all of them, with the tests that match on the old title; (2) the site's
   texts (tickr-web), checked against W18; (3) e-mails, among them the sign-in code mail (W19).
-  Status: decided, apps in progress, (1) to (3) proposed.
+  Status: decided, apps in progress, (1) in review (the alert titles, the Live Activity start title and
+  the server-silent push and Telegram texts), (2) and (3) proposed.
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of

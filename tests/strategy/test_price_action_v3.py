@@ -219,3 +219,14 @@ def test_discovery_admits_a_thin_symbol_through_the_window():
     late = after(held, (20.56, 20.45), (20.57, 20.50))
     assert [c.passed for c in strategy.session_liquidity(late)] == [False]
 
+
+
+def test_in_an_extended_session_only_the_spike_trades():
+    def extended(bars, q=None):
+        return replace(ctx(bars, q), extended=True)
+
+    rising = make().evaluate(extended(rising_session(TODAY, 40)))
+    assert rising.verdict is Verdict.IGNORE
+    assert rising.checks[-1].rule == "regular_session" and not rising.checks[-1].passed
+    decision = make().evaluate(extended(spiked(), quote("20.51", "20.52")))
+    assert decision.verdict is Verdict.ENTER and decision.setup == v3.SPIKE

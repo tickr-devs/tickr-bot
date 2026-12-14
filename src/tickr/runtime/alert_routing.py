@@ -48,6 +48,7 @@ _CRITICAL = frozenset({
     AlertKind.FOREIGN_EXPOSURE,
     AlertKind.BROKER_READS_FAILING,
     AlertKind.STREAM_LOST_WITH_POSITION,
+    AlertKind.MARKET_FEED_DOWN,
     AlertKind.NOT_FLAT_AFTER_FLATTEN,
     AlertKind.BOT_CRASHED,
     AlertKind.BOT_DID_NOT_START,

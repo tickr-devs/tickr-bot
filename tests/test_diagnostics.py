@@ -29,7 +29,7 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     shutil.copy(ROOT / "config" / "bot.toml", tmp_path / "config" / "bot.toml")
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
     cfg = config.load(tmp_path / "config" / "bot.toml")
-    env = cfg.environment
+    env = cfg.connection
     for name in (env.app_key_variable, env.app_secret_variable, env.account_variable,
                  cfg.alerts.bot_token_variable, cfg.alerts.chat_id_variable):
         monkeypatch.setenv(name, DUMMY)

@@ -9,6 +9,7 @@ import pytest
 from tickr.runtime.alert_routing import LOCKED
 from tickr.runtime.alerts import AlertKind
 
+from .live_call import over_live
 from .schema_check import errors
 from .test_remote import local_api, paired, remote, remote_api, remote_settings  # noqa: F401
 from .test_server import api, doc, request, schema, settings  # noqa: F401 - fixtures
@@ -206,6 +207,6 @@ def test_the_phone_needs_its_token_to_change_routing(remote_api, remote_settings
     assert resp.status == 401
     assert not remote_settings.alerts.routing.path.exists()
     token = paired(remote_api, remote_settings)
-    resp, payload = remote(remote_api, "PUT", ROUTING, token=token, body=body)
+    resp, payload = over_live(remote_api, "PUT", ROUTING, token, body=body)
     assert resp.status == 200, payload
     assert _kind(doc(payload), "disk-low")["channels"]["telegram"] is False

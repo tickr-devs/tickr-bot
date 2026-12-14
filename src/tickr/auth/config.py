@@ -194,6 +194,11 @@ class SyncConfig:
     reader_gid: int
     answer_timeout_seconds: int
     backlog: int
+    enrollment_enabled: bool
+    enroll_socket_file: str
+    deployment: str
+    recipient: str
+    max_request_bytes: int
 
 
 @dataclass(frozen=True)
@@ -233,6 +238,9 @@ MAX_HANDLE_BYTES = 64  # and at most 64 bytes (L3 section 5.4.3, user.id)
 MIN_CODE_BYTES = 16  # a recovery code carries at least 128 random bits
 SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case address (fullmatch)
 SUN_PATH_MAX = 107  # bytes of a Unix socket path (sockaddr_un.sun_path, 108 with its NUL)
+DEPLOYMENT = re.compile(r"[0-9a-f]{32}")  # a deployment id: 16 random bytes as hex (fullmatch)
+NO_DEPLOYMENT = "none"  # [sync] deployment while no deployment id is installed
+RECIPIENT = re.compile(r"[a-z]{1,32}")  # a recipient name (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
 
@@ -390,5 +398,18 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError("[sync] socket_file: a plain file name")
     if len(f"{cfg.sync.socket_dir}/{cfg.sync.socket_file}".encode()) > SUN_PATH_MAX:
         raise ConfigError(f"[sync] socket_file: the socket path is over {SUN_PATH_MAX} bytes")
+    if "/" in cfg.sync.enroll_socket_file or cfg.sync.enroll_socket_file in (
+            ".", "..", cfg.sync.socket_file):
+        raise ConfigError("[sync] enroll_socket_file: a plain file name, not socket_file")
+    if len(f"{cfg.sync.socket_dir}/{cfg.sync.enroll_socket_file}".encode()) > SUN_PATH_MAX:
+        raise ConfigError(f"[sync] enroll_socket_file: the socket path is over {SUN_PATH_MAX} "
+                          "bytes")
+    if cfg.sync.deployment != NO_DEPLOYMENT and not DEPLOYMENT.fullmatch(cfg.sync.deployment):
+        raise ConfigError(f'[sync] deployment: "{NO_DEPLOYMENT}" or 32 lowercase hex digits')
+    if not RECIPIENT.fullmatch(cfg.sync.recipient):
+        raise ConfigError("[sync] recipient: lowercase letters, 1 to 32")
+    if cfg.sync.enrollment_enabled:
+        # Enrollment needs the operator's record outside both backup sets first.
+        raise ConfigError("[sync] enrollment_enabled: the operator record is not built yet")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")

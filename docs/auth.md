@@ -186,7 +186,10 @@ account's floor (docs/api.md, "Revocation floors").
 
 The sender (`[revoke]`, `src/tickr/auth/revoker.py`) posts each undelivered event to the trading
 API's loopback `POST /internal/revoke` with the bearer token in `[revoke] token_variable`, and
-marks it delivered only on 204. A failure is retried with the same event id and version, the
+marks it delivered only on 204. Each event carries the store's `generation` and the store
+revision of its change (`outbox.revision`, set in the change's transaction and never changed
+after; events queued before schema 11 got one step past the store's revision at that migration,
+so at or past their change). A failure is retried with the same event id, version and revision, the
 wait doubling from `retry_seconds` up to `max_retry_seconds`; the bot applies an event
 idempotently. While an account has an undelivered event, no grant is signed for it: sign-in
 answers 503 `revocation_pending`. At start the sender posts each account's newest event again
@@ -233,7 +236,68 @@ that the socket's owner is `[api] auth_sync_uid` before reading, and refuses an 
 `[api] auth_sync_max_snapshot_bytes` or slower than `auth_sync_timeout_seconds` unparsed.
 Both containers mount the host folder (`/srv/tickr/auth/sync`, tickr-infra's): tickr-auth
 read-write at `[sync] socket_dir`, the API read-only at the folder of `[api] auth_sync_socket`;
-neither mount creates a missing folder. Nothing polls it yet.
+neither mount creates a missing folder. While `[api] auth_sync_enabled` is true, the API
+fetches one snapshot every `[api] auth_sync_poll_seconds` (`tickr.api.authpoll`) and applies it
+to its checkpoint (`tickr.api.authsync`); only an applied snapshot renews freshness, and stderr
+gets one line per change of outcome (applied, or one cause). Each revoke event is applied to the
+checkpoint after the floor, and holds its account until a snapshot at or past its revision; a
+checkpoint that cannot be written answers `503` so tickr-auth sends the event again.
+
+The gate (`_authority_refused` in `tickr.api.server`), also only while the switch is on: a
+sign-in (before its grant is spent), a refresh (before the refresh token is retired) and every
+request of a signed-in app or browser on the remote port ask the checkpoint first
+(`Reconciler.refused`, with the session's or grant's security version). An account tickr-auth
+does not let sign in (`not_eligible`, `unknown_account`), a sign-in or grant below the highest
+version the checkpoint learned for the account, from a snapshot or an event
+(`version_behind`: a late or lost revoke event cannot keep it alive), or a sign-in made before
+sessions were bound to an account (`unbound_session`), gets `401` (with a Bearer challenge on
+bearer routes only). Every other cause (`snapshot_stale`, `pending_snapshot`,
+`uninitialized`, `checkpoint_unreadable`, a block, a distrusted store) gets `503`: the app keeps
+its tokens and tries again, and nothing was spent. Giving access up is never gated: a signed-in
+device may always sign out (`DELETE /session`, `POST /web/session/end`) and drop its push token.
+Live confirmation never rests on a cached answer: `Reconciler.live_refused(account, version,
+fetch)` fetches one snapshot at confirm time (the socket round trip with its own deadline,
+outside the checkpoint lock), applies it, and then asks with `live` and the session's version.
+A failed pull (`snapshot_fetch_failed`), a body out of shape (`snapshot_malformed`) or a
+snapshot that is not applied keeps Live off, and so does a lost owner role or a version behind
+the account's, with no event needed. The Live-on route calls it once it exists.
+A paired device (no tickr.bot sign-in) and the local port are not gated.
+
+The first checkpoint is never made because the file is missing: until it exists every account
+is refused (`uninitialized`). `tickr.api.authprovision.install` installs it from one complete
+snapshot, validated before any lock; under the pairing locks it checks again that nothing is at
+the path, refuses a snapshot listing an account below this API's revocation floor
+(`floor_ahead`), and publishes the file with `authsync.create`, which links a fully written,
+synced 0600 file into place and never replaces anything, so of two runs exactly one wins and an
+existing or corrupt file survives. A running API reads the path again on each use while it has
+no checkpoint, so it picks a provisioned file up without a restart, and stays `snapshot_stale`
+until it applies a complete snapshot itself. That first snapshot comes from tickr-auth's
+explicit enrollment operation (`tickr.auth.sync.enroll`), never from a snapshot read: it is
+asked for on its own socket, `[sync] enroll_socket_file` beside the snapshot socket (made and
+peer-checked the same way, only while `[sync] enrollment_enabled`). The API's account sends one
+request, `{"format": "tickr-auth-enroll-request-v1", "deployment", "recipient"}`, naming this
+deployment (`[sync] deployment`, 32 hex digits; `"none"` refuses every request) and the logical
+recipient (`[sync] recipient`, `api`: Paper and Live share it). One write transaction refuses a
+recipient that already has a claim (`already_enrolled`), renders the snapshot and records the
+claim (table `enrollments`, never changed or removed), and commits before the answer
+`{"format": "tickr-auth-enrollment-v1", "deployment", "recipient", "claim", "snapshot"}` is
+sent; a lost answer leaves the claim, so no second first-use authorization is ever issued.
+On the API's side, `python -m tickr.api auth-sync-enroll` (`authprovision.enroll`) sends that
+request once over `[api] auth_sync_enroll_socket` (the same folder, peer uid and deadline as
+`auth_sync_socket`; `auth_sync_deployment` and `auth_sync_recipient` equal tickr-auth's). It
+asks nothing while sync is off, no deployment id is installed (`no_deployment`) or a file is at
+the checkpoint's path (`checkpoint_exists`), so a claim is never spent for nothing. The answer
+must carry this deployment, recipient and a 32-hex claim, or it is `enrollment_malformed`; a
+refusal of tickr-auth comes back as `issuer_<cause>`; no answer is `enrollment_unanswered`. Its
+snapshot then goes through `install`. Each refusal says what it did to the claim: nothing when
+the socket failed before the request left (`enrollment_not_sent`), a local file was unusable
+before asking (`local_io_failed`) or tickr-auth refused before claiming (`bad_request`,
+`no_deployment`, `wrong_deployment`, `wrong_recipient`), and the command may run again once the
+cause is fixed. Otherwise the claim may be (or, naming it, is) spent, `already_enrolled` meaning
+an earlier request holds it: the command is never run again then, the claim is resolved through
+recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` is refused at start until the operator record
+that proves an instance was never enrolled (outside both backup sets) exists; until then
+`auth_sync_enabled` stays false.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

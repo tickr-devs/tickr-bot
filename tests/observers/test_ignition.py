@@ -31,7 +31,7 @@ SYM = "THIN"
 
 def row(price: str, high: str, volume: str = "100000", low: str = "1.00",
         symbol: str = SYM) -> ScreenerRow:
-    return ScreenerRow(ScreenerKind.GAINERS, 1, f"id-{symbol}", symbol, "NSQ", "USD",
+    return ScreenerRow(ScreenerKind.GAINERS, 1, f"id-{symbol}", symbol, "XNAS", "USD",
                        "COMMON_STOCK", {"price": price, "high": high, "low": low,
                                         "volume": volume})
 

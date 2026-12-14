@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -338,22 +339,22 @@ def _row(kind, rank, symbol, *, security="COMMON_STOCK", price="11.00", pre_clos
     fields = {"symbol": symbol, "price": price}
     if pre_close is not None:
         fields["pre_close"] = pre_close
-    return ScreenerRow(kind, rank, f"id-{symbol}", symbol, "NSQ", "USD", security, fields)
+    return ScreenerRow(kind, rank, f"id-{symbol}", symbol, "XNAS", "USD", security, fields)
 
 
 def _capture(cfg):
     """Two discovery passes, as the bot captures them (one read per screener)."""
-    writer = CaptureWriter.from_config(cfg, "webull")
+    writer = CaptureWriter.from_config(cfg, "massive")
     first = BAR - timedelta(minutes=20)
     g, lo, act = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
-    writer.screener([_row(g, 1, "ABCD"), _row(g, 2, "WXYZ", pre_close=None)], "webull", first)
-    writer.screener([_row(lo, 1, "EFGH", price="9.195")], "webull",
+    writer.screener([_row(g, 1, "ABCD"), _row(g, 2, "WXYZ", pre_close=None)], "massive", first)
+    writer.screener([_row(lo, 1, "EFGH", price="9.195")], "massive",
                     first + timedelta(seconds=1))
-    writer.screener([_row(act, 1, "SPY", security="ETF"), _row(act, 2, "ABCD")], "webull",
+    writer.screener([_row(act, 1, "SPY", security="ETF"), _row(act, 2, "ABCD")], "massive",
                     first + timedelta(seconds=2))
     second = first + timedelta(minutes=5)
     writer.screener([_row(g, 1, "ABCD", price="11.24"), _row(g, 2, "SPY", security="ETF")],
-                    "webull", second)
+                    "massive", second)
     writer.close()
 
 
@@ -497,6 +498,31 @@ def test_flow_reads_a_half_written_last_line_later_and_refuses_a_malformed_one(a
     assert "capture file unreadable" in doc(payload)["cause"]
 
 
+def test_flow_shows_an_extended_discovery_pass_and_refuses_an_unknown_session(api, cfg):
+    from tickr.data.base import ScreenerSession
+
+    writer = CaptureWriter.from_config(cfg, "massive")
+    at = BAR - timedelta(minutes=20)
+    g, act = ScreenerKind.GAINERS, ScreenerKind.TOP_ACTIVES
+    writer.screener([_row(g, 1, "ABCD")], "massive", at, session=ScreenerSession.PRE)
+    writer.screener([_row(act, 1, "SPY", security="ETF")], "massive",
+                    at + timedelta(seconds=1), session=ScreenerSession.PRE)
+    # The recorder's lists are no discovery pass: they never reach the flow.
+    writer.recorded_screener([_row(g, 1, "QQQQ")], "massive", at, ScreenerSession.PRE)
+    writer.close()
+    body = _get(api, "/flow", "flow-v1")
+    assert {c["symbol"] for c in body["chips"]} == {"ABCD", "SPY"}
+    stages = {s["stage"]: s["symbols"] for s in body["stages"]}
+    assert (stages["screeners"], stages["universe"]) == (["ABCD", "SPY"], ["ABCD"])
+    path = api.settings.history.capture / DAY.isoformat() / "screener.jsonl"
+    record = json.loads(path.read_text("utf-8").splitlines()[0])
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps({**record, "session": "REGULAR"}) + "\n")
+    resp, payload = request(api, "GET", "/flow")
+    assert (resp.status, doc(payload)["error"]) == (503, "unavailable")
+    assert "unknown session" in doc(payload)["cause"]
+
+
 def test_flow_reads_the_screener_capture_again_only_when_it_changed(api, cfg, monkeypatch):
     from tickr.api import flow
 
@@ -583,9 +609,100 @@ def test_stop_never_seen_on_a_past_day_is_never_verified(tmp_path):
     assert _states(history, HDAY - timedelta(days=1), later) == [("before", "never_verified")]
 
 
+def test_a_trade_held_outside_the_regular_session_had_the_stop_the_bot_watched(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        # `closed` was a pre-market trade closed in it; `open` was handed to the regular
+        # session at 09:30 and its broker stop has not been seen yet.
+        store.execute("UPDATE trades SET trading_window = 'pre-market' WHERE trade_id = ?",
+                      ("closed",))
+        store.append(WINDOW_HANDED_OVER, {"from": "pre-market", "to": "regular"}, key="open",
+                     run_id="r1")
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "watched"), ("open", "watched"), ("seen", "verified")]
+    assert _states(history, HDAY, HDAY + timedelta(days=1)) == [
+        ("closed", "watched"), ("open", "watched"), ("seen", "verified")]
+
+
+def test_a_regular_trade_handed_to_the_post_market_keeps_its_unverified_broker_stop(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        # `open` began in the regular session, its broker stop never seen working, and was
+        # handed to the post-market at 16:00: it had a broker stop to verify.
+        store.execute("UPDATE trades SET trading_window = 'post-market' WHERE trade_id = ?",
+                      ("open",))
+        store.append(WINDOW_HANDED_OVER, {"from": "regular", "to": "post-market"}, key="open",
+                     run_id="r1")
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "never_verified"), ("open", "pending"), ("seen", "verified")]
+    assert _states(history, HDAY, HDAY + timedelta(days=1)) == [
+        ("closed", "never_verified"), ("open", "never_verified"), ("seen", "verified")]
+
+
+@pytest.mark.parametrize("column, value", [("send_state", "refused"),
+                                            ("broker_state", "REJECTED")])
+def test_a_stop_the_broker_refused_is_refused_open_or_closed(tmp_path, column, value):
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        for trade_id in ("open", "closed"):
+            store.execute(f"UPDATE orders SET {column} = ? WHERE client_order_id = ?",
+                          (value, f"{trade_id}-stop"))
+    store.close()
+    for today in (HDAY, HDAY + timedelta(days=1)):
+        assert _states(history, HDAY, today) == [
+            ("closed", "refused"), ("open", "refused"), ("seen", "verified")]
+
+
+def test_a_watched_stop_wins_over_a_refused_one_and_a_verified_over_both(tmp_path):
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        store.execute("UPDATE orders SET send_state = 'refused' WHERE leg = 'stop'")
+        store.execute("UPDATE trades SET trading_window = 'pre-market' WHERE trade_id = ?",
+                      ("closed",))
+    store.close()
+    assert _states(history, HDAY, HDAY) == [
+        ("closed", "watched"), ("open", "refused"), ("seen", "verified")]
+
+
+def test_order_and_stop_stages_count_trades_and_list_each_symbol_once():
+    from tickr.api import flow
+
+    S = contract.FlowStopState
+    stops = tuple(contract.FlowStopV1(f"t{n}", symbol, state) for n, (symbol, state) in
+                  enumerate((("WFF", S.VERIFIED), ("WFF", S.VERIFIED), ("POAS", S.WATCHED),
+                             ("JD", S.REFUSED), ("MAT", S.NEVER_VERIFIED))))
+    reconciled = contract.FlowReconcileV1(None, "x", None, None, None, "x")
+    got = {s.stage: (s.count, s.symbols) for s in
+           flow.flow_document("sandbox", HDAY, (), (), stops, reconciled).stages}
+    assert got[contract.FlowStage.ORDER] == (5, ("JD", "MAT", "POAS", "WFF"))
+    assert got[contract.FlowStage.STOP] == (3, ("POAS", "WFF"))
+    assert got[contract.FlowStage.SCREENERS] == (0, ())
+
+
+def test_a_hand_over_row_without_its_window_is_an_unknown_stop(tmp_path):
+    from tickr.engine.core import WINDOW_HANDED_OVER
+
+    history = _entries_day(tmp_path)
+    store = Store.open(history.paths.database, busy_timeout_seconds=0)
+    with store.transaction():
+        store.append(WINDOW_HANDED_OVER, {"to": "regular"}, key="open", run_id="r1")
+    store.close()
+    assert dict(_states(history, HDAY, HDAY))["open"] == "unknown"
+
+
 def _capture_lines(tmp_path) -> str:
     """Six passes over a rotating set of symbols, as the bot captures them."""
-    writer = CaptureWriter(tmp_path / "w", "webull")
+    writer = CaptureWriter(tmp_path / "w", "massive")
     g, lo, act = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
     names = ["AAA", "BBB", "CCC", "DDD", "EEE", "SPY"]
     at = BAR - timedelta(minutes=30)
@@ -595,7 +712,7 @@ def _capture_lines(tmp_path) -> str:
             rows = [_row(kind, rank, symbol, security="ETF" if symbol == "SPY" else
                          "COMMON_STOCK", price=f"1{number}.0{rank}")
                     for rank, symbol in enumerate(turn[offset:offset + 3], start=1)]
-            writer.screener(rows, "webull", at + timedelta(minutes=number, seconds=offset))
+            writer.screener(rows, "massive", at + timedelta(minutes=number, seconds=offset))
     writer.close()
     (found,) = (tmp_path / "w").rglob("screener.jsonl")
     return found.read_text("utf-8")
@@ -626,6 +743,36 @@ def test_flow_parses_only_what_was_appended_and_matches_a_full_read(tmp_path):
     path.write_text(source[: len(source) // 2], "utf-8")  # rewritten shorter: read anew
     assert reader.chips(path, open_tail=True) == flow.chips(
         flow.read_passes(path, open_tail=True), settings, 2)
+
+
+def test_a_day_captured_from_webull_lists_is_judged_by_its_listing_exchange(tmp_path):
+    """Days before the lists came from Massive hold Webull exchange codes; the allowed list now
+    names MICs only, and those days showed every chip skipped. A Webull code reads as its MIC;
+    one with no MIC (OTC) stays refused, and a MIC-only provider's rows are read as written."""
+    from tickr.api import flow
+    from tickr.config import load
+    from tickr.data.discovery import DiscoverySettings
+
+    settings = DiscoverySettings.from_config(load(Path(__file__).resolve().parents[2] / "config"
+                                                  / "bot.toml"))
+    writer = CaptureWriter(tmp_path / "w", "webull")
+    g = ScreenerKind.GAINERS
+
+    def listed(rank, symbol, exchange):
+        return replace(_row(g, rank, symbol), exchange_code=exchange)
+
+    at = BAR - timedelta(minutes=30)
+    writer.screener([listed(1, "NASD", "NSQ"), listed(2, "NMSX", "NMS"), listed(3, "NYSX", "NYSE"),
+                     listed(4, "ARCA", "PSE"), listed(5, "AMEX", "ASE"), listed(6, "PINK", "OTC")],
+                    "webull", at)
+    writer.screener([listed(7, "MASS", "NSQ")], "massive", at + timedelta(minutes=1))
+    writer.close()
+    (path,) = (tmp_path / "w").rglob("screener.jsonl")
+    skipped = {c.symbol: c.excluded_cause
+               for c in flow.chips(flow.read_passes(path, open_tail=False), settings, 2)}
+    assert skipped == {
+        "NASD": None, "NMSX": None, "NYSX": None, "ARCA": None, "AMEX": None,
+        "PINK": "EXCHANGE_NOT_ALLOWED: OTC", "MASS": "EXCHANGE_NOT_ALLOWED: NSQ"}
 
 
 def test_a_capture_file_it_cannot_stat_is_a_503_without_its_path(api, cfg, monkeypatch):

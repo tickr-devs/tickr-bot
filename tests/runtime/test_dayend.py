@@ -169,13 +169,15 @@ def test_reads_from_before_the_flatten_time_do_not_count(tmp_path):
     assert day.records()[0]["day_clean"] is None
 
 
-def test_foreign_position_is_not_our_alert_but_the_day_is_not_clean(tmp_path):
+def test_a_foreign_position_is_the_owners_so_neither_our_alert_nor_an_unclean_day(tmp_path):
+    """A manual trade is the owner's (docs/decisions.md): the broker is not flat, but the
+    bot's own records agree and the day is clean."""
     day = Day(tmp_path)
     day.broker.add_foreign_position("XYZ", D(5), D(3))
     day.run(GRACE_PASSES)
     (record,) = day.records()
     assert (record["broker_flat"], record["own_positions"], record["agree"],
-            record["day_clean"]) == (False, 0, False, False)
+            record["day_clean"]) == (False, 0, True, True)
     assert day.not_flat_alerts() == []
 
 
@@ -259,13 +261,11 @@ def test_carried_trades_flatten_at_the_last_window_not_the_regular_one(tmp_path)
 
 
 def test_without_carry_a_trade_flattens_at_its_own_window(tmp_path, monkeypatch):
-    from tickr.engine import core
     from tickr.risk.timers import WindowKind, flatten_times
 
     day, session = extended_day(tmp_path, carry=False)
     times = flatten_times(CALENDAR.day_at(MONDAY), session)
     assert times[WindowKind.PRE] < times[WindowKind.REGULAR] == FLATTEN < times[WindowKind.POST]
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     post = day.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                                  reserved_usd=D(20))
     day.now = FLATTEN

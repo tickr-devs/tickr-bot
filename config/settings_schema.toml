@@ -196,11 +196,13 @@ engineering_tables = [
   "chart",
   "parity",
 ]
-# Tables of config/bot.toml whose keys are all closed (the per-environment tables: hosts, secret
-# variable names, authorization); read by tickr.settings_schema.classify.
+# Tables of config/bot.toml whose keys are all closed (the per-environment tables: broker, trading
+# gate, authorization; the broker profiles: facts proven by probes, with their probe tables and
+# their per-environment connection tables: hosts, secret variable names, limits); read by tickr.settings_schema.classify.
 closed_tables = [
   "environments.sandbox",
   "environments.production",
+  "brokers.webull",
 ]
 # Single keys closed inside an engineering table: the active environment and the names of the
 # environment variables and files that hold secrets or pairing; read by tickr.settings_schema.classify.

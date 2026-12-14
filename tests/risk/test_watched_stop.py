@@ -3,13 +3,22 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
 from baseline import load_baseline
 
 from tickr.calendar import NEW_YORK
 from tickr.risk.timers import WindowKind
-from tickr.risk.watched_stop import Watch, WatchState, book_refusal, watch, watch_limits
+from tickr.risk.watched_stop import (
+    Watch,
+    WatchState,
+    book_refusal,
+    regular_trail_limits,
+    trailed_stop,
+    watch,
+    watch_limits,
+)
 from tickr.types import Quote
 
 D = Decimal
@@ -24,10 +33,10 @@ def q(bid: str, ask: str, age: float = 1) -> Quote:
     return Quote("ABCD", D(bid), D(ask), D(100), D(100), t, NOW)
 
 
-def run(quotes, step: float = 1, *, alive: bool = False, stop: Decimal = STOP):
+def run(quotes, step: float = 1, *, stop: Decimal = STOP):
     state, out = WatchState(started=0.0), []
     for i, quote in enumerate(quotes):
-        result = watch(stop, quote, NOW, (i + 1) * step, state, LIM, feed_alive=alive)
+        result = watch(stop, quote, NOW, (i + 1) * step, state, LIM)
         state = result.state
         out.append(result.verdict)
     return out, state
@@ -50,7 +59,7 @@ def test_a_breach_needs_consecutive_usable_checks() -> None:
 
 
 BROKEN = [q("0", "9.82"), q("9.80", "0"), q("9.80", "9.70"), q("9.00", "9.90"), None,
-          q("9.80", "9.82", age=60), q("9.80", "9.82", age=-3600)]
+          q("9.80", "9.82", age=-3600)]
 
 
 @pytest.mark.parametrize("bad", BROKEN)
@@ -68,7 +77,7 @@ def test_a_book_flapping_under_the_stop_is_exited(bad) -> None:
     strict = replace(LIM, confirm_checks=10_000)
     state, out = WatchState(started=0.0), []
     for i, quote in enumerate([q("9.50", "9.52"), bad] * 300):
-        result = watch(STOP, quote, NOW, float(i + 1), state, strict, feed_alive=False)
+        result = watch(STOP, quote, NOW, float(i + 1), state, strict)
         state, out = result.state, out + [result.verdict]
     first = out.index(Watch.BLIND)
     assert first + 1 <= LIM.blind_seconds + 1
@@ -76,16 +85,32 @@ def test_a_book_flapping_under_the_stop_is_exited(bad) -> None:
 
 def test_a_quote_stamped_in_the_future_is_not_usable() -> None:
     ahead = q("9.90", "9.92", age=-(float(CFG.risk.max_clock_skew_seconds) + 1))
-    assert "ahead of our clock" in str(book_refusal(ahead, NOW, LIM, feed_alive=True))
-    assert book_refusal(q("9.90", "9.92", age=-0.1), NOW, LIM, feed_alive=False) is None
+    assert "ahead of our clock" in str(book_refusal(ahead, NOW, LIM))
+    assert book_refusal(q("9.90", "9.92", age=-0.1), NOW, LIM) is None
 
 
-def test_an_old_quote_is_usable_while_the_feed_is_proven_alive() -> None:
-    assert book_refusal(q("9.90", "9.92", age=60), NOW, LIM, feed_alive=True) is None
-    assert "not alive" in str(book_refusal(q("9.90", "9.92", age=60), NOW, LIM,
-                                           feed_alive=False))
-    verdicts, _ = run([q("9.70", "9.72", age=60)] * 2, alive=True)
+def test_an_unchanged_book_is_usable_whatever_its_age() -> None:
+    """Massive sends a quote only when the NBBO changes, and the watch is served a book only from
+    a live subscription on an up stream: an old provider time is an unchanged book."""
+    assert LIM.max_quote_age_seconds is None
+    assert book_refusal(q("9.90", "9.92", age=3000), NOW, LIM) is None
+    verdicts, _ = run([q("9.70", "9.72", age=3000)] * 2)
     assert verdicts == [Watch.HOLD, Watch.BREACH]
+
+
+def test_a_book_unchanged_for_long_above_the_stop_holds_past_the_blind_time() -> None:
+    step = float(LIM.max_gap_seconds) / 2
+    checks = int(LIM.blind_seconds / D(str(step))) * 10
+    book = q("9.90", "9.92")
+    verdicts, _ = run([book] * checks, step=step)
+    assert set(verdicts) == {Watch.HOLD}
+
+
+def test_the_regular_trail_keeps_its_quote_age() -> None:
+    lim = regular_trail_limits(CFG)
+    age = float(CFG.risk.max_quote_age_seconds) + 1
+    assert "s old" in str(book_refusal(q("9.90", "9.92", age=age), NOW, lim))
+    assert book_refusal(q("9.90", "9.92"), NOW, lim) is None
 
 
 def test_blind_after_no_usable_book_for_the_blind_time() -> None:
@@ -99,21 +124,34 @@ def test_blind_after_no_usable_book_for_the_blind_time() -> None:
     assert verdicts[-1] is Watch.BLIND and state.last_usable_bid is None
 
 
+def test_with_the_stream_down_blind_waits_for_one_reconnect() -> None:
+    assert LIM.stream_down_blind_seconds >= LIM.blind_seconds
+    step = float(LIM.max_gap_seconds) / 2
+    state = watch(STOP, q("9.90", "9.92"), NOW, 0.0, WatchState(started=0.0), LIM).state
+    verdicts, mono = [], 0.0
+    while mono <= float(LIM.stream_down_blind_seconds) + step:
+        mono += step
+        result = watch(STOP, None, NOW, mono, state, LIM, stream_down=True)
+        state = result.state
+        verdicts.append((mono, result.verdict))
+    blind = [m for m, v in verdicts if v is Watch.BLIND]
+    assert blind and blind[0] > float(LIM.stream_down_blind_seconds)
+
+
 def test_a_watch_gap_is_blind() -> None:
     state = WatchState(started=0.0, last_check=0.0, breach_checks=1)
     gap = float(LIM.max_gap_seconds) + 1
-    result = watch(STOP, q("9.80", "9.82"), NOW, gap, state, LIM, feed_alive=True)
+    result = watch(STOP, q("9.80", "9.82"), NOW, gap, state, LIM)
     assert result.verdict is Watch.BLIND and "watch gap" in result.cause
     assert result.state.last_check == gap and result.state.breach_checks == 1
     # The exit is priced from the book the gap check itself received, when it is usable.
     assert result.state.last_usable_bid == D("9.80")
 
 
-@pytest.mark.parametrize("quote", [None, q("9.80", "9.81"), q("9.90", "9.95", age=999)])
+@pytest.mark.parametrize("quote", [None, q("9.80", "9.81"), q("0", "9.95")])
 def test_after_an_outage_the_first_check_is_blind_without_a_usable_book_above_the_stop(
         quote) -> None:
-    result = watch(STOP, quote, NOW, 0.0, WatchState(started=0.0, after_outage=True), LIM,
-                   feed_alive=False)
+    result = watch(STOP, quote, NOW, 0.0, WatchState(started=0.0, after_outage=True), LIM)
     assert result.verdict is Watch.BLIND
     assert "first check after a start" in result.cause
     assert not result.state.after_outage
@@ -121,42 +159,32 @@ def test_after_an_outage_the_first_check_is_blind_without_a_usable_book_above_th
 
 def test_after_an_outage_a_usable_book_above_the_stop_holds() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 0.0,
-                   WatchState(started=0.0, after_outage=True), LIM, feed_alive=False)
+                   WatchState(started=0.0, after_outage=True), LIM)
     assert result.verdict is Watch.HOLD
     assert result.state.last_safe == 0.0
+
+
+def printed(price: str, seconds_ago: float) -> dict[str, Any]:
+    """One print at `price`, `seconds_ago` old, arrived since the last check (and the newest)."""
+    one = (D(price), NOW - timedelta(seconds=seconds_ago))
+    return {"prints": [one], "newest_print": one}
 
 
 def test_a_frozen_book_above_the_stop_breaches_on_a_live_trade_under_it() -> None:
     state, verdicts = WatchState(started=0.0), []
     for i in range(LIM.confirm_checks):
         result = watch(STOP, q("9.90", "9.91", age=60), NOW, i + 1.0, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=LIM.confirm_checks - i))
+                       **printed("9.70", LIM.confirm_checks - i))
         state = result.state
         verdicts.append(result.verdict)
     assert verdicts[-1] is Watch.BREACH
-    assert "newest trade 9.70" in result.cause
+    assert "lowest of 1 new prints 9.70" in result.cause
 
 
 def test_a_live_trade_above_the_stop_holds() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
-                   feed_alive=True, last_trade=D("9.85"))
+                   newest_print=(D("9.85"), NOW))
     assert result.verdict is Watch.HOLD
-
-
-def test_a_book_too_old_for_its_live_trades_is_blind_in_its_time() -> None:
-    old = float(LIM.alive_book_max_age_seconds) + 1
-    assert "though the symbol trades" in str(book_refusal(q("9.90", "9.91", age=old), NOW, LIM,
-                                                          feed_alive=True))
-    step = float(LIM.max_gap_seconds) / 2
-    checks = int(LIM.blind_seconds / D(str(step))) + 2
-    state, verdicts = WatchState(started=0.0), []
-    for i in range(checks):
-        result = watch(STOP, q("9.90", "9.91", age=old + i * step), NOW, (i + 1) * step, state,
-                       LIM, feed_alive=True, last_trade=D("9.85"))
-        state = result.state
-        verdicts.append(result.verdict)
-    assert verdicts[-1] is Watch.BLIND and Watch.BREACH not in verdicts
 
 
 def checks_with_trade(book_age: float, times: list[float]) -> list[Watch]:
@@ -164,8 +192,7 @@ def checks_with_trade(book_age: float, times: list[float]) -> list[Watch]:
     state, verdicts = WatchState(started=0.0), []
     for i, age in enumerate(times):
         result = watch(STOP, q("9.90", "9.91", age=book_age), NOW, i + 1.0, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=age))
+                       **printed("9.70", age))
         state = result.state
         verdicts.append(result.verdict)
     return verdicts
@@ -176,7 +203,7 @@ def test_one_print_under_the_stop_counts_once() -> None:
 
 
 def test_a_live_trade_under_the_stop_breaches_whatever_the_book_age() -> None:
-    old = float(LIM.alive_book_max_age_seconds) + 1
+    old = 3000.0
     times = [float(LIM.confirm_checks - i) for i in range(LIM.confirm_checks)]
     assert checks_with_trade(old, times)[-1] is Watch.BREACH
 
@@ -187,8 +214,7 @@ def test_one_print_under_a_usable_book_above_the_stop_holds_past_the_blind_time(
     state, verdicts = WatchState(started=0.0), []
     for i in range(checks):
         result = watch(STOP, q("9.90", "9.91"), NOW, (i + 1) * step, state, LIM,
-                       feed_alive=True, last_trade=D("9.70"),
-                       last_trade_time=NOW - timedelta(seconds=1))
+                       **printed("9.70", 1))
         state = result.state
         verdicts.append(result.verdict)
     assert set(verdicts) == {Watch.HOLD}
@@ -202,8 +228,7 @@ def test_ticks_prints_at_distinct_times_under_the_stop_each_count() -> None:
     """A trade handed to the regular session: one ticks read with prints under the stop at
     `confirm_checks` different times confirms on its own, the book above it notwithstanding."""
     prints = [(D("9.70"), at(i + 1)) for i in range(LIM.confirm_checks)] + [(D("9.95"), at(0))]
-    result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
-                   feed_alive=True, prints=prints)
+    result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM, prints=prints)
     assert result.verdict is Watch.BREACH
 
 
@@ -211,7 +236,7 @@ def test_ticks_prints_served_again_are_not_counted_again() -> None:
     prints = [(D("9.70"), at(5)), (D("9.95"), at(1))]
     state, verdicts = WatchState(started=0.0), []
     for i in range(LIM.confirm_checks + 3):
-        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM, feed_alive=True,
+        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM,
                        prints=prints)
         state = result.state
         verdicts.append(result.verdict)
@@ -220,7 +245,7 @@ def test_ticks_prints_served_again_are_not_counted_again() -> None:
 
 def test_ticks_prints_above_the_stop_with_a_book_above_hold() -> None:
     result = watch(STOP, q("9.90", "9.91"), NOW, 1.0, WatchState(started=0.0), LIM,
-                   feed_alive=False, prints=[(D("9.85"), at(30))])
+                   prints=[(D("9.85"), at(30))])
     assert result.verdict is Watch.HOLD
 
 
@@ -233,7 +258,7 @@ def test_ticks_prints_under_the_stop_in_two_reads_breach_across_a_read_with_noth
     passes = [([first], first), ([], first), ([second], second)]
     state, verdicts = WatchState(started=0.0), []
     for i, (prints, newest) in enumerate(passes):
-        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM, feed_alive=False,
+        result = watch(STOP, q("9.90", "9.91"), NOW, i + 1.0, state, LIM,
                        prints=prints, newest_print=newest)
         state = result.state
         verdicts.append(result.verdict)
@@ -243,8 +268,22 @@ def test_ticks_prints_under_the_stop_in_two_reads_breach_across_a_read_with_noth
 def test_ticks_a_newer_print_above_the_stop_resets_the_count() -> None:
     first, up = (D("9.70"), at(30)), (D("9.95"), at(20))
     state = WatchState(started=0.0)
-    state = watch(STOP, q("9.90", "9.91"), NOW, 1.0, state, LIM, feed_alive=False,
+    state = watch(STOP, q("9.90", "9.91"), NOW, 1.0, state, LIM,
                   prints=[first], newest_print=first).state
-    result = watch(STOP, q("9.90", "9.91"), NOW, 2.0, state, LIM, feed_alive=False,
+    result = watch(STOP, q("9.90", "9.91"), NOW, 2.0, state, LIM,
                    prints=[up], newest_print=up)
     assert result.verdict is Watch.HOLD and result.state.breach_checks == 0
+
+
+@pytest.mark.parametrize(("stop", "bid", "distance", "out"), [
+    ("9.80", "10.50", "0.20", "10.30"),
+    ("9.80", "10.00", "0.20", None),       # the bid less the distance is the stop itself
+    ("10.30", "10.40", "0.20", None),      # never down
+    ("9.80", "10.50", "0", None),          # no distance trails nothing
+    ("9.80", "10.50", "-0.10", None),
+    ("0.5000", "0.61234", "0.1", "0.5123"),  # rounded down to the increment under $1
+    ("9.80", "10.509", "0.20", "10.30"),
+])
+def test_trailed_stop(stop: str, bid: str, distance: str, out: str | None) -> None:
+    got = trailed_stop(D(stop), D(bid), D(distance))
+    assert got == (None if out is None else D(out))

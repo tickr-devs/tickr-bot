@@ -5,15 +5,15 @@
 answers the facts the extended-hours design waits for (docs/webull-facts.md F7):
 
 1. Acceptance, no position needed: a BUY STOP_LOSS and a BUY STOP_LOSS_LIMIT with session ALL,
-   and a BUY STOP_LOSS with session CORE, each `[probe] extended_far_stop_percent` above the
-   ask (so none can trigger), are placed once, read back by Detail and cancelled.
-2. Fill: a BUY LIMIT DAY ALL for `[probe] quantity` shares at the ask. Unfilled within
-   `[probe] entry_wait_seconds`, it is cancelled and the probe ends (the broker does not fill
-   outside the regular session, or not at that price).
+   and a BUY STOP_LOSS with session CORE, each `[brokers.webull.probe] extended_far_stop_percent`
+   above the ask (so none can trigger), are placed once, read back by Detail and cancelled.
+2. Fill: a BUY LIMIT DAY ALL for `[brokers.webull.probe] quantity` shares at the ask. Unfilled
+   within `[brokers.webull.probe] entry_wait_seconds`, it is cancelled and the probe ends (the
+   broker does not fill outside the regular session, or not at that price).
 3. Sell-side acceptance, holding the shares: a SELL STOP_LOSS_LIMIT with session ALL,
-   `[probe] extended_far_stop_percent` under the bid (so it cannot trigger), is placed once,
-   read back by Detail and cancelled. Step 1's BUY stops lie above the price, and the app's
-   refusal names the close (docs/webull-facts.md F7), so a protective SELL one is asked on its
+   `[brokers.webull.probe] extended_far_stop_percent` under the bid (so it cannot trigger), is
+   placed once, read back by Detail and cancelled. Step 1's BUY stops lie above the price, and the
+   app's refusal names the close (docs/webull-facts.md F7), so a protective SELL one is asked on its
    own. The probe cannot read the reference close: the stop lies under it only while the bid
    is less than 1 / (1 - far percent) times that close (docs/manual-trade.md step 2). A refusal
    records the broker's code, which tells a price above the close from the type itself.
@@ -23,16 +23,16 @@ answers the facts the extended-hours design waits for (docs/webull-facts.md F7):
    trigger.
 4. Trigger, holding the shares (the quantity is the broker's position, read before each
    SELL): each stop type accepted in step 1 or 3 is placed as a SELL with session ALL one tick
-   below the bid and watched for `[probe] extended_trigger_seconds`,
+   below the bid and watched for `[brokers.webull.probe] extended_trigger_seconds`,
    with a quote read each poll; still working afterwards, it is cancelled. A bid below the stop
    while the stop kept working says it does not trigger in this session.
-5. Close: whatever is still held is sold with a LIMIT DAY ALL `[probe] extended_close_percent`
-   below the bid, watched for `[orders] max_exit_seconds`. Not filled: the probe says so loudly
-   and exits 4; the owner closes it in the Webull app.
+5. Close: whatever is still held is sold with a LIMIT DAY ALL `[brokers.webull.probe]
+   extended_close_percent` below the bid, watched for `[orders] max_exit_seconds`. Not filled: the
+   probe says so loudly and exits 4; the owner closes it in the Webull app.
 
 Hard rule 2: between the entry fill and the first stop, and after a trigger test that did not
-fill, the probe holds `[probe] quantity` share(s) without a broker stop for at most a few
-minutes: proving whether a stop works in this session is what the probe is for, and the extended
+fill, the probe holds `[brokers.webull.probe] quantity` share(s) without a broker stop for at most a
+few minutes: proving whether a stop works in this session is what the probe is for, and the extended
 sessions stay closed to the bot until it has answered. It is the one sender besides the engine
 (tests/test_invariants.py names it).
 
@@ -63,7 +63,7 @@ from typing import Any
 from tickr.broker.base import Broker, BrokerError, OrderNotFound, RateLimited, Refused
 from tickr.calendar import CalendarRefused, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError
+from tickr.data.base import MarketDataError, QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.replace_probe import read_quote, stale_cause
 from tickr.types import (
@@ -113,19 +113,19 @@ Sleep = Callable[[float], None]
 
 # Step 1 cases: (name, order type, session).
 ACCEPTANCE_CASES = (
-    ("stop-all", OrderType.STOP_LOSS, TradingSession.ALL),
-    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL),
-    ("stop-core", OrderType.STOP_LOSS, TradingSession.CORE),
+    ("stop-all", OrderType.STOP_LOSS, TradingSession.EXTENDED),
+    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED),
+    ("stop-core", OrderType.STOP_LOSS, TradingSession.REGULAR),
 )
 
 # Step 3 cases, SELL while holding: (name, order type, session, time in force). The GTC ones ask
 # whether a stop placed outside the regular session is accepted to rest for a later session
 # (the app offers GTC stops there).
 SELL_ACCEPTANCE_CASES = (
-    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.DAY),
-    ("stop-gtc-core", OrderType.STOP_LOSS, TradingSession.CORE, TimeInForce.GTC),
-    ("stop-limit-gtc-core", OrderType.STOP_LOSS_LIMIT, TradingSession.CORE, TimeInForce.GTC),
-    ("stop-limit-gtc-all", OrderType.STOP_LOSS_LIMIT, TradingSession.ALL, TimeInForce.GTC),
+    ("stop-limit-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED, TimeInForce.DAY),
+    ("stop-gtc-core", OrderType.STOP_LOSS, TradingSession.REGULAR, TimeInForce.GTC),
+    ("stop-limit-gtc-core", OrderType.STOP_LOSS_LIMIT, TradingSession.REGULAR, TimeInForce.GTC),
+    ("stop-limit-gtc-all", OrderType.STOP_LOSS_LIMIT, TradingSession.EXTENDED, TimeInForce.GTC),
 )
 
 
@@ -155,10 +155,10 @@ def check_time(config: Config, calendar: SessionCalendar, now: datetime) -> tupl
     if day.half_day and not config.session.half_days_enabled:
         raise ManualRefused("half trading day: disabled by config")
     session, end = session_now(day, now)
-    margin = timedelta(minutes=config.probe.extended_end_margin_minutes)
+    margin = timedelta(minutes=config.webull_probe.extended_end_margin_minutes)
     if now > end - margin:
         raise ManualRefused(f"the {session} ends at {end.isoformat()}: less than "
-                            f"{config.probe.extended_end_margin_minutes} min left")
+                            f"{config.webull_probe.extended_end_margin_minutes} min left")
     return session, end
 
 
@@ -203,7 +203,7 @@ class Unresolved(Exception):
 class Probe:
     config: Config
     broker: Broker
-    market: MarketData
+    market: QuoteSource
     symbol: str
     evidence: Evidence
     now: Clock
@@ -211,7 +211,7 @@ class Probe:
     out: Out
     run_tag: str
     # The session of every order this run builds unless a step names one.
-    order_session: TradingSession = TradingSession.ALL
+    order_session: TradingSession = TradingSession.EXTENDED
     # Net shares this run's orders filled, as Detail proved them (buys less sells).
     expected: Decimal = Decimal(0)
     _sequence: int = 0
@@ -221,7 +221,7 @@ class Probe:
     def _cid(self, name: str) -> str:
         self._sequence += 1
         cid = f"{self.config.orders.probe_client_order_id_prefix}x{self.run_tag}{self._sequence}"
-        if len(cid) > self.config.orders.client_order_id_max_length:
+        if len(cid) > self.config.broker.client_order_id_max_length:
             raise ManualRefused(f"client order id {cid} is too long")
         return cid
 
@@ -233,7 +233,7 @@ class Probe:
         # Outside the regular session quotes change rarely (minutes apart even for active
         # names, 2026-11-16): the probe has its own age limit, not the entry rule's.
         age, stale = stale_cause(self.config, quote, self.now(),
-                                 self.config.probe.extended_max_quote_age_seconds)
+                                 self.config.webull_probe.extended_max_quote_age_seconds)
         self._log("quote", age_seconds=age, stale=stale, **quote_row(quote))
         if stale is not None:
             raise ManualRefused(f"{stale}: the snapshot quote is not live in this session")
@@ -254,10 +254,10 @@ class Probe:
     def held(self) -> Decimal:
         """The quantity both authenticated reads agree on: the broker's position in the symbol
         must equal what Detail proved this run filled. The positions read may lag a fill, so it
-        is repeated for `[probe] extended_position_agree_seconds`; still different, nothing
-        more is sent (Unresolved, with both numbers)."""
+        is repeated for `[brokers.webull.probe] extended_position_agree_seconds`; still different,
+        nothing more is sent (Unresolved, with both numbers)."""
         held = self._position()
-        polls = int(self.config.probe.extended_position_agree_seconds
+        polls = int(self.config.webull_probe.extended_position_agree_seconds
                     // float(self.config.orders.detail_poll_seconds))
         for _ in range(polls):
             if held == self.expected:
@@ -370,9 +370,10 @@ class Probe:
     # -- steps ------------------------------------------------------------------------------
 
     def acceptance(self, quote: Quote) -> dict[str, str]:
-        far = floor_tick(quote.ask * (1 + self.config.probe.extended_far_stop_percent / PERCENT))
-        limit = floor_tick(far * (1 + self.config.probe.extended_stop_limit_percent / PERCENT))
-        quantity = Decimal(self.config.probe.quantity)
+        probe = self.config.webull_probe
+        far = floor_tick(quote.ask * (1 + probe.extended_far_stop_percent / PERCENT))
+        limit = floor_tick(far * (1 + probe.extended_stop_limit_percent / PERCENT))
+        quantity = Decimal(self.config.webull_probe.quantity)
         verdicts: dict[str, str] = {}
         for name, order_type, session in ACCEPTANCE_CASES:
             cid = self._cid(name)
@@ -385,7 +386,7 @@ class Probe:
                 self.out(f"{name}: {sent}")
                 continue
             row, absent = self.settle(name, cid,
-                                      float(self.config.probe.extended_observe_seconds))
+                                      float(self.config.webull_probe.extended_observe_seconds))
             if row is None:
                 verdicts[name] = REFUSED if absent and sent == UNKNOWN else (
                     UNKNOWN if sent == UNKNOWN else NOT_VISIBLE)
@@ -405,10 +406,11 @@ class Probe:
         if held <= 0:
             return NOT_TESTED
         quote = self.quote()
-        far = floor_tick(quote.bid * (1 - self.config.probe.extended_far_stop_percent / PERCENT))
+        probe = self.config.webull_probe
+        far = floor_tick(quote.bid * (1 - probe.extended_far_stop_percent / PERCENT))
         if far <= 0:
             raise ManualRefused(f"bid {quote.bid} leaves no room for a stop under it")
-        limit = floor_tick(far * (1 - self.config.probe.extended_stop_limit_percent / PERCENT))
+        limit = floor_tick(far * (1 - probe.extended_stop_limit_percent / PERCENT))
         cid = self._cid(name)
         request = self.request(cid, Side.SELL, order_type, held, session=session, stop=far,
                                limit=limit if order_type is OrderType.STOP_LOSS_LIMIT else None,
@@ -417,7 +419,7 @@ class Probe:
         if sent in (REFUSED, NOT_SENT):
             self.out(f"{name}: {sent}")
             return sent
-        row, absent = self.settle(name, cid, float(self.config.probe.extended_observe_seconds))
+        row, absent = self.settle(name, cid, float(probe.extended_observe_seconds))
         if row is None:
             verdict = REFUSED if absent and sent == UNKNOWN else (
                 UNKNOWN if sent == UNKNOWN else NOT_VISIBLE)
@@ -434,14 +436,14 @@ class Probe:
         cid = self._cid("entry")
         price = floor_tick(quote.ask) if quote.ask == floor_tick(quote.ask) \
             else floor_tick(quote.ask) + tick(quote.ask)
-        if price > self.config.probe.max_price_usd:
-            raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+        if price > self.config.webull_probe.max_price_usd:
+            raise ManualRefused(f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
         sent = self.place("entry", self.request(cid, Side.BUY, OrderType.LIMIT,
-                                                Decimal(self.config.probe.quantity),
+                                                Decimal(self.config.webull_probe.quantity),
                                                 limit=price))
         if sent in (REFUSED, NOT_SENT):
             return sent
-        row, absent = self.settle("entry", cid, float(self.config.probe.entry_wait_seconds))
+        row, absent = self.settle("entry", cid, float(self.config.webull_probe.entry_wait_seconds))
         row = self.finish("entry", cid, row, absent)
         verdict = FILLED if row is not None and row.filled_quantity > 0 else NOT_FILLED
         self.out(f"entry (BUY LIMIT ALL at {price}): {verdict}")
@@ -455,7 +457,8 @@ class Probe:
         stop = floor_tick(quote.bid) - tick(quote.bid)
         if stop <= 0:
             raise ManualRefused(f"bid {quote.bid} leaves no room for a stop below it")
-        limit = floor_tick(stop * (1 - self.config.probe.extended_stop_limit_percent / PERCENT))
+        limit = floor_tick(
+            stop * (1 - self.config.webull_probe.extended_stop_limit_percent / PERCENT))
         cid = self._cid(name)
         request = self.request(cid, Side.SELL, order_type, held, stop=stop,
                                limit=limit if order_type is OrderType.STOP_LOSS_LIMIT else None)
@@ -465,7 +468,7 @@ class Probe:
         passed = False
         row: OrderDetail | None = None
         absent = 0
-        polls = max(1, int(self.config.probe.extended_trigger_seconds
+        polls = max(1, int(self.config.webull_probe.extended_trigger_seconds
                            // float(self.config.orders.detail_poll_seconds)))
         for _ in range(polls):
             self.sleep(float(self.config.orders.detail_poll_seconds))
@@ -501,7 +504,8 @@ class Probe:
         except (ManualRefused, BrokerError, MarketDataError) as exc:
             self._log("close-not-sent", error=str(exc))
             return NOT_CLOSED
-        price = floor_tick(quote.bid * (1 - self.config.probe.extended_close_percent / PERCENT))
+        price = floor_tick(
+            quote.bid * (1 - self.config.webull_probe.extended_close_percent / PERCENT))
         cid = self._cid("close")
         request = self.request(cid, Side.SELL, OrderType.LIMIT, held, limit=price)
         if self.place("close", request) in (REFUSED, NOT_SENT):
@@ -543,7 +547,7 @@ def require_flat(broker: Broker) -> None:
                             f"{len(orders)} open order(s)")
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out, session: str, session_end: datetime) -> int:
     """The five steps; returns the exit code. The caller holds the bot's lock. An order not
     proven finished stops the run before any further order, the close included; the final
@@ -560,15 +564,16 @@ def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder:
         try:
             require_flat(broker)
             quote = probe.quote()
-            if quote.ask > config.probe.max_price_usd:
-                raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+            if quote.ask > config.webull_probe.max_price_usd:
+                raise ManualRefused(
+                    f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
             summary["acceptance"] = acceptance = probe.acceptance(quote)
             summary["entry"] = probe.entry(probe.quote())
             sell = summary["sell-acceptance"] = {
                 name: probe.sell_acceptance(f"sell-{name}", order_type, kind, tif)
                 for name, order_type, kind, tif in SELL_ACCEPTANCE_CASES}
             for name, order_type, kind in ACCEPTANCE_CASES:
-                if kind is not TradingSession.ALL:
+                if kind is not TradingSession.EXTENDED:
                     continue
                 key = f"trigger-{name}"
                 accepted = acceptance[name].startswith(ACCEPTED) or sell.get(

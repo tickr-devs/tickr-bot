@@ -107,7 +107,7 @@ def test_token_probe_alerts_when_the_token_waits_for_the_owner(config_path, monk
     assert runtime_main.TOKEN_PROBE(config_path)(cfg) is None
     (alert,) = _records(capsys.readouterr().out)
     assert alert["record"] == "alert" and alert["kind"] == "token-needs-confirmation"
-    assert str(cfg.environment.token_check_duration_seconds) in alert["text"]
+    assert str(cfg.connection.token_check_duration_seconds) in alert["text"]
 
 
 def test_token_probe_returns_the_refusal_cause(config_path, monkeypatch, capsys):

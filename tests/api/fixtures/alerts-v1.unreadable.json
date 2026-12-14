@@ -76,6 +76,15 @@
       }
     },
     {
+      "kind": "market-feed-down",
+      "group": "critical",
+      "locked": true,
+      "channels": {
+        "telegram": true,
+        "push": true
+      }
+    },
+    {
       "kind": "daily-ceiling-reached",
       "group": "trading",
       "locked": false,

@@ -531,3 +531,26 @@ def test_the_collar_blocks_entries_only(tmp_path):
     trade = desk.engine.open_trade("ABC", D(1), D(10), D(9), D(1))
     assert desk.decide(decision(Verdict.EXIT)).admission == "not_applicable"
     assert desk.engine.trade(trade).exit_requested == "strategy-exit"
+
+
+def test_a_post_market_entry_is_cancelled_at_its_own_window_last_entry(tmp_path):
+    from dataclasses import replace as dc_replace
+
+    on = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=True,
+                                            postmarket_enabled=True))
+    desk = Desk(tmp_path)
+    opened(desk)
+    last_entry = datetime(2026, 11, 16, 19, 0, tzinfo=NEW_YORK)  # 60 min before 20:00
+    before = last_entry - timedelta(hours=2)
+
+    def at(now: datetime) -> list[str]:
+        fresh = Quote("ABC", D("10.04"), D("10.05"), D(100), D(100), now, now)
+        causes: list[str] = []
+        original = desk.engine.cancel_entry
+        desk.engine.cancel_entry = lambda t, cause: (causes.append(cause), original(t, cause))
+        guard_entries(desk.engine, on, CALENDAR, lambda symbol: fresh, now)
+        desk.engine.cancel_entry = original
+        return causes
+
+    assert not any(c.startswith("last entry time") for c in at(before))
+    assert any(c.startswith("last entry time") for c in at(last_entry))

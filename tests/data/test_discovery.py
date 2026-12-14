@@ -9,8 +9,7 @@ import pytest
 from md_helpers import NOW, OPEN, Screen, bars, quote, row, settings
 
 from tickr import config
-from tickr.broker.budget import BudgetExhausted, RequestBudget
-from tickr.data.base import FakeMarketData, ScreenerKind, SymbolsRefused
+from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, SymbolsRefused
 from tickr.data.discovery import (
     BAR_LENGTH,
     Cause,
@@ -20,7 +19,6 @@ from tickr.data.discovery import (
     RefusedSymbol,
     RefusedSymbols,
     Stage,
-    StopCause,
     completed_session_bars,
     discover,
     latest_checked,
@@ -28,8 +26,8 @@ from tickr.data.discovery import (
     merge,
     pass_record,
 )
+from tickr.data.folds import SessionFolds
 from tickr.data.movers import MoverSettings, measure
-from tickr.data.todaybars import TodayBars
 from tickr.types import Bar
 
 G, L, A = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
@@ -42,15 +40,18 @@ class Sink:
         self.bars_seen: list = []
         self.quotes_seen: list = []
         self.skipped: list = []
+        self.sessions: list = []
 
-    def screener(self, rows, provider, receipt_time):
+    def screener(self, rows, provider, receipt_time, *, session=None):
         self.screener_rows.extend(rows)
+        self.sessions.append(("screener", session))
 
     def screener_skipped(self, kinds, cause, source, receipt_time):
         self.skipped.extend((kind, cause, source) for kind in kinds)
 
-    def bars(self, bars, provider, receipt_time):
+    def bars(self, bars, provider, receipt_time, *, session=None):
         self.bars_seen.extend(bars)
+        self.sessions.append(("bars", session))
 
     def quotes(self, quotes, provider, source):
         self.quotes_seen.extend(quotes)
@@ -68,10 +69,9 @@ def run(md: FakeMarketData, sink=None, screen=None, **overrides):
 def test_settings_from_bot_config():
     cfg = config.load(ROOT / "config" / "bot.toml")
     s = DiscoverySettings.from_config(cfg)
-    assert "NSQ" in s.allowed_exchanges and s.max_quote_age == timedelta(seconds=5)
+    assert "XNAS" in s.allowed_exchanges and s.max_quote_age == timedelta(seconds=5)
     assert s.max_clock_skew == timedelta(seconds=float(cfg.risk.max_clock_skew_seconds))
-    assert s.bars_symbols_per_request == 20
-    assert s.budget_wait == timedelta(seconds=float(cfg.market_data.discovery_budget_wait_seconds))
+    assert s.bars_per_symbol == cfg.market_data.bars_per_symbol
 
 
 def test_merge_by_instrument_id_keeps_kinds_and_order():
@@ -181,123 +181,50 @@ def test_bars_only_before_the_session_are_no_session_bars():
     assert refusal.cause is Cause.NO_BARS and refusal.check is None
 
 
-def test_requests_are_chunked():
+def test_quotes_and_bars_are_read_in_one_call_each():
     md = FakeMarketData()
-    symbols = [f"S{i:02d}" for i in range(5)]
+    symbols = [f"S{i:02d}" for i in range(45)]
     md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
     for s in symbols:
         liquid(md, s)
-    result = run(md, snapshot_symbols_per_request=2, bars_symbols_per_request=3)
-    assert len(result.candidates) == 5
-    assert [len(a) for m, a in md.calls if m == "snapshot"] == [2, 2, 1]
-    assert [len(a) for m, a in md.calls if m == "bars"] == [3, 2]
+    result = run(md)
+    assert len(result.candidates) == 45
+    assert [len(a) for m, a in md.calls if m == "snapshot"] == [45]
+    assert [len(a) for m, a in md.calls if m == "bars"] == [45]
 
 
-def test_bars_budget_is_visible_never_silent():
+def test_bars_are_read_for_every_symbol_whose_quote_passed_best_first():
     md = FakeMarketData()
-    symbols = [f"S{i:02d}" for i in range(5)]
+    symbols = [f"S{i:02d}" for i in range(12)]
     md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
     for s in symbols:
         liquid(md, s)
-    md.limit("bars", 1)
-    result = run(md, bars_symbols_per_request=2)
-    assert len(result.candidates) == 2
-    assert result.stopped is not None
-    assert (result.stopped.stage, result.stopped.cause) == (Stage.BARS, StopCause.BUDGET)
-    assert result.summary() == "evaluated 2 of 5: bars budget"
+    checks = CheckedSymbols()
+    checks.start(OPEN)
+    checks.mark(symbols[:4], NOW - timedelta(minutes=1))
+    result = discover(md, settings(), Screen(), OPEN, lambda: NOW, checked_symbols=checks)
+    assert [list(a) for m, a in md.calls if m == "bars"] == [symbols]
+    assert [c.instrument.symbol for c in result.candidates] == symbols
+    assert result.not_reached == ()
 
 
-class Budgeted(FakeMarketData):
-    """Our own budget refuses the next reads of a route (nothing sent), each with its wait."""
-
-    def __init__(self, refusals: dict[str, list[tuple[str, float]]]) -> None:
-        super().__init__()
-        self.refusals = refusals
-
-    def _refuse(self, route: str) -> None:
-        if self.refusals.get(route):
-            cause, seconds = self.refusals[route].pop(0)
-            raise BudgetExhausted(route, cause, seconds)
-
-    def snapshot(self, symbols):
-        self._refuse("snapshot")
-        return super().snapshot(symbols)
-
-    def bars(self, symbols, count, *, budget_reserve=0):
-        self._refuse("bars")
-        return super().bars(symbols, count, budget_reserve=budget_reserve)
-
-
-def budgeted(refusals) -> tuple[Budgeted, list[str]]:
-    md = Budgeted(refusals)
-    symbols = [f"S{i:02d}" for i in range(5)]
-    md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
-    for s in symbols:
-        liquid(md, s)
-    return md, symbols
-
-
-def test_a_pass_waits_out_its_own_budget_and_reads_everything():
-    """2026-11-23: back-to-back passes met the previous pass's reads in the 60 s window and
-    stopped although a request came free about a second later."""
-    R, W = RequestBudget.CAUSE_RESERVED, RequestBudget.CAUSE_WINDOW_FULL
-    md, _ = budgeted({"bars": [(R, 1.3), (W, 2.0)]})
-    waits: list[float] = []
-    result = discover(md, settings(bars_symbols_per_request=2, budget_wait=timedelta(seconds=5)),
-                      Screen(), OPEN, lambda: NOW, None, wait=waits.append)
-    assert result.stopped is None and len(result.candidates) == 5
-    assert waits == [1.3, 2.0]
-    # A refused read sent nothing: each chunk reached the provider once.
-    assert [len(a) for m, a in md.calls if m == "bars"] == [2, 2, 1]
-
-
-def test_a_snapshot_refusal_never_waits_the_entry_guard_shares_that_route():
-    md, _ = budgeted({"snapshot": [(RequestBudget.CAUSE_WINDOW_FULL, 0.5)]})
-    waits: list[float] = []
-    result = discover(md, settings(budget_wait=timedelta(seconds=5)), Screen(), OPEN,
-                      lambda: NOW, None, wait=waits.append)
-    assert waits == [] and result.summary() == "evaluated 0 of 5: snapshot budget"
-
-
-def test_a_wait_beyond_what_is_left_stops_the_pass_visibly():
-    R = RequestBudget.CAUSE_RESERVED
-    md, _ = budgeted({"bars": [(R, 3.0), (R, 3.0)]})
-    waits: list[float] = []
-    result = discover(md, settings(bars_symbols_per_request=2, budget_wait=timedelta(seconds=5)),
-                      Screen(), OPEN, lambda: NOW, None, wait=waits.append)
-    assert waits == [3.0]  # the second needs 3 s, only 2 s are left
-    assert result.summary() == "evaluated 0 of 5: bars budget"
-
-
-def test_a_pause_after_429_and_no_wait_function_never_wait():
-    md, _ = budgeted({"bars": [(RequestBudget.CAUSE_PAUSED_AFTER_429, 0.1)]})
-    waits: list[float] = []
-    result = discover(md, settings(budget_wait=timedelta(seconds=5)), Screen(), OPEN,
-                      lambda: NOW, None, wait=waits.append)
-    assert waits == [] and result.summary() == "evaluated 0 of 5: bars budget"
-    md, _ = budgeted({"bars": [(RequestBudget.CAUSE_RESERVED, 0.1)]})
-    result = discover(md, settings(budget_wait=timedelta(seconds=5)), Screen(), OPEN,
-                      lambda: NOW, None)
-    assert result.summary() == "evaluated 0 of 5: bars budget"
-
-
-def test_snapshot_budget_stops_pass():
+def test_a_failed_quote_read_fails_the_pass():
     md = FakeMarketData()
     md.set_screener(G, [row(G, 1, "A1"), row(G, 2, "A2")])
-    md.limit("snapshot", 0)
-    result = run(md)
-    assert result.summary() == "evaluated 0 of 2: snapshot budget"
+    md.fail_after("snapshot", 0)
+    with pytest.raises(MarketDataError):
+        run(md)
 
 
-def test_screener_budget_reports_partial_screeners():
+def test_a_failed_screener_read_fails_the_pass_and_marks_the_lists_not_read():
     md = FakeMarketData()
     md.set_screener(G, [row(G, 1, "A1")])
-    md.limit("screener", 1)
+    md.fail_after("screener", 1)
     sink = Sink()
-    result = run(md, sink)
-    assert result.screeners_read == (G,)
-    assert result.summary() == "evaluated 0 of 1 (screeners 1 of 3): screener budget"
-    assert sink.skipped == [(L, "budget", "discovery"), (A, "budget", "discovery")]
+    with pytest.raises(MarketDataError):
+        run(md, sink)
+    assert sink.skipped == [(L, "MarketDataError", "discovery"),
+                            (A, "MarketDataError", "discovery")]
 
 
 def test_delayed_bars_stop_the_pass():
@@ -355,8 +282,7 @@ def test_every_shipped_strategy_screens_like_the_former_platform_limits(name):
 
 
 class Unknown(FakeMarketData):
-    """A route refuses the whole read when it holds a symbol it does not know (Webull HTTP 417
-    INVALID_SYMBOL, 2026-11-16: the snapshot of a chunk holding DJT)."""
+    """A route refuses the whole read when it holds a symbol it does not know."""
 
     def __init__(self, snapshot: set[str] = frozenset(), bars: set[str] = frozenset()) -> None:
         super().__init__()
@@ -368,8 +294,8 @@ class Unknown(FakeMarketData):
             raise SymbolsRefused("SNAPSHOT", 417, "INVALID_SYMBOL")
         return quotes
 
-    def bars(self, symbols, count, *, budget_reserve=0):
-        got = super().bars(symbols, count, budget_reserve=budget_reserve)
+    def session_bars(self, symbols, start, until, since):
+        got = super().session_bars(symbols, start, until, since)
         if self.unknown["bars"] & set(symbols):
             raise SymbolsRefused("BARS", 417, "INVALID_SYMBOL")
         return got
@@ -397,7 +323,7 @@ def test_symbol_unknown_to_snapshot_is_refused_alone_and_the_rest_is_read():
 def test_symbol_unknown_to_bars_is_refused_alone_and_the_rest_is_read():
     md = Unknown(bars={"S04"})
     five(md)
-    result = run(md, bars_symbols_per_request=3)
+    result = run(md)
     assert [c.instrument.symbol for c in result.candidates] == ["S00", "S01", "S02", "S03"]
     (refusal,) = [r for r in result.rejections if r.cause is Cause.SYMBOL_REFUSED]
     assert refusal.symbol == "S04" and "bars" in refusal.measured
@@ -440,52 +366,18 @@ def test_refused_symbol_is_asked_again_after_the_recheck_period():
     assert not [r for r in third.rejections if r.cause is Cause.SYMBOL_REFUSED]
 
 
-def test_budget_during_a_split_still_stops_the_pass_visibly():
-    md = Unknown(snapshot={"S02"})
-    five(md)
-    md.limit("snapshot", 1)
-    result = run(md)
-    assert result.stopped is not None
-    assert (result.stopped.stage, result.stopped.cause) == (Stage.SNAPSHOT, StopCause.BUDGET)
-
-
-def test_symbols_isolated_before_a_budget_stop_are_kept_so_the_next_pass_progresses():
+def test_symbols_isolated_before_a_failed_read_are_kept_so_the_next_pass_progresses():
     md = Unknown(snapshot={"S01", "S02", "S03"})
     five(md)
-    md.limit("snapshot", 4)
+    md.fail_after("snapshot", 4)
     memory = RefusedSymbols()
-    first = discover(md, settings(), Screen(), OPEN, lambda: NOW, None, memory)
-    assert first.stopped is not None and first.stopped.stage is Stage.SNAPSHOT
-    kept = {r.symbol for r in first.rejections if r.cause is Cause.SYMBOL_REFUSED}
-    assert kept  # what the split isolated before the budget stopped it
-    md.limit("snapshot", 1000)
+    with pytest.raises(MarketDataError):
+        discover(md, settings(), Screen(), OPEN, lambda: NOW, None, memory)
+    assert memory.remembered()  # what the split isolated before the read failed
+    md.fail_after("snapshot", 1000)
     second = discover(md, settings(), Screen(), OPEN, lambda: NOW, None, memory)
     assert second.stopped is None
     assert [c.instrument.symbol for c in second.candidates] == ["S00", "S04"]
-
-
-def test_every_discovery_bars_read_leaves_the_configured_reserve():
-    md = FakeMarketData()
-    five(md)
-    run(md, bars_symbols_per_request=2)
-    assert md.bars_reserves == [3, 3, 3]
-
-
-def test_every_bars_read_is_kept_with_the_time_it_was_sent():
-    md = Unknown(bars={"S04"})
-    five(md)
-    times = iter(NOW + timedelta(seconds=i) for i in range(100))
-    kept = TodayBars()
-    discover(md, settings(bars_symbols_per_request=3), Screen(), OPEN, lambda: next(times),
-             None, None, kept)
-    # The clock is read at the pass start, for the refused-symbol memory, by the snapshot
-    # stage and then before the first bars request.
-    minute_end = NOW + timedelta(seconds=3)
-    for symbol in ("S00", "S01", "S02", "S03"):
-        assert len(kept.complete(OPEN, symbol, minute_end) or ()) == 30
-    assert kept.complete(OPEN, "S00", minute_end + timedelta(seconds=1)) is None  # sent before
-    assert kept.complete(OPEN, "S04", minute_end) is None  # refused: nothing kept
-    assert kept.complete(OPEN + timedelta(days=1), "S00", minute_end) is None  # next session
 
 
 # ---------------------------------------------------------------- outcomes and fast movers
@@ -517,9 +409,9 @@ def test_symbols_a_stopped_pass_never_reached_are_named():
     md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
     for s in symbols:
         liquid(md, s)
-    md.limit("bars", 1)
-    result = run(md, bars_symbols_per_request=2)
-    assert result.not_reached == ("S02", "S03", "S04")
+    md.delay_bars(Decimal(15))
+    result = run(md)
+    assert result.not_reached == ("S00", "S01", "S02", "S03", "S04")
     finished = run(FakeMarketData())
     assert finished.not_reached == ()
 
@@ -634,19 +526,19 @@ class SlowFor(FakeMarketData):
         super().__init__()
         self.clock, self.slow, self.delay = clock, slow, delay
 
-    def bars(self, symbols, count, *, budget_reserve=0):
-        got = super().bars(symbols, count, budget_reserve=budget_reserve)
+    def session_bars(self, symbols, start, until, since):
+        got = super().session_bars(symbols, start, until, since)
         if self.slow & set(symbols):
             self.clock.at += self.delay
         return got
 
 
 def test_a_late_answer_never_turns_the_minute_in_progress_into_a_closed_one():
-    """Review 2026-11-24 section 6: 4.8 M USD in closed minutes and 0.4 M in the minute in
-    progress, threshold 5 M. A's read is sent a second before the minute ends and answered two
-    seconds later; B's is sent after the boundary. Each bar counts as closed relative to its
-    own request's send time, and the same time goes to selection, capture and the cache."""
-    progress = OPEN + timedelta(minutes=24)  # the minute in progress when A's read is sent
+    """4.8 M USD in closed minutes and 0.4 M in the minute in progress, threshold 5 M. The one
+    bars read is sent a second before the minute ends and answered two seconds later. A bar
+    counts as closed relative to the read's send time, and the same time goes to selection,
+    capture and the folds."""
+    progress = OPEN + timedelta(minutes=24)  # the minute in progress when the read is sent
     boundary = progress + BAR_LENGTH
     clock = Clock(boundary - timedelta(seconds=1))
     md = SlowFor(clock, {"AAA"}, timedelta(seconds=2))
@@ -655,57 +547,63 @@ def test_a_late_answer_never_turns_the_minute_in_progress_into_a_closed_one():
         md.set_quote(quote(symbol, at=clock.at))
         md.add_bars(bars(symbol, 24, volume="20000"))  # 24 closed minutes: 4.8 M USD
         md.add_bars(bars(symbol, 1, volume="40000", start=progress))  # 0.4 M USD
-    sink, kept = Sink(), TodayBars()
-    result = discover(md, settings(bars_symbols_per_request=1), Screen(), OPEN, clock, sink,
-                      None, kept)
-    assert [c.instrument.symbol for c in result.candidates] == ["BBB"]
-    (refused,) = result.rejections
-    assert (refused.symbol, refused.cause) == ("AAA", Cause.STRATEGY_LIQUIDITY)
-    assert refused.check is not None and refused.check.measured == Decimal(4_800_000)
-    assert len(result.candidates[0].session_bars) == 25  # B's read was sent after the minute
-    archived = {(b.symbol, b.start) for b in sink.bars_seen}
-    assert ("AAA", progress) not in archived and ("BBB", progress) in archived
-    assert kept.complete(OPEN, "AAA", boundary) is None  # sent before the minute was over
-    assert len(kept.complete(OPEN, "BBB", boundary) or ()) == 25
-
-
-def test_a_lasting_budget_deficit_still_checks_every_symbol_in_turn():
-    """Review 2026-11-24 (5e5c1db0): five candidates, budget for two per pass. Each pass
-    continues with the symbols least recently decided, so all five are checked within three
-    passes, and the candidates stay in screener order."""
-    md = FakeMarketData()
-    symbols = five(md)
-    clock = Clock(NOW)
-    checked = CheckedSymbols()
-    reached: list[list[str]] = []
-    for _ in range(3):
-        md.calls.clear()
-        md.limit("bars", 2)
-        result = discover(md, settings(bars_symbols_per_request=1), Screen(), OPEN, clock,
-                          None, None, None, None, checked)
-        assert result.stopped is not None and result.stopped.stage is Stage.BARS
-        reached.append([c.instrument.symbol for c in result.candidates])
-        clock.at += timedelta(seconds=1)  # quotes stay fresh
-    assert reached == [["S00", "S01"], ["S02", "S03"], ["S00", "S04"]]
-    assert {c.symbol for c in checked.remembered()} == set(symbols)
-    record = pass_record(result, clock.at)
-    assert [c["symbol"] for c in record["checked_symbols"]] == symbols
+    sink, folds = Sink(), SessionFolds()
+    result = discover(md, settings(), Screen(), OPEN, clock, sink, None, folds)
+    assert result.candidates == ()
+    for refused in result.rejections:
+        assert refused.cause is Cause.STRATEGY_LIQUIDITY
+        assert refused.check is not None and refused.check.measured == Decimal(4_800_000)
+    assert {r.symbol for r in result.rejections} == {"AAA", "BBB"}
+    assert all(b.start != progress for b in sink.bars_seen)
+    clock.at = boundary + timedelta(seconds=1)  # the next pass folds in only that minute
+    again = discover(md, settings(), Screen(), OPEN, clock, sink, None, folds)
+    assert again.rejections == ()  # 5.2 M USD now: both pass, the closed minute included
+    assert {c.session_bars[-1].start for c in again.candidates} == {progress}
+    assert [b.start for b in sink.bars_seen].count(progress) == 2  # AAA and BBB, once each
 
 
 def test_check_times_are_kept_in_the_record_and_seed_a_restart():
     md = FakeMarketData()
-    five(md)
-    md.limit("bars", 2)
-    first = discover(md, settings(bars_symbols_per_request=1), Screen(), OPEN, lambda: NOW)
+    symbols = five(md)
+    first = discover(md, settings(), Screen(), OPEN, lambda: NOW)
     lines = [json.dumps(pass_record(first, NOW)) + "\n"]
     found = latest_checked(lines, "discovery.jsonl")
-    assert found == (OPEN, (CheckedSymbol("S00", NOW), CheckedSymbol("S01", NOW)))
+    assert found == (OPEN, tuple(CheckedSymbol(s, NOW) for s in symbols))
     restarted = CheckedSymbols()
     restarted.seed(*found)
     md.calls.clear()
-    second = discover(md, settings(bars_symbols_per_request=1), Screen(), OPEN, lambda: NOW,
-                      None, None, None, None, restarted)
-    assert [c.instrument.symbol for c in second.candidates] == ["S02", "S03"]
+    second = discover(md, settings(), Screen(), OPEN, lambda: NOW, None, None, None, restarted)
+    assert [c.instrument.symbol for c in second.candidates] == symbols  # screener order
     assert latest_checked([json.dumps({"old": "record"}) + "\n"], "x") is None
     restarted.start(OPEN + timedelta(days=1))  # the next session starts from screener order
     assert restarted.remembered() == ()
+
+
+def test_an_extended_pass_ranks_and_reads_bars_of_its_own_session():
+    from tickr.data.base import ScreenerSession
+
+    md = FakeMarketData()
+    md.set_screener(G, [row(G, 1, "AAA")])
+    liquid(md, "AAA")
+    starts = []
+    read = md.session_bars
+
+    def bars_of(symbols, start, until, since):
+        starts.append(start)
+        return read(symbols, start, until, since)
+
+    md.session_bars = bars_of
+    result = discover(md, settings(), Screen(), OPEN, lambda: NOW, None,
+                      trading_session=ScreenerSession.POST)
+    assert [c.instrument.symbol for c in result.candidates] == ["AAA"]
+    asked = [args for name, args in md.calls if name == "screener"]
+    assert [a[1] for a in asked if a[0] != A.value] == ["POST", "POST"]
+    assert starts == [OPEN]  # the bars of the session the pass runs in, from its start
+    capture = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, capture,
+             trading_session=ScreenerSession.POST)
+    assert set(capture.sessions) == {("screener", ScreenerSession.POST),
+                                     ("bars", ScreenerSession.POST)}
+    regular = Sink()
+    discover(md, settings(), Screen(), OPEN, lambda: NOW, regular)
+    assert regular.sessions and {s for _, s in regular.sessions} == {None}

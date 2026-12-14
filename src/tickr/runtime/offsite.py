@@ -63,9 +63,11 @@ Journal = Callable[[str, dict[str, Any]], None]
 
 def silent_activity(content: dict[str, Any]) -> bytes:
     """The Live Activity's silent-bot alarm from the last content pushed: state alarm, reason
-    bot_silent, the positions and the day as last pushed, `status_at` as last pushed."""
+    bot_silent, the positions and the day as last pushed, `status_at` as last pushed. It is sent
+    at a time this file cannot know and promises no next push: `pushed_at` and `refresh_at` are
+    null."""
     state = {**content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
-             "alarm_symbol": None}
+             "alarm_symbol": None, "pushed_at": None, "refresh_at": None}
     aps = {"timestamp": SEND_TIME, "event": Event.UPDATE.value, "content-state": state}
     return json.dumps({"aps": aps}, separators=(",", ":"), sort_keys=True).encode("utf-8")
 

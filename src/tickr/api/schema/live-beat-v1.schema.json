@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:live-beat-v1",
+  "title": "LiveBeatV1",
+  "type": "object",
+  "properties": {
+    "server_now": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "fresh": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "watch": {
+            "type": "string"
+          },
+          "built_at": {
+            "type": "string",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+          }
+        },
+        "required": [
+          "watch",
+          "built_at"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "type": {
+      "type": "string",
+      "const": "beat"
+    }
+  },
+  "required": [
+    "server_now",
+    "fresh",
+    "type"
+  ],
+  "additionalProperties": false
+}

@@ -100,6 +100,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `order-missing` | The broker says an order the bot sent does not exist. | If it never ends, see "An `order-conflict`, `order-missing` or `status-unknown` that never ends" in operations. |
 | `status-unknown` | The broker gave an order status the bot does not know. | Same as above. |
 | `unprotected` | A position has no verified stop yet. | Nothing; the bot places the stop. See the `unprotected-position` alert. |
+| `closing` | A closing order is selling a position whose stop was cancelled for it; no new entry until it ends. | Nothing; if it does not fill in time, see the `exit-not-filled` alert. |
 | `over-protected` | More stops are working than shares held. | Nothing; the bot fixes it. |
 | `unprotected-timeout` | A position stayed without a verified stop too long. | You: look in the Webull app. |
 | `stop-rejected` | The broker refused the stop order. | You: see the `stop-rejected` alert. |
@@ -122,6 +123,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
 | `order-conflict` | A broker row disagrees with the order as the bot sent it. | If it never ends, see operations (same section as `order-missing`). |
 | `watch-blind` | Outside the regular session the bot could not see a usable price above a position's stop, so it is selling that position (Webull holds no stop then). | Nothing; it clears when the position is closed. Look in the Webull app if it lasts. |
+| `market-feed-down` | The Massive market stream (book and trades for the bot-watched stop) is not connected; no new entry until it is back. | Nothing if short; outside the regular session a position whose book does not return in time is sold (see `watch-blind`). The `market-feed-down` alert follows if it lasts. |
 | `held-outside-sessions` | A position bought outside the regular session is still held while no trading session is open, so Webull takes no order and nothing protects it. | Look in the Webull app; the bot sells it when the next session opens. |
 | `extended-exit-slow` | Outside the regular session a sale is still not filled after several tries, or Webull refused or ended one; the bot keeps offering it lower until flat. | Look in the Webull app (halt? no buyers?); sell by hand if you want it gone now. |
 
@@ -188,16 +190,14 @@ for that pass.
 
 | Code | What it means | You do |
 | --- | --- | --- |
-| `budget` | The request budget ran out, so the pass ended before all symbols were judged. | Nothing. |
 | `delayed data` | The data provider answered with delayed data, which the bot does not trade on. | Check the data subscription. |
 
 ### Symbol not reached: `tickr.api.contract.NotReachedCause`
 
-The same two reasons as above, as the apps show them for a symbol that was not judged.
+The same reason as above, as the apps show it for a symbol that was not judged. Rows from older records stopped by a request budget carry no code.
 
 | Code | What it means | You do |
 | --- | --- | --- |
-| `REQUEST_BUDGET` | A request budget was used up before this symbol was judged. | Nothing. |
 | `DELAYED_DATA` | The data provider answered with delayed data. | Check the data subscription. |
 
 ### Price history: `tickr.data.history.HistoryCause`
@@ -211,7 +211,6 @@ traded that day.
 | `LOOKBACK` | There are not enough earlier sessions. | Nothing. |
 | `NO_PROGRESS` | The data provider returned nothing new. | Nothing. |
 | `INCOMPLETE` | The history has gaps. | Nothing. |
-| `PAGE_LIMIT` | More pages were needed than allowed. | Nothing. |
 | `EMPTY_SESSION` | A session that should have trading has no bars. | Nothing. |
 | `OUTSIDE_SESSION` | Bars arrived outside the regular session. | Nothing. |
 | `CONFLICT` | Cached and fresh data disagree. | Clear the cache if it repeats. |
@@ -273,6 +272,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `watchdog-restart-refused` | Today | The watchdog wanted to restart the bot but may not (stop marker, unreadable record, unknown day). Start it by hand if you want it to flatten. See [Watchdog](operations.md#watchdog). |
 | `watchdog-restart-failed` | Now | The restart failed or the account is still not flat. The loudest alert: act by hand now in the Webull app. See [Watchdog](operations.md#watchdog). |
 | `exit-not-filled` | Now | A closing order is still not filled after the allowed time. See [operations.md](operations.md#exit-not-filled). |
+| `market-feed-down` | Now | The Massive market stream has not been connected for a while, so entries are blocked and the bot-watched stops are blind. Check that `MASSIVE_API_KEY` is set on the server and that no other Massive stocks connection (a Mac script) took the account's one connection. See [operations.md](operations.md#market-feed-down). |
 | `flatten-after-close` | Now | A close was due while the market was shut; no order was sent. See [operations.md](operations.md#flatten-after-close). |
 | `fees-unknown` | Today | An order's broker fees are not known, so today's money is unknown and entries are refused. Wait for the fees to appear; if they do not, report it. |
 | `fees-corrected` | Info | The account's cash activity showed the recorded fees were wrong, and they were replaced. |

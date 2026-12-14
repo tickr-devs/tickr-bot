@@ -20,6 +20,7 @@ from tickr.types import Bar, Quote
 if TYPE_CHECKING:
     from tickr.config import RiskConfig
     from tickr.data.movers import Mover
+    from tickr.strategy.series import SymbolSeries
 
 
 class Verdict(StrEnum):
@@ -128,12 +129,20 @@ class SymbolContext:
     platform cap (replay, research). A strategy sizes on the smaller of this and its own
     planned loss; the platform still checks the ceiling on admission."""
     session_open: datetime | None = None
-    """The regular open of the current session when the platform proved that `bars` hold every
-    bar of the session from it (its read reached back that far); None = not proven. Minutes
-    without trades have no bar, so the first session bar may start after the open."""
+    """The open of the current session (the regular open, or the pre-market's or the
+    post-market's) when the platform proved that `bars` hold every bar of the session from it
+    (its read reached back that far); None = not proven. Minutes without trades have no bar, so
+    the first session bar may start after the open."""
     sizing: SizingLimits | None = None
     """The platform's sizing limits (`config/bot.toml [risk]`); None = not given, and a
     strategy then refuses to size an entry (never a default of its own)."""
+    extended: bool = False
+    """True in the pre-market or post-market: today's bars in `bars` are that session's only
+    (its own open to now), while `prior_sessions` and the history stay regular sessions."""
+    series: SymbolSeries | None = None
+    """The platform's running indicator state of exactly `bars` and `prior_sessions`
+    (`tickr.strategy.series`), kept between minutes so a strategy need not walk the history
+    again; None = not given, and a strategy that reads a series builds it from `bars`."""
 
 
 class Liquidity(Protocol):

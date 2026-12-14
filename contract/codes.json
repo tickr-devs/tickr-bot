@@ -77,6 +77,7 @@
  ],
  "entry_block_causes": [
   "after_last_entry",
+  "before_first_entry",
   "bot_starting",
   "bot_stopped",
   "bot_stopping",
@@ -89,6 +90,7 @@
   "outside_regular_session",
   "own_trade_open",
   "stop_out_streak",
+  "strategy_not_extended",
   "strategy_not_loaded",
   "trading_gate_closed",
   "weekly_ceiling",
@@ -99,6 +101,7 @@
   "cancel_failed",
   "cancel_not_sent",
   "cancel_unknown",
+  "closing",
   "detail_budget",
   "detail_unreadable",
   "disk_low",
@@ -110,6 +113,7 @@
   "foreign_position",
   "held_outside_sessions",
   "market_closed",
+  "market_feed_down",
   "order_conflict",
   "order_missing",
   "over_protected",
@@ -130,6 +134,7 @@
  "fence_reasons": {
   "broker_fill_contradicts": [
    [
+    "broker",
     "filled",
     "quantity",
     "sent",
@@ -154,6 +159,7 @@
   ],
   "close_not_sent": [
    [
+    "broker",
     "close",
     "cutoff",
     "cutoff_seconds",
@@ -165,6 +171,12 @@
     "symbol"
    ]
   ],
+  "close_selling": [
+   [
+    "expected",
+    "selling"
+   ]
+  ],
   "crashed_during_send": [
    []
   ],
@@ -173,6 +185,7 @@
   ],
   "detail_unreadable": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -188,6 +201,7 @@
   ],
   "exit_not_filled": [
    [
+    "broker",
     "filled",
     "order",
     "quantity",
@@ -197,13 +211,16 @@
    ]
   ],
   "exit_refused_no_stop": [
-   []
+   [
+    "broker"
+   ]
   ],
   "exit_refused_stop_again": [
    []
   ],
   "extended_exit_ended": [
    [
+    "broker",
     "quantity",
     "seconds",
     "symbol"
@@ -227,16 +244,20 @@
    []
   ],
   "held_after_replace": [
-   []
+   [
+    "broker"
+   ]
   ],
   "held_outside_sessions": [
    [
+    "broker",
     "quantity",
     "symbol"
    ]
   ],
   "held_untracked_sell": [
    [
+    "broker",
     "orders",
     "symbol"
    ]
@@ -248,6 +269,9 @@
     "sent",
     "sent_price"
    ]
+  ],
+  "market_feed_down": [
+   []
   ],
   "open_orders_read_failed": [
    [
@@ -304,6 +328,7 @@
   ],
   "stop_cancel_unconfirmed": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -332,6 +357,7 @@
   ],
   "unprotected_close_by_hand": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -342,6 +368,7 @@
   ],
   "unprotected_stop_unreadable": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -448,8 +475,7 @@
   "bot_silent"
  ],
  "not_reached_causes": [
-  "DELAYED_DATA",
-  "REQUEST_BUDGET"
+  "DELAYED_DATA"
  ],
  "prose_reasons": {
   "account_file_invalid": [
@@ -649,28 +675,6 @@
     "symbol"
    ]
   ],
-  "chart_check_error": [
-   [
-    "error"
-   ]
-  ],
-  "chart_check_not_passed": [
-   [
-    "environment",
-    "verdict"
-   ]
-  ],
-  "chart_check_not_run": [
-   [
-    "environment"
-   ]
-  ],
-  "chart_check_unreadable": [
-   [
-    "error",
-    "folder"
-   ]
-  ],
   "chart_client_failed": [
    [
     "detail",
@@ -712,11 +716,6 @@
   "chart_range_invalid": [
    [
     "allowed"
-   ]
-  ],
-  "chart_read_budget": [
-   [
-    "detail"
    ]
   ],
   "chart_read_failed": [
@@ -763,6 +762,7 @@
   ],
   "close_held_outside_session": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -771,6 +771,7 @@
   ],
   "close_not_sent_now": [
    [
+    "broker",
     "close",
     "cutoff",
     "cutoff_seconds",
@@ -781,6 +782,7 @@
   ],
   "close_refused_before": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -1508,6 +1510,7 @@
   ],
   "stop_close_failed": [
    [
+    "broker",
     "fences",
     "trades"
    ]
@@ -1517,6 +1520,7 @@
   ],
   "stop_close_not_filled": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -1527,6 +1531,7 @@
   ],
   "stop_close_refused": [
    [
+    "broker",
     "trades"
    ]
   ],

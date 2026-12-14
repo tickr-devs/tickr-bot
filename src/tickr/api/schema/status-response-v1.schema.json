@@ -187,7 +187,8 @@
                             "verified",
                             "pending",
                             "missing",
-                            "unknown"
+                            "unknown",
+                            "watched"
                           ]
                         },
                         "price": {
@@ -849,7 +850,8 @@
                           "verified",
                           "pending",
                           "missing",
-                          "unknown"
+                          "unknown",
+                          "watched"
                         ]
                       },
                       "price": {
@@ -1384,6 +1386,16 @@
               "anyOf": [
                 {
                   "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "broker_name": {
+              "anyOf": [
+                {
+                  "type": "string"
                 },
                 {
                   "type": "null"

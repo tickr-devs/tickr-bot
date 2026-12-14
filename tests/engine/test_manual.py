@@ -22,7 +22,7 @@ MONDAY_11 = datetime(2026, 11, 16, 11, 0, tzinfo=NEW_YORK)
 
 def test_plan_defaults():
     plan = plan_probe(CFG, "abc", D("20.00"))
-    assert plan.symbol == "ABC" and plan.quantity == D(CFG.probe.quantity)
+    assert plan.symbol == "ABC" and plan.quantity == D(CFG.webull_probe.quantity)
     assert plan.stop_price == D("19.60")
     assert plan.planned_loss_usd == D("0.40")
 
@@ -32,7 +32,7 @@ def test_plan_defaults():
     ({"limit_price": D("10.001")}, "cents"),
     ({"limit_price": D("10"), "stop_price": D("10")}, "below the limit"),
     ({"limit_price": D("49"), "stop_price": D("40")}, "planned loss"),
-    ({"limit_price": D("10"), "quantity": D(CFG.probe.quantity + 1)}, "whole number"),
+    ({"limit_price": D("10"), "quantity": D(CFG.webull_probe.quantity + 1)}, "whole number"),
 ])
 def test_plan_refusals(kwargs, match):
     with pytest.raises(ManualRefused, match=match):
@@ -100,7 +100,7 @@ def test_unfilled_entry_is_cancelled(tmp_path):
     assert trade.state is TradeState.CLOSED
     assert trade.exit_requested == "entry-not-filled-in-time"
     assert [o.leg for o in engine.orders(t)] == [Leg.ENTRY]
-    assert clock[0] >= CFG.probe.entry_wait_seconds
+    assert clock[0] >= CFG.webull_probe.entry_wait_seconds
 
 
 def test_flatten_deadline(tmp_path):
@@ -252,19 +252,24 @@ def test_resume_late_closes_only_before_the_close(tmp_path, monkeypatch, capsys,
 
 
 def test_flatten_deadline_from_calendar():
-    from tickr.engine.manual import flatten_deadline
-    assert flatten_deadline(CFG, CAL, MONDAY_11) > MONDAY_11
-    late = MONDAY_11.replace(hour=15, minute=59)
-    assert flatten_deadline(CFG, CAL, late) == late
-    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
-    assert flatten_deadline(CFG, CAL, saturday) == saturday
-    # Carried across sessions into an enabled post-market: its flatten, not the regular one.
     from dataclasses import replace as dc_replace
-    post = dc_replace(CFG, session=dc_replace(CFG.session, postmarket_enabled=True,
-                                              carry_across_sessions=True))
+
+    from tickr.engine.manual import flatten_deadline, operator_flatten_deadline
     from tickr.risk.timers import WindowKind, flatten_times
-    last = flatten_times(CAL.day_at(late), post.session)[WindowKind.POST]
-    assert flatten_deadline(post, CAL, late) == last > late
+
+    late = MONDAY_11.replace(hour=15, minute=59)
+    saturday = datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK)
+    # The operator commands' engine cannot hand a trade over at 16:00: the regular flatten.
+    assert operator_flatten_deadline(CFG, CAL, MONDAY_11) > MONDAY_11
+    assert operator_flatten_deadline(CFG, CAL, late) == late
+    assert operator_flatten_deadline(CFG, CAL, saturday) == saturday
+    # The bot's timer: carried across sessions into the enabled post-market, its flatten.
+    last = flatten_times(CAL.day_at(late), CFG.session)[WindowKind.POST]
+    assert flatten_deadline(CFG, CAL, late) == last > late
+    assert flatten_deadline(CFG, CAL, saturday) == saturday
+    regular = dc_replace(CFG, session=dc_replace(CFG.session, premarket_enabled=False,
+                                                 postmarket_enabled=False))
+    assert flatten_deadline(regular, CAL, late) == late
 
 
 def test_refused_close_never_loops(tmp_path):
@@ -341,7 +346,7 @@ def test_default_stop_is_derived_from_the_fill(tmp_path):
     engine = make(tmp_path, market)
     plan = plan_probe(CFG, "ABC", D("10.50"))
     t = engine.open_trade(plan.symbol, plan.quantity, plan.limit_price, plan.stop_price,
-                          plan.planned_loss_usd, CFG.probe.stop_percent_below_fill)
+                          plan.planned_loss_usd, CFG.webull_probe.stop_percent_below_fill)
     market.fill(engine.orders(t)[0].client_order_id, D(1), D("10.00"))  # filled below limit
     for _ in range(2):
         engine.step()

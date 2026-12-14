@@ -1,13 +1,12 @@
 """Probe T8, read only: how Webull shows a halted or non-tradable instrument.
 
 The tradability check (backlog T8, `[risk] tradability_check_enabled`) waits for these facts
-(docs/webull-facts.md): what the snapshot's `trade_status` and `list_status`, the instrument
-profile's `status` (OC, CO, NT seen) and the trade instrument's `trade_policy` and
-`forbid_reason` say for a normal stock, a halted one and an OTC or otherwise non-tradable one.
-`tickr probe-tradability SYMBOL...` reads the snapshot and the profiles of the symbols (one
-request each), then the trade instrument of every profile row, keeps every answer as received in
-`tradability.jsonl` of an evidence folder, and prints the fields above. It sends no orders and
-decides nothing.
+(docs/webull-facts.md): what the instrument profile's `status` (OC, CO, NT seen) and the trade
+instrument's `trade_policy` and `forbid_reason` say for a normal stock, a halted one and an OTC
+or otherwise non-tradable one. `tickr probe-tradability SYMBOL...` reads the profiles of the
+symbols (one request), then the trade instrument of every profile row, keeps every answer as
+received in `tradability.jsonl` of an evidence folder, and prints the fields above. It sends no
+orders and decides nothing.
 """
 
 from __future__ import annotations
@@ -21,10 +20,9 @@ from tickr.data.base import SourceRead
 
 READS_FILE = "tradability.jsonl"
 # The fields each read is printed with (all other keys stay in the evidence file only).
-SNAPSHOT_FIELDS = ("symbol", "trade_status", "list_status", "bid", "ask", "price", "quote_time")
 PROFILE_FIELDS = ("symbol", "instrument_id", "status", "sub_category", "exchange_code")
 TRADE_INSTRUMENT_FIELDS = ("instrument_id", "symbol", "trade_policy", "forbid_reason")
-FIELDS = {"snapshot": SNAPSHOT_FIELDS, "profiles": PROFILE_FIELDS,
+FIELDS = {"profiles": PROFILE_FIELDS,
           "trade-instrument": TRADE_INSTRUMENT_FIELDS}
 DATA_KEY = "data"
 

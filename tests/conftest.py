@@ -8,6 +8,7 @@ import pytest
 import tickr.cli as cli
 import tickr.runtime.__main__ as runtime_main
 import tickr.version as version
+from tickr.runtime.massive_feed import IdleFeed
 
 
 @pytest.fixture(autouse=True)
@@ -21,6 +22,13 @@ def no_real_alert_channels(monkeypatch):
     A test that needs channels builds them itself (tests/runtime/test_alerts.py)."""
     monkeypatch.setattr(cli, "NOTIFIER", lambda cfg: None)
     monkeypatch.setattr(runtime_main, "default_notifier", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def no_market_stream(monkeypatch):
+    """`tickr run` in tests opens no Massive connection: a connected feed that delivers nothing.
+    Tests of the feed itself build `MassiveFeed` with a fake stream."""
+    monkeypatch.setattr(cli, "MARKET_FEED", IdleFeed)
 
 
 @pytest.fixture(autouse=True)

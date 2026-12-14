@@ -4,7 +4,9 @@
 # path (old and new names); "*" also matches "/", so a folder pattern covers new files in it. The
 # list is a floor for the code where a mistake costs most, not a complete inventory: a pull request
 # that matches nothing is triaged by meaning, and the triage sends anything critical to the same
-# model. A new folder or file of such code gets a pattern in the pull request that adds it.
+# model. A new folder or file of such code gets a pattern in the pull request that adds it. Only
+# trading, the broker keys, sign-in, the bot's startup and the review gate belong here; CI, the
+# repository rules, the image's dependencies and training go to the triage.
 
 # Orders, stops, risk, reconciliation, the live loop and startup/recovery.
 src/tickr/broker/*
@@ -24,18 +26,15 @@ config/bot.toml
 src/tickr/auth/*
 config/auth.toml
 config/signin/*
-# The server: image, services and their secrets handling.
+# How the bot and the sign-in service start, restart and receive their secrets on the server.
 Dockerfile
-pyproject.toml
-uv.lock
-ops/*
-# The rules, their enforcers, and the review and release machinery.
-CLAUDE.md
-tests/test_no_*
-tests/test_config.py
+ops/docker/*
+ops/systemd/*
+ops/auth/*
+# The invariants of the code above, and the tests of the Production barrier, the config refusals
+# and the command line.
 tests/test_invariants.py
-tests/test_claude_review_critical.py
-.github/*
+tests/test_config.py
 # The tests and recorded broker responses of the code above: weakening them weakens its protection.
 tests/broker/*
 tests/engine/*
@@ -44,7 +43,6 @@ tests/risk/*
 tests/runtime/*
 tests/api/*
 tests/auth/*
-tests/ops/*
 tests/fixtures/*
 tests/test_store.py
 tests/test_lock.py
@@ -52,3 +50,7 @@ tests/conftest.py
 tests/baseline.py
 tests/funded.py
 tests/rehearsal/*
+# The review gate: the model list above, the review instructions and the workflow that calls the
+# reviewer. Without it here a change that removes this floor would skip the critical-path model.
+.github/claude-review*
+.github/workflows/claude-review.yml

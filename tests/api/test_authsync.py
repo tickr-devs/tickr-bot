@@ -314,9 +314,10 @@ def cfg(tmp_path):
 def test_the_switch_is_off_in_the_shipped_config_and_its_numbers_are_checked(cfg, tmp_path):
     assert settings_from_config(cfg).auth_sync is None
     on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
-    path, fresh, source = settings_from_config(on).auth_sync
-    assert path == tmp_path / cfg.run.data_dir / "auth-sync.json"
-    assert fresh == s.Freshness(120, 30)
+    sync = settings_from_config(on).auth_sync
+    assert sync.checkpoint == tmp_path / cfg.run.data_dir / "auth-sync.json"
+    assert sync.freshness == s.Freshness(120, 30)
+    assert sync.poll_seconds == 20
     for live, most in ((0, 120), (121, 120)):
         bad = replace(cfg, api=replace(cfg.api, auth_sync_live_max_age_seconds=live,
                                        auth_sync_max_age_seconds=most))
@@ -389,13 +390,59 @@ def test_a_different_authority_at_the_provisioning_revision_conflicts(tmp_path):
 
 def test_the_snapshot_source_comes_from_config_and_is_checked(cfg):
     on = replace(cfg, api=replace(cfg.api, auth_sync_enabled=True))
-    *_, source = settings_from_config(on).auth_sync
+    source = settings_from_config(on).auth_sync.source
     assert source == authsocket.Source(Path("/run/tickr-auth-sync/snapshot.sock"), 1501, 2,
                                        1048576)
+    enroll = settings_from_config(on).auth_sync
+    assert enroll.enroll == replace(source, path=Path("/run/tickr-auth-sync/enroll.sock"))
+    assert (enroll.deployment, enroll.recipient) == ("none", "api")
     for key, value in (("auth_sync_socket", "run/snapshot.sock"),
                        ("auth_sync_socket", "/" + "x" * authsocket.SUN_PATH_MAX),
                        ("auth_sync_uid", 0), ("auth_sync_max_snapshot_bytes", 0),
-                       ("auth_sync_timeout_seconds", cfg.api.auth_sync_live_max_age_seconds)):
+                       ("auth_sync_timeout_seconds", cfg.api.auth_sync_live_max_age_seconds),
+                       ("auth_sync_poll_seconds", 0),
+                       ("auth_sync_enroll_socket", "/run/tickr-auth-sync/snapshot.sock"),
+                       ("auth_sync_enroll_socket", "/run/other/enroll.sock"),
+                       ("auth_sync_enroll_socket", "run/enroll.sock"),
+                       ("auth_sync_deployment", ""), ("auth_sync_deployment", "A" * 32),
+                       ("auth_sync_recipient", "web"),
+                       ("auth_sync_poll_seconds", cfg.api.auth_sync_live_max_age_seconds
+                        - cfg.api.auth_sync_timeout_seconds)):
         bad = replace(cfg, api=replace(cfg.api, **{key: value}))
         with pytest.raises(config.ConfigError, match=key):
             settings_from_config(bad)
+
+
+def test_live_is_checked_on_a_snapshot_fetched_at_confirm_time(tmp_path):
+    r, clock, _ = reconciler(tmp_path, start())
+    assert r.snapshot(body(6, dict([OWNER, ADMIN]))) is None
+    assert r.refused("1", live=True) is None  # the cached answer would allow Live
+
+    def failing():
+        raise OSError("socket gone")
+
+    # A failed pull keeps Live off whatever the last snapshot said.
+    assert r.live_refused("1", 1, failing) == s.FETCH_FAILED
+    assert r.live_refused("1", 1, lambda: "{not json") == s.MALFORMED
+    assert r.live_refused("1", 1, lambda: "[" * 100_000) == s.MALFORMED  # nested too deep
+    assert r.live_refused("1", 1, lambda: body(5, dict([OWNER, ADMIN]))) == s.SNAPSHOT_OLDER
+    # The owner role lost since the last poll: refused at once, no event needed.
+    demoted = ("1", (1, True, False, 7))
+    assert r.live_refused("1", 1, lambda: body(7, dict([demoted, ADMIN]))) == s.NOT_ELIGIBLE
+    restored = ("1", (2, True, True, 8))
+    assert r.live_refused("1", 1, lambda: body(8, dict([restored, ADMIN]))) == s.VERSION_BEHIND
+    assert r.live_refused("1", 2, lambda: body(9, dict([restored, ADMIN]))) is None
+    assert r.live_refused("2", 1, lambda: body(10, dict([restored, ADMIN]))) == s.NOT_ELIGIBLE
+    # An applied snapshot still renews freshness for everything else.
+    clock.now += 200
+    assert r.refused("1") == s.STALE
+    assert r.live_refused("1", 2, lambda: body(11, dict([restored, ADMIN]))) is None
+    assert r.refused("1") is None
+
+
+def test_a_checkpoint_file_nested_too_deep_is_unreadable_not_a_crash(tmp_path):
+    path = tmp_path / "auth-sync.json"
+    path.write_text("[" * 100_000, "ascii")
+    with pytest.raises(s.SnapshotError):
+        s.load(path)
+    assert s.Reconciler(path, FRESH, Clock()).refused("1") == s.UNREADABLE

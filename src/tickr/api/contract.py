@@ -81,7 +81,7 @@ class ContractError(ValueError):
     """A document does not match the contract; the single cause is the message."""
 
 
-def _const(value: int) -> Any:
+def _const(value: int | str) -> Any:
     return field(default=value, metadata={"const": value})
 
 
@@ -158,6 +158,10 @@ class StopState(StrEnum):
     PENDING = "pending"  # sent, not yet verified
     MISSING = "missing"  # no working stop: an alert condition
     UNKNOWN = "unknown"  # outcome unknown: broker read in progress
+    # No broker stop acts in this session (pre-market, post-market, or a trade handed to the
+    # regular session until its broker stop is verified): the bot watches the stop itself and
+    # exits by a marketable limit (risk.watched_stop). Added after version 1 shipped.
+    WATCHED = "watched"
 
 
 class SendOutcome(StrEnum):
@@ -511,6 +515,9 @@ class RunFactsV1:
     # Added after v1 shipped (backlog S3): the settings version of each of today's trades in
     # status `trades_today` that has one, as its `trade-opened` row journaled.
     trade_settings_versions: tuple[TradeSettingsVersion, ...] = _added_later(())
+    # Added after v1 shipped: the name of the broker this run trades with, as operator texts
+    # name it (`[brokers.<name>] display_name`).
+    broker_name: str | None = _added_later(None)
 
 
 @dataclass(frozen=True)
@@ -549,6 +556,9 @@ class ServedStatusV1(StatusV1):
     # run facts file is missing, unreadable or of another run, and from an older bot.
     realized_loss_week_usd: Decimal | None = _added_later(None)
     stop_out_streak: int | None = _added_later(None)
+    # Added after v1 shipped: the broker this run trades with (RunFactsV1); null when the run
+    # facts file is missing, unreadable or of another run, and from an older bot.
+    broker_name: str | None = _added_later(None)
 
 
 def _init_values(document: Any, cls: type) -> dict[str, Any]:
@@ -576,7 +586,8 @@ def served_status(status: StatusV1, facts: RunFactsV1 | None) -> ServedStatusV1:
         "trades_today": tuple(_served_trade(t, versions) for t in status.trades_today),
         "protection_in_force": () if facts is None else facts.protection_in_force,
         "realized_loss_week_usd": None if facts is None else facts.realized_loss_week_usd,
-        "stop_out_streak": None if facts is None else facts.stop_out_streak})
+        "stop_out_streak": None if facts is None else facts.stop_out_streak,
+        "broker_name": None if facts is None else facts.broker_name})
 
 
 # ---------------------------------------------------------------- account written by the bot
@@ -1050,7 +1061,19 @@ class CleanCauseKind(StrEnum):
     UNKNOWN_ORDER_OUTCOME = "unknown_order_outcome"  # still unresolved at the day's end
     UNPROTECTED_POSITION = "unprotected_position"  # stop rejected, or no verified stop too long
     SAFETY_EXIT = "safety_exit"  # an exit forced by a safety fault, or an emergency command
-    DAY_END_NOT_CLEAN = "day_end_not_clean"  # the day-end check: not flat, or not agreeing
+    DAY_END_NOT_CLEAN = "day_end_not_clean"  # day-end check: ours left, disagreeing, or open
+
+
+@dataclass(frozen=True)
+class CleanOccurrence:
+    """One time a clean-day cause happened (docs/api.md, "Clean day")."""
+
+    at: datetime  # when it began
+    ended_at: datetime | None  # when it ended (fence cleared, records agreed); null: not known
+    symbol: str | None  # the symbol it is about; null when the journal names none
+    text: str  # the bot's own words for it
+
+    text_codes: tuple[ReasonV1, ...] = _reasons_of("text")
 
 
 @dataclass(frozen=True)
@@ -1060,10 +1083,18 @@ class CleanCause:
     journal_seqs: tuple[int, ...]  # the journal rows (seq) that prove it, oldest first
     # How many of what the kind is about: orders still unresolved (unknown_order_outcome),
     # trades left open at the day-end check (day_end_not_clean; null when its row does not
-    # say), else the faults found (mismatching reconcile passes and fences, and so on).
+    # say), else its occurrences (a fence's stretch once, however many rows show it).
     count: int | None = _added_later(None)
 
     text_codes: tuple[ReasonV1, ...] = _reasons_of("text")
+    symbols: tuple[str, ...] = _added_later(())  # every occurrence's symbol, sorted, once
+    first_at: datetime | None = _added_later(None)  # the first occurrence's start
+    last_at: datetime | None = _added_later(None)  # the last occurrence's start
+    # reconcile_mismatch: seconds of the day the records differed (new entries were held);
+    # unprotected_position: seconds of the day a position had no verified stop. Null for the
+    # other kinds, and when an occurrence has no known end.
+    impact_seconds: int | None = _added_later(None)
+    occurrences: tuple[CleanOccurrence, ...] = _added_later(())  # oldest first
 
 @dataclass(frozen=True)
 class CleanDay:
@@ -1079,6 +1110,9 @@ class CleanDay:
     day_end_seq: int | None  # the date's `day-end` row, if any
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+    # Symbols of positions the bot did not open (manual trades, the owner's) held that date:
+    # never a cause, shown as a plain line.
+    own_symbols: tuple[str, ...] = _added_later(())
 
 class DaySession(StrEnum):
     """What the session calendar says of a New York date (GET /days)."""
@@ -1203,28 +1237,14 @@ class ChartBarV1:
 
 
 @dataclass(frozen=True)
-class ChartPendingV1:
-    """A chart answered before the chart's request budget let it read everything: `read` of
-    `total` parts are in `bars` (sessions for 1d/5d, newest first; the one daily series for
-    1m/3m/1y, so 0 of 1), and asking again after `retry_after_seconds` (the budget's own wait)
-    reads more. The apps draw what is there and say how far it has got."""
-
-    read: int
-    total: int
-    retry_after_seconds: Decimal
-
-
-@dataclass(frozen=True)
 class ChartV1:
     """GET /chart?symbol=&interval=&range=: candles of any US stock from market data, oldest
     first. `source` names the provider; `cached_at` is when the oldest data in the answer was
     read from it (the answer's time when nothing was read); `cause` says why `bars` is empty
-    (null when it is not, and while `pending`); `pending` is null for a complete answer, else
-    how much the spent budget let it read (added after version 1 shipped).
+    (null when it is not).
     `previous_after_candles`: on a 1d range while its session runs, how many after-hours candles
     the session before it had in this interval, so the apps reserve as many slots for today's
-    after-hours (mockup v113); null otherwise, or when the budget did not let it be read (added
-    after version 1 shipped)."""
+    after-hours (mockup v113); null otherwise (added after version 1 shipped)."""
 
     symbol: str
     interval: ChartInterval
@@ -1233,7 +1253,6 @@ class ChartV1:
     cached_at: datetime
     cause: str | None
     bars: tuple[ChartBarV1, ...]
-    pending: ChartPendingV1 | None = _added_later(None)
     previous_after_candles: int | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
@@ -1595,9 +1614,10 @@ class BackupJobV1:
 
 @dataclass(frozen=True)
 class SessionTimesV1:
-    """Today's New York session and the bot's cutoffs from the calendar and [session].
-    `premarket_open` and `extended_close` (the calendar's extended hours, shown, not traded) were
-    added after version 1 shipped."""
+    """Today's New York session and the bot's cutoffs from the calendar and [session]:
+    `last_entry_at` and `flatten_at` are those of the day's last enabled trading window (the
+    post-market's when it is on). `premarket_open` and `extended_close` (the calendar's extended
+    hours) were added after version 1 shipped."""
 
     day: date
     regular_open: datetime
@@ -1625,6 +1645,24 @@ class NextSessionV1:
     regular_open: datetime
     regular_close: datetime
     kind: SessionKind
+
+
+class DayBoundaryKind(StrEnum):
+    """Which edge of the bot's trading day `DayBoundaryV1.at` is."""
+
+    OPENS = "opens"  # the bot's trading day starts then (its first enabled window opens)
+    CLOSES = "closes"  # the bot's trading day ends then (its last enabled window closes)
+
+
+@dataclass(frozen=True)
+class DayBoundaryV1:
+    """The next edge of the bot's trading day after `served_at`: inside the day its end, else
+    the start of the next day the bot trades (a half day only with `half_days_enabled`). The
+    day is the enabled windows of [session], pre-market to post-market. Display only, for the
+    apps' headline countdown: the apps count to `at` and never decide which edge it is."""
+
+    kind: DayBoundaryKind
+    at: datetime
 
 
 @dataclass(frozen=True)
@@ -1881,6 +1919,11 @@ class JobsV1:
     next_session: NextSessionV1 | None = _added_later(None)
     next_session_cause: str | None = _added_later(None)
     next_session_cause_codes: tuple[ReasonV1, ...] = _reasons_of("next_session_cause")
+    # The next edge of the bot's trading day; null with `day_boundary_cause` when the calendar
+    # cannot answer (not covered, invalid, none within [api] next_session_search_days).
+    day_boundary: DayBoundaryV1 | None = _added_later(None)
+    day_boundary_cause: str | None = _added_later(None)
+    day_boundary_cause_codes: tuple[ReasonV1, ...] = _reasons_of("day_boundary_cause")
 
 # ---------------------------------------------------------------- system (read-only)
 
@@ -1897,9 +1940,9 @@ class LinkState(StrEnum):
 
 @dataclass(frozen=True)
 class BrokerLinkV1:
-    """The link to Webull as the bot's status reports it: its last successful broker read and
-    the quote stream's health. `stream` and `last_read_at` are null without a status file;
-    `cause` says why `state` is unknown."""
+    """The bot's links as its status reports them: its last successful broker read (Webull)
+    and the health of the market-data stream (Massive). `stream` and `last_read_at` are null
+    without a status file; `cause` says why `state` is unknown."""
 
     last_read_at: datetime | None
     warn_seconds: Decimal
@@ -2066,7 +2109,7 @@ class ModelV1:
 
 @dataclass(frozen=True)
 class SystemV1:
-    """GET /system: the System card. Portable parts first (the Webull link, the latest
+    """GET /system: the System card. Portable parts first (the broker and stream links, the latest
     preflight, model training), then `host` with the machine's own services, null with
     `host_cause` on a machine without them. Each part null with its cause when its source is
     missing or unreadable. `bot_state` and `status_stale` as in GET /jobs."""
@@ -2106,7 +2149,6 @@ class ReadinessCode(StrEnum):
     PREFLIGHT = "preflight"  # today's preflight of the loaded environment
     UNATTENDED_SAFEGUARD = "unattended_safeguard"  # the watchdog job started today
     KEYS = "keys"  # the environment's credential variables are set (names only)
-    DATA_PROBE = "data_probe"  # chart probe C1 recorded as passed for the environment
     TRADING_ENABLED = "trading_enabled"  # [environments.<name>] trading_enabled
     AUTHORIZATION = "authorization"  # the owner authorization record is valid
 
@@ -2285,6 +2327,14 @@ class LiveActivityState(StrEnum):
     FLAT = "flat"  # nothing open: the activity ends
 
 
+class SilentStops(StrEnum):
+    """A silent bot's footnote on the Live Activity."""
+
+    BROKER = "broker"  # every position has a verified broker stop, in the regular session
+    NONE = "none"  # nothing protects: a stop the bot watches, one not verified, or broker
+    # stops outside the regular session, where they do not act
+
+
 @dataclass(frozen=True)
 class LiveActivityPositionV1:
     """One open position's row of the Live Activity."""
@@ -2297,6 +2347,9 @@ class LiveActivityPositionV1:
     # true only while the broker shows this stop working (StopState.VERIFIED); the silent bot's
     # footnote promises broker stops only when every row's is true
     stop_verified: bool = False
+    # true while the bot itself watches this stop (StopState.WATCHED): a silent bot then
+    # protects nothing, whatever the time. Added after version 1 shipped.
+    stop_watched: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
@@ -2312,6 +2365,16 @@ class LiveActivityContentV1:
     # or bot_silent; open: bot_answering on the first update after a silence
     alarm_symbol: str | None  # alarm: the position whose stop is not confirmed
     status_at: int | None = None  # unix seconds the bot wrote the last status read fresh
+    # bot_silent only: what still protects the positions while the bot is silent, decided by
+    # the watchdog when it pushes (again when the regular session opens or closes); null
+    # otherwise. Added after version 1 shipped.
+    silent_stops: SilentStops | None = _added_later(None)
+    # Unix seconds this content was pushed (start, update or keep-alive), and when the next push
+    # is due at the latest (pushed_at + [live_activity] keepalive_seconds), so the app can count
+    # down to it; null when no push is due (keep-alives off, the silent alarm, the end) and in
+    # content no push has carried yet. Added after version 1 shipped.
+    pushed_at: int | None = _added_later(None)
+    refresh_at: int | None = _added_later(None)
 
     def jsonable(self) -> dict[str, Any]:
         return to_jsonable(self)
@@ -2405,8 +2468,8 @@ class LabReplayV1:
     of its days (it never fetches), optionally compared with a second version. One run at a
     time; only the latest is kept. `summary` when `state` is done; `cause` when failed.
     `versions` and `days` are what a run may ask for; `available_at`: while
-    `[api] lab_replay_outside_session_only` refuses a start in the regular session, its regular
-    close (when a start is allowed again), null when the session rule allows one now."""
+    `[api] lab_replay_outside_session_only` refuses a start in the bot's trading day, its
+    extended close (when a start is allowed again), null when the session rule allows one now."""
 
     state: LabReplayState
     run_id: str | None
@@ -2946,7 +3009,7 @@ class FlowStage(StrEnum):
     STRATEGY = "strategy"  # the active strategy recorded a decision
     RISK = "risk"  # an ENTER that admission took
     ORDER = "order"  # an entry order of a trade opened that day filled
-    STOP = "stop"  # that trade's broker stop was seen working (verified)
+    STOP = "stop"  # that trade's broker stop was seen working (verified), or the bot watched it
 
 
 class FlowStopState(StrEnum):
@@ -2956,6 +3019,13 @@ class FlowStopState(StrEnum):
     PENDING = "pending"  # open today, no such read yet
     NEVER_VERIFIED = "never_verified"  # closed, or a past day, without any such read
     UNKNOWN = "unknown"  # its journal rows cannot be read
+    # No such read, and the trade was held outside the regular session, where no broker stop
+    # acts: the bot watched its stop (StopState.WATCHED). Added after version 1 shipped.
+    WATCHED = "watched"
+    # No such read, and the broker refused one of its stops (the place was refused, or Detail
+    # showed it REJECTED). Takes the place of `pending` and `never_verified`. Added after
+    # version 1 shipped.
+    REFUSED = "refused"
 
 
 class Agreement(StrEnum):
@@ -3332,14 +3402,13 @@ class SymbolState(StrEnum):
     PASSED = "passed"  # through the last stage: in a trade whose stop was seen working
     WAITING = "waiting"  # nothing failed; the next stage has not happened yet (e.g. WATCH)
     DROPPED = "dropped"  # refused at this stage; `cause` and the check or detail say why
-    NOT_REACHED = "not_reached"  # the latest pass stopped before deciding it (bars budget)
+    NOT_REACHED = "not_reached"  # the latest pass stopped before deciding it (delayed data)
 
 
 class NotReachedCause(StrEnum):
     """Why the latest pass stopped before deciding a symbol (`SymbolRowV1.cause` of a
     `not_reached` row): a code the apps translate, never the broker route's own text."""
 
-    REQUEST_BUDGET = "REQUEST_BUDGET"  # a market-data route's request budget was used up
     DELAYED_DATA = "DELAYED_DATA"  # the data provider answered with delayed data
 
 
@@ -3393,8 +3462,7 @@ class SymbolRowV1:
     """That decision's checks, in the strategy's order, rounded like every shown check."""
     checked_at: datetime | None = _added_later(None)
     """When a discovery pass last decided it past the screeners (refused at the quote or bars
-    stage, or kept as a candidate) this session; null when none has. While the request budget
-    stops passes early its age shows how stale a `not_reached` row's last check is."""
+    stage, or kept as a candidate) this session; null when none has."""
 
 
 @dataclass(frozen=True)
@@ -3528,8 +3596,139 @@ class PerformanceV1:
         _reasons_of("average_loss_gross_r_cause"))
     profit_factor_gross_cause_codes: tuple[ReasonV1, ...] = _reasons_of("profit_factor_gross_cause")
 
+# ---------------------------------------------------------------- the live socket (api/live.py)
+
+
+class JsonObject(dict):  # noqa: FURB189 - a marker type: any JSON object, a route's own document
+    """A route's answer carried whole in a live frame: its own schema is the route's."""
+
+
+class JsonBody:
+    """A command's JSON body carried in a live request frame: an object or a list."""
+
+    def __init__(self, value: dict[str, Any] | list[Any]) -> None:
+        self.value = value
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, JsonBody) and other.value == self.value
+
+    __hash__ = None  # type: ignore[assignment] - mutable content
+
+
+class LiveMethod(StrEnum):
+    """The HTTP methods a live request frame may name."""
+
+    GET = "GET"
+    POST = "POST"
+    PUT = "PUT"
+
+
+@dataclass(frozen=True)
+class LiveRequestV1:
+    """App to bot: run one route, answered by a live-reply-v1 with the same id. `path` holds
+    its query as in the URL; `key` is the route's Idempotency-Key (None: none sent); `body`
+    the JSON body of a command (None for a read)."""
+
+    id: str
+    method: LiveMethod
+    path: str
+    key: str | None
+    body: JsonBody | None
+    type: str = _const("request")
+
+
+@dataclass(frozen=True)
+class LiveHaveV1:
+    """A document the app already holds: the epoch it came in and its sha256."""
+
+    epoch: str
+    sha256: str
+
+
+@dataclass(frozen=True)
+class LiveWatchItemV1:
+    """One GET route the app wants pushed, under the app's name for it."""
+
+    watch: str
+    path: str
+    have: LiveHaveV1 | None
+
+
+@dataclass(frozen=True)
+class LiveWatchV1:
+    """App to bot: the whole set of watched routes (it replaces the previous set)."""
+
+    id: str
+    watches: tuple[LiveWatchItemV1, ...]
+    type: str = _const("watch")
+
+
+@dataclass(frozen=True)
+class LiveHelloV1:
+    """Bot to app, first frame: the protocol, this API process's epoch, its clock, when the
+    socket's access token expires (the socket closes then) and the beat and silence limits."""
+
+    protocol: int
+    epoch: str
+    server_now: datetime
+    access_expires_at: datetime | None
+    beat_seconds: Decimal
+    silent_seconds: Decimal
+    type: str = _const("hello")
+
+
+@dataclass(frozen=True)
+class LiveReplyV1:
+    """Bot to app: the answer to one live-request-v1 or live-watch-v1: the HTTP status the
+    route answered, its Retry-After in seconds (None: none) and its JSON body."""
+
+    id: str
+    status: int
+    retry_after_seconds: int | None
+    body: JsonObject
+    type: str = _const("reply")
+
+
+@dataclass(frozen=True)
+class LiveDocV1:
+    """Bot to app: the current answer of one watched route, sent when it changed. `rev` grows
+    by one per doc of the watch within the epoch; `sha256` names the answer (an app's `have`);
+    `built_at` is when it was built; `status` and `body` are the route's answer."""
+
+    watch: str
+    rev: int
+    status: int
+    built_at: datetime
+    sha256: str
+    body: JsonObject
+    type: str = _const("doc")
+
+
+@dataclass(frozen=True)
+class LiveFreshV1:
+    """When one watch was last built, whether or not its answer changed."""
+
+    watch: str
+    built_at: datetime
+
+
+@dataclass(frozen=True)
+class LiveBeatV1:
+    """Bot to app every few seconds: the server's clock and every watch's last build time."""
+
+    server_now: datetime
+    fresh: tuple[LiveFreshV1, ...]
+    type: str = _const("beat")
+
+
 SCHEMA_TYPES: dict[str, type] = {
     "status-v1": StatusV1,
+    "live-request-v1": LiveRequestV1,
+    "live-watch-v1": LiveWatchV1,
+    "live-hello-v1": LiveHelloV1,
+    "live-reply-v1": LiveReplyV1,
+    "live-doc-v1": LiveDocV1,
+    "live-beat-v1": LiveBeatV1,
     "run-facts-v1": RunFactsV1,
     "command-v1": CommandV1,
     "status-response-v1": StatusResponseV1,
@@ -3628,6 +3827,8 @@ def to_jsonable(value: Any, *, derived: bool = True) -> Any:
         return value.isoformat()
     if isinstance(value, tuple | list):
         return [to_jsonable(v, derived=derived) for v in value]
+    if isinstance(value, JsonBody):
+        return value.value
     if isinstance(value, dict):
         return {str(k): to_jsonable(v, derived=derived) for k, v in value.items()}
     raise ContractError(f"cannot encode {type(value).__name__}")
@@ -3715,6 +3916,15 @@ def _decode(where: str, raw: Any, hint: Any, meta: Any = None) -> Any:
         except ValueError as exc:
             allowed = ", ".join(m.value for m in hint)
             raise ContractError(f"{where}: {raw!r} is not one of: {allowed}") from exc
+    if hint is JsonObject:
+        if not isinstance(raw, dict):
+            raise ContractError(f"{where}: expected an object, got {type(raw).__name__}")
+        return JsonObject(raw)
+    if hint is JsonBody:
+        if not isinstance(raw, dict | list):
+            raise ContractError(f"{where}: expected an object or a list, got "
+                                f"{type(raw).__name__}")
+        return JsonBody(raw)
     if hint == Params:
         if not isinstance(raw, dict) or not all(isinstance(v, str) for v in raw.values()):
             raise ContractError(f"{where}: expected an object of strings, got {raw!r}")
@@ -3784,7 +3994,8 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
     if inner is not None:
         return {"anyOf": [_schema(inner), {"type": "null"}]}
     if meta is not None and "const" in meta:
-        return {"type": "integer", "const": meta["const"]}
+        kind = "string" if isinstance(meta["const"], str) else "integer"
+        return {"type": kind, "const": meta["const"]}
     if hint is bool:
         return {"type": "boolean"}
     if hint is int:
@@ -3801,6 +4012,10 @@ def _schema(hint: Any, meta: Any = None) -> dict[str, Any]:
         return {"type": "string", "enum": [m.value for m in hint]}
     if hint == Params:
         return {"type": "object", "additionalProperties": {"type": "string"}}
+    if hint is JsonObject:
+        return {"type": "object"}
+    if hint is JsonBody:
+        return {"anyOf": [{"type": "object"}, {"type": "array"}]}
     if get_origin(hint) is tuple:
         (item,) = [a for a in get_args(hint) if a is not Ellipsis]
         return {"type": "array", "items": _schema(item)}

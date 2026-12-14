@@ -1,8 +1,7 @@
 """The bot-watched stop in the engine (design v2.1 sections 3 and 5): an extended-hours trade
 gets no broker stop, is checked against the book on every pass, a BREACH or BLIND verdict asks
 for its exit once, journaled with the cause, and the exit is SELL LIMIT orders priced from the
-market, re-priced until flat. `open_trade` still refuses extended windows
-(`PROTECTED_WINDOWS`), so these tests open one through that barrier on purpose."""
+market, re-priced until flat."""
 
 from __future__ import annotations
 
@@ -18,11 +17,11 @@ import pytest
 from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
-from tickr.engine import core
 from tickr.engine.core import (
     EXTENDED_EXIT_PRICE,
     HANDED_WATCH_ENDED,
     OUTSIDE_WINDOW,
+    STOP_TRAILED,
     WATCH_VERDICT,
     WINDOW_HANDED_OVER,
     Engine,
@@ -55,27 +54,32 @@ class Rig:
         self.epoch = 1_000_000.0
         self.mono = 500.0
         self.bid: D | None = D("10.00")
-        self.alive = True
         self.ask_gap = D("0.01")
         self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
+        self.stream_up = True  # the Massive market stream's connection
+        self.no_book_yet = False  # reconnected, the symbol's first quote not in yet
         self.store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0,
                                 now=self.now)
         self.engine = Engine(self.store, self.broker, replace(CFG, root=tmp_path), "watch001",
                              lambda: GateResult(True, "t"), clock=lambda: self.epoch,
-                             watch_quote=self.quote, monotonic=lambda: self.mono)
+                             watch_quote=self.quote, monotonic=lambda: self.mono,
+                             market_live=lambda: self.stream_up)
 
     def now(self) -> datetime:
         return datetime.fromtimestamp(self.epoch, UTC)
 
     def quote(self, symbol: str) -> WatchQuote | None:
+        if not self.stream_up or self.no_book_yet:  # as the Massive watch serves a drop: no
+            return WatchQuote(None, stream_down=True)  # book, the stream named
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
         book = Quote(symbol, self.bid, self.bid + self.ask_gap, D(100), D(100), at, at)
         if self.last is None:
-            return WatchQuote(book, self.alive)
+            return WatchQuote(book)
         price, age = self.last
-        return WatchQuote(book, self.alive, price, self.now() - timedelta(seconds=age))
+        print_ = (price, self.now() - timedelta(seconds=age))
+        return WatchQuote(book, prints=(print_,), newest_print=print_)
 
     def run(self, steps: int = 1, every: float = POLL) -> None:
         for _ in range(steps):
@@ -85,7 +89,6 @@ class Rig:
 
     def open(self, monkeypatch: pytest.MonkeyPatch, window: WindowKind = WindowKind.POST,
              qty: str = "2") -> str:
-        monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
         self.engine.recover()
         t = self.engine.open_trade("ABC", D(qty), D(10), D("9.80"), D(1), window=window,
                                    reserved_usd=D(20))
@@ -105,11 +108,13 @@ def rig(tmp_path: Path):
     r.store.close()
 
 
-def test_open_trade_still_refuses_an_extended_window(rig: Rig) -> None:
+def test_open_trade_refuses_an_extended_trade_without_its_reservation(rig: Rig) -> None:
     rig.engine.recover()
-    with pytest.raises(EntryRefused, match="no protection path"):
-        rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
+    with pytest.raises(EntryRefused, match="needs its reservation"):
+        rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST)
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                               reserved_usd=D(20))
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
 
 
 @pytest.mark.parametrize("window", [WindowKind.PRE, WindowKind.POST])
@@ -117,7 +122,7 @@ def test_extended_orders_go_out_session_all_and_no_stop_is_placed(
         rig: Rig, monkeypatch: pytest.MonkeyPatch, window: WindowKind) -> None:
     t = rig.open(monkeypatch, window)
     rig.run(5)
-    assert [r.session for r in rig.broker.sent] == [TradingSession.ALL]
+    assert [r.session for r in rig.broker.sent] == [TradingSession.EXTENDED]
     assert not [o for o in rig.engine.orders(t) if o.leg is Leg.STOP]
     assert rig.engine.trade(t).state is TradeState.OPEN
     assert not any(n.startswith(Fence.UNPROTECTED) for n in rig.engine.fences())
@@ -130,7 +135,7 @@ def test_regular_orders_stay_core(rig: Rig) -> None:
     entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
     rig.broker.fill(entry.client_order_id, D(2), D(10))
     rig.run(3)
-    assert {r.session for r in rig.broker.sent} == {TradingSession.CORE}
+    assert {r.session for r in rig.broker.sent} == {TradingSession.REGULAR}
     assert [o.order_type for o in rig.engine.orders(t) if o.leg is Leg.STOP] == [
         OrderType.STOP_LOSS]
 
@@ -173,6 +178,20 @@ def test_no_book_goes_blind_and_asks_the_exit(rig: Rig, monkeypatch: pytest.Monk
     assert D(str(verdict["last_usable_bid"])) == D("10.00")
 
 
+def test_a_book_unchanged_for_long_above_the_stop_keeps_the_trade(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quiet post-market symbol: Massive sends no quote while the NBBO does not change, so the
+    live subscription's last quote stays the book, however old; no blind exit."""
+    t = rig.open(monkeypatch)
+    quoted = rig.now()
+    book = Quote("ABC", D("10.00"), D("10.02"), D(100), D(100), quoted, quoted)
+    rig.engine.watch_quote = lambda s: WatchQuote(book)
+    rig.run(int(BLIND // POLL) * 20)
+    assert rig.now() - quoted > timedelta(seconds=float(BLIND) * 10)
+    assert rig.engine.trade(t).exit_requested is None
+    assert rig.verdicts(t) == []
+
+
 def test_a_watch_gap_goes_blind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     t = rig.open(monkeypatch)
     rig.run(every=GAP + 1)
@@ -182,7 +201,6 @@ def test_a_watch_gap_goes_blind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_a_working_entry_is_cancelled_on_exit(rig: Rig,
                                               monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(4), D(10), D("9.80"), D(1), window=WindowKind.PRE,
                               reserved_usd=D(40))
@@ -202,7 +220,6 @@ def test_no_partial_sale_outside_the_regular_session(rig: Rig,
 
 
 def test_nothing_held_is_not_watched(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.POST,
                               reserved_usd=D(20))
@@ -227,7 +244,7 @@ def test_exit_is_a_limit_all_priced_under_the_bid(rig: Rig,
     t = breach(rig, monkeypatch)
     [sell] = exit_sells(rig)
     assert sell.order_type is OrderType.LIMIT
-    assert sell.session is TradingSession.ALL
+    assert sell.session is TradingSession.EXTENDED
     assert sell.quantity == D(2)
     assert sell.limit_price == D("9.65")  # 9.70 less 0.5 %, down to the cent
     [row] = [r.body for r in rig.store.journal(EXTENDED_EXIT_PRICE, t)]
@@ -444,7 +461,7 @@ def test_a_broker_ended_attempt_is_fenced_at_once(
 def test_every_step_refreshes_the_watched_books_the_drain_too(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[list[str]] = []
-    rig.engine.watch_refresh = lambda symbols, _handed: asked.append(symbols)
+    rig.engine.watch_refresh = lambda symbols, _handed, _books: asked.append(symbols)
     t = rig.open(monkeypatch)
     asked.clear()
     rig.engine.shutdown_pending()
@@ -542,7 +559,7 @@ def test_at_0930_an_open_pre_market_trade_gets_a_broker_stop(
     rig.run(3)
     [stop] = stops(rig, t)
     assert stop.order_type is OrderType.STOP_LOSS and stop.stop_price == D("9.80")
-    assert rig.broker.sent[-1].session is TradingSession.CORE
+    assert rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def test_after_0930_the_watch_runs_until_the_broker_stop_is_verified(
@@ -599,7 +616,7 @@ def test_at_0930_a_working_pre_market_exit_is_cancelled_then_closed_at_market(
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
     market = [o for o in rig.engine.orders(t) if o.leg is Leg.EXIT
               and o.order_type is OrderType.MARKET]
-    assert market and rig.broker.sent[-1].session is TradingSession.CORE
+    assert market and rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def open_regular(rig: Rig) -> str:
@@ -625,16 +642,82 @@ def test_at_1600_a_regular_trade_drops_its_stop_and_is_watched_in_the_post_marke
     rig.run(CONFIRM + 3)
     assert rig.verdicts(t)[-1]["verdict"] == "breach"
     sell = exit_sells(rig)[-1]  # after the broker stop (a SELL STOP_LOSS, cancelled)
-    assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.ALL
+    assert sell.order_type is OrderType.LIMIT and sell.session is TradingSession.EXTENDED
 
 
-def test_at_1600_the_first_check_needs_a_usable_book_above_the_stop(rig: Rig) -> None:
+def refreshed_only(rig: Rig) -> list[list[str]]:
+    """As the real feed: a symbol has a quote only when the pass's refresh named it."""
+    asked: list[list[str]] = []
+    serve = rig.quote
+    rig.engine.watch_refresh = lambda symbols, _handed, books: asked.append(
+        [*symbols, *(f"book:{b}" for b in books)])
+    rig.engine.watch_quote = lambda symbol: (
+        serve(symbol) if asked and symbol in asked[-1] else None)
+    return asked
+
+
+def regular_until_1600(rig: Rig) -> str:
+    """A regular trade this run passes in the open regular session, then 16:00."""
     t = open_regular(rig)
-    guard(rig, WindowKind.POST)
-    rig.bid = None  # no book at the change: as after an outage, blind at once
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    return t
+
+
+def test_at_1600_the_handing_pass_reads_the_regular_trades_book_and_holds(rig: Rig) -> None:
+    t = open_regular(rig)
+    asked = refreshed_only(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.run()
+    assert "ABC" in asked[-1]
+    assert rig.verdicts(t) == []  # held: only an exit verdict is journaled
+    rig.run(3)
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
+    assert rig.engine.trade(t).exit_requested is None
+
+
+def test_at_1600_no_book_is_blind_only_after_the_blind_time(rig: Rig) -> None:
+    """The broker stop protected the trade until the change: no outage, the blind clock
+    starts at the change."""
+    t = regular_until_1600(rig)
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).exit_requested is None
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+
+
+def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(
+        rig: Rig) -> None:
+    """Nothing watched the trade while the process was down across 16:00: an outage."""
+    t = regular_until_1600(rig)
+    rig.bid = None
+    rig.engine.recover()
     rig.run()
     assert rig.verdicts(t)[0]["verdict"] == "blind"
-    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
+def test_at_1600_a_regular_trade_without_a_protecting_stop_needs_a_book_at_once(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = regular_until_1600(rig)
+    monkeypatch.setattr(rig.engine, "protects", lambda row: False)  # no stop verified
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) and rig.verdicts(t)[0]["verdict"] == "blind"
+
+
+def test_in_the_regular_session_a_regular_trade_is_followed_for_its_book_only(
+        rig: Rig) -> None:
+    open_regular(rig)
+    asked = refreshed_only(rig)
+    guard(rig, WindowKind.REGULAR)
+    rig.run()
+    assert asked[-1] == ["book:ABC"]
 
 
 def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays_book(
@@ -659,7 +742,6 @@ def test_next_day_a_trade_held_overnight_is_exited_in_the_pre_market_from_todays
 
 def test_at_0930_a_partly_filled_pre_market_entry_is_cancelled_and_the_rest_protected(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(core, "PROTECTED_WINDOWS", frozenset(WindowKind))
     rig.engine.recover()
     t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
                               reserved_usd=D(20))
@@ -720,7 +802,7 @@ def test_a_bot_the_watchdog_started_still_watches_exits_and_hands_over(
     rig.run(4)
     assert rig.engine.order(limit.client_order_id).broker_state is OrderState.CANCELLED
     assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
-    assert rig.broker.sent[-1].session is TradingSession.CORE
+    assert rig.broker.sent[-1].session is TradingSession.REGULAR
 
 
 def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_read(
@@ -729,7 +811,7 @@ def test_from_0930_until_the_stop_is_verified_the_symbol_is_handed_to_the_ticks_
     snapshot has none), from the time the hand-over began until the broker stop is verified."""
     asked: list[dict] = []
     t = rig.open(monkeypatch, WindowKind.PRE)
-    rig.engine.watch_refresh = lambda _symbols, handed: asked.append(dict(handed))
+    rig.engine.watch_refresh = lambda _symbols, handed, _books: asked.append(dict(handed))
     rig.run()
     assert asked[-1] == {}  # still the pre-market
     guard(rig, WindowKind.REGULAR)
@@ -748,7 +830,6 @@ def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_boo
     t = rig.open(monkeypatch, WindowKind.PRE)
     guard(rig, WindowKind.REGULAR)
     rig.broker.script("refuse")  # the broker stop does not go out
-    rig.alive = False
     cross = [(D("9.70"), rig.now() - timedelta(seconds=40 + i))
              for i in range(CONFIRM)]
     book = rig.quote
@@ -767,7 +848,6 @@ def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_no
     t = rig.open(monkeypatch, WindowKind.PRE)
     guard(rig, WindowKind.REGULAR)
     rig.broker.script("refuse")  # the broker stop does not go out
-    rig.alive = False
     first = (D("9.70"), rig.now() - timedelta(seconds=30))
     book, calls = rig.quote, []
 
@@ -785,3 +865,195 @@ def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_no
     assert len(calls) == 3
     assert [r.body["cause"] for r in rig.store.journal("exit-requested", t)] == [
         "watched-stop-breach"]
+
+
+def test_a_bid_above_the_stop_trails_it_up_by_the_risk_distance(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)  # filled at 10, stop 9.80: the distance is 0.20
+    rig.bid = D("10.50")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    [row] = rig.store.journal(STOP_TRAILED, t)
+    assert (D(str(row.body["from"])), D(str(row.body["to"])), D(str(row.body["distance"]))) == (
+        D("9.80"), D("10.30"), D("0.20"))
+
+
+def test_a_trailed_stop_never_moves_down_and_keeps_its_first_distance(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    rig.bid = D("10.40")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    rig.bid = D("11.00")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("10.80")  # 0.20 again, not fill less 10.30
+    assert len(rig.store.journal(STOP_TRAILED, t)) == 2
+
+
+def test_a_breach_is_measured_against_the_trailed_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    rig.bid = D("10.20")  # above the entry's stop, under the trailed one
+    rig.run(CONFIRM + 1)
+    assert rig.verdicts(t)[-1]["verdict"] == "breach"
+    assert rig.engine.trade(t).exit_requested == "watched-stop-breach"
+
+
+def test_a_bid_with_no_book_this_check_trails_nothing(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.bid = None
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("9.80")
+    assert not rig.store.journal(STOP_TRAILED, t)
+
+
+def test_trailing_off_keeps_the_entry_stop(tmp_path: Path,
+                                           monkeypatch: pytest.MonkeyPatch) -> None:
+    rig = Rig(tmp_path)
+    off = replace(rig.engine.config, session=replace(rig.engine.config.session,
+                                                     extended_stop_trails=False))
+    monkeypatch.setattr(rig.engine, "config", off)
+    t = rig.open(monkeypatch)
+    rig.bid = D("10.50")
+    rig.run()
+    assert rig.engine.trade(t).stop_price == D("9.80")
+    rig.store.close()
+
+
+def test_at_0930_the_broker_stop_is_the_trailed_one(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    rig.bid = D("10.50")
+    rig.run()
+    guard(rig, WindowKind.REGULAR)
+    rig.run(3)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.30")
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    rig.bid = D("11.00")  # from now the broker stop trails, by the same risk distance (0.20)
+    rig.run(6)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.80")
+    assert rig.engine.trade(t).stop_price == D("10.80")
+
+
+def test_a_stop_derived_from_the_fill_never_undoes_a_trailed_stop(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig.engine.recover()
+    # Filled at the limit: the 2 % stop equals its bound, so no stop-from-fill row is written.
+    t = rig.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20), stop_percent_below_fill=D(2))
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    rig.broker.fill(entry.client_order_id, D(2), D(10))
+    rig.run()
+    rig.bid = D("10.50")
+    rig.run(3)
+    assert rig.engine.trade(t).stop_price == D("10.30")
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    [stop] = stops(rig, t)
+    assert stop.stop_price == D("10.30")
+
+
+def test_strategies_keep_the_entry_stop_as_their_risk(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    assert rig.engine.entry_stop(rig.engine.trade(t)) == D("9.80")
+    rig.bid = D("10.50")
+    rig.run()
+    trade = rig.engine.trade(t)
+    assert (trade.stop_price, rig.engine.entry_stop(trade)) == (D("10.30"), D("9.80"))
+
+
+def test_a_trade_handed_to_the_post_market_reserves_its_whole_position(rig: Rig) -> None:
+    t = open_regular(rig)
+    assert rig.engine.trade(t).reserved_usd is None  # a broker stop: its planned loss
+    guard(rig, WindowKind.POST)
+    rig.run(3)
+    trade = rig.engine.trade(t)
+    entry = [o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY][0]
+    held = entry.filled_quantity * entry.average_fill_price
+    assert trade.trading_window is WindowKind.POST and trade.reservation == held
+    [row] = rig.store.journal(WINDOW_HANDED_OVER, t)
+    assert D(str(row.body["reserved_usd"])) == held
+
+
+def test_watches_stop_names_who_protects_the_trade_for_the_operator(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    assert rig.engine.watches_stop(rig.engine.trade(t))  # pre-market: the bot watches it
+    guard(rig, WindowKind.REGULAR)
+    rig.broker.script("refuse")  # handed over, its broker stop not out yet
+    rig.run()
+    assert rig.engine.trade(t).trading_window is WindowKind.REGULAR
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    regular = rig.engine.open_trade("XYZ", D(2), D(10), D("9.80"), D(1))
+    assert not rig.engine.watches_stop(rig.engine.trade(regular))
+
+
+def test_once_its_broker_stop_is_verified_the_bot_no_longer_watches_it(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    guard(rig, WindowKind.REGULAR)
+    rig.run(4)
+    assert any(rig.engine.protects(s) for s in stops(rig, t))
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_bot_does_not_claim_a_watch_it_cannot_act_on(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch, WindowKind.PRE)
+    box = guard(rig, WindowKind.PRE)
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = None  # no window open at all: nothing can be sent for it
+    rig.run()
+    assert any(n.startswith(Fence.HELD_OUTSIDE_SESSIONS) for n in rig.engine.fences())
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+    box[0] = WindowKind.PRE
+    rig.run()
+    assert rig.engine.watches_stop(rig.engine.trade(t))
+    rig.engine.request_exit(t, "test")  # exiting: the watch is dropped, only the close works
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.EXITING
+    assert not rig.engine.watches_stop(rig.engine.trade(t))
+
+
+def test_the_market_stream_down_fences_entries_and_waits_one_reconnect(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN in rig.engine.fences()
+    down_blind = float(CFG.session.extended_stream_down_blind_seconds)
+    rig.run(int(BLIND / POLL) + 1)
+    assert rig.engine.trade(t).state is TradeState.OPEN  # past the 30 s limit, still waiting
+    rig.stream_up = True
+    rig.run()
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    rig.stream_up = False
+    rig.run(int(down_blind / POLL) + 2)
+    verdicts = [v["verdict"] for v in rig.verdicts(t)]
+    assert "blind" in verdicts
+
+
+def test_a_reconnect_after_the_release_pause_with_a_late_first_quote_holds(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream drops, logs in again after the 30 s release pause and the symbol's first
+    quote comes a few seconds later: one reconnect, no exit."""
+    t = rig.open(monkeypatch)
+    rig.stream_up = False
+    rig.run(int(31 / POLL) + 1)
+    rig.stream_up, rig.no_book_yet = True, True
+    rig.run(int(4 / POLL) + 1)
+    assert Fence.MARKET_FEED_DOWN not in rig.engine.fences()
+    rig.no_book_yet = False
+    rig.run()
+    assert rig.engine.trade(t).state is TradeState.OPEN
+    assert "blind" not in [v["verdict"] for v in rig.verdicts(t)]

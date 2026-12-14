@@ -1,4 +1,4 @@
-"""Manual (stage 3) trades: one protected trade on command, with the [probe] limits.
+"""Manual (stage 3) trades: one protected trade on command, with the [brokers.webull.probe] limits.
 
 `plan_probe` and `check_window` refuse instead of guessing. `run_until_closed` drives an
 engine until every open trade is closed, asking for an exit when the entry does not fill in
@@ -37,11 +37,11 @@ class ManualPlan:
 
 def plan_probe(config: Config, symbol: str, limit_price: Decimal,
                stop_price: Decimal | None = None, quantity: Decimal | None = None) -> ManualPlan:
-    """Check a manual entry against [probe]. Without --stop the planned stop is
+    """Check a manual entry against [brokers.webull.probe]. Without --stop the planned stop is
     `stop_percent_below_fill` below the LIMIT (the worst case, used for the planned-loss
     check); the engine then places the stop that percentage below the actual FILL,
     which is never lower than this bound."""
-    probe = config.probe
+    probe = config.webull_probe
     qty = Decimal(probe.quantity) if quantity is None else quantity
     if qty <= 0 or qty != qty.to_integral_value() or qty > probe.quantity:
         raise ManualRefused(f"quantity must be a whole number from 1 to {probe.quantity}")
@@ -76,9 +76,10 @@ def check_window(config: Config, calendar: SessionCalendar, now: datetime) -> da
     if not day.in_regular_session(now):
         raise ManualRefused("outside the regular session")
     local = now.astimezone(NEW_YORK).time()
-    if not _wall(config.probe.window_start) <= local <= _wall(config.probe.window_end):
+    window = config.webull_probe
+    if not _wall(window.window_start) <= local <= _wall(window.window_end):
         raise ManualRefused(
-            f"outside the probe window {config.probe.window_start}-{config.probe.window_end} ET")
+            f"outside the probe window {window.window_start}-{window.window_end} ET")
     times = day.session_times(config.session.last_entry_minutes_before_close,
                               config.session.flatten_minutes_before_close)
     if now >= times.last_entry:
@@ -87,16 +88,30 @@ def check_window(config: Config, calendar: SessionCalendar, now: datetime) -> da
 
 
 def flatten_deadline(config: Config, calendar: SessionCalendar, now: datetime) -> datetime:
-    """Today's last flatten time: that of the day's last enabled window (the regular session's
-    as shipped; the post-market's when it is enabled, since trades are carried on until it);
-    `now` (exit at once) when today has no session or that time has passed. Used by
-    resume/exit and the session timer so a trade never stays overnight."""
+    """Today's last flatten time: that of the day's last enabled window (the post-market's
+    when it is enabled, since trades are carried on until it); `now` (exit at once) when today
+    has no session or that time has passed. Used by the bot's session timer so a trade never
+    stays overnight; the operator commands use `operator_flatten_deadline`."""
     try:
         times = flatten_times(calendar.day_at(now), config.session)
     except CalendarRefused:
         return now
     last = max(times.values())
     return now if now >= last else last
+
+
+def operator_flatten_deadline(config: Config, calendar: SessionCalendar,
+                              now: datetime) -> datetime:
+    """The flatten time of the operator commands (resume, exit, the probes): the regular
+    session's, whatever windows are enabled. Their engine has no window clock and no watch
+    quotes, so it never hands a trade over at 16:00 and cannot protect one after it; `now`
+    (exit at once) when today has no session or that time has passed."""
+    try:
+        times = calendar.day_at(now).session_times(config.session.last_entry_minutes_before_close,
+                                                   config.session.flatten_minutes_before_close)
+    except CalendarRefused:
+        return now
+    return now if now >= times.flatten else times.flatten
 
 
 def close_refusal(config: Config, calendar: SessionCalendar | None,
@@ -158,7 +173,9 @@ def run_until_closed(engine: Engine, *, sleep: Callable[[float], None],
                 notify(f"needs the operator: {name}: {cause}")
         waiting = [t.trade_id for t in trades
                    if any(f"{f}:{t.trade_id}" in fences for f in CLOSE_WAITS)
-                   and f"{Fence.UNPROTECTED}:{t.trade_id}" not in fences]
+                   and f"{Fence.UNPROTECTED}:{t.trade_id}" not in fences
+                   and not any(o.leg is Leg.EXIT and o.live
+                               for o in engine.orders(t.trade_id))]
         if len(waiting) == len(trades):
             return waiting
         for trade in trades:
@@ -170,7 +187,7 @@ def run_until_closed(engine: Engine, *, sleep: Callable[[float], None],
             elif flatten_at is not None and now() >= flatten_at:
                 engine.request_exit(trade.trade_id, "session-flatten")
             elif (trade.state is TradeState.OPENING and entry.filled_quantity == 0
-                  and monotonic() - started >= config.probe.entry_wait_seconds):
+                  and monotonic() - started >= config.webull_probe.entry_wait_seconds):
                 engine.request_exit(trade.trade_id, "entry-not-filled-in-time")
             elif (trade.state is TradeState.OPEN
                   and f"{Fence.UNPROTECTED}:{trade.trade_id}" not in fences

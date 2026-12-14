@@ -19,8 +19,9 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
-SCHEMA_VERSION = 10  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 12  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -224,6 +225,37 @@ DROP TRIGGER revision_accounts_update;
                         "accounts", "NEW.id") + "\n" + _revision_trigger(
     "passkeys_update", "UPDATE OF credential_id, account_id, user_handle, public_key",
     "passkeys", "NEW.account_id") + "\n"
+# Added in version 11: each revoke event carries the store revision of the change that queued it
+# (written by `advance` in that transaction, after the outbox row's own revision step), so the
+# trading API holds the account until it has applied a complete snapshot at or past it. A
+# revision, once set, never changes. Rows queued before this version get one step past the
+# store's revision at this migration, so at or past the change each stands for, possibly many
+# steps past it (an event read as later than it was only holds its account longer; never
+# shorter).
+SCHEMA_11 = """
+ALTER TABLE outbox ADD COLUMN revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0);
+UPDATE authority SET revision = revision + 1 WHERE EXISTS (SELECT 1 FROM outbox);
+UPDATE outbox SET revision = (SELECT revision FROM authority);
+CREATE TRIGGER outbox_revision_fixed BEFORE UPDATE OF revision ON outbox
+WHEN OLD.revision != 0 BEGIN SELECT RAISE(ABORT, 'an event revision never changes'); END;
+"""
+# Added in version 12: the one-time enrollment of each recipient of the authority (the trading
+# API's checkpoint), claimed in the transaction that renders its first snapshot and committed
+# before that snapshot is sent. A claim is never changed or removed here: a lost answer leaves
+# it claimed, so a second first-use authorization is never issued (recovery is its own step).
+SCHEMA_12 = """
+CREATE TABLE enrollments (
+  recipient TEXT PRIMARY KEY CHECK (length(recipient) > 0),
+  deployment TEXT NOT NULL CHECK (length(deployment) > 0),
+  claim TEXT NOT NULL UNIQUE,
+  revision INTEGER NOT NULL CHECK (revision >= 0),
+  claimed_at TEXT NOT NULL
+);
+CREATE TRIGGER enrollments_fixed BEFORE UPDATE ON enrollments
+BEGIN SELECT RAISE(ABORT, 'an enrollment never changes'); END;
+CREATE TRIGGER enrollments_kept BEFORE DELETE ON enrollments
+BEGIN SELECT RAISE(ABORT, 'an enrollment is never removed'); END;
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -236,7 +268,9 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               6: SCHEMA_7,
               7: SCHEMA_8,
               8: SCHEMA_9,
-              9: SCHEMA_10}
+              9: SCHEMA_10,
+              10: SCHEMA_11,
+              11: SCHEMA_12}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -256,6 +290,20 @@ class Account:
     role: str
     active: bool
     security_version: int = 0  # rises with every security change; in every grant (`sv`)
+
+
+class Event(NamedTuple):
+    """One revoke event as the sender posts it (tickr.auth.revoker)."""
+    event_id: str
+    account: str
+    version: int  # the account's security version the change raised it to
+    cause: str
+    generation: str  # the store's identity (authority.generation; never changes)
+    revision: int  # the store revision of the change (outbox.revision; never changes)
+
+
+EVENT_COLUMNS = ("o.event_id, o.account_id, o.version, o.cause, "
+                 "(SELECT generation FROM authority), o.revision")
 
 
 @dataclass(frozen=True)
@@ -404,9 +452,14 @@ class Ceremony:
         version = self.db.execute("UPDATE accounts SET security_version = security_version + 1 "
                                   "WHERE id = ? RETURNING security_version",
                                   (account_id,)).fetchone()[0]
-        self.db.execute("INSERT INTO outbox VALUES (?, ?, ?, ?, ?, NULL)",
-                        (secrets.token_hex(EVENT_ID_BYTES), account_id, version, cause,
-                         now.isoformat()))
+        event_id = secrets.token_hex(EVENT_ID_BYTES)
+        self.db.execute("INSERT INTO outbox (event_id, account_id, version, cause, created_at) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (event_id, account_id, version, cause, now.isoformat()))
+        # The revision after the row's own step (revision_outbox_insert): a complete snapshot
+        # at or past it includes this change.
+        self.db.execute("UPDATE outbox SET revision = (SELECT revision FROM authority) "
+                        "WHERE event_id = ?", (event_id,))
         self.end_pending_of(account_id)  # no ceremony started before the change finishes
         self.void_email_codes(account_id)
         return version
@@ -416,10 +469,10 @@ class Ceremony:
         return self.db.execute("SELECT 1 FROM outbox WHERE account_id = ? AND delivered_at IS "
                                "NULL LIMIT 1", (account_id,)).fetchone() is not None
 
-    def undelivered(self) -> list[tuple[str, str, int, str]]:
-        """(event id, account, version, cause) of every unacknowledged event, oldest first."""
-        return [tuple(r) for r in self.db.execute(
-            "SELECT event_id, account_id, version, cause FROM outbox WHERE delivered_at IS NULL "
+    def undelivered(self) -> list[Event]:
+        """Every unacknowledged event, oldest first."""
+        return [Event(*r) for r in self.db.execute(
+            f"SELECT {EVENT_COLUMNS} FROM outbox o WHERE delivered_at IS NULL "
             "ORDER BY created_at, version")]
 
     def authority(self) -> tuple[str, int]:
@@ -438,11 +491,24 @@ class Ceremony:
             "(SELECT MIN(created_at) FROM outbox o WHERE o.account_id = a.id "
             "AND o.delivered_at IS NULL) FROM accounts a ORDER BY a.id")]
 
-    def newest_events(self) -> list[tuple[str, str, int, str]]:
+    def enrollment(self, recipient: str) -> tuple[str, str, int, str] | None:
+        """The recipient's enrollment claim: (deployment, claim, revision, claimed_at), or
+        None when it was never enrolled."""
+        row = self.db.execute("SELECT deployment, claim, revision, claimed_at FROM enrollments "
+                              "WHERE recipient = ?", (recipient,)).fetchone()
+        return None if row is None else (str(row[0]), str(row[1]), int(row[2]), str(row[3]))
+
+    def claim_enrollment(self, recipient: str, deployment: str, claim: str, revision: int,
+                         now: datetime) -> None:
+        """Record the recipient's one enrollment (a second raises sqlite3.IntegrityError)."""
+        self.db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?, ?)",
+                        (recipient, deployment, claim, revision, now.isoformat()))
+
+    def newest_events(self) -> list[Event]:
         """Each account's newest event, delivered or not (sent again at every start, so a
         trading API restored from an older backup gets its floor back)."""
-        return [tuple(r) for r in self.db.execute(
-            "SELECT event_id, account_id, version, cause FROM outbox o WHERE version = "
+        return [Event(*r) for r in self.db.execute(
+            f"SELECT {EVENT_COLUMNS} FROM outbox o WHERE version = "
             "(SELECT MAX(version) FROM outbox WHERE account_id = o.account_id) "
             "ORDER BY account_id")]
 

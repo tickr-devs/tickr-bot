@@ -23,7 +23,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 # Protocol constants of the calendar file format (not tunable values).
-SCHEMA = "webull-us-equity-session-calendar-v1"
+SCHEMA = "us-equity-session-calendar-v1"
 MARKET = "US"
 TIMEZONE_NAME = "America/New_York"
 NEW_YORK = ZoneInfo(TIMEZONE_NAME)
@@ -99,6 +99,12 @@ class MarketDay:
         """True when `instant` is in [regular_open, regular_close)."""
         _require_aware(instant)
         return self.regular_open <= instant < self.regular_close
+
+    def in_trading_day(self, instant: datetime) -> bool:
+        """True when `instant` is in [premarket_open, extended_close): the hours the bot runs
+        and may trade, pre-market to post-market."""
+        _require_aware(instant)
+        return self.premarket_open <= instant < self.extended_close
 
     def before_close(self, minutes: int) -> datetime:
         """Regular close minus `minutes`; refused unless strictly after the regular open."""
@@ -240,17 +246,6 @@ class SessionCalendar:
         raise CalendarRefused(
             CalendarCause.OUT_OF_COVERAGE, f"{ny_date.isoformat()} is not covered by any file"
         )
-
-
-def market_quiet(calendar: SessionCalendar, instant: datetime) -> bool:
-    """True when no session of any kind runs at `instant`: outside [pre-market open, extended
-    close) of its New York day, or on a weekend or holiday. A day the calendar cannot answer
-    (outside its coverage, an invalid file) is never quiet."""
-    try:
-        day = calendar.day_at(instant)
-    except CalendarRefused as refused:
-        return refused.cause in (CalendarCause.WEEKEND, CalendarCause.HOLIDAY)
-    return not day.premarket_open <= instant < day.extended_close
 
 
 def ny_date_of(instant: datetime) -> date:

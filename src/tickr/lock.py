@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 
 LOCK_FILE = "tickr.lock"  # the bot's lock file under [run] data_dir
+# `tickr maintain`'s own lock file beside it: two maintenance runs never overlap.
+MAINTAIN_LOCK_FILE = "maintain.lock"
 
 
 class AlreadyRunning(RuntimeError):

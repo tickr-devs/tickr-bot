@@ -12,6 +12,7 @@ from decimal import Decimal as D
 import pytest
 
 from tickr.broker.base import BrokerFill, CashTrade
+from tickr.broker.fake import WEBULL_CAPABILITIES as ROWS
 from tickr.broker.fake import FakeBroker
 from tickr.engine.core import EXACT_FILL_PRICE, OrderRow
 from tickr.runtime import entries
@@ -171,10 +172,10 @@ def test_900_of_918_shares_is_not_the_whole_fill(tmp_path):
     # the row count (two rows, one filled order) refuses it.
     part = CashTrade("ABC", "BUY", D("-220.41"), bot.now)
     rest = CashTrade("ABC", "BUY", D("-4.4082"), bot.now.replace(second=1))
-    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(part, rest))) is None
-    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(part,))) is not None
+    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(part, rest)), ROWS) is None
+    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(part,)), ROWS) is not None
     whole = CashTrade("ABC", "BUY", D("-224.8182"), bot.now)
-    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(whole,)))[0] == D("0.2449")
+    assert exact_fill(entry, fill, Balances(fills=(fill,), cash=(whole,)), ROWS)[0] == D("0.2449")
 
 
 def test_a_history_row_with_another_quantity_is_ignored(tmp_path):
@@ -208,8 +209,8 @@ def test_an_order_still_working_is_not_recorded(tmp_path):
     fill = BrokerFill(entry.client_order_id, "ABC", "BUY", "LIMIT", D(2), D(10), bot.now, D(0))
     for state in (None, OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED):
         working = replace(entry, broker_state=state)
-        assert exact_fill(working, fill, reads.snapshot()) is None
-    assert exact_fill(entry, fill, reads.snapshot()) is not None
+        assert exact_fill(working, fill, reads.snapshot(), ROWS) is None
+    assert exact_fill(entry, fill, reads.snapshot(), ROWS) is not None
 
 
 def test_a_non_positive_price_is_refused(tmp_path):

@@ -1,6 +1,6 @@
 """The entry desk's tradability read (backlog T8) on the fake broker: read only when the check
 is on and every earlier check admitted the entry; a refusal sends nothing; exits are never
-checked. Every Tradability here is SYNTHETIC, not a recorded Webull answer."""
+checked. Every Tradability here is SYNTHETIC, not a recorded broker answer."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from tickr.broker.fake import FakeBroker
 from tickr.runtime.entries import EntryDesk
 from tickr.strategy.base import Verdict
 from tickr.types import Tradability
+from tickr.types import TradabilityState as S
 
 from .test_entries import CFG, GATE_OPEN, Desk, decision, quote
 
@@ -30,7 +31,7 @@ def desk(tmp_path, broker: FakeBroker | None = None, cfg=ON) -> Desk:
 
 
 def answer(**changes) -> Tradability:
-    return replace(Tradability("ABC", "OC", "ALL", None), **changes)
+    return replace(Tradability("ABC", S.OPEN), **changes)
 
 
 def test_off_reads_nothing(tmp_path):
@@ -47,9 +48,9 @@ def test_on_and_tradable_opens_the_trade_after_one_read(tmp_path):
 
 
 @pytest.mark.parametrize("given, cause", [
-    (answer(trade_policy="CLOSE_ONLY"), "INSTRUMENT_CLOSE_ONLY"),
-    (answer(trade_policy="DENIED"), "INSTRUMENT_DENIED"),
-    (answer(trade_policy="HALTED"), "INSTRUMENT_HALTED"),
+    (answer(state=S.CLOSE_ONLY), "INSTRUMENT_CLOSE_ONLY"),
+    (answer(state=S.DENIED), "INSTRUMENT_DENIED"),
+    (answer(state=S.HALTED), "INSTRUMENT_HALTED"),
     (None, "TRADABILITY_UNKNOWN"),  # the fake raises BrokerError: the read failed
 ])
 def test_on_refuses_sends_nothing_and_skips_the_balance(tmp_path, given, cause):
@@ -85,7 +86,7 @@ def test_exits_are_never_blocked(tmp_path):
     d.broker.fill(d.engine.orders(trade.trade_id)[0].client_order_id, D(10), D("10.05"))
     for _ in range(3):
         d.engine.step()
-    d.broker.tradable["ABC"] = answer(trade_policy="CLOSE_ONLY")
+    d.broker.tradable["ABC"] = answer(state=S.CLOSE_ONLY)
     reads = d.broker.tradability_reads
     record = d.decide(decision(Verdict.EXIT))
     assert record.admission == "not_applicable"

@@ -12,7 +12,6 @@ import pytest
 import test_arrival as ta  # the arrival tests' fake stream, clock and synthetic capture
 
 from tickr import cli, config
-from tickr.data.base import FakeMarketData
 from tickr.model import arrival, massive, streamday
 from tickr.model.errors import ModelRefused
 
@@ -36,7 +35,7 @@ def record(cfg, day, batches, stop=None):
         clock.now += int(seconds * NS)
 
     said: list[str] = []
-    code = arrival.record(cfg, day, FakeMarketData(), stop or threading.Event(), said.append,
+    code = arrival.record(cfg, day, stop or threading.Event(), said.append,
                           connect=lambda url, max_size: sock, wall_ns=clock.wall,
                           mono_ns=clock.mono, wait=wait)
     return code, said, start

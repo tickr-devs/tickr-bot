@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
-from tickr.api import revocation, websession
+from tickr.api import authpoll, authsocket, authsync, revocation, websession
 from tickr.api.revoke import apply
 
+from .test_authgate import snapshot
+from .test_authsync import FRESH
+from .test_authsync import Clock as MonoClock
 from .test_remote import remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
@@ -204,3 +208,31 @@ def test_cors_headers_never_outlive_their_answer(settings, serve):  # noqa: F811
     second.read()
     assert second.getheader("Access-Control-Allow-Origin") is None
     conn.close()
+
+
+def _gated(settings, serve, tmp_path):  # noqa: F811
+    sync = authpoll.SyncSettings(tmp_path / "auth-sync.json", FRESH,
+                                 authsocket.Source(tmp_path / "s.sock", 1501, 2, 1024), 20)
+    server = serve(replace(settings, auth_sync=sync))
+    authsync.save(sync.checkpoint, authsync.first(json.loads(snapshot(5, 0))))
+    clock = MonoClock()
+    server.reconciler = authsync.Reconciler(sync.checkpoint, FRESH, clock)
+    assert server.reconciler.snapshot(snapshot(5, 0)) is None
+    return server, clock, snapshot
+
+
+def test_the_browser_follows_the_checkpoint_and_may_always_sign_out(settings, serve, provider,
+                                                                   tmp_path):  # noqa: F811
+    server, clock, snapshot = _gated(settings, serve, tmp_path)
+    cookie, name, _ = opened(server, provider)
+    assert web(server, "GET", "/status", cookie)[0].status == 200
+    clock.now += 121
+    assert web(server, "GET", "/status", cookie)[0].status == 503
+    resp, _ = web(server, "POST", websession.SESSION_ROUTE, body={"grant": web_grant(provider)})
+    assert resp.status == 503  # the sign-in is gated too
+    assert server.reconciler.snapshot(snapshot(6, 0, eligible=False)) is None
+    resp, payload = web(server, "GET", "/status", cookie)
+    assert resp.status == 401 and authsync.NOT_ELIGIBLE in doc(payload)["cause"]
+    assert resp.getheader("WWW-Authenticate") is None  # a cookie is no bearer token
+    resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
+    assert resp.status == 204 and name not in stored(settings)

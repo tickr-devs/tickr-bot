@@ -1,5 +1,5 @@
 """Massive, the model's market data source (the features come live from the
-same vendor and the same files as the training; Webull stays for orders and the bot's lists).
+same vendor and the same files as the training; Webull stays for orders and positions).
 
 Three inputs, each refused with one cause rather than guessed:
 

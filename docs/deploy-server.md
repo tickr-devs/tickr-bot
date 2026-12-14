@@ -18,7 +18,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
   (`/app/ops/docker/compose.yaml`). `.dockerignore` is an allowlist: no data, env file, token or authorization file
   can enter the image.
 - `ops/docker/entrypoint.sh`: sources the env file when `TICKR_ENV_FILE` is set, then `exec`.
-  With `TICKR_ENV_ONLY` (the chart feed) it exports only the comma-separated names listed
+  With `TICKR_ENV_ONLY` (the chart feed, the nightly fetch) it exports only the comma-separated names listed
   there, each read in a subshell that prints that one variable, never the whole file.
 - `ops/docker/compose.yaml`: project `tickr` (top-level `name:`, so containers are `tickr-bot-1`
   and so on whatever folder compose runs from), `api` (always on, `restart: unless-stopped`) and,
@@ -31,7 +31,7 @@ notification channels were removed). Set `TICKR_TELEGRAM_BOT_TOKEN` and
 ## The API holds no Webull credential
 
 The API is the internet-facing container: it mounts no env file, holds no credential variable,
-and every environment's Webull token folder (`[environments.*] token_dir` under the data folder:
+and every environment's Webull token folder (`[brokers.webull.*] token_dir` under the data folder:
 `TICKR_TOKEN_DIR`, the active one, and `TICKR_OTHER_TOKEN_DIR` in `limits.env`) is covered in it
 by an empty read-only tmpfs. `render-systemd` refuses a bot.toml whose environment count differs
 from the masks compose.yaml has, or whose token folders are not plain, distinct folder names.
@@ -44,13 +44,12 @@ No container writes a core dump (`ulimits: core: 0` for every service), so a cra
 credentials or the token on disk.
 
 GET /chart's bars come from the compose service `chart-feed` (`tickr-chart-feed.service`,
-`python -m tickr.chartfeed`, always on): the one process with the chart's Webull client. It
+`python -m tickr.chartfeed`, always on): the one process with the chart's Massive client. It
 listens on no port; the API writes one request file per bars read under `[chart] feed_dir` and
 waits up to `[chart] feed_answer_timeout_seconds` for the answer, and keeps the chart's
 aggregation and cache. From the env file its entrypoint exports only the names in
-`TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the active environment's app key and secret
-when `[chart] webull_enabled`, none otherwise, never the account id (the same names as its Mac
-job). `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
+`TICKR_CHART_FEED_ENV_VARIABLES` (`limits.env`): the Massive API key when `[chart]
+massive_enabled`, none otherwise, never a Webull credential. `tickr-chart-feed.service` requires `tickr-secrets.service`; the API does not, so a failed
 secrets fetch leaves the API serving and GET /chart answering 503.
 
 The feed sets the time of its `state.json` after every request and every pass; a `ready` state
@@ -183,7 +182,7 @@ every release.
    differs from it). The image has no `.git`, so this is how every run and trade records the
    code it ran on; without it preflight fails with `code-version-unknown` and the bot refuses
    to start. CI's release image sets it to the commit.
-5. Token folder in the data folder (name from `[environments.*] token_dir`), then preflight:
+5. Token folder in the data folder (name from `[brokers.webull.*] token_dir`), then preflight:
    ```sh
    # compose as deploy-server.sh runs it: limits.env plus the bot.toml and env file paths
    C="env TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml TICKR_ENV_FILE_HOST=/run/tickr/env \
@@ -381,10 +380,16 @@ previous release's image and environment, and with them its alerts and the Live 
 publisher, until its next timer run. A stopped watchdog is left to its timer, which creates it
 from the new `limits.env`. When compose cannot say whether it runs (`watchdog-state-unknown`) or
 the recreate fails (`watchdog-not-recreated`), it refuses (exit 1) as above: the files are in
-place and the database is migrated, but systemd is not reloaded; deploy again. Last it reloads systemd and enables the timers,
-`tickr-bot-restart.path`, `tickr-bot-start.path` and the API (`TICKR_SERVICE_USER`, default
-`tickr`, is the units' `User=`). It never starts or stops the bot. Not yet run on a real
-server.
+place and the database is migrated, but systemd is not reloaded; deploy again. After the
+recreate it reads the container again: `watchdog-state-unknown` also when that read fails,
+`watchdog-not-running` when the recreated watchdog has already ended or is restarting, and
+`watchdog-restart-policy` when its Docker restart policy is not `unless-stopped`. Last it reloads systemd and enables the timers,
+`tickr-bot-restart.path`, `tickr-bot-start.path`, the API, the chart feed and the watchdog's
+start at boot (`TICKR_SERVICE_USER`, default `tickr`, is the units' `User=`), and refuses
+(`watchdog-not-enabled`, exit 1, the release already installed) unless systemd then reports
+`tickr-watchdog.service` enabled: after a reboot that unit is what starts the watchdog, because
+Docker's own early start of it is refused while the env file does not exist yet (compose.yaml,
+"Missing host files"). It never starts or stops the bot.
 
 The data folder was a named Docker volume (`tickr-data`) before the restart unit; it is now the
 host folder `DATA`. No server ever ran on that volume (this deploy was never run on a real

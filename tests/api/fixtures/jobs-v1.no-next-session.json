@@ -99,5 +99,11 @@
         "day": "2027-01-01"
       }
     }
-  ]
+  ],
+  "day_boundary": {
+    "kind": "closes",
+    "at": "2027-01-01T01:00:00.000Z"
+  },
+  "day_boundary_cause": null,
+  "day_boundary_cause_codes": []
 }

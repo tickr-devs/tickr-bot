@@ -368,11 +368,6 @@ RULES: tuple[Rule, ...] = (
          "risk.max_daily_loss_usd",
          "The smallest daily room must be below the daily loss ceiling.",
          "El margen diario mínimo debe ser inferior al límite de pérdida diaria."),
-    Rule(_P, "slots_fit_stream", "risk.max_open_positions", Compare.AT_MOST,
-         "market_data.stream_reserved_symbols",
-         "Each position keeps a stream slot, so slots may not exceed the reserved stream symbols.",
-         "Cada posición ocupa una plaza de streaming, así que las plazas no pueden superar los "
-         "símbolos reservados."),
     Rule(PA3, "fast_below_slow_ema", "indicators.fast_ema_period", Compare.BELOW,
          "indicators.slow_ema_period",
          "The fast average must be shorter than the slow one.",

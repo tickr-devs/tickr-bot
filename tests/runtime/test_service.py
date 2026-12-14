@@ -587,7 +587,7 @@ def test_cli_run_alerts_and_journals_a_pending_token(tmp_path, monkeypatch):
     store = Store.open(database, busy_timeout_seconds=0)
     (row,) = store.journal("alert")
     assert row.body["kind"] == "token-needs-confirmation"
-    assert str(cfg.environment.token_check_duration_seconds) in row.body["text"]
+    assert str(cfg.connection.token_check_duration_seconds) in row.body["text"]
     assert row.run_id == store.last_run()["run_id"]
     store.close()
 
@@ -1171,7 +1171,6 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
     from tickr.data.base import ScreenerKind, ScreenerSession
     from tickr.data.health import StreamHealth
     from tickr.data.history import HistoryReader, HistorySettings
-    from tickr.data.todaybars import TodayBars
     from tickr.observers.log import DecisionLog
     from tickr.runtime.entries import EntryDesk
     from tickr.runtime.evaluation import Evaluator
@@ -1201,7 +1200,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
             return ()
 
     bot = Bot(tmp_path)
-    source, inbox, today_bars = Source(), StreamInbox(), TodayBars()
+    source, inbox = Source(), StreamInbox()
     one = D(10)
     for day in (9, 10, 11, 12, 13):
         start = datetime(2026, 11, day, 9, 30, tzinfo=NEW_YORK)
@@ -1209,7 +1208,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
                          for i in range(390)])
     source.add_bars([Bar("WAT", MONDAY_11 - timedelta(minutes=2), one, one, one, one, one)])
     market = MarketRuntime(bot.engine, CFG, source, health=StreamHealth.from_config(CFG),
-                           inbox=inbox, capture=None, calendar=CALENDAR, today_bars=today_bars,
+                           inbox=inbox, capture=None, calendar=CALENDAR,
                            now=lambda: bot.now, monotonic=lambda: bot.clock[0],
                            spawn=lambda run: run())  # the pass in place: one loop pass
     strategy = Watching()
@@ -1219,7 +1218,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
     evaluator = Evaluator(bot.engine, CFG, source, strategy=strategy, desk=desk,
                           history=HistoryReader(source, CALENDAR,
                                                 HistorySettings.from_config(CFG), None),
-                          inbox=inbox, calendar=CALENDAR, today_bars=today_bars,
+                          inbox=inbox, calendar=CALENDAR,
                           now=lambda: bot.now)
     evaluator.watch = {"WAT"}
     bot.service.market, bot.service.evaluator = market, evaluator
@@ -1578,14 +1577,15 @@ def test_close_and_stop_ends_on_an_operator_fence_on_one_of_its_orders(tmp_path)
         "and entry-stop stays on"))
     codes = api.to_jsonable(rec)["cause_codes"]
     assert [(c["code"], c["params"]) for c in codes] == [
-        ("stop_close_failed", {"trades": t, "fences": "cancel-failed"}), ("stop_close_kept", {})]
+        ("stop_close_failed", {"trades": t, "fences": "cancel-failed",
+                               "broker": "Webull"}), ("stop_close_kept", {})]
     assert bot.service.stopped_by is None and bot.service.status().stop_progress is None
 
 
 def test_a_close_and_stop_cause_says_per_fence_what_is_true_at_the_broker():
     cause = service.stop_close_failed([("t2", Fence.MARKET_CLOSED), ("t1", Fence.EXIT_NOT_FILLED),
                                        ("t3", Fence.REPLACE_UNRESOLVED),
-                                       ("t1", Fence.UNPROTECTED_TIMEOUT)])
+                                       ("t1", Fence.UNPROTECTED_TIMEOUT)], "Webull")
     assert cause == (
         "closing order not filled for t1: it is still working at the broker and its shares are "
         "not under a stop; look in the Webull app; close not sent for t2 outside the regular "
@@ -1756,3 +1756,48 @@ def test_leave_open_is_refused_while_a_close_is_in_progress(tmp_path):
     rec = record(bot, cmd)
     assert (rec.outcome, rec.cause) == (api.CommandOutcome.REFUSED, service.CLOSE_IN_PROGRESS)
     assert bot.service.stopped_by is None and stopmarker.describe(bot.service.config) is None
+
+
+@pytest.mark.parametrize("listed, now, cause, params", [
+    (True, datetime(2026, 11, 16, 3, 0, tzinfo=NEW_YORK), "outside_regular_session",
+     {"open": "04:00", "close": "20:00"}),
+    (True, datetime(2026, 11, 16, 9, 20, tzinfo=NEW_YORK), "after_last_entry", {"time": "09:15"}),
+    (True, datetime(2026, 11, 16, 19, 10, tzinfo=NEW_YORK), "after_last_entry",
+     {"time": "19:00"}),
+    (True, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), None, None),
+    (False, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), "strategy_not_extended",
+     {"window": "post-market"}),
+])
+def test_with_both_extended_sessions_on_the_status_follows_the_window(tmp_path, listed, now,
+                                                                      cause, params):
+    from dataclasses import replace
+
+    bot = Bot(tmp_path, now=now)
+    session = replace(CFG.session, premarket_enabled=True, postmarket_enabled=True)
+    strategy = replace(CFG.strategy, extended_hours_strategies=(
+        (CFG.strategy.active,) if listed else ()))
+    bot.service.config = replace(CFG, session=session, strategy=strategy)
+    block = bot.service._ordinary_block()
+    assert (None if block is None else (block.cause, block.params)) == (
+        None if cause is None else (cause, params))
+    if listed and cause is None:
+        later = replace(session, postmarket_first_entry_minutes_after_open=90)  # 17:30
+        bot.service.config = replace(bot.service.config, session=later)
+        block = bot.service._ordinary_block()
+        assert block is not None and (block.cause, block.params) == (
+            "before_first_entry", {"time": "17:30"})
+
+
+def test_a_position_whose_stop_the_bot_watches_says_so(tmp_path):
+    from tickr.risk.timers import WindowKind
+
+    bot = Bot(tmp_path)
+    bot.engine.recover()
+    t = bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1), window=WindowKind.PRE,
+                              reserved_usd=D(20))
+    bot.broker.fill(bot.engine.orders(t)[0].client_order_id, D(2), D(10))
+    bot.service.state = api.BotState.RUNNING
+    bot.engine.step()
+    position = bot.service.status().position
+    assert position is not None and bot.engine.trade(t).trading_window is WindowKind.PRE
+    assert position.stop == api.Stop(api.StopState.WATCHED, D("9.80"), None)

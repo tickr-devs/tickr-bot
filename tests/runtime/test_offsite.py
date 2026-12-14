@@ -123,7 +123,9 @@ def test_a_live_activity_adds_its_silent_alarm_from_the_last_content(cfg, store,
     assert "stale-date" not in aps  # the alarm stays until the server pushes again
     assert aps["timestamp"] == offsite.SEND_TIME  # the function's send time goes there
     state = aps["content-state"]
-    assert state == {**CONTENT, "state": "alarm", "reason_code": "bot_silent", "alarm_symbol": None}
+    # Sent at a time the file cannot know, and no push promised after it: no countdown.
+    assert state == {**CONTENT, "state": "alarm", "reason_code": "bot_silent", "alarm_symbol": None,
+                     "pushed_at": None, "refresh_at": None}
 
 
 def test_an_ended_activity_and_a_disabled_one_push_no_activity(cfg, store, environ):  # noqa: F811

@@ -1,0 +1,14 @@
+{
+  "server_now": "2026-11-16T15:00:00.123Z",
+  "fresh": [
+    {
+      "watch": "status",
+      "built_at": "2026-11-16T15:00:00.123Z"
+    },
+    {
+      "watch": "flow",
+      "built_at": "2026-11-16T15:00:00.123Z"
+    }
+  ],
+  "type": "beat"
+}

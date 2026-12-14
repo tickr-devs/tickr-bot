@@ -1,10 +1,13 @@
 """GET /flow: the day's pipeline from screeners to broker stops, from records only.
 
 Read-only. Sources (docs/api.md, "GET /flow"):
-- screener chips, the screeners and universe stages: the day's captured `screener.jsonl`; the
-  universe filter is applied again to each captured pass with the discovery code itself
+- screener chips, the screeners and universe stages: the day's captured `screener.jsonl` (every
+  discovery pass, in the regular session and in an extended one the active strategy decides
+  in); the universe filter is applied again to each captured pass with the discovery code itself
   (`merge`, `universe_cause`) and the configured allowed lists, because the bot records only
-  the pass totals, not each symbol's refusal;
+  the pass totals, not each symbol's refusal; a row's exchange code is first read in the
+  allowed lists' words (listing-exchange MICs), since days captured from another list provider
+  name the same exchanges in that provider's codes (`LISTING_MIC`);
 - strategy and risk stages: the decision file (active strategy);
 - order and stop stages: the bot database (trades, orders, journal), via `History.entries`;
 - reconcile: the bot's account and status files, which hold only the latest state.
@@ -24,7 +27,7 @@ from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
 from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_text
 from tickr.calendar import ny_date_of
-from tickr.data.base import ScreenerKind, ScreenerRow
+from tickr.data.base import ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.data.capture import SCREENER_FILE, CaptureError
 from tickr.data.discovery import DiscoverySettings, merge, universe_cause
 from tickr.research.records import Admission, DecisionRecord
@@ -32,11 +35,23 @@ from tickr.strategy.base import Verdict
 
 _RECORD_KEYS = frozenset({"kind", "rank", "instrument_id", "symbol", "exchange_code", "currency",
                           "security_type", "fields", "provider", "receipt_time"})
+# A discovery pass outside the regular session also names the session its lists rank by.
+_SESSION_KEY = "session"
+_EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
 _KIND_ORDER = {kind: index for index, kind in enumerate(ScreenerKind)}
 PERCENT = Decimal(100)
-PRICE, PRE_CLOSE = "price", "pre_close"  # Webull screener row keys (docs/webull-facts.md)
+PRICE, PRE_CLOSE = "price", "pre_close"  # list row keys (data/massive_lists.py)
 CONFLICTING = "CONFLICTING_ROWS: listed under an instrument with conflicting rows"
 PAST_DAY = "only the latest {} is kept; it is not recorded per day"
+# Listing-exchange MIC of each exchange code the retired Webull screener lists carried (their
+# instrument profiles' `exchange_code`, docs/webull-facts.md: Nasdaq NSQ/NMS/NAS, NYSE NYSE/NYS,
+# NYSE American ASE, NYSE Arca PSE). Days captured before the lists came from Massive hold these
+# codes, and `[market_data] allowed_exchanges` names MICs only: judged as written, every row of
+# such a day read as an exchange the universe refuses. A code missing here stays as captured and
+# is refused, as that day's own allowed list refused it.
+WEBULL_PROVIDER = "webull"
+LISTING_MIC = {"NSQ": "XNAS", "NMS": "XNAS", "NAS": "XNAS", "NYSE": "XNYS", "NYS": "XNYS",
+               "ASE": "XASE", "PSE": "ARCX"}
 
 
 def screener_path(capture: Path, day: date) -> Path | None:
@@ -45,8 +60,10 @@ def screener_path(capture: Path, day: date) -> Path | None:
 
 
 def _row(raw: Any) -> tuple[datetime, ScreenerRow]:
-    if not isinstance(raw, dict) or set(raw) != _RECORD_KEYS:
+    if not isinstance(raw, dict) or set(raw) - {_SESSION_KEY} != _RECORD_KEYS:
         raise RowRefused("not a captured screener record")
+    if _SESSION_KEY in raw and raw[_SESSION_KEY] not in _EXTENDED_SESSIONS:
+        raise RowRefused("a screener record names an unknown session")
     texts = ("instrument_id", "symbol", "exchange_code", "currency")
     fields = raw["fields"]
     if (not all(isinstance(raw[k], str) for k in texts)
@@ -59,8 +76,15 @@ def _row(raw: Any) -> tuple[datetime, ScreenerRow]:
     if at.tzinfo is None:
         raise RowRefused("receipt_time has no UTC offset")
     return at, ScreenerRow(ScreenerKind(raw["kind"]), raw["rank"], raw["instrument_id"],
-                           raw["symbol"], raw["exchange_code"], raw["currency"],
-                           raw["security_type"], fields)
+                           raw["symbol"], listing_exchange(raw["provider"], raw["exchange_code"]),
+                           raw["currency"], raw["security_type"], fields)
+
+
+def listing_exchange(provider: object, code: str) -> str:
+    """A captured row's exchange code in the allowed lists' words (`LISTING_MIC`)."""
+    if provider == WEBULL_PROVIDER:
+        return LISTING_MIC.get(code, code)
+    return code
 
 
 class _Passes:
@@ -322,12 +346,19 @@ def reconcile(day: date, today: date, status_path: Path,
                                fences_cause)
 
 
+# A trade's stop that protected it: a broker stop seen working, or outside the regular session
+# the stop the bot watched itself.
+PROTECTED = frozenset({api.FlowStopState.VERIFIED, api.FlowStopState.WATCHED})
+
+
 def flow_document(environment: str, day: date, chip_list: tuple[api.FlowChipV1, ...],
                   records: tuple[DecisionRecord, ...], stops: tuple[api.FlowStopV1, ...],
                   reconciled: api.FlowReconcileV1) -> api.FlowV1:
     """`records`: the active strategy's records of `day`; `stops`: one per trade whose entry
-    filled that day (`History.entries`)."""
-    verified = [s.symbol for s in stops if s.state is api.FlowStopState.VERIFIED]
+    filled that day (`History.entries`). The order and stop stages count trades (a symbol
+    bought twice is two), the earlier stages symbols; every stage lists distinct symbols."""
+    protected = [s for s in stops if s.state in PROTECTED]
+    verified = [s.symbol for s in protected]
     stages = (
         (api.FlowStage.SCREENERS, [c.symbol for c in chip_list]),
         (api.FlowStage.UNIVERSE, [c.symbol for c in chip_list if c.excluded_cause is None]),
@@ -337,8 +368,10 @@ def flow_document(environment: str, day: date, chip_list: tuple[api.FlowChipV1, 
         (api.FlowStage.ORDER, [s.symbol for s in stops]),
         (api.FlowStage.STOP, verified),
     )
+    trades = {api.FlowStage.ORDER: len(stops), api.FlowStage.STOP: len(protected)}
     return api.FlowV1(
         environment=environment, day=day, chips=chip_list,
-        stages=tuple(api.FlowStageV1(stage, len(set(symbols)), tuple(sorted(set(symbols))))
+        stages=tuple(api.FlowStageV1(stage, trades.get(stage, len(set(symbols))),
+                                     tuple(sorted(set(symbols))))
                      for stage, symbols in stages),
         stops=stops, reconcile=reconciled)

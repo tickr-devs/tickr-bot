@@ -26,9 +26,9 @@ repository's linters already settle or matters of taste; those are not problems.
 whether something is a bug, read more code until you know.
 
 The model reviewing this pull request was chosen by `.github/claude-review-critical.txt` (a
-list of path patterns) and a triage by meaning. When the pull request adds trading-critical,
-sign-in, startup, secrets, server or review code under a path that no pattern there covers, ask
-for a pattern to be added in the same pull request.
+list of path patterns) and a triage by meaning. When the pull request adds code of trading,
+the broker keys, sign-in, the bot's startup or the review gate under a path that no pattern
+there covers, ask for a pattern to be added in the same pull request.
 
 Rules that apply in every repository here:
 
@@ -48,7 +48,7 @@ This repository is the trading bot, its API and its model. Hold trading-critical
 hard rules in CLAUDE.md: the broker is the source of truth; no position without a broker-side
 stop; every place, cancel or replace is recorded durably before the call, sent once and never
 retried; Sandbox and Production differ only in config/bot.toml; every number lives in config
-with a comment; strategies never send orders or loosen risk; only src/tickr/broker/webull.py
+with a comment; strategies never send orders or loosen risk; only src/tickr/broker/webull/sdk.py and events.py
 imports the Webull SDK. A change to the API contract (src/tickr/api/schema, tests/api/fixtures,
 contract/) must be deliberate and regenerated with its tests. Ask for a test for every new
 behaviour and every fixed bug.

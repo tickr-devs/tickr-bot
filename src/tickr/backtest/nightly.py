@@ -2,9 +2,8 @@
 backtest data, for the Lab's replay and later backtests. SIMULATED inputs only; the bot never
 reads them. See docs/backtest.md, "Nightly".
 
-A full fetch of 60 sessions takes many hours under Webull's limits, so a night fetches only what
-the new sessions add: their daily bars, their pool days, and the minute bars those pool days
-need that the folder does not hold yet. Layout under `--out`:
+A night fetches only what the new sessions add: their daily bars, their pool days, and the
+minute bars those pool days need that the folder does not hold yet. Layout under `--out`:
 
 - `current/`: the data the Lab reads (pool.csv, daily/, minutes/ ... as `fetch-all` writes)
   and `last_session.txt`, the last completed session the folder holds, which can be newer than
@@ -16,9 +15,10 @@ need that the folder does not hold yet. Layout under `--out`:
   requests, or cause).
 
 Only when everything is fetched is `staging` swapped in as `current`; a refused or interrupted
-night leaves `current` as it was. Refused during the regular session, below the free disk
-floor, with more missing sessions than `[backtest] nightly_max_new_sessions`, and once the
-next session's open minus `[backtest] nightly_stop_minutes_before_open` is reached.
+night leaves `current` as it was. Refused during the bot's trading day (pre-market open to
+extended close), below the free disk floor, with more missing sessions than
+`[backtest] nightly_max_new_sessions`, and once the next session's pre-market open minus
+`[backtest] nightly_stop_minutes_before_open` is reached.
 """
 
 from __future__ import annotations
@@ -74,8 +74,8 @@ class Outcome:
 
 
 class Deadline:
-    """Stops the night once the next session's open minus the margin is reached: checked
-    before every request and around every wait for the request budget."""
+    """Stops the night once the next session's pre-market open minus the margin is reached:
+    checked before every request and around every wait between reads."""
 
     def __init__(self, at: datetime, now: Callable[[], datetime],
                  sleep: Callable[[float], None]) -> None:
@@ -126,12 +126,13 @@ def last_completed(calendar: SessionCalendar, now: datetime, lookback: int) -> M
 
 
 def next_open(calendar: SessionCalendar, now: datetime, lookback: int) -> datetime:
-    """The regular open of the first session that has not closed at `now`."""
+    """The pre-market open (the bot's start) of the first session whose trading day has not
+    ended at `now`."""
     day = now.astimezone(NEW_YORK).date()
     for ahead in range(lookback + 1):
         found = session_or_none(calendar, day + timedelta(days=ahead))
-        if found is not None and now < found.regular_close:
-            return found.regular_open
+        if found is not None and now < found.extended_close:
+            return found.premarket_open
     raise BacktestError(f"no session within {lookback} days after {day.isoformat()}")
 
 
@@ -148,12 +149,12 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
         lookback = cfg.market_data.history_max_lookback_days
         start = now()
         today = session_or_none(calendar, start.astimezone(NEW_YORK).date())
-        if today is not None and today.in_regular_session(start):
-            raise BacktestError("refused during the regular session")
+        if today is not None and today.in_trading_day(start):
+            raise BacktestError("refused during the bot's trading day")
         margin = timedelta(minutes=settings.nightly_stop_minutes_before_open)
         deadline = Deadline(next_open(calendar, start, lookback) - margin, now, sleep)
         deadline.check()
-        guarded = _Guarded(source, deadline)
+        guarded = fetch.Steady(_Guarded(source, deadline), settings, deadline.sleep, log)
         root.mkdir(parents=True, exist_ok=True)
         free_mb = shutil.disk_usage(root).free // BYTES_PER_MB
         if free_mb < settings.nightly_min_free_disk_mb:
@@ -200,7 +201,7 @@ def _night(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
     # Daily bars of the new sessions (plus the one before, for its close), in their own chunks.
     symbols = [r["symbol"] for r in fetch.read_lines(staging / fetch.UNIVERSE_FILE)]
     scratch = staging / ".nightly"
-    fetch.fetch_daily(source, calendar, cfg, symbols, first, last, scratch, deadline.sleep, log)
+    fetch.fetch_daily(source, calendar, cfg, settings, symbols, first, last, scratch, log)
     rows = fetch.load_daily(scratch / fetch.DAILY_DIR)
     window = fetch.daily_window(calendar, first, last, lookback)
     added, caps = select_pool(rows, [d.ny_date for d in window], settings.gainer_change_percent,
@@ -231,7 +232,7 @@ def _night(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
         if path.exists():
             old_bars[symbol] = fetch.read_lines(path)
             path.unlink()  # a hard link: removing it leaves current's file untouched
-    fetch.fetch_minutes(source, cfg, settings, runs, staging, deadline.sleep, log)
+    fetch.fetch_minutes(source, cfg, settings, runs, staging, log)
     for symbol, old in old_bars.items():
         _merge_minutes(staging / fetch.MINUTES_DIR / f"{symbol}.jsonl", old)
     _trim(staging, {e.symbol for e in pool})

@@ -11,8 +11,9 @@ Inputs, all already on disk, nothing fetched and nothing written:
 The version is replayed over those bars by the replay engine (`tickr.replay`, its fill and
 exit rules, docs/replay.md), the prior sessions only as the strategy's history: only signals and
 trades of `day` are answered. R is per share; USD is for the quantity the version itself chose,
-gross (slippage in, commissions and fees out). Refused during the regular session of a trading
-day when `[api] trade_whatif_outside_session_only = true`, to keep the CPU for the bot.
+gross (slippage in, commissions and fees out). Refused during the bot's trading day (pre-market
+open to extended close) when `[api] trade_whatif_outside_session_only = true`, to keep the CPU
+for the bot.
 
 Every missing input is a `cause` with no numbers, never a partial answer.
 """
@@ -87,9 +88,9 @@ def refuse_in_session(settings: TradeWhatIfSettings, now: datetime) -> None:
         if exc.cause in NO_SESSION:
             return
         raise TradeWhatIfRefused(f"calendar: {safe_cause(exc)}") from exc
-    if today.in_regular_session(now):
-        raise TradeWhatIfRefused(f"refused during the regular session until "
-                                 f"{api.format_time(today.regular_close)} "
+    if today.in_trading_day(now):
+        raise TradeWhatIfRefused(f"refused during the bot's trading day until "
+                                 f"{api.format_time(today.extended_close)} "
                                  f"([api] trade_whatif_outside_session_only)")
 
 

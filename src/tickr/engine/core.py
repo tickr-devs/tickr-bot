@@ -14,6 +14,7 @@ protected by guesswork.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -27,7 +28,7 @@ from tickr.calendar import CalendarRefused
 from tickr.config import Config, GateResult
 from tickr.engine import chase
 from tickr.risk import extended_exit, watched_stop
-from tickr.risk.ticks import CENT, tick
+from tickr.risk.ticks import tick
 from tickr.risk.timers import WindowKind
 from tickr.store import IN_LIST_LIMIT, Store, marks
 from tickr.types import (
@@ -42,13 +43,21 @@ from tickr.types import (
 )
 
 ZERO = Decimal(0)
-# Trading windows the engine can protect a trade in: only the regular session has a broker
-# stop (F7). The pre-market and post-market join when the bot-watched stop and the LIMIT exits
-# exist (design v2.1, PRs 3 and 4).
-PROTECTED_WINDOWS = frozenset({WindowKind.REGULAR})
+HUNDRED = Decimal(100)  # unit factor: percent to fraction
+MINUTE_SECONDS = 60  # unit factor: seconds in a minute
 # A bot-watched stop's BREACH or BLIND verdict (`Engine._watch_stop`), journaled with the exit
 # request it causes, in one transaction: once per trade.
 WATCH_VERDICT = "watched-stop-verdict"
+# One row per raise of a bot-watched stop (risk.watched_stop.trailed_stop): from, to, the bid
+# and the risk distance it trails by (the first row's distance is kept for the trade).
+STOP_TRAILED = "watched-stop-trailed"
+# A regular trade's broker stop moved by a replace (`Engine._trail_broker`): the intent row
+# carries this as its `by`, so a restart finds the replaces still waiting for their Detail.
+TRAIL_BY = "trail"
+# Rows that settle a trail replace's intent: proven moved, proven unchanged, moot (the order
+# ended first) or handed to the operator.
+TRAIL_SETTLED = ("replace-confirmed", "replace-not-sent", "replace-moot", "replace-escalated",
+                 "replace-not-taken")
 # The refusal code of a send our own request budget refused: nothing reached the broker.
 RATE_LIMITED = "rate-limited"
 # Journal row and send refusal: an extended trade's order held back because its own trading
@@ -130,8 +139,9 @@ class Fence(StrEnum):
     STOP_HELD = "stop-held"  # no stop and no close sent: an untracked SELL may rest at Webull
     EXIT_NOT_FILLED = "exit-not-filled"  # a closing order still not filled after max_exit_seconds
     # A close was due outside the regular session (engine.manual.close_refusal): no MARKET
-    # order was sent, the stop stays; only the operator clears it, so it never sells at the
-    # next open with nobody deciding.
+    # order was sent, the stop stays. While shares are held only the operator clears it, so it
+    # never sells at the next open with nobody deciding; the trade's close (its own stop sold
+    # the shares) clears it too (CLEARED_BY_CLOSE).
     MARKET_CLOSED = "market-closed"
     # An order's Detail read has kept failing for `[orders] detail_unreadable_seconds`: its
     # state is unknown. While set, the order proves nothing: a stop is not verified protection
@@ -158,6 +168,10 @@ class Fence(StrEnum):
     # watch gap, or the first check after a start): Webull holds no stop for it, so its exit
     # was asked and no new entry goes out until it is closed (the fence clears then).
     WATCH_BLIND = "watch-blind"
+    # The Massive market stream (runtime.massive_feed) has no live connection: no book or trade
+    # can arrive for a bot-watched stop or an entry, so no new entry goes out. Clears itself
+    # when the stream is connected again.
+    MARKET_FEED_DOWN = "market-feed-down"
     # An extended-hours trade's exit is still not filled after `[session]
     # extended_exit_slow_after_attempts` attempts, or an attempt was refused or ended by the
     # broker (a halt, the session's end): it is offered again every slow spacing until flat.
@@ -168,6 +182,11 @@ class Fence(StrEnum):
     # nothing is sent for it and its exit resumes when a window opens. Clears then, or when
     # the trade is closed.
     HELD_OUTSIDE_SESSIONS = "held-outside-sessions"
+    # A working close of the whole trade sells shares whose stop the teardown cancelled on
+    # purpose just before it: no new entry goes out until it ends (as for unprotected
+    # shares), but it raises no alert; a close not filled in `[orders] max_exit_seconds`
+    # alerts as exit-not-filled. Clears when no close of the trade works, or the trade closes.
+    CLOSING = "closing"
 
 
 # Fences that need the operator to look before entries resume; all others clear themselves
@@ -176,6 +195,14 @@ OPERATOR_FENCES = frozenset({Fence.STOP_REJECTED, Fence.EXIT_REFUSED, Fence.CANC
                              Fence.RESURRECTED, Fence.UNPROTECTED_TIMEOUT,
                              Fence.REPLACE_UNRESOLVED, Fence.EXIT_NOT_FILLED,
                              Fence.MARKET_CLOSED, Fence.WATCHDOG_STARTED})
+# Operator fences about one trade's own close that clear themselves once the trade is closed
+# (Detail shows every order of it ended and the positions read holds none of it): their alert
+# has gone out, and what they wait on (a close that may still sell, shares held past the close
+# cutoff) is gone. Left set, one slow fill would block every entry until someone types
+# `tickr clear-fence` on the server. The operator fences that point at the broker refusing our
+# orders (stop-rejected, exit-refused, unprotected-timeout) stay: the next trade would meet the
+# same refusal.
+CLEARED_BY_CLOSE = (Fence.EXIT_NOT_FILLED, Fence.MARKET_CLOSED)
 
 _LEG_LETTER = {Leg.ENTRY: "e", Leg.STOP: "s", Leg.EXIT: "x"}
 # Key of the broker-read fence a failed open-orders read sets; only a reconcile clears it.
@@ -196,6 +223,9 @@ DETAIL_ANSWERED = "detail-read-answered"
 # match the entry as sent (ignored: Detail decides).
 HISTORY_READ_FAILED = "history-read-failed"
 HISTORY_ROW_IGNORED = "history-row-ignored"
+# A Detail read moved ahead of its turn by a broker trade event naming the order
+# (`Engine.wake_detail`): {"event_age_seconds": engine-clock seconds from the event to the read}.
+DETAIL_WOKEN = "detail-woken"
 # A filled order's exact average fill price, recorded once from the account's cash activity of
 # the fill (runtime/account.py, `record_exact_fills`); the body is the evidence it came from.
 EXACT_FILL_PRICE = "exact-fill-price"
@@ -450,10 +480,11 @@ class Engine:
                  exit_quote: Callable[[str], chase.ExitQuote | None] = lambda _symbol: None,
                  watch_quote: Callable[[str], watched_stop.WatchQuote | None] = (
                      lambda _symbol: None),
-                 watch_refresh: Callable[[list[str], dict[str, datetime]], None] = (
-                     lambda _symbols, _handed: None),
+                 watch_refresh: Callable[[list[str], dict[str, datetime], list[str]], None] = (
+                     lambda _symbols, _handed, _books: None),
                  monotonic: Callable[[], float] = time.monotonic,
                  window_now: Callable[[], WindowKind | None] | None = None,
+                 market_live: Callable[[], bool] = lambda: True,
                  ) -> None:
         self.store = store
         self.broker = broker
@@ -473,8 +504,11 @@ class Engine:
         # Reads the books `watch_quote` serves for the given symbols; called at the start of
         # every step (the loop's and the drain's), for the extended trades' symbols, and for the
         # symbols of trades being handed to the regular session or still watched there, each
-        # with the time its hand-over began (their trades come from the ticks read).
+        # with the time its hand-over began (their prints are then the regular session's).
         self.watch_refresh = watch_refresh
+        # Whether the market stream is connected now (runtime.massive_feed); while it is not,
+        # the market-feed-down fence blocks new entries. The default is always connected.
+        self.market_live = market_live
         self._handed_since: dict[str, datetime] = {}  # trade id -> its hand-over to REGULAR began
         # The enabled trading window open now (risk.timers.current_window), None outside all
         # of them. Not given: no window guard (tests that do not model the day).
@@ -491,12 +525,27 @@ class Engine:
         # Extended trades open when this process started (`recover`): their first watch check
         # counts the time nobody watched (risk.watched_stop.WatchState.after_outage).
         self._open_at_start: set[str] = set()
+        # Per regular trade: when this run last passed it with the regular session open
+        # (monotonic). A hand-over to an extended window within the watch's max gap of it, with
+        # a protecting stop, is no outage (`_hand_over`).
+        self._regular_seen: dict[str, float] = {}
         # Per extended trade: the last usable bid seen and its provider time (exit pricing).
         self._last_usable: dict[str, tuple[Decimal, datetime]] = {}
         # Per extended exit order: when it was sent, or first seen after a start (monotonic).
         self._exit_sent: dict[str, float] = {}
         # Per extended exit order the broker ended: when the bot first saw it ended (monotonic).
         self._exit_ended: dict[str, float] = {}
+        # Per stop order with a trail replace in flight: (its target, when sent, monotonic). Its
+        # Detail showing the target confirms it; past `regular_trail_confirm_seconds` it goes to
+        # the operator (`_trail_broker`). Rebuilt from the journal by `recover`.
+        self._trailing: dict[str, tuple[Decimal, float]] = {}
+        # Per stop order: targets of trail replaces Detail showed not taken. Webull might still
+        # apply one late; Detail then showing it is the stop at that price, not a conflict.
+        self._trail_late: dict[str, set[Decimal]] = {}
+        # Per trade: when its stop was last asked to move (monotonic); and every trail replace
+        # sent in the last minute, for `regular_trail_replaces_per_minute`.
+        self._trail_last: dict[str, float] = {}
+        self._trail_sent: list[float] = []
         self._positions: list[Position] | None = None  # this pass's positions read
         # The latest reconcile's reads; None after a failed read (or when a caller drops it).
         self.broker_view: BrokerView | None = None
@@ -525,6 +574,17 @@ class Engine:
         # whether the latest one failed (its streak is journaled once). Memory only.
         self._history_read_at: float | None = None
         self._history_failing = False
+        # Orders a broker trade event named (`wake_detail`, called from the event thread):
+        # client order id -> (wake number, engine-clock time of the latest event). A hint only:
+        # it moves the order's Detail read ahead in the queue and nothing else. Memory only.
+        self._woken: dict[str, tuple[int, float]] = {}
+        self._wakes = 0
+        self._woken_lock = threading.Lock()
+
+    @property
+    def broker_name(self) -> str:
+        """The broker's name as operator texts show it ("close it in the <name> app")."""
+        return self.broker.capabilities.name
 
     # --- fences ----------------------------------------------------------------------------
 
@@ -657,11 +717,11 @@ class Engine:
         except BrokerError as exc:
             return f"broker read failed ({type(exc).__name__})"
         if held != 0:
-            return (f"the broker holds {held} {trade.symbol}: close it in the Webull app "
-                    "first")
+            return (f"the broker holds {held} {trade.symbol}: close it in the "
+                    f"{self.broker_name} app first")
         if listed:
             return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
-                    "cancel them in the Webull app first")
+                    f"cancel them in the {self.broker_name} app first")
         with self.store.transaction():
             for order, detail in ended:
                 # Recorded as Detail shows it; that read also settles its read-only fences.
@@ -836,14 +896,14 @@ class Engine:
         `scale_out_quantity` (whole, below `quantity`) is the part the strategy plans to sell
         first: stops are placed so that some of them cover exactly that part, and a later
         `request_reduce` of it leaves the rest protected throughout. `window` is the trading
-        window admission found; a trade is opened only in a window the engine can protect
-        (`PROTECTED_WINDOWS`). `reserved_usd`: what it reserves against the daily ceiling when
-        that is not its planned loss. `settings_version`: the settings version the entry was
+        window admission found. `reserved_usd`: what it reserves against the daily ceiling when
+        that is not its planned loss; a PRE or POST trade, which has no broker stop, must give
+        its whole position. `settings_version`: the settings version the entry was
         decided under (backlog S3, tickr.settings_version), stored on the trade and journaled."""
-        if window not in PROTECTED_WINDOWS:
-            # Second barrier behind config.load (review of #574): admission may admit an
-            # extended entry, but nothing here protects one yet (no broker stop exists there).
-            raise EntryRefused(f"no protection path for a {window} trade yet")
+        if window is not WindowKind.REGULAR and reserved_usd is None:
+            # An extended trade has no broker stop while the bot is down: the whole position
+            # is reserved against the daily ceiling, never only its planned loss.
+            raise EntryRefused(f"a {window} trade needs its reservation")
         gate = self.gate()
         if not gate.open:
             raise EntryRefused(f"trading gate closed: {gate.cause}")
@@ -997,7 +1057,7 @@ class Engine:
         n = self.store.next_counter(f"orders:{trade_id}")
         cid = (f"{self.config.orders.client_order_id_prefix}{self.run_id[:8]}-"
                f"{trade_id}-{_LEG_LETTER[leg]}{n}")
-        if len(cid) > self.config.orders.client_order_id_max_length:
+        if len(cid) > self.broker.capabilities.client_order_id_max_length:
             raise ValueError(f"client_order_id too long: {cid}")
         return cid
 
@@ -1046,7 +1106,7 @@ class Engine:
         request = OrderRequest(
             client_order_id=cid, symbol=row.symbol, side=row.side, order_type=row.order_type,
             quantity=row.quantity, time_in_force=TimeInForce.DAY,
-            session=TradingSession.CORE if regular else TradingSession.ALL,
+            session=TradingSession.REGULAR if regular else TradingSession.EXTENDED,
             limit_price=row.limit_price,
             stop_price=row.stop_price)
         with self.store.transaction():
@@ -1105,7 +1165,7 @@ class Engine:
             trade = self.trade(row.trade_id)
             if trade.stop_failures > self.config.orders.stop_retry_attempts:
                 text = ("closing order refused and the stop was refused after every retry: "
-                        "NO broker stop; close the position in the Webull app")
+                        f"NO broker stop; close the position in the {self.broker_name} app")
             else:
                 text = "closing order refused; the stop is placed again, operator must look"
             self._fence_row(Fence.EXIT_REFUSED, row.trade_id, text)
@@ -1236,10 +1296,11 @@ class Engine:
         side or type, or a filled quantity below zero or above what we sent or above its own
         quantity (hard rule 7: nothing from it is recorded, so no stop or close is ever sized
         on it). `(False, cause)`: the order was changed at the broker: another quantity, or a
-        stop or limit price a cent or more away from ours (Detail shows prices rounded to the
-        cent, docs/webull-facts.md) that is not the price an unresolved replace of ours asked
-        for. Its state and fills are recorded (they never exceed what we sent), but while it
-        works it proves nothing (`protects`). A price the row does not show is not compared."""
+        stop or limit price a row step or more away from ours (Detail shows prices rounded to
+        the broker's `row_price_step`, Webull's to the cent, docs/webull-facts.md) that is not
+        the price an unresolved replace of ours asked for. Its state and fills are recorded
+        (they never exceed what we sent), but while it works it proves nothing (`protects`). A
+        price the row does not show is not compared."""
         if (detail.symbol != row.symbol or detail.side is not row.side
                 or detail.order_type is not row.order_type or detail.filled_quantity < 0
                 or detail.filled_quantity > row.quantity
@@ -1247,13 +1308,14 @@ class Engine:
             return True, (f"broker shows {detail.filled_quantity} filled of {detail.quantity} "
                           f"{detail.symbol} {detail.side} {detail.order_type}, sent "
                           f"{row.quantity} {row.symbol} {row.side} {row.order_type}: not "
-                          "recorded; shares may be held without a stop: check it in the Webull "
-                          "app")
+                          f"recorded; shares may be held without a stop: check it in the "
+                          f"{self.broker_name} app")
         word, ours, shown = (("stop", row.stop_price, detail.stop_price)
                              if row.stop_price is not None
                              else ("limit", row.limit_price, detail.limit_price))
-        moved = (ours is not None and shown is not None and abs(shown - ours) >= CENT
-                 and shown != self._replace_target(row))
+        moved = (ours is not None and shown is not None
+                 and abs(shown - ours) >= self.broker.capabilities.row_price_step
+                 and shown not in self._replace_targets(row))
         if not moved and detail.quantity == row.quantity:
             return None
         if ours is None:
@@ -1263,14 +1325,22 @@ class Engine:
                        f"{shown if moved else ours}, sent {row.quantity} at {word} {ours}; "
                        "not counted until it agrees")
 
-    def _replace_target(self, row: OrderRow) -> Decimal | None:
-        """The stop price an unresolved replace of this order asked for (`replace_intent`),
-        while its fence is set: Detail may show it before the replace is confirmed."""
-        if row.leg is not Leg.STOP or not self._has_fence(Fence.REPLACE_UNRESOLVED,
-                                                          row.client_order_id):
-            return None
-        rows = self.store.journal("replace-intent", row.client_order_id)
-        return None if not rows else _dec(rows[-1].body["to"])
+    def _replace_targets(self, row: OrderRow) -> set[Decimal]:
+        """The stop prices replaces of this order asked for that Detail may show before we
+        count them: a trail replace in flight or shown not taken, and an unresolved replace's
+        (`replace_intent`) while its fence is set."""
+        if row.leg is not Leg.STOP:
+            return set()
+        cid = row.client_order_id
+        targets = set(self._trail_late.get(cid, ()))
+        pending = self._trailing.get(cid)
+        if pending is not None:
+            targets.add(pending[0])
+        if self._has_fence(Fence.REPLACE_UNRESOLVED, cid):
+            rows = self.store.journal("replace-intent", cid)
+            if rows:
+                targets.add(_dec(rows[-1].body["to"]))
+        return targets
 
     def _note_conflict(self, row: OrderRow, detail: OrderDetail,
                        conflict: tuple[bool, str] | None, *, listed: bool = False) -> None:
@@ -1319,6 +1389,19 @@ class Engine:
         engine's protection fence, the loop's busy check and the operator's screen."""
         return row.leg is Leg.STOP and row.verified and not self._unproven(row)
 
+    def watches_stop(self, trade: TradeRow) -> bool:
+        """The bot watches this trade's stop now and can act on it: a trade of an extended
+        window (Webull takes no stop that acts there) while its window is open, or one handed
+        to the regular session until a broker stop of it is verified
+        (`_watched_until_protected`); never while it is exiting (the watch is dropped then). A
+        held position outside every window, or one whose close does not fill, is not watched.
+        The operator's screen reads it."""
+        if trade.state is TradeState.EXITING:
+            return False
+        if trade.trading_window is not WindowKind.REGULAR:
+            return self._window_refusal(trade) is None
+        return trade.trade_id in self._watched_until_stop
+
     def _apply_detail(self, row: OrderRow, detail: OrderDetail, *, resurrected: bool) -> None:
         """Inside a transaction: record a Detail read (or a listed row read like one). A row
         that cannot describe our order (`_read_conflict`) proves only that the order exists:
@@ -1333,6 +1416,7 @@ class Engine:
         self._note_conflict(row, detail, conflict)
         if conflict is not None and conflict[0]:
             return
+        self._settle_trail(row, detail)
         changed = (detail.state != row.broker_state
                    or detail.filled_quantity != row.filled_quantity)
         if changed:
@@ -1444,10 +1528,11 @@ class Engine:
             return
         if row.leg is Leg.STOP and row.cancel_state in _CANCEL_AWAITING:
             cause = (f"stop cancel sent and its Detail unreadable for {int(waited)} s: the stop "
-                     "may be gone and nothing is sold; check the position in the Webull app")
+                     f"may be gone and nothing is sold; check the position in the "
+                     f"{self.broker_name} app")
         else:
             cause = (f"Detail unreadable for {int(waited)} s: order state unknown; check it in "
-                     "the Webull app")
+                     f"the {self.broker_name} app")
         self._set_fence(Fence.DETAIL_UNREADABLE, cid, cause)
 
     def _detail_answered(self, cid: str) -> None:
@@ -1551,6 +1636,16 @@ class Engine:
 
     # --- the loop body ---------------------------------------------------------------------
 
+    def _note_market_feed(self) -> None:
+        """Set the market-feed-down fence while the market stream is not connected, clear it
+        once it is again (one row each way, not one per pass)."""
+        down = self._has_fence(Fence.MARKET_FEED_DOWN)
+        if self.market_live():
+            if down:
+                self._clear_fence(Fence.MARKET_FEED_DOWN)
+        elif not down:
+            self._set_fence(Fence.MARKET_FEED_DOWN, "", "Massive market stream not connected")
+
     def step(self) -> None:
         """One pass: read positions, observe orders within budget, advance every trade."""
         trades = self.trades()
@@ -1560,11 +1655,24 @@ class Engine:
                    or (to_regular and t.trading_window is not WindowKind.REGULAR)}
         now = datetime.fromtimestamp(self.clock(), UTC)
         self._handed_since = {tid: self._handed_since.get(tid, now) for tid in handing}
-        self.watch_refresh([t.symbol for t in trades
-                            if t.trading_window is not WindowKind.REGULAR
-                            or t.trade_id in self._watched_until_stop],
+        # The watched symbols: extended and handed trades, and every regular trade once an
+        # extended window is open (this pass hands it over and checks its watched stop). The
+        # other regular trades are named for their book only, so the stream has it before
+        # 16:00 (a symbol first subscribed then may see no quote for a while); their prints are
+        # not kept.
+        open_now = self._window_open_now()
+        extended_open = open_now in (WindowKind.PRE, WindowKind.POST)
+        if open_now is WindowKind.REGULAR:
+            mono = self.monotonic()
+            self._regular_seen = {t.trade_id: mono for t in trades
+                                  if t.trading_window is WindowKind.REGULAR}
+        watched = [t.symbol for t in trades if t.trading_window is not WindowKind.REGULAR
+                   or t.trade_id in self._watched_until_stop or extended_open]
+        self.watch_refresh(watched,
                            {t.symbol: self._handed_since[t.trade_id] for t in trades
-                            if t.trade_id in handing})
+                            if t.trade_id in handing},
+                           sorted({t.symbol for t in trades} - set(watched)))
+        self._note_market_feed()
         self._positions = None
         try:
             positions = self.broker.positions()
@@ -1603,6 +1711,36 @@ class Engine:
         for trade in self.trades():
             self._advance(trade, None)
 
+    def wake_detail(self, client_order_id: str) -> None:
+        """A broker trade event named this order: its Detail read gets a head start of
+        `[orders] event_wake_head_start_seconds` within its `_read_first` rank (`_observe`),
+        within `[orders] detail_reads_per_step`. Nothing is sent and nothing is recorded from
+        the event: the Detail read stays the truth. Safe to call from any thread; an id that
+        is not a live order of ours is dropped on the next step."""
+        with self._woken_lock:
+            self._wakes += 1
+            self._woken[client_order_id] = (self._wakes, self.clock())
+
+    def _woken_now(self) -> dict[str, tuple[int, float]]:
+        """The woken orders that are still live orders of ours; the rest are forgotten."""
+        live = {o.client_order_id for o in self.live_orders()
+                if o.broker_state is None or not o.broker_state.terminal}
+        with self._woken_lock:
+            for cid in [cid for cid in self._woken if cid not in live]:
+                del self._woken[cid]
+            return dict(self._woken)
+
+    def _woken_read(self, cid: str, woken: dict[str, tuple[int, float]]) -> None:
+        """A woken order was read this step: journaled, and its wake cleared unless a newer
+        event named it meanwhile (that one waits for the next read)."""
+        number, at = woken[cid]
+        with self._woken_lock:
+            if self._woken.get(cid, (None, None))[0] == number:
+                del self._woken[cid]
+        with self.store.transaction():
+            self.store.append(DETAIL_WOKEN, {"event_age_seconds": round(self.clock() - at, 3)},
+                              key=cid, run_id=self.run_id)
+
     def _observe(self, held: dict[str, Decimal] | None) -> None:
         """Detail reads within `detail_reads_per_step`, one queue for everything: orders still
         open, and orders we gave up on in a symbol whose position we cannot explain. `held`
@@ -1624,14 +1762,22 @@ class Engine:
         moved = self._read_history(due, held)
         due = [self.order(row.client_order_id) if row.client_order_id in moved else row
                for row in due]
+        # A woken order (`wake_detail`) gets a bounded head start within its `_read_first`
+        # rank: it counts as read `[orders] event_wake_head_start_seconds` earlier, so an order
+        # named before every pass can delay the others by at most that, never starve them.
+        woken = self._woken_now()
+        head_start = float(self.config.orders.event_wake_head_start_seconds)
         due.sort(key=lambda row: (self._read_first(row, cancelling),
-                                  _detail_priority(row, poll)))
+                                  _detail_priority(row, poll)
+                                  - (head_start if row.client_order_id in woken else 0.0)))
         for row in due[:self.config.orders.detail_reads_per_step]:
             try:
                 if row.send_state is SendState.ABSENT:
                     self._recheck_absent(row)
                 else:
                     self._refresh(row, held)
+                if row.client_order_id in woken:
+                    self._woken_read(row.client_order_id, woken)
             except RateLimited:
                 self._set_fence(Fence.DETAIL_BUDGET, "", "Detail reads refused by the budget")
                 return
@@ -1667,7 +1813,7 @@ class Engine:
                 and now - self._history_read_at < float(orders.history_fill_poll_seconds)):
             return updated
         try:
-            rows = self.broker.order_history(set(entries), orders.history_fill_max_pages)
+            rows = self.broker.order_history(set(entries))
         except RateLimited as exc:
             # Our budget refused it (nothing sent; the display shares the route) or a 429
             # paused the route: tried again next step, the budget bounding it.
@@ -1931,11 +2077,32 @@ class Engine:
                 self._cancel(entry)
             self._protect(trade, stops, expected)
             self._cap_stops(trade, entry)
+            if trade.state is TradeState.OPEN and not trade.exit_requested:
+                self._trail_broker(self.trade(trade.trade_id), expected)
         trade = self.trade(trade.trade_id)
         self._watched_until_protected(
             trade, [o for o in self.orders(trade.trade_id) if o.leg is Leg.STOP], expected)
         trade = self.trade(trade.trade_id)
-        self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits))
+        selling = self._close_selling(trade)
+        self._watch_protection(trade, exits, expected - self._reduce_pending(trade, exits)
+                               - selling)
+        if selling > 0:
+            self._set_fence(Fence.CLOSING, trade.trade_id,
+                            f"a close sells {selling} of {expected}; no stop while it works")
+        else:
+            self._clear_fence(Fence.CLOSING, trade.trade_id)
+
+    def _close_selling(self, trade: TradeRow) -> Decimal:
+        """Shares a working close of the whole trade still sells: released from their stop on
+        purpose (the teardown cancels the stop just before the close), so protection is not
+        owed for them, as for a partial sale. A close that does not fill in time is caught by
+        `_watch_exit` (exit-not-filled, which alerts) and its shares get a stop again once it
+        ends, so the unprotected fence and its alert stay for shares nothing is selling.
+        Entries stay blocked while it works (the closing fence)."""
+        if trade.reducing:
+            return ZERO  # `_reduce_pending` counts the partial sale's shares
+        return sum((o.open_quantity for o in self.orders(trade.trade_id)
+                    if o.leg is Leg.EXIT and o.live), ZERO)
 
     # --- bot-watched stop (extended hours, design v2.1 section 3) ----------------------------
 
@@ -1944,8 +2111,7 @@ class Engine:
         """An extended-hours trade: Webull takes no stop there (F7), so no broker stop is ever
         placed for it and the unprotected clock does not apply; the bot checks its stop price
         itself on every pass (`_watch_stop`) and exits with SELL LIMIT orders priced from the
-        market (`_watched_exit`), never a MARKET order. `open_trade` still refuses such a trade
-        (`PROTECTED_WINDOWS`) until the hand-overs between sessions exist."""
+        market (`_watched_exit`), never a MARKET order."""
         if self._outside_window(trade, expected):
             if trade.state is not TradeState.EXITING:
                 self._watch_stop(trade, expected)  # a breach is still seen and requested
@@ -1987,18 +2153,26 @@ class Engine:
         outside the regular session) are cancelled first, once each; only when Detail shows
         them ended does the trade change window, in one transaction with its journal row.
         Nothing else is sent meanwhile. Its stop is watched from the change on, not from the
-        transaction: into an extended window with that window's limits (the first check then
-        needs a usable book above the stop, as after an outage), into the regular session
+        transaction: into an extended window with that window's limits, into the regular session
         with the limits of the window it leaves until a broker stop is verified
         (`_watched_until_protected`). A new window's exit is never priced from the bids seen
-        before the change (`_exit_base`)."""
+        before the change (`_exit_base`). The first check needs a usable book above the stop, as
+        after an outage, unless this run passed the trade in the open regular session within
+        the watch's max gap and a stop of it protects now: then the broker stop protected it
+        until this change and its blind clock starts here."""
         tid = trade.trade_id
         watch_window = (target if target is not WindowKind.REGULAR
                         else trade.trading_window if trade.trading_window is not WindowKind.REGULAR
                         else None)
         if watch_window is not None and trade.state is not TradeState.EXITING:
             if tid not in self._watches and target is not WindowKind.REGULAR:
-                self._open_at_start.add(tid)  # first check: a usable book above the stop
+                seen = self._regular_seen.get(tid)
+                gap = watched_stop.watch_limits(target, self.config).max_gap_seconds
+                protected = (trade.trading_window is WindowKind.REGULAR and seen is not None
+                             and Decimal(str(self.monotonic() - seen)) <= gap
+                             and any(self.protects(s) for s in stops))
+                if not protected:
+                    self._open_at_start.add(tid)  # first check: a usable book above the stop
             self._watch_stop(trade, expected, window=watch_window)
             trade = self.trade(tid)
         live = [o for o in (entry, *stops, *exits) if o.live]
@@ -2007,12 +2181,20 @@ class Engine:
                 self._cancel(row)
         if live:
             return  # a cancel or an unknown send waits for a broker read
+        reserved = trade.reserved_usd
+        if target is not WindowKind.REGULAR and entry.average_fill_price is not None:
+            # No broker stop from here on: the whole position is reserved against the daily
+            # ceiling, as for a trade opened in the window; never lowered by a hand-over.
+            held_value = expected * entry.average_fill_price
+            reserved = held_value if reserved is None else max(reserved, held_value)
         with self.store.transaction():
-            self.store.execute("UPDATE trades SET trading_window = ? WHERE trade_id = ?",
-                               (target, tid))
+            self.store.execute("UPDATE trades SET trading_window = ?, reserved_usd = ? "
+                               "WHERE trade_id = ?",
+                               (target, None if reserved is None else str(reserved), tid))
             self.store.append(WINDOW_HANDED_OVER, {
                 "from": trade.trading_window, "to": target, "held": expected,
-                "stop_price": trade.stop_price}, key=tid, run_id=self.run_id)
+                "stop_price": trade.stop_price, "reserved_usd": reserved},
+                key=tid, run_id=self.run_id)
         self._last_usable.pop(tid, None)
         self._outside_noted.pop(tid, None)
         self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
@@ -2074,7 +2256,7 @@ class Engine:
                                   run_id=self.run_id)
         if expected > 0 and cause == NO_WINDOW_OPEN:  # one clock read per pass decides both
             self._set_fence(Fence.HELD_OUTSIDE_SESSIONS, tid, (
-                f"{expected} {trade.symbol} held with no session open; Webull takes no "
+                f"{expected} {trade.symbol} held with no session open; {self.broker_name} takes no "
                 f"order now"))
         return True
 
@@ -2099,16 +2281,15 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
-            feed_alive=seen is not None and seen.feed_alive,
-            last_trade=seen.last_price if seen is not None and seen.feed_alive else None,
-            last_trade_time=seen.last_trade_time if seen is not None and seen.feed_alive
-            else None,
-            # A ticks read's prints are trades seen, whatever their age: never gated on liveness.
+            # Prints are trades seen, whatever their age: never gated on liveness.
             prints=() if seen is None else seen.prints,
-            newest_print=None if seen is None else seen.newest_print)
+            newest_print=None if seen is None else seen.newest_print,
+            stream_down=seen is not None and seen.stream_down)
         self._watches[tid] = result.state
         self._note_usable(tid, result.state)
         if result.verdict is watched_stop.Watch.HOLD:
+            if result.state.last_usable == mono and result.state.last_safe == mono:
+                self._trail(trade, result.state.last_usable_bid)
             return
         with self.store.transaction():
             if result.verdict is watched_stop.Watch.BLIND:
@@ -2120,6 +2301,225 @@ class Engine:
                     "stop": trade.stop_price, "last_usable_bid": result.state.last_usable_bid,
                     "last_usable_time": result.state.last_usable_time},
                     key=tid, run_id=self.run_id)
+
+    def entry_stop(self, trade: TradeRow) -> Decimal:
+        """The stop the trade was entered with: before any trailing raise (`_trail`), so a
+        strategy's 1 R (entry less stop) stays the trade's own risk, not the trailed one."""
+        raised = self.store.journal(STOP_TRAILED, trade.trade_id)
+        return Decimal(str(raised[0].body["from"])) if raised else trade.stop_price
+
+    def _trail(self, trade: TradeRow, bid: Decimal | None) -> None:
+        """Raise an extended trade's stop behind a usable bid above it (`[session]
+        extended_stop_trails`), by the trade's own risk distance: its average fill less its stop
+        at the first raise, kept from then on. Called only on a HOLD whose book was usable and
+        above the stop on this very check; a stop never moves down."""
+        if (not self.config.session.extended_stop_trails or bid is None
+                or trade.trading_window is WindowKind.REGULAR):
+            return  # a regular trade's stop is the broker's: never moved under it here
+        tid = trade.trade_id
+        distance = self._trail_distance(trade)
+        if distance is None:
+            return
+        raised = watched_stop.trailed_stop(trade.stop_price, bid, distance)
+        if raised is None:
+            return
+        with self.store.transaction():
+            self.store.execute("UPDATE trades SET stop_price = ? WHERE trade_id = ?",
+                               (str(raised), tid))
+            self.store.append(STOP_TRAILED, {"from": trade.stop_price, "to": raised,
+                                             "bid": bid, "distance": distance},
+                              key=tid, run_id=self.run_id)
+
+    def _trail_distance(self, trade: TradeRow) -> Decimal | None:
+        """The trade's own risk distance for trailing, the same in every session: the one its
+        first raise recorded (a watched-stop raise or a broker-stop trail replace), else its
+        average fill less its stop now. None before the entry has an average fill."""
+        tid = trade.trade_id
+        raised_rows = self.store.journal(STOP_TRAILED, tid)
+        if raised_rows:
+            return Decimal(str(raised_rows[0].body["distance"]))
+        stops = [o.client_order_id for o in self.orders(tid) if o.leg is Leg.STOP]
+        firsts = [r for cid in stops for r in self.store.journal("replace-intent", cid)
+                  if r.body.get("by") == TRAIL_BY]
+        if firsts:
+            return Decimal(str(min(firsts, key=lambda r: r.seq).body["distance"]))
+        entry = next((o for o in self.orders(tid) if o.leg is Leg.ENTRY), None)
+        if entry is None or entry.average_fill_price is None:
+            return None
+        return entry.average_fill_price - trade.stop_price
+
+    def _trail_broker(self, trade: TradeRow, expected: Decimal) -> None:
+        """The regular-session form of `_trail`: move a regular trade's broker STOP_LOSS up to
+        the usable Massive bid less the trade's risk distance, by one replace request of the
+        working stop (probe F5: Webull edits its stop price in place). Only while the regular
+        session is open, the trade holds exactly the shares its one verified working stop
+        covers, no fence names the trade or the stop, and no replace of it is in flight; only
+        for a raise of at least `regular_trail_min_step_percent`, at most one per trade per
+        `regular_trail_min_interval_seconds` and `regular_trail_replaces_per_minute` in all.
+        The intent is journaled before the request, the request is sent once (hard rule 3), and
+        the stop row and the trade take the new price only once Detail shows it
+        (`_settle_trail`). An answer proving the order unchanged ends it; any other answer
+        waits for Detail: past `regular_trail_confirm_seconds` a Detail read showing the old
+        price ends it as not taken, and past `regular_trail_escalate_seconds` with neither price
+        shown it goes to the operator. A request after one not taken is a new decision after a
+        broker read, not a resend (hard rule 3). The allowance holds for this in-place price
+        edit only: every target is above the old stop and below the bid of its time, stays known
+        to the conflict check, and a stop that ends unfilled is fenced at once. It never applies
+        to a place or a cancel-then-place."""
+        session = self.config.session
+        self._escalate_trails()
+        if (not session.regular_stop_trails or trade.trading_window is not WindowKind.REGULAR
+                or trade.reducing or expected <= 0
+                or self._window_open_now() is not WindowKind.REGULAR):
+            return
+        tid = trade.trade_id
+        stops = [o for o in self.orders(tid) if o.leg is Leg.STOP and o.live]
+        if len(stops) != 1:
+            return
+        stop = stops[0]
+        cid = stop.client_order_id
+        if (not stop.verified or stop.cancel_state is not None or stop.filled_quantity != 0
+                or stop.quantity != expected or stop.stop_price is None or cid in self._trailing
+                or any(name.endswith(":" + tid) or name.endswith(":" + cid)
+                       for name in self.fences())):
+            return
+        mono = self.monotonic()
+        last = self._trail_last.get(tid)
+        if last is not None and mono - last < float(session.regular_trail_min_interval_seconds):
+            return
+        self._trail_sent = [t for t in self._trail_sent if mono - t < MINUTE_SECONDS]
+        if len(self._trail_sent) >= session.regular_trail_replaces_per_minute:
+            return
+        seen = self.watch_quote(trade.symbol)
+        if seen is None or seen.stream_down or seen.quote is None:
+            return
+        now = datetime.fromtimestamp(self.clock(), UTC)
+        lim = watched_stop.regular_trail_limits(self.config)
+        if watched_stop.book_refusal(seen.quote, now, lim) is not None:
+            return
+        distance = self._trail_distance(trade)
+        if distance is None:
+            return
+        bid = seen.quote.bid
+        target = watched_stop.trailed_stop(stop.stop_price, bid, distance)
+        # Detail and the open-orders list show a stop rounded to the broker's row step (Webull:
+        # the cent): a target on that step, down, and on another step than the stop shows, so
+        # a read tells the two prices apart.
+        rows = self.broker.capabilities
+        target = None if target is None else target.quantize(rows.row_price_step,
+                                                             rounding=ROUND_DOWN)
+        if target is None or target <= rows.shown_price(stop.stop_price) or (
+                target - stop.stop_price) * HUNDRED < (
+                stop.stop_price * session.regular_trail_min_step_percent):
+            return
+        self._trail_last[tid] = mono
+        self._trail_sent.append(mono)
+        with self.store.transaction():
+            self.store.append("replace-intent", {
+                "from": stop.stop_price, "to": target, "quantity": stop.quantity,
+                "by": TRAIL_BY, "bid": bid, "distance": distance}, key=cid, run_id=self.run_id)
+            self.store.append("replace-attempted", {}, key=cid, run_id=self.run_id)
+        self._trailing[cid] = (target, mono)
+        try:
+            ack = self.broker.replace_stop_price(cid, stop.quantity, target)
+        except (RateLimited, Refused) as exc:
+            self._trailing.pop(cid, None)
+            with self.store.transaction():
+                self.store.append("replace-not-sent", {"code": getattr(
+                    exc, "code", type(exc).__name__)}, key=cid, run_id=self.run_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - not found, OutcomeUnknown, anything: Detail decides
+            with self.store.transaction():
+                self.store.append("replace-unknown", {"error": type(exc).__name__}, key=cid,
+                                  run_id=self.run_id)
+            return
+        with self.store.transaction():
+            self.store.append("replace-acknowledged", {
+                "client_order_id": ack.client_order_id,
+                "broker_order_id": ack.broker_order_id}, key=cid, run_id=self.run_id)
+
+    def _settle_trail(self, row: OrderRow, detail: OrderDetail) -> None:
+        """Inside a transaction, on a Detail (or listed) read of a stop with a trail replace in
+        flight or shown not taken. The same order working, unfilled, same quantity, at a target
+        confirms it (the stop row and the trade take the new price, so a later stop is never
+        placed looser). Past `regular_trail_confirm_seconds`, the same order working at its old
+        price ends the replace as not taken: the old stop protects, as the broker shows, and a
+        later read showing the target still confirms it. The order filled, or ended after our
+        own cancel, makes it moot. Ended unfilled with no cancel of ours, Webull may have
+        answered with a new order we do not track (the probe's ADOPTED case): the operator
+        fence is set at once, so `_replace_blocks` holds every stop and close of the trade until
+        open orders prove no such order. Anything else waits."""
+        cid = row.client_order_id
+        pending = self._trailing.get(cid)
+        late = self._trail_late.get(cid, set())
+        if pending is None and not late:
+            return
+        if detail.state.terminal:
+            self._trail_late.pop(cid, None)
+            if pending is None:
+                return
+            self._trailing.pop(cid)
+            target = pending[0]
+            if detail.filled_quantity > 0 or row.cancel_state is not None:
+                self.store.append("replace-moot", {"state": detail.state}, key=cid,
+                                  run_id=self.run_id)
+            else:
+                self.store.append("replace-escalated", {"to": target, "state": detail.state},
+                                  key=cid, run_id=self.run_id)
+                self._fence_row(Fence.REPLACE_UNRESOLVED, cid, (
+                    f"stop ended {detail.state} unfilled during a trail replace to {target}; "
+                    f"{self.broker_name} may hold a new stop; operator must look"))
+            return
+        working = (detail.state in (OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED)
+                   and detail.filled_quantity == 0 and detail.quantity == row.quantity)
+        if not working:
+            return
+        targets = late | ({pending[0]} if pending is not None else set())
+        if detail.stop_price in targets:
+            assert detail.stop_price is not None
+            shown = detail.stop_price
+            self._trailing.pop(cid, None)
+            self._trail_late.pop(cid, None)
+            self.store.execute("UPDATE orders SET stop_price = ?, updated_at = ? "
+                               "WHERE client_order_id = ?",
+                               (str(shown), self.store.stamp(), cid))
+            self.store.execute("UPDATE trades SET stop_price = ? WHERE trade_id = ?",
+                               (str(shown), row.trade_id))
+            self.store.append("replace-confirmed", {
+                "stop_price": shown, "by": TRAIL_BY,
+                "broker_order_id": detail.broker_order_id}, key=cid, run_id=self.run_id)
+            return
+        # The row of the old price: within a row step of it, whatever way the broker rounds a
+        # half step (the targets, whole steps above the one the old stop shows, were matched
+        # first).
+        if (pending is not None and detail.stop_price is not None and row.stop_price is not None
+                and abs(detail.stop_price - row.stop_price)
+                < self.broker.capabilities.row_price_step
+                and self.monotonic() - pending[1]
+                >= float(self.config.session.regular_trail_confirm_seconds)):
+            self._trailing.pop(cid)
+            self._trail_late.setdefault(cid, set()).add(pending[0])
+            self.store.append("replace-not-taken", {"to": pending[0],
+                                                    "shown": detail.stop_price},
+                              key=cid, run_id=self.run_id)
+
+    def _escalate_trails(self) -> None:
+        """A trail replace that no Detail read showed at either price within
+        `regular_trail_escalate_seconds` goes to the operator: the replace-unresolved fence
+        (entries blocked, alert; `_replace_targets` and `_replace_blocks` then treat it as the
+        probe's), nothing resent."""
+        limit = float(self.config.session.regular_trail_escalate_seconds)
+        mono = self.monotonic()
+        for cid, (target, sent) in list(self._trailing.items()):
+            if mono - sent < limit:
+                continue
+            self._trailing.pop(cid)
+            with self.store.transaction():
+                self.store.append("replace-escalated", {"to": target}, key=cid,
+                                  run_id=self.run_id)
+                self._fence_row(Fence.REPLACE_UNRESOLVED, cid, (
+                    f"stop trail replace to {target} not shown by Detail at either price in "
+                    f"{limit:g} s; operator must look"))
 
     def _note_usable(self, trade_id: str, state: watched_stop.WatchState) -> None:
         if state.last_usable_bid is not None and state.last_usable_time is not None:
@@ -2137,11 +2537,12 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         if seen is not None:
             lim = watched_stop.watch_limits(trade.trading_window, self.config)
-            if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is None:
+            if watched_stop.book_refusal(seen.quote, now, lim) is None:
+                assert seen.quote is not None
                 self._last_usable[trade.trade_id] = (seen.quote.bid, seen.quote.provider_time)
                 return seen.quote.bid, "bid", seen.quote.provider_time
-            price, at = seen.last_price, seen.last_trade_time
-            if price is not None and at is not None and price > 0:
+            if seen.newest_print is not None:
+                price, at = seen.newest_print
                 age = Decimal(str((now - at).total_seconds()))
                 if (-age <= self.config.risk.max_clock_skew_seconds
                         and age <= self.config.session.extended_liveness_seconds):
@@ -2203,7 +2604,7 @@ class Engine:
         if waits or slow:
             # The cause is fixed at the first set: say why the exits slowed down.
             why = (f"not filled after {len(attempts)} attempts" if slow
-                   else "refused or ended by Webull without a fill")
+                   else f"refused or ended by {self.broker_name} without a fill")
             self._set_fence(Fence.EXTENDED_EXIT_SLOW, tid, (
                 f"exit of {expected} {trade.symbol} {why}; "
                 f"offered again every {session.extended_exit_slow_seconds} s until flat"))
@@ -2396,19 +2797,24 @@ class Engine:
         return parts
 
     def _stop_clashes(self, symbol: str, quantity: Decimal, price: Decimal) -> bool:
-        """A live SELL stop of ours in `symbol` with this quantity and stop price exists."""
-        return any(o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
-                   and o.quantity == quantity and o.stop_price == price
-                   for o in self.live_orders())
+        """A live SELL stop of ours in `symbol` with this quantity and stop price exists, and
+        the broker refuses a stop identical to a working one (`refuses_identical_stops`), so
+        a new one like it would be refused."""
+        return self.broker.capabilities.refuses_identical_stops and any(
+            o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
+            and o.quantity == quantity and o.stop_price == price for o in self.live_orders())
 
     def _distinct_stop_price(self, symbol: str, quantity: Decimal, price: Decimal) -> Decimal:
         """`price`, or one valid tick higher per clash, so that the new SELL stop is not
-        identical to a live one of ours in `symbol`: Webull refuses an order identical to a
-        working one (same quantity and stop price) as a duplicate, while a different quantity
-        or price is accepted (docs/webull-facts.md, probe T D1). Equal pieces (an even
+        identical to a live one of ours in `symbol`, when the broker refuses a stop identical
+        to a working one (`refuses_identical_stops`; Webull does: same quantity and stop price
+        is a duplicate), while a different quantity or price is accepted (docs/webull-facts.md,
+        probe T D1). Equal pieces (an even
         scale-out split, equal partial fills) would otherwise be refused and their shares left
         unstopped. Higher is tighter for a long, so the planned loss only shrinks; no live stop
         is cancelled or changed. Journaled when it moves the price."""
+        if not self.broker.capabilities.refuses_identical_stops:
+            return price
         taken = {o.stop_price for o in self.live_orders()
                  if o.symbol == symbol and o.leg is Leg.STOP and o.side is Side.SELL
                  and o.quantity == quantity}
@@ -2462,7 +2868,7 @@ class Engine:
             self._held_reads[tid] = (started, live, 0)
             self._hold(tid, f"stop and close held: untracked SELL {', '.join(foreign)} rests "
                             f"in {trade.symbol} after an unresolved replace; resolve it in "
-                            f"the Webull app")
+                            f"the {self.broker_name} app")
             return True
         clean = 1 if last is None else last[2] + 1
         if clean < 2:
@@ -2482,7 +2888,7 @@ class Engine:
             if current is not None:
                 return
             cause = ("stop and close held after an unresolved replace: open orders not yet "
-                     "shown clean twice; check the Webull app")
+                     f"shown clean twice; check the {self.broker_name} app")
         if current == cause:
             return
         if current is not None:
@@ -2505,6 +2911,8 @@ class Engine:
         for it (the limit-based price was only the worst case for the planned-loss check)."""
         if trade.stop_percent_below_fill is None or stops:
             return trade
+        if self.store.journal(STOP_TRAILED, trade.trade_id):
+            return trade  # a trailed stop was derived already and never moves down
         entry = next(o for o in self.orders(trade.trade_id) if o.leg is Leg.ENTRY)
         if entry.average_fill_price is None:
             return trade
@@ -2555,11 +2963,11 @@ class Engine:
                              for s in stops)
                 if refused:
                     text = (f"no verified stop for {int(age)} s and the closing order was "
-                            "refused before: close the position in the Webull app")
+                            f"refused before: close the position in the {self.broker_name} app")
                 elif unread:
                     text = (f"no verified stop for {int(age)} s and a stop's Detail cannot be "
                             "read: that stop is kept, nothing is sold; close the position in "
-                            "the Webull app")
+                            f"the {self.broker_name} app")
                 else:
                     text = f"no verified stop for {int(age)} s; exiting"
                 self._set_fence(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
@@ -2603,8 +3011,8 @@ class Engine:
             if refusal is not None:
                 self._set_fence(Fence.MARKET_CLOSED, trade.trade_id, (
                     f"{trade.exit_requested} of {expected} {trade.symbol} not sent: {refusal}; "
-                    "the stop stays. Close the position in the Webull app, or clear this fence in "
-                    "the next regular session and the bot sends the close"))
+                    f"the stop stays. Close the position in the {self.broker_name} app, or "
+                    "clear this fence in the next regular session and the bot sends the close"))
         if self._has_fence(Fence.MARKET_CLOSED, trade.trade_id):
             self._protect(trade, stops, expected - selling)  # no MARKET order outside the session
             return
@@ -2732,7 +3140,7 @@ class Engine:
                 f"{int(self.clock() - self._chase_began(tid))} s (filled "
                 f"{last.filled_quantity if last else ZERO}, state "
                 f"{(last.broker_state or last.send_state) if last else 'none'}); "
-                "nothing more is sent: look in the Webull app (halt? no buyers?)"))
+                f"nothing more is sent: look in the {self.broker_name} app (halt? no buyers?)"))
         return None
 
     def _chase_began(self, trade_id: str) -> float:
@@ -2786,7 +3194,7 @@ class Engine:
                             f"{trade.symbol} not filled after {int(age)} s "
                             f"(filled {row.filled_quantity}, state "
                             f"{row.broker_state or row.send_state}); nothing more is sent: "
-                            "look in the Webull app (halt? no buyers?)")
+                            f"look in the {self.broker_name} app (halt? no buyers?)")
             return
 
     def _set_trade_state(self, trade: TradeRow, state: TradeState) -> None:
@@ -2809,7 +3217,7 @@ class Engine:
                           run_id=self.run_id)
         for fence in (Fence.UNPROTECTED, Fence.QUANTITY_MISMATCH, Fence.OVER_PROTECTED,
                       Fence.STOP_HELD, Fence.WATCH_BLIND, Fence.EXTENDED_EXIT_SLOW,
-                      Fence.HELD_OUTSIDE_SESSIONS):
+                      Fence.HELD_OUTSIDE_SESSIONS, Fence.CLOSING, *CLEARED_BY_CLOSE):
             self._unfence_row(fence, trade.trade_id)
 
     # --- stop replace (probe F5) --------------------------------------------------------------
@@ -2917,6 +3325,7 @@ class Engine:
         """Call once at startup before anything else. Fences entries until reconciled."""
         self._open_at_start = {t.trade_id for t in self.trades()
                                if t.trading_window is not WindowKind.REGULAR}
+        self._regular_seen = {}  # a start saw nothing in the regular session yet
         for t in self.trades():
             handed = self.store.journal(WINDOW_HANDED_OVER, t.trade_id)
             ended = self.store.journal(HANDED_WATCH_ENDED, t.trade_id)
@@ -2926,8 +3335,37 @@ class Engine:
                 self._watched_until_stop.add(t.trade_id)
                 self._open_at_start.add(t.trade_id)  # unwatched meanwhile: as an outage
                 self._handed_since[t.trade_id] = datetime.fromisoformat(handed[-1].at_utc)
+        self._trailing = {}
+        self._trail_late = {}
+        mono = self.monotonic()
+        marks = ", ".join("?" * (len(TRAIL_SETTLED) + 1))
+        for row in self.live_orders():
+            if row.leg is not Leg.STOP:
+                continue
+            rows = self.store.query(
+                f"SELECT seq, kind, body FROM journal WHERE key = ? AND kind IN ({marks}) "
+                "ORDER BY seq DESC", (row.client_order_id, "replace-intent", *TRAIL_SETTLED))
+            if rows and rows[0]["kind"] == "replace-intent":
+                body = json.loads(rows[0]["body"])
+                if body.get("by") == TRAIL_BY:  # its Detail decides now, within the limits
+                    self._trailing[row.client_order_id] = (_dec(body["to"]), mono)
+            for later in rows:  # newest first: the not-taken targets since the last confirm
+                if later["kind"] == "replace-confirmed":
+                    break
+                if later["kind"] == "replace-not-taken":
+                    self._trail_late.setdefault(row.client_order_id, set()).add(
+                        _dec(json.loads(later["body"])["to"]))
         self._set_fence(Fence.STARTUP_RECONCILE, "", "startup reconciliation pending")
         self._clear_fence(Fence.SHUTTING_DOWN)
+        # A CLEARED_BY_CLOSE fence whose trade was closed by a version that did not clear it
+        # then: its trade's close already proved the broker holds none of it.
+        with self.store.transaction():
+            for fence in CLEARED_BY_CLOSE:
+                for row in self.store.query(
+                        "SELECT t.trade_id FROM fences f JOIN trades t "
+                        "ON f.name = ? || ':' || t.trade_id WHERE t.state = ?",
+                        (str(fence), TradeState.CLOSED)):
+                    self._unfence_row(fence, row["trade_id"])
         # Only rows a crash can leave half done: never attempted, attempted without an answer,
         # or a cancel requested without one (not the closed history, backlog T17). An order the
         # operator resolved (`resolve_order`) is settled: recovering it would set a fence no read

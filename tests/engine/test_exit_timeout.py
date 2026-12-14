@@ -8,10 +8,12 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
+
 from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.config import GateResult
-from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, TradeState
+from tickr.engine.core import CLEARED_BY_CLOSE, OPERATOR_FENCES, Engine, Fence, Leg, TradeState
 from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.runtime.watch import ALERT, Watch
 from tickr.store import Store
@@ -106,8 +108,8 @@ def test_a_close_not_filled_in_time_fences_alerts_and_sends_nothing_more(tmp_pat
     assert Fence.EXIT_NOT_FILLED in OPERATOR_FENCES
     kinds = [r.body["kind"] for r in rig.store.journal(ALERT)]
     assert kinds.count(AlertKind.EXIT_NOT_FILLED) == 1  # once while it stays set
-    # The shares in the working close have no stop: that alerts on its own (existing rule).
-    assert set(kinds) <= {AlertKind.EXIT_NOT_FILLED, AlertKind.UNPROTECTED_POSITION}
+    # The shares a working close sells are not owed a stop: the stuck close is the one alert.
+    assert kinds == [AlertKind.EXIT_NOT_FILLED]
     (cause,) = [c for n, c in rig.engine.fences().items() if n.startswith("exit-not-filled")]
     assert rig.closes()[0] in cause and "nothing more is sent" in cause
 
@@ -158,3 +160,101 @@ def test_the_limit_counts_from_the_journaled_send_across_a_restart(tmp_path):
     rig.watch.check()
     assert rig.fenced(t)
     assert len(rig.closes()) == 1
+
+
+def test_a_late_fill_closes_the_trade_and_clears_the_fence_so_entries_resume(tmp_path):
+    """The fence waits on a close that may still sell; once Detail shows it filled and the
+    positions read holds nothing, the trade is closed and entries are no longer blocked."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    assert rig.fenced(t) and rig.engine.entry_fences("XYZ")
+    kinds = [r.body["kind"] for r in rig.store.journal(ALERT)]
+    assert AlertKind.EXIT_NOT_FILLED in kinds  # the owner was told while it waited
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert not rig.fenced(t)
+    assert rig.store.journal("fence-cleared", f"{Fence.EXIT_NOT_FILLED}:{t}")
+    assert rig.engine.entry_fences("XYZ") == {}
+    assert len(rig.closes()) == 1  # still never resent
+
+
+def test_a_stuck_close_with_shares_still_held_keeps_the_fence(tmp_path):
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.cancel(rig.closes()[0])  # ended unfilled: the shares are still held
+    rig.run(6)
+    assert rig.engine.trade(t).state is not TradeState.CLOSED
+    assert rig.fenced(t)  # only the operator, or a close of the trade, clears it
+
+
+def test_a_slow_planned_close_raises_no_unprotected_alert(tmp_path):
+    """The teardown cancels the stop just before the close: while that close works and is
+    within max_exit_seconds, nothing alerts and no unprotected fence is set."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    while rig.now() - datetime.fromisoformat(
+            rig.store.journal("order-attempted", rig.closes()[0])[0].at_utc) < timedelta(
+            seconds=LIMIT - 2 * POLL):
+        rig.run(1)
+        assert f"{Fence.UNPROTECTED}:{t}" not in rig.engine.fences()
+        # No new entry while the shares are without a stop: the closing fence blocks.
+        assert f"{Fence.CLOSING}:{t}" in rig.engine.entry_fences("XYZ")
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    assert rig.store.journal(ALERT) == []
+    assert f"{Fence.CLOSING}:{t}" not in rig.engine.fences()
+
+
+def test_a_stuck_close_that_ended_alerts_unprotected_until_its_stop_is_back(tmp_path):
+    """Shares nothing sells are owed a stop again: once the stuck close ended, the
+    unprotected fence returns until the stop is verified."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.cancel(rig.closes()[0])
+    seen = False
+    for _ in range(6):
+        rig.run(1)
+        seen = seen or f"{Fence.UNPROTECTED}:{t}" in rig.engine.fences()
+    assert seen
+    assert rig.stops_working() == D(2)
+    assert f"{Fence.UNPROTECTED}:{t}" not in rig.engine.fences()
+
+
+@pytest.mark.parametrize("fence", CLEARED_BY_CLOSE)
+def test_a_start_clears_the_fence_of_a_trade_closed_before_it_cleared_itself(tmp_path, fence):
+    """A database where the trade closed while its fence stayed (the close path of an
+    earlier version): the next start clears it, journals it and sends nothing."""
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.broker.fill(rig.closes()[0], D(2), D("10.10"))
+    rig.run(3)
+    assert rig.engine.trade(t).state is TradeState.CLOSED
+    name = f"{fence}:{t}"
+    with rig.store.transaction():  # as an earlier version left it
+        rig.store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) "
+                          "VALUES (?, 'stale', '2026-12-04T00:00:00+00:00', 0)", (name,))
+    sent = len(rig.broker.sent)
+    cleared = len(rig.store.journal("fence-cleared", name))
+    rig.store.close()
+    rig.open()
+    rig.engine.recover()
+    assert name not in rig.engine.fences()
+    assert len(rig.store.journal("fence-cleared", name)) == cleared + 1
+    assert rig.engine.entry_fences("XYZ") == {}
+    assert len(rig.broker.sent) == sent
+
+
+def test_a_start_keeps_the_fence_of_a_trade_still_open(tmp_path):
+    rig = Rig(tmp_path)
+    t = rig.position()
+    rig.run(rig.steps_until(LIMIT))
+    rig.store.close()
+    rig.open()
+    rig.engine.recover()
+    assert rig.fenced(t)

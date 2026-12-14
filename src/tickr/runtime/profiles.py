@@ -1,27 +1,15 @@
-"""Profile recorder: the instrument profile of every screener instrument, captured as read.
+"""Profile recorder: the instrument profile of every screener instrument, captured once a day.
 
-For later research on shorts: whether each listed stock could be
-shorted and on what terms at the time: the profile row says `shortable`,
-`easy_to_borrow`, `marginable` and the margin requirements. Webull states no borrow quantity
-(docs/webull-facts.md), so these flags are all there is.
+The profile is the day's ticker table row of the instrument (data.massive_profiles: one table
+per New York day), so an instrument is read when it is first listed that day and never again:
+a later read would return the same row. Each screener round (a discovery pass, or the
+pre-market and post-market recorder) hands its rows here.
 
-Each screener round (a discovery pass, or the pre-market and post-market recorder) hands its
-rows here. Due are:
-- every instrument not asked yet that New York day;
-- again, once `[market_data] profile_refresh_seconds` have passed since it was last asked, the
-  losers and the gainers whose move from the previous close (`price` / `pre_close` of the
-  screener row) is at least `profile_refresh_gainer_move_percent`: the stocks whose borrow
-  terms may change during the day.
-
-At most `profile_max_requests_per_round` profile requests a round, each leaving
-`profile_reserve_requests` of the route free for discovery's security-type lookups. A request
-refused (budget or a failed read) ends the round with a `profiles-skipped` event in
-`events.jsonl`: the request's `symbols`, its `cause` and how many more were `waiting`; the
-round cap alone writes one with cause `round-cap` and the count. Everything not read stays due
-for the next round. The reads run on a thread of their own (`submit`): neither a discovery
-pass nor the loop ever waits for them. A row whose price or
-previous close is missing or not a number is never a "big gainer" (no guess), but is still
-captured when first listed.
+A round is one read of every due symbol. A read that fails ends the round with a
+`profiles-skipped` event in `events.jsonl`: the read's `symbols` and its `cause` (`waiting` is
+always 0: nothing is left behind the one read). Everything not read stays due for the next
+round. The reads run on a thread of their own (`submit`): neither a discovery
+pass nor the loop ever waits for them.
 
 Only reads market data; nothing here decides, places or asks anything of the broker's orders.
 """
@@ -30,35 +18,16 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable, Sequence
-from datetime import date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime
 
-from tickr.broker.base import BrokerError, RateLimited
+from tickr.broker.base import BrokerError
 from tickr.calendar import ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, ScreenerKind, ScreenerRow
+from tickr.data.base import MarketData, MarketDataError, ScreenerRow
 from tickr.data.capture import PROFILES_SKIPPED, CaptureWriter
-from tickr.data.discovery import SKIPPED_BUDGET
 
-PERCENT = Decimal(100)
-PRICE_FIELD = "price"  # screener row: last price, string (docs/webull-facts.md)
-PREVIOUS_CLOSE_FIELD = "pre_close"  # screener row: previous close, string
 SYMBOL_SEPARATOR = ","  # the `symbols` of a profiles-skipped event
-# The cause of a profiles-skipped event for instruments due beyond the round's request cap.
-SKIPPED_ROUND_CAP = "round-cap"
 PROFILE_THREAD = "tickr-profiles"
-
-
-def move_percent(row: ScreenerRow) -> Decimal | None:
-    """The row's move from the previous close in percent, or None when not stated."""
-    try:
-        price = Decimal(row.fields[PRICE_FIELD])
-        previous = Decimal(row.fields[PREVIOUS_CLOSE_FIELD])
-    except (KeyError, InvalidOperation):
-        return None
-    if not previous.is_finite() or not price.is_finite() or previous <= 0:
-        return None
-    return (price - previous) / previous * PERCENT
 
 
 Spawn = Callable[[Callable[[], None]], threading.Thread | None]
@@ -77,16 +46,10 @@ class ProfileRecorder:
     discovery pass, its candidates or the loop. One round runs at a time; rows submitted
     meanwhile replace any earlier ones still waiting (the newest lists are what is due). The
     thread never touches the store: a failure is kept for `take_errors`, which the loop
-    journals. `stop` ends the round in flight before its next request."""
+    journals. `stop` keeps a round from starting its read."""
 
     def __init__(self, config: Config, source: MarketData, capture: CaptureWriter | None,
                  now: Callable[[], datetime], spawn: Spawn = profile_thread) -> None:
-        md = config.market_data
-        self.refresh = timedelta(seconds=float(md.profile_refresh_seconds))
-        self.gainer_move = Decimal(md.profile_refresh_gainer_move_percent)
-        self.max_requests = md.profile_max_requests_per_round
-        self.reserve = md.profile_reserve_requests
-        self.chunk = md.profile_symbols_per_request
         self.source = source
         self.capture = capture
         self.now = now
@@ -99,8 +62,8 @@ class ProfileRecorder:
         self.stopping = threading.Event()
         # Used by the round in flight only (one at a time).
         self._day: date | None = None
-        # instrument_id -> when last asked that day (a row the provider did not return is not
-        # asked again before the refresh time either: no request spent every round on it).
+        # instrument_id -> when asked that day (a row the provider did not return is not asked
+        # again that day either: the day's table has no row for it).
         self._asked: dict[str, datetime] = {}
 
     def submit(self, rows: Sequence[ScreenerRow]) -> None:
@@ -150,22 +113,9 @@ class ProfileRecorder:
         return True
 
     def due(self, rows: Sequence[ScreenerRow], now: datetime) -> list[str]:
-        """The symbols to read this round, first-listed before refreshes, in row order."""
-        first: list[str] = []
-        again: list[str] = []
-        for row in rows:
-            last = self._asked.get(row.instrument_id)
-            if last is None:
-                first.append(row.symbol)
-            elif now - last >= self.refresh and self._watched(row):
-                again.append(row.symbol)
-        return list(dict.fromkeys(first + again))
-
-    def _watched(self, row: ScreenerRow) -> bool:
-        if row.kind is ScreenerKind.LOSERS:
-            return True
-        move = move_percent(row) if row.kind is ScreenerKind.GAINERS else None
-        return move is not None and move >= self.gainer_move
+        """The symbols to read this round: those not asked yet this New York day, in row
+        order."""
+        return list(dict.fromkeys(r.symbol for r in rows if r.instrument_id not in self._asked))
 
     def record(self, rows: Sequence[ScreenerRow], now: datetime) -> None:
         """One round for `rows`, on the calling thread."""
@@ -174,32 +124,24 @@ class ProfileRecorder:
         today = ny_date_of(now)
         if self._day != today:
             self._day, self._asked = today, {}
-        symbols = self.due(rows, now)
-        limit = self.max_requests * self.chunk
-        asked, later = symbols[:limit], symbols[limit:]
+        asked = self.due(rows, now)
+        if not asked or self.stopping.is_set():
+            return  # nothing due, or the run is ending: no read is started now
         wanted = {r.instrument_id: r.symbol for r in rows}
-        for start in range(0, len(asked), self.chunk):
-            chunk = asked[start:start + self.chunk]
-            if self.stopping.is_set():
-                return  # the run is ending: no request is started now
-            try:
-                got = self.source.profiles(chunk, budget_reserve=self.reserve)
-            except (RateLimited, MarketDataError, BrokerError) as exc:
-                cause = SKIPPED_BUDGET if isinstance(exc, RateLimited) else type(exc).__name__
-                waiting = len(asked) - start - len(chunk) + len(later)
-                self._skipped(chunk, waiting, cause, now)
-                return
-            # Only the listed instruments: a stale second row of a symbol is not theirs.
-            kept = [p for p in got if wanted.get(p.instrument_id) == p.symbol]
-            self.capture.profiles(kept, self.source.provider, now)
-            for instrument_id, symbol in wanted.items():
-                if symbol in chunk:
-                    self._asked[instrument_id] = now
-        if later:
-            self._skipped([], len(later), SKIPPED_ROUND_CAP, now)
+        try:
+            got = self.source.profiles(asked)
+        except (MarketDataError, BrokerError) as exc:
+            self._skipped(asked, type(exc).__name__, now)
+            return
+        # Only the listed instruments: a stale second row of a symbol is not theirs.
+        kept = [p for p in got if wanted.get(p.instrument_id) == p.symbol]
+        self.capture.profiles(kept, self.source.provider, now)
+        for instrument_id, symbol in wanted.items():
+            if symbol in asked:
+                self._asked[instrument_id] = now
 
-    def _skipped(self, symbols: Sequence[str], waiting: int, cause: str,
+    def _skipped(self, symbols: Sequence[str], cause: str,
                  now: datetime) -> None:
         if self.capture is not None:
             self.capture.event(PROFILES_SKIPPED, now, symbols=SYMBOL_SEPARATOR.join(symbols),
-                               waiting=str(waiting), cause=cause)
+                               waiting="0", cause=cause)

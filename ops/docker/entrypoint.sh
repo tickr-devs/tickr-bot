@@ -2,7 +2,7 @@
 # Tickr container entrypoint. Loads the owner's env file with `set -a; . file`, so neither Tickr
 # code nor the image holds the values: the file is mounted read-only at run time and only its path is in the container's environment.
 # TICKR_ENV_FILE unset: nothing is loaded.
-# TICKR_ENV_ONLY set (the chart feed): only the comma-separated variable NAMES it lists are taken from
+# TICKR_ENV_ONLY set (the chart feed, the nightly fetch): only the comma-separated variable NAMES it lists are taken from
 # the file, each read in a subshell that sources the file and prints that one variable (the
 # file's own output and errors are discarded: they could carry a value). Empty: nothing is read.
 # An unset or empty value is not exported, so the reader names it as missing.

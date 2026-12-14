@@ -96,3 +96,16 @@ def test_an_answer_that_never_ends_times_out_on_the_whole_deadline(tmp_path):
         a.fetch(source(path), clock=lambda: next(ticks))
     assert caught.value.cause == a.TIMEOUT
     peer.done()
+
+
+def test_a_request_is_sent_whole_and_failures_say_whether_it_left(tmp_path):
+    path = tmp_path / "s.sock"
+    with pytest.raises(a.FetchError) as absent:
+        a.exchange(source(path), b"{}")
+    assert absent.value.sent is False
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(path))
+        listener.listen(1)  # connect completes from the backlog; nothing is ever accepted
+        with pytest.raises(a.FetchError) as wrong:
+            a.exchange(source(path, uid=os.getuid() + 1), b"{}")
+    assert wrong.value.cause == a.WRONG_PEER and wrong.value.sent is False

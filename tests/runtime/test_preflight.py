@@ -34,11 +34,12 @@ SHA = "0123456789abcdef0123456789abcdef01234567"  # the image's code version (no
 def _ready(config_path: Path) -> dict[str, str]:
     """Create data and token folders; return an environment with the credential names set."""
     cfg = config_module.load(config_path)
-    (cfg.root / cfg.run.data_dir / cfg.environment.token_dir).mkdir(parents=True, mode=0o700)
-    env = cfg.environment
+    (cfg.root / cfg.run.data_dir / cfg.connection.token_dir).mkdir(parents=True, mode=0o700)
+    env = cfg.connection
     return {env.app_key_variable: CANARY, env.app_secret_variable: CANARY,
-            env.account_variable: CANARY, cfg.alerts.bot_token_variable: CANARY,
-            cfg.alerts.chat_id_variable: CANARY, ENV_VARIABLE: SHA}
+            env.account_variable: CANARY, cfg.massive.api_key_variable: CANARY,
+            cfg.alerts.bot_token_variable: CANARY, cfg.alerts.chat_id_variable: CANARY,
+            ENV_VARIABLE: SHA}
 
 
 def _run(config_path: Path, environ: dict[str, str], now: datetime = MONDAY, free: int = PLENTY,
@@ -97,12 +98,21 @@ def test_day_outside_calendar_fails(config_path):
 
 def test_missing_credentials_name_the_variables(config_path):
     environ = _ready(config_path)
-    name = config_module.load(config_path).environment.app_key_variable
+    name = config_module.load(config_path).connection.app_key_variable
     environ[name] = ""
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.CREDENTIALS_MISSING
     assert name in result.summary()
     assert "tickr-secrets.service" in result.summary()  # says where to add it
+
+
+def test_the_market_stream_key_is_a_credential(config_path):
+    environ = _ready(config_path)
+    name = config_module.load(config_path).massive.api_key_variable
+    del environ[name]
+    result = _run(config_path, environ)
+    assert result.cause is PreflightCause.CREDENTIALS_MISSING
+    assert name in result.summary()
 
 
 def test_no_alert_channel_refuses_with_its_own_cause(config_path):
@@ -135,7 +145,7 @@ def test_preflight_refuses_without_telegram_on_any_platform(config_path, monkeyp
 def test_missing_token_dir(config_path):
     environ = _ready(config_path)
     cfg = config_module.load(config_path)
-    (cfg.root / cfg.run.data_dir / cfg.environment.token_dir).rmdir()
+    (cfg.root / cfg.run.data_dir / cfg.connection.token_dir).rmdir()
     assert _run(config_path, environ).cause is PreflightCause.TOKEN_DIR_MISSING
 
 
@@ -143,7 +153,7 @@ def test_missing_token_dir(config_path):
 def test_token_dir_open_to_other_accounts_is_refused(config_path, mode):
     environ = _ready(config_path)
     cfg = config_module.load(config_path)
-    token_dir = cfg.root / cfg.run.data_dir / cfg.environment.token_dir
+    token_dir = cfg.root / cfg.run.data_dir / cfg.connection.token_dir
     token_dir.chmod(mode)
     result = _run(config_path, environ)
     assert result.cause is PreflightCause.TOKEN_DIR_OPEN
@@ -154,7 +164,7 @@ def test_token_dir_open_to_other_accounts_is_refused(config_path, mode):
 def test_token_dir_that_is_a_file_is_refused(config_path):
     environ = _ready(config_path)
     cfg = config_module.load(config_path)
-    token_dir = cfg.root / cfg.run.data_dir / cfg.environment.token_dir
+    token_dir = cfg.root / cfg.run.data_dir / cfg.connection.token_dir
     token_dir.rmdir()
     token_dir.write_text("")
     assert _run(config_path, environ).cause is PreflightCause.TOKEN_DIR_MISSING

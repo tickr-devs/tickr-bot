@@ -49,11 +49,11 @@ import operator
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal
-from itertools import pairwise
 from typing import Any
 
 from tickr.strategy import indicators as ind
 from tickr.strategy.base import Check, Decision, SymbolContext, Verdict
+from tickr.strategy.series import SeriesNeeds, SymbolSeries
 from tickr.types import Bar, Quote
 
 NAME = "price-action-v1"
@@ -293,8 +293,12 @@ def spread_check(quote: Quote, max_spread_ratio: Decimal) -> Check:
 
 def dollar_volume_check(session_bars: Sequence[Bar], min_dollar_volume_usd: Decimal) -> Check:
     """Sum of close x volume of the session's completed bars against the strategy's floor."""
-    return _check("dollar_volume_usd", ind.dollar_volume(session_bars), ">=",
-                  min_dollar_volume_usd)
+    return session_dollar_volume_check(ind.dollar_volume(session_bars), min_dollar_volume_usd)
+
+
+def session_dollar_volume_check(dollar_volume: Decimal, min_dollar_volume_usd: Decimal) -> Check:
+    """The session's dollar volume (sum of close x volume) against the strategy's floor."""
+    return _check("dollar_volume_usd", dollar_volume, ">=", min_dollar_volume_usd)
 
 
 class PriceActionV1:
@@ -304,12 +308,35 @@ class PriceActionV1:
         self.version = settings.version
         # Relative volume is the only rule that reads prior sessions.
         self.prior_sessions_needed = settings.relative_volume_sessions
+        self.series_needs = self._needs()
+
+    def _needs(self) -> SeriesNeeds:
+        """What `evaluate` reads of a `SymbolSeries`: both EMAs and the ATR over every bar, and
+        the latest bars of the longer setup window."""
+        s = self.settings
+        return SeriesNeeds((s.fast_ema_period, s.slow_ema_period), (s.atr_period,),
+                           max(s.lookback_bars + 1, s.impulse_bars + s.base_bars), 0,
+                           s.relative_volume_sessions)
+
+    def series(self, context: SymbolContext) -> SymbolSeries:
+        """The platform's running series of the context when it serves this strategy, else
+        one built from the context's bars (the same values either way)."""
+        given = context.series
+        if given is not None and given.needs.covers(self.series_needs):
+            return given
+        return SymbolSeries.of(context.symbol, context.bars, context.prior_sessions,
+                               self.series_needs)
 
     def quote_liquidity(self, quote: Quote) -> tuple[Check, ...]:
         return (spread_check(quote, self.settings.max_spread_ratio),)
 
     def session_liquidity(self, session_bars: Sequence[Bar]) -> tuple[Check, ...]:
         return (dollar_volume_check(session_bars, self.settings.min_dollar_volume_usd),)
+
+    def series_liquidity(self, series: SymbolSeries) -> tuple[Check, ...]:
+        """`session_liquidity` of the session a series holds (its sums and latest bars)."""
+        return (session_dollar_volume_check(series.session_dollar_volume,
+                                            self.settings.min_dollar_volume_usd),)
 
     # A decision is built from the checks gathered so far.
     def _decide(
@@ -337,29 +364,33 @@ class PriceActionV1:
             )
             return self._decide(context, Verdict.HOLD, checks)
 
-        bars = context.bars
-        consistent = all(b.symbol == context.symbol for b in bars) and all(
-            a.start < b.start for a, b in pairwise(bars)
-        )
+        series = self.series(context)
+        consistent = series.consistent
         checks.append(_flag("bars_consistent", consistent, "own symbol, increasing start"))
         if not consistent:
             return ignore()
 
-        checks.append(_check("history_bars", Decimal(len(bars)), ">=", Decimal(s.required_bars)))
+        checks.append(_check("history_bars", Decimal(series.count), ">=",
+                             Decimal(s.required_bars)))
         if not checks[-1].passed:
             return ignore()
 
-        session = ind.current_session(bars)
-        closes = [b.close for b in bars]
-        last = bars[-1]
+        if context.extended:
+            # Relative volume and the session's VWAP compare today with regular sessions; an
+            # extended session's bars have no such reference, so these setups do not trade there.
+            checks.append(_flag("regular_session", False,
+                                "breakout and continuation trade the regular session only"))
+            return ignore()
 
-        rvol = ind.relative_volume(session, context.prior_sessions, s.relative_volume_sessions)
+        last = series.last
+
+        rvol = series.relative_volume(s.relative_volume_sessions)
         if rvol is None:
             checks.append(
                 _flag(
                     "relative_volume_available",
                     not s.refuse_when_relative_volume_unavailable,
-                    f"{len(context.prior_sessions)} prior sessions given, "
+                    f"{series.prior_count} prior sessions given, "
                     f"{s.relative_volume_sessions} needed with non-zero volume",
                 )
             )
@@ -370,11 +401,12 @@ class PriceActionV1:
             if not checks[-1].passed:
                 return ignore()
 
-        checks.append(dollar_volume_check(session, s.min_dollar_volume_usd))
+        checks.append(session_dollar_volume_check(series.session_dollar_volume,
+                                                  s.min_dollar_volume_usd))
         if not checks[-1].passed:
             return ignore()
 
-        vwap = ind.vwap_series(session)[-1]
+        vwap = series.vwap()
         if vwap is None:
             checks.append(_flag("session_vwap_available", False, "session volume is zero"))
             return ignore()
@@ -382,21 +414,22 @@ class PriceActionV1:
         if not checks[-1].passed:
             return ignore()
 
-        fast = ind.ema_series(closes, s.fast_ema_period)[-1]
-        slow = ind.ema_series(closes, s.slow_ema_period)[-1]
+        fast = series.ema(s.fast_ema_period)
+        slow = series.ema(s.slow_ema_period)
         assert fast is not None and slow is not None  # guaranteed by history_bars
         checks.append(_check("fast_ema_above_slow_ema", fast, ">", slow))
         if not checks[-1].passed:
             return ignore()
 
-        atr = ind.atr_series(bars, s.atr_period)[-1]
+        atr = series.atr(s.atr_period)
         assert atr is not None  # guaranteed by history_bars
         checks.append(_check("atr", atr, ">", ZERO))
         if not checks[-1].passed:
             return ignore()
 
-        continuation = self._continuation(bars, atr)
-        breakout = self._breakout(bars, atr)
+        tail = series.tail()
+        continuation = self._continuation(tail, atr)
+        breakout = self._breakout(tail, atr)
         setup = next((x for x in (continuation, breakout) if x.armed), None)
         if setup is None:
             checks.extend(continuation.checks)

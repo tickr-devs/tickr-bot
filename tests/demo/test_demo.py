@@ -443,7 +443,7 @@ def test_an_unverified_stop_is_not_working_and_never_fills():
 
     def stop(cid, symbol, quantity=D(10)):
         exchange.place(OrderRequest(cid, symbol, Side.SELL, OrderType.STOP_LOSS, quantity,
-                                    TimeInForce.DAY, TradingSession.CORE, None, D(19)))
+                                    TimeInForce.DAY, TradingSession.REGULAR, None, D(19)))
 
     stop("a-1", "AAA")
     stop("b-1", "BBB")

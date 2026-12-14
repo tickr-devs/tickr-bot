@@ -336,6 +336,7 @@ def test_run_facts_show_both_counts_and_status_says_which_lock_blocks(tmp_path):
     facts = svc.run_facts()
     assert (facts.realized_loss_week_usd, facts.stop_out_streak, svc.status().entry_block) == (
         0, 0, None)
+    assert facts.broker_name == rig.engine.broker_name == "Webull"  # the run facts name it
     rig.trip("AAA", ny(MON, 11), ny(MON, 11, 1))
     rig.trip("BBB", ny(MON, 11, 2), ny(MON, 11, 3))
     rig.clock.at = ny(MON, 11, 4)

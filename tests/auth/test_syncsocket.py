@@ -130,3 +130,7 @@ def test_the_uids_match_across_the_two_configs():
     bot = tomllib.loads((root / "config" / "bot.toml").read_text("utf-8"))
     assert f'TICKR_AUTH_UID: "{bot["api"]["auth_sync_uid"]}"' in image
     assert bot["api"]["auth_sync_socket"] == f"{auth.sync.socket_dir}/{auth.sync.socket_file}"
+    assert bot["api"]["auth_sync_enroll_socket"] \
+        == f"{auth.sync.socket_dir}/{auth.sync.enroll_socket_file}"
+    assert bot["api"]["auth_sync_deployment"] == auth.sync.deployment
+    assert bot["api"]["auth_sync_recipient"] == auth.sync.recipient

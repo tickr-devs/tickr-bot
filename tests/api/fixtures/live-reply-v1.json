@@ -1,0 +1,21 @@
+{
+  "id": "r-41",
+  "status": 202,
+  "retry_after_seconds": null,
+  "body": {
+    "command": {
+      "command_id": "3f2c9a7e-5b1d-4c8e-9a0f-1e2d3c4b5a69",
+      "kind": "flatten",
+      "requested_at": "2026-11-16T15:00:00.123Z",
+      "source": "api",
+      "symbol": null,
+      "mode": null,
+      "environment": null,
+      "generation": null,
+      "schema_version": 1
+    },
+    "warning": null,
+    "api_version": 1
+  },
+  "type": "reply"
+}

@@ -12,6 +12,7 @@ from decimal import Decimal as D
 
 from tickr.api import contract as api
 from tickr.broker.base import AccountBalance, BrokerError, BrokerFill, CashTrade
+from tickr.broker.fake import WEBULL_CAPABILITIES as ROWS
 from tickr.broker.fake import FakeBroker
 from tickr.engine.core import BrokerView, Fence, TradeState
 from tickr.runtime import entries, service
@@ -58,7 +59,8 @@ def test_bot_writes_what_reconciliation_read(tmp_path):
     assert "broker_order_id" not in bot.paths.account.read_text("utf-8")
 
 
-def test_a_foreign_position_and_order_are_a_mismatch(tmp_path):
+def test_a_foreign_position_and_order_are_the_owners_not_a_mismatch(tmp_path):
+    """Manual trades are the owner's (docs/decisions.md): listed, not ours, and matching."""
     broker = FakeBroker()
     broker.add_foreign_position("XYZ", D(5), D(3))
     broker.orders["manual-1"] = OrderDetail("manual-1", "XYZ", Side.SELL, OrderType.LIMIT, D(5),
@@ -67,8 +69,8 @@ def test_a_foreign_position_and_order_are_a_mismatch(tmp_path):
     bot.engine.recover()
     bot.service.write_account()
     doc = read(bot)
-    assert not doc.matches_records
-    assert "foreign-position:XYZ" in doc.mismatch and "foreign-order:manual-1" in doc.mismatch
+    assert doc.matches_records and doc.mismatch is None
+    assert set(bot.engine.fences()) >= {"foreign-position:XYZ", "foreign-order:manual-1"}
     (order,) = doc.orders
     assert (order.client_order_id, order.ours) == ("manual-1", False)
     assert doc.positions == (api.AccountPosition("XYZ", D(5), D(3)),)
@@ -89,8 +91,9 @@ def test_status_unknown_or_over_protected_never_matches(tmp_path):
 
 def test_records_disagreeing_without_a_fence_is_a_mismatch_in_plain_words(tmp_path):
     bot = with_account(Bot(tmp_path, broker=FakeBroker()), tmp_path)
-    bot.engine.recover()
-    bot.engine.broker_view = BrokerView((Position("ABC", D(1), D(5)),), ())
+    opened(bot)
+    # The broker shows none of the open trade's shares and none of its orders.
+    bot.engine.broker_view = BrokerView((), ())
     bot.service.write_account()
     doc = read(bot)
     assert (doc.matches_records, doc.mismatch) == (False, NOT_AGREED)
@@ -165,9 +168,10 @@ def test_reconcile_rows_record_each_change_at_once_and_a_same_answer_once_per_in
     assert len(_checked(bot)) == 1  # same answer, too soon
     # A fence is a confirmed mismatch: recorded at once.
     with bot.store.transaction():
-        bot.engine._fence_row(Fence.FOREIGN_ORDER, "m1", "open order not in our records")
+        bot.engine._fence_row(Fence.QUANTITY_MISMATCH, "t1", "broker holds 3, Detail says 2")
     assert record_reconcile(bot.engine, False) is False
-    assert _checked(bot)[-1] == (False, f"{Fence.FOREIGN_ORDER}:m1: open order not in our records")
+    assert _checked(bot)[-1] == (
+        False, f"{Fence.QUANTITY_MISMATCH}:t1: broker holds 3, Detail says 2")
     with bot.store.transaction():
         bot.store.execute("DELETE FROM fences")
     assert bot.engine.reconcile()
@@ -183,7 +187,8 @@ def test_a_disagreement_without_a_fence_is_recorded_once_two_passes_in_a_row_sho
     bot = Bot(tmp_path, broker=FakeBroker())
     bot.engine.recover()
     disagreed = record_reconcile(bot.engine, False)
-    bot.engine.broker_view = BrokerView((Position("ABC", D(1), D(5)),), ())
+    bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    bot.engine.broker_view = BrokerView((), ())  # its live entry order is not listed
     disagreed = record_reconcile(bot.engine, disagreed)
     assert disagreed and _checked(bot) == [(True, None)]  # one pass alone: not recorded
     disagreed = record_reconcile(bot.engine, disagreed)  # still there on the next pass
@@ -558,10 +563,10 @@ def test_a_cash_row_for_only_part_of_a_fill_is_not_the_fills_amount():
                       datetime(2026, 11, 16, 17, 36, 4, tzinfo=UTC), D(0))
     rows = (CashTrade("CYAB", "BUY", D("-113.6000"), datetime(2026, 11, 16, 17, 36, 3, tzinfo=UTC)),
             CashTrade("CYAB", "BUY", D("-94.9696"), datetime(2026, 11, 16, 17, 36, 4, tzinfo=UTC)))
-    assert exact_amount(fill, rows, (fill,)) is None  # two rows for one filled order
-    assert exact_amount(fill, rows[1:], (fill,)) is None  # 94.9696 / 918 = 0.10, not 0.23
+    assert exact_amount(fill, rows, (fill,), ROWS) is None  # two rows for one filled order
+    assert exact_amount(fill, rows[1:], (fill,), ROWS) is None  # 94.9696 / 918 = 0.10, not 0.23
     whole = (CashTrade("CYAB", "BUY", D("-208.5696"), fill.filled_at),)
-    assert exact_amount(fill, whole, (fill,)) == D("-208.5696")
+    assert exact_amount(fill, whole, (fill,), ROWS) == D("-208.5696")
 
 
 def test_a_cash_part_too_small_to_move_the_price_is_caught_by_the_row_count():
@@ -570,5 +575,5 @@ def test_a_cash_part_too_small_to_move_the_price_is_caught_by_the_row_count():
     # 900 of 918 shares at the fill time: the price it implies still rounds to 0.23.
     rows = (CashTrade("CYAB", "BUY", D("-4.1994"), at - timedelta(seconds=1)),
             CashTrade("CYAB", "BUY", D("-209.9700"), at))
-    assert exact_amount(fill, rows[1:], (fill,)) == D("-209.9700")  # alone: undetectable
-    assert exact_amount(fill, rows, (fill,)) is None  # the day lists two rows for one order
+    assert exact_amount(fill, rows[1:], (fill,), ROWS) == D("-209.9700")  # alone: undetectable
+    assert exact_amount(fill, rows, (fill,), ROWS) is None  # the day lists two rows for one order

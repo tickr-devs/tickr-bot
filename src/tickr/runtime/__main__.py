@@ -48,12 +48,14 @@ from typing import Any
 
 from tickr import config as config_module
 from tickr.api import contract
+from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
-from tickr.calendar import CalendarRefused
+from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.lock import LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.runtime import jobtimes, restartrequest, systemd, watchdog
 from tickr.runtime.alert_routing import routing_path, skipped_by
 from tickr.runtime.alerts import (
+    ALERT_TITLE,
     TELEGRAM,
     Alerter,
     AlertKind,
@@ -83,7 +85,7 @@ from tickr.runtime.signals import (
 from tickr.runtime.supervisor import supervise
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 
-TITLE = "Tickr"
+TITLE = ALERT_TITLE
 SYSTEMD_TEMPLATE_DIR = Path("ops") / "systemd"
 # The server's file layout (docs/deploy-server.md): no clone; the folder of bot.toml,
 # compose.yaml and ports.env, and the env file the secrets unit writes (a path only, never read
@@ -203,15 +205,12 @@ def _token_probe(config_path: Path) -> TokenProbe:
     """Preflight check 6 over the Webull adapter: alerts token-needs-confirmation when the SDK
     starts waiting for the owner; returns the cause when the token is not usable."""
     def probe(cfg: config_module.Config) -> str | None:
-        wait = cfg.environment.token_check_duration_seconds
-
         def pending() -> None:
             _alert(config_path, cfg.environment_name, AlertKind.TOKEN_NEEDS_CONFIRMATION,
-                   token_pending_text(wait))
+                   token_pending_text(cfg))
 
         try:
-            from tickr.broker.webull import check_token  # optional dependency
-            check_token(cfg, pending)
+            registry.adapter(cfg).check_token(cfg, pending)
         except BrokerError as exc:  # AdapterConfigError: names and causes only, no values
             return str(exc)
         except Exception as exc:  # noqa: BLE001 - no usable token; the type is the cause
@@ -289,9 +288,9 @@ def _run_bot(config_path: Path, command: list[str]) -> int:
     return ended.return_code if ended.return_code > 0 else int(ExitCode.FAILED)
 
 
-def _webull_broker(cfg: config_module.Config, on_token_pending: Callable[[], None]) -> Broker:
-    from tickr.broker.webull import broker_from_config  # optional dependency
-    return broker_from_config(cfg, on_token_pending=on_token_pending)
+def _configured_broker(cfg: config_module.Config,
+                       on_token_pending: Callable[[], None]) -> Broker:
+    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=on_token_pending)
 
 
 def _utc_now() -> datetime:
@@ -301,7 +300,7 @@ def _utc_now() -> datetime:
 # Replaced in tests: the watchdog's broker factory, clock, sleep and command runner (its one
 # restart a day of the bot job). The watchdog only ever holds the broker through
 # watchdog.ReadOnlyBroker.
-WATCHDOG_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _webull_broker
+WATCHDOG_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _configured_broker
 WATCHDOG_NOW: Callable[[], datetime] = _utc_now
 WATCHDOG_SLEEP: Callable[[float], None] = time.sleep
 WATCHDOG_RUNNER: watchdog.Runner = watchdog.run_command
@@ -367,7 +366,8 @@ def _watchdog(config_path: Path) -> int:
     cfg = config_module.load(config_path)
     jobtimes.check_timings(cfg)
     database, lock_path = data_paths(cfg)
-    journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file)
+    journal = watchdog.Journal(cfg.root / cfg.run.data_dir / cfg.runtime.watchdog_journal_file,
+                               WATCHDOG_NOW)
     notifier = default_notifier(cfg.alerts,
                                 feed=feed_path(cfg.root, cfg.run.data_dir, cfg.alerts),
                                 data_dir=cfg.root / cfg.run.data_dir,
@@ -384,7 +384,7 @@ def _watchdog(config_path: Path) -> int:
 
     def token_pending() -> None:
         sentinel.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION,
-                    token_pending_text(cfg.environment.token_check_duration_seconds))
+                    token_pending_text(cfg))
 
     _push_threads(cfg, journal.write)
     status_path = cfg.root / cfg.run.data_dir / cfg.api.status_file
@@ -447,7 +447,8 @@ def _watchdog_day(cfg: config_module.Config, sentinel: watchdog.Sentinel, alerte
                                 f"{watchdog.ny_day(now).isoformat()} {exc.cause.value}",
                                 AlertKind.WATCHDOG_CANNOT_CHECK,
                                 f"calendar refused today ({exc.cause.value}): check the "
-                                "Webull app yourself after the flatten time")
+                                f"{cfg.broker.display_name} app yourself after the flatten "
+                                "time")
             code = int(ExitCode.FAILED)
         watchdog.watch_until(sentinel, until, clock=WATCHDOG_NOW, sleep=WATCHDOG_SLEEP)
         return code
@@ -514,14 +515,14 @@ def _request_start(config_path: Path, cause: str) -> int:
 
 # Replaced in tests: the broker factory of `require-flat`; it is only ever held through
 # watchdog.ReadOnlyBroker (positions and open orders, nothing that sends).
-FLAT_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _webull_broker
+FLAT_BROKER: Callable[[config_module.Config, Callable[[], None]], Broker] = _configured_broker
 
 
 def _flat_read(cfg: config_module.Config) -> tuple[dict[str, object], int]:
     """One read-only broker read: the broker part of the `require-flat` record and its exit code."""
 
     def pending() -> None:
-        _emit("token-pending", {"wait_seconds": cfg.environment.token_check_duration_seconds})
+        _emit("token-pending", {"wait_seconds": cfg.connection.token_check_duration_seconds})
 
     try:
         broker = watchdog.ReadOnlyBroker(FLAT_BROKER(cfg, pending))
@@ -619,6 +620,32 @@ def _migrate_database(config_path: Path) -> int:
     return 0
 
 
+PREVIOUS_CLOSES = "previous-closes"
+
+
+def _previous_closes(config_path: Path) -> int:
+    """Bring the lists' previous-closes file to the day it is due for (tickr.data.
+    previous_closes); a refusal is journaled and alerted (the lists stay refused that day
+    until a later run succeeds)."""
+    from tickr.data import previous_closes  # the job's own import: no other command needs it
+
+    cfg = config_module.load(config_path)
+    calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
+    now = datetime.now(UTC)
+    try:
+        day = previous_closes.target_day(calendar, now, cfg.massive.calendar_lookback_days)
+        previous_closes.update(cfg, calendar, day)
+    except previous_closes.PreviousClosesRefused as exc:
+        _emit(PREVIOUS_CLOSES, {"written": False, "cause": exc.cause, "detail": exc.detail})
+        _alert(config_path, cfg.environment_name, AlertKind.PREFLIGHT_FAILED,
+               f"previous closes not written ({exc.cause}: {exc.detail}); the Massive lists "
+               "stay refused for that day until a later run succeeds (the next timer, or the "
+               "previous-closes job run by hand, also inside the day)")
+        return int(ExitCode.FAILED)
+    _emit(PREVIOUS_CLOSES, {"written": True, "day": day.isoformat()})
+    return int(ExitCode.READY)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.runtime")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -627,6 +654,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("preflight", help="may the bot start today?")
     sub.add_parser("watchdog", help="read-only end-of-day checks, separate from the bot")
     sub.add_parser(REQUIRE_FLAT, help="exit 0 only when the broker and the database show flat")
+    sub.add_parser(PREVIOUS_CLOSES,
+                   help="bring the lists' previous-closes file to the next session (read only)")
     sub.add_parser(MIGRATE_DATABASE,
                    help="with the bot down: migrate the database to this code's schema")
     run = sub.add_parser("run-bot", help="preflight, then run the bot command after --")
@@ -673,6 +702,8 @@ def main(argv: list[str] | None = None) -> int:
             return _watchdog(args.config)
         if args.command == REQUIRE_FLAT:
             return _require_flat(args.config)
+        if args.command == PREVIOUS_CLOSES:
+            return _previous_closes(args.config)
         if args.command == MIGRATE_DATABASE:
             return _migrate_database(args.config)
         if args.command == "alert":

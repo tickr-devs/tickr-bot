@@ -34,16 +34,18 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.capture import BARS_FILE, CapturedBarsDays, CaptureError
+from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE, CapturedBarsDays, CaptureError
 from tickr.engine.core import (
     ORDER_HELD,
     ORDER_OBSERVED,
     TRADE_OPENED,
+    WINDOW_HANDED_OVER,
     Leg,
     OrderRow,
     SendState,
     order_from_row,
 )
+from tickr.risk.timers import WindowKind
 from tickr.store import DATABASE_FILE, IN_LIST_LIMIT, MIGRATIONS, Store, marks
 from tickr.types import Bar, OrderState
 from tickr.version import recorded
@@ -155,6 +157,23 @@ def _observed(row: Any, body: dict[str, Any]) -> tuple[Decimal, str]:
     except (KeyError, ArithmeticError) as exc:
         raise MalformedJournal(f"journal row {row['seq']} ({row['kind']} {row['key']}): "
                                f"{type(exc).__name__}") from exc
+
+
+def _watched(store: Store, trade: Any) -> bool:
+    """A trade the bot protected with its own watched stop: one that began in an extended
+    window, the `from` of its first `window-handed-over` row, else its window now (a
+    pre-market trade handed to the regular session before its broker stop was seen included).
+    A trade that began in the regular session had a broker stop to verify, so a hand-over to
+    the post-market never turns its missing broker stop into a watched one."""
+    rows = store.query("SELECT seq, at_utc, kind, key, body FROM journal WHERE kind = ? AND "
+                       "key = ? ORDER BY seq LIMIT 1", (WINDOW_HANDED_OVER, trade["trade_id"]))
+    if not rows:
+        return trade["trading_window"] != WindowKind.REGULAR
+    first = _parsed(rows[0])[1].get("from")
+    if not isinstance(first, str):
+        raise MalformedJournal(f"journal row {rows[0]['seq']} ({WINDOW_HANDED_OVER} "
+                               f"{trade['trade_id']}): no window it was handed from")
+    return first != WindowKind.REGULAR
 
 
 def fill_times(store: Store, orders: list[OrderRow]) -> FillTimes:
@@ -483,7 +502,10 @@ class History:
         """Trades of this environment opened on `day` whose entry filled, oldest first, each
         with its stop as the journal proves it (`fill_times`, the same rows as
         `stop_confirmed_after_seconds`): `verified` once seen working; else `pending` while
-        the trade is open today, `never_verified` once it is closed or the day is past."""
+        the trade is open today, `never_verified` once it is closed or the day is past;
+        `watched` instead of both for a trade held outside the regular session, whose stop the
+        bot watched (`_watched`); else `refused` instead of both when the broker refused one of
+        its stops."""
         store = self._open()
         if store is None:
             return ()
@@ -493,7 +515,8 @@ class History:
         try:
             found = []
             for row in store.query(
-                    "SELECT t.trade_id, t.symbol, t.opened_at, t.closed_at FROM trades t "
+                    "SELECT t.trade_id, t.symbol, t.opened_at, t.closed_at, t.trading_window "
+                    "FROM trades t "
                     "JOIN runs r ON r.run_id = t.run_id WHERE r.environment = ? "
                     "AND t.opened_at >= ? AND t.opened_at < ? ORDER BY t.opened_at, t.trade_id",
                     (self.paths.environment, start, end)):
@@ -507,12 +530,18 @@ class History:
                           else datetime.fromisoformat(row["closed_at"]))
                 try:
                     times = fill_times(store, orders)
+                    watched = times.stop_confirmed is None and _watched(store, row)
                 except MalformedJournal:
                     found.append(api.FlowStopV1(row["trade_id"], row["symbol"],
                                                 api.FlowStopState.UNKNOWN, closed_at=closed))
                     continue
                 open_today = day == today and row["closed_at"] is None
+                refused = any(o.leg is Leg.STOP and (o.send_state is SendState.REFUSED
+                                                      or o.broker_state is OrderState.REJECTED)
+                              for o in orders)
                 state = (api.FlowStopState.VERIFIED if times.stop_confirmed is not None
+                         else api.FlowStopState.WATCHED if watched
+                         else api.FlowStopState.REFUSED if refused
                          else api.FlowStopState.PENDING if open_today
                          else api.FlowStopState.NEVER_VERIFIED)
                 found.append(api.FlowStopV1(row["trade_id"], row["symbol"], state,
@@ -560,7 +589,7 @@ class History:
         trade = replace(trade, entry=entry, entry_cause=cause, strategy=strategy)
         bars = self._bars_of(trade.symbol, day, today)
         if self.after is not None and self.closes is not None:
-            trade = trade_after(trade, bars, self.closes.close(day), self.after)
+            trade = trade_after(trade, bars, self.closes.close(day, bars), self.after)
         try:
             return trade_metrics(store, trade, bars)
         except MalformedJournal:
@@ -572,16 +601,19 @@ class History:
         return {date.fromisoformat(p.name) for p in self.paths.capture.iterdir()
                 if p.is_dir() and _DAY_DIR.match(p.name)}
 
-    def _bars_file(self, day: date) -> Path:
-        return self.paths.capture / day.isoformat() / BARS_FILE
+    def _bars_file(self, day: date) -> Path | None:
+        """The day's captured bars file that keys its index: the regular session's, else the
+        pre-market's and post-market's (plain or archived); None when there is neither."""
+        folder = self.paths.capture / day.isoformat()
+        return existing(folder / BARS_FILE) or existing(folder / BARS_EXTENDED_FILE)
 
     def _bars_by_symbol(self, day: date, today: date) -> dict[str, tuple[Bar, ...]]:
-        path = existing(self._bars_file(day))  # plain or archived (.gz)
-        if path is None:
-            return {}
+        """The whole trading day's captured bars (04:00 to 20:00 when the bot ran then)."""
         try:
-            # Today's file may be half way through a line the bot is writing.
-            return self.captured_bars.by_symbol(path, open_tail=day == today)
+            # Today's files may be half way through a line the bot is writing.
+            found = self.captured_bars.whole_day(self.paths.capture / day.isoformat(),
+                                                 open_tail=day == today)
+            return {} if found is None else found
         except (CaptureError, OSError) as exc:
             raise HistoryUnavailable(f"capture file unreadable ({type(exc).__name__})") from exc
 
@@ -619,7 +651,7 @@ class History:
         today (still written), without an index, or without a bars file."""
         if self.bars_index is None or day >= today:
             return None
-        return existing(self._bars_file(day))
+        return self._bars_file(day)
 
     def _symbols_on(self, day: date, today: date) -> tuple[str, ...]:
         """The symbols with captured bars that start on `day`, sorted."""
@@ -693,7 +725,7 @@ class History:
                 losses=sum(1 for t in of_day if t.result_gross_usd < 0),
                 result_gross_usd=sum((t.result_gross_usd for t in of_day), ZERO),
                 result_net_usd=total_net(of_day),
-                has_bars=existing(self._bars_file(day)) is not None, clean=clean[day],
+                has_bars=self._bars_file(day) is not None, clean=clean[day],
                 session=day_session(calendar, day)))
         return api.DaysV1(environment=self.paths.environment, days=tuple(summaries))
 

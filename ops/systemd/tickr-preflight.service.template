@@ -15,4 +15,7 @@ User={{USER}}
 EnvironmentFile={{COMPOSE_ENV}}
 Environment=TICKR_CONFIG_HOST={{CONFIG_HOST}}
 Environment=TICKR_ENV_FILE_HOST={{ENV_FILE}}
+# The lists' previous-closes file for the coming session (the morning retry, a no-op once
+# the evening run wrote it); a failure alerts itself and does not stop this job (the leading -).
+ExecStartPre=-/usr/bin/docker compose -f {{COMPOSE}} --profile jobs run --rm previous-closes
 ExecStart=/usr/bin/docker compose -f {{COMPOSE}} --profile jobs run --rm preflight

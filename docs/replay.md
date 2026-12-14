@@ -5,7 +5,7 @@ have happened under conservative fill assumptions. Every output row and the summ
 label `simulated`. A replay is an evaluation tool, never an acceptance gate (decisions.md,
 2026-11-14), and it proves nothing about real fill quality.
 
-Fetching history from Webull is out of scope here; the tool reads files.
+Fetching history is out of scope here; the tool reads files.
 
 ## Run
 
@@ -21,7 +21,8 @@ python -m tickr.replay \
 - `--strategy` is any importable module exposing `create(values) -> Strategy`; `--values` is
   the TOML passed to it. Comparing two strategy versions = two runs with different modules or
   values over the same bars.
-- `--settings` defaults to `config/replay.toml`, `--config` to `config/bot.toml`.
+- `--config` defaults to `config/bot.toml`; `--settings` to `replay.toml` in the folder of
+  `--config`, whatever the working folder.
 - Session clock per day, exactly as live: regular open and close from the calendar named by
   `bot.toml [session] calendar_file`; last entry and flatten = close minus
   `last_entry_minutes_before_close` / `flatten_minutes_before_close`. On a half day the early

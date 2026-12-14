@@ -1,29 +1,31 @@
 """Probe F8: does Webull hold an entry's stop at the broker from the moment the entry fills?
 
 `tickr probe-attached-stop SYMBOL`, run by the owner on the Mac in the regular session inside
-the `[probe]` window (docs/manual-trade.md, "Attached-stop probe"), with the bot stopped and the
-account flat. A resting LIMIT BUY can fill while the bot is down; a stop sent with the entry,
-as one combo order, would protect that fill without the bot. Webull documents combo orders (a
-MASTER with attached STOP_LOSS and/or STOP_PROFIT legs, one `client_combo_order_id`) but no
-expiring limit: time in force is DAY or GTC only, so a GTD fallback does not exist
+the `[brokers.webull.probe]` window (docs/manual-trade.md, "Attached-stop probe"), with the bot
+stopped and the account flat. A resting LIMIT BUY can fill while the bot is down; a stop sent with
+the entry, as one combo order, would protect that fill without the bot. Webull documents combo
+orders (a MASTER with attached STOP_LOSS and/or STOP_PROFIT legs, one `client_combo_order_id`) but
+no expiring limit: time in force is DAY or GTC only, so a GTD fallback does not exist
 (docs/webull-facts.md F8). The probe answers:
 
-1. Shape, nothing can fill: a MASTER LIMIT BUY `[probe] attached_far_percent` below the bid with
-   a STOP_LOSS SELL leg below it ("stop-only"), then the documented bracket ("bracket": the same
-   plus a STOP_PROFIT LIMIT SELL that far above the ask). Each leg is read by Detail for
-   `[probe] attached_observe_seconds` (does an attached leg show before its MASTER fills, with
-   which status), then only the MASTER is cancelled: do its legs end with it?
+1. Shape, nothing can fill: a MASTER LIMIT BUY `[brokers.webull.probe] attached_far_percent` below
+   the bid with a STOP_LOSS SELL leg below it ("stop-only"), then the documented bracket ("bracket":
+   the same plus a STOP_PROFIT LIMIT SELL that far above the ask). Each leg is read by Detail for
+   `[brokers.webull.probe] attached_observe_seconds` (does an attached leg show before its MASTER
+   fills, with which status), then only the MASTER is cancelled: do its legs end with it?
 2. Fill, with the first shape the broker took: a MASTER LIMIT BUY at the ask with a STOP_LOSS
-   leg `[probe] stop_percent_below_fill` below it (planned loss within `[probe] max_loss_usd`).
-   Filled within `[probe] entry_wait_seconds`: the stop leg is read until it is working for the
-   filled quantity and listed in the open orders, for at most `[probe] attached_stop_wait_seconds`.
-   That time is the answer: the gap in which a fill is unprotected.
+   leg `[brokers.webull.probe] stop_percent_below_fill` below it (planned loss within
+   `[brokers.webull.probe] max_loss_usd`). Filled within `[brokers.webull.probe]
+   entry_wait_seconds`: the stop leg is read until it is working for the filled quantity and listed
+   in the open orders, for at most `[brokers.webull.probe] attached_stop_wait_seconds`. That time is
+   the answer: the gap in which a fill is unprotected.
 3. Close: every leg still working is cancelled and proven finished, then what is held is sold
-   with a LIMIT DAY `[probe] extended_close_percent` below the bid (the F7 probe's close).
+   with a LIMIT DAY `[brokers.webull.probe] extended_close_percent` below the bid (the F7 probe's
+   close).
 
-Hard rule 2: the probe holds `[probe] quantity` share(s) without a broker stop only when the
-attached stop never shows working (the answer is then "no") and between the stop's cancel and
-the close, for at most a few seconds. Whether an attached SELL leg works before its MASTER fills
+Hard rule 2: the probe holds `[brokers.webull.probe] quantity` share(s) without a broker stop only
+when the attached stop never shows working (the answer is then "no") and between the stop's cancel
+and the close, for at most a few seconds. Whether an attached SELL leg works before its MASTER fills
 is one of the questions: if it did and triggered, the account would be short a share; the final
 read then exits 4 and the owner buys it back in the Webull app. It is the one sender of combo
 orders (tests/ test_invariants.py names it). Hard rule 3 and the unresolved-order rule are the
@@ -44,7 +46,7 @@ from typing import Any
 
 from tickr.broker.base import Broker, BrokerError, RateLimited, Refused
 from tickr.config import Config
-from tickr.data.base import MarketData
+from tickr.data.base import QuoteSource
 from tickr.engine.manual import ManualRefused
 from tickr.engine.replace_probe import read_quote, stale_cause
 from tickr.engine.session_probe import (
@@ -117,11 +119,11 @@ def leg_verdict(row: OrderDetail | None, absent: bool) -> str:
 
 @dataclass
 class AttachedProbe(Probe):
-    order_session: TradingSession = TradingSession.CORE
+    order_session: TradingSession = TradingSession.REGULAR
 
     def legs(self, roles: tuple[ComboRole, ...], entry: Decimal, stop: Decimal,
              profit: Decimal) -> Legs:
-        quantity = Decimal(self.config.probe.quantity)
+        quantity = Decimal(self.config.webull_probe.quantity)
         legs: Legs = [(ComboRole.MASTER, self.request(self._cid("master"), Side.BUY,
                                                       OrderType.LIMIT, quantity, limit=entry))]
         for role in roles:
@@ -172,7 +174,7 @@ class AttachedProbe(Probe):
         for role, request in legs[1:]:
             leg = self.leg_name(name, role)
             row, absent = self.settle(leg, request.client_order_id,
-                                      float(self.config.probe.attached_observe_seconds))
+                                      float(self.config.webull_probe.attached_observe_seconds))
             if row is not None and row.state is OrderState.FILLED:
                 verdicts[leg] = LEG_FILLED
             elif absent or (row is not None and row.state.terminal):
@@ -229,9 +231,9 @@ class AttachedProbe(Probe):
             for o in working]}
 
     def shape(self, name: str, roles: tuple[ComboRole, ...], quote: Quote) -> dict[str, str]:
-        far = self.config.probe.attached_far_percent / PERCENT
+        far = self.config.webull_probe.attached_far_percent / PERCENT
         entry = floor_tick(quote.bid * (1 - far))
-        stop = floor_tick(entry * (1 - self.config.probe.stop_percent_below_fill / PERCENT))
+        stop = floor_tick(entry * (1 - self.config.webull_probe.stop_percent_below_fill / PERCENT))
         legs = self.legs(roles, entry, stop, ceil_tick(quote.ask * (1 + far)))
         sent = self.place_combo(name, legs)
         verdicts = {"combo": sent}
@@ -241,7 +243,7 @@ class AttachedProbe(Probe):
         for role, request in legs:
             leg = self.leg_name(name, role)
             seen[leg] = self.settle(leg, request.client_order_id,
-                                    float(self.config.probe.attached_observe_seconds))
+                                    float(self.config.webull_probe.attached_observe_seconds))
             verdicts[leg] = leg_verdict(*seen[leg])
         master = self.leg_name(name, ComboRole.MASTER)
         row, absent = seen[master]
@@ -260,7 +262,7 @@ class AttachedProbe(Probe):
         """Read the stop leg once per poll until it is working for `filled` shares and listed
         in the open orders; the seconds it took, or the verdict that it never was."""
         started = self.now()
-        polls = max(1, int(self.config.probe.attached_stop_wait_seconds
+        polls = max(1, int(self.config.webull_probe.attached_stop_wait_seconds
                            // float(self.config.orders.detail_poll_seconds)))
         row: OrderDetail | None = None
         listed = False
@@ -287,20 +289,20 @@ class AttachedProbe(Probe):
     def fill(self, name: str, roles: tuple[ComboRole, ...]) -> dict[str, Any]:
         quote = self.quote()
         entry = ceil_tick(quote.ask)
-        stop = floor_tick(entry * (1 - self.config.probe.stop_percent_below_fill / PERCENT))
-        quantity = Decimal(self.config.probe.quantity)
-        if entry > self.config.probe.max_price_usd:
-            raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
-        if (entry - stop) * quantity > self.config.probe.max_loss_usd:
-            raise ManualRefused("the planned loss is above [probe] max_loss_usd")
-        far = self.config.probe.attached_far_percent / PERCENT
+        stop = floor_tick(entry * (1 - self.config.webull_probe.stop_percent_below_fill / PERCENT))
+        quantity = Decimal(self.config.webull_probe.quantity)
+        if entry > self.config.webull_probe.max_price_usd:
+            raise ManualRefused(f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
+        if (entry - stop) * quantity > self.config.webull_probe.max_loss_usd:
+            raise ManualRefused("the planned loss is above [brokers.webull.probe] max_loss_usd")
+        far = self.config.webull_probe.attached_far_percent / PERCENT
         legs = self.legs(roles, entry, stop, ceil_tick(quote.ask * (1 + far)))
         result: dict[str, Any] = {"shape": name, "combo": self.place_combo(f"fill-{name}", legs)}
         if result["combo"] in (REFUSED, NOT_SENT):
             return result
         master = legs[0][1].client_order_id
         row, absent = self.settle("fill-master", master,
-                                  float(self.config.probe.entry_wait_seconds))
+                                  float(self.config.webull_probe.entry_wait_seconds))
         if row is not None and row.filled_quantity > 0:
             result["entry"] = FILLED
             result["after_fill"] = self.stop_after_fill(
@@ -316,7 +318,7 @@ class AttachedProbe(Probe):
         return result
 
 
-def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder: Path, *,
+def run(config: Config, broker: Broker, market: QuoteSource, symbol: str, folder: Path, *,
         now: Clock, sleep: Sleep, out: Out) -> int:
     """The three steps; returns the exit code. The caller holds the bot's lock and checked the
     window. An order not proven finished stops the run before any further order, the close
@@ -331,8 +333,9 @@ def run(config: Config, broker: Broker, market: MarketData, symbol: str, folder:
         try:
             require_flat(broker)
             quote = probe.quote()
-            if quote.ask > config.probe.max_price_usd:
-                raise ManualRefused(f"ask {quote.ask} is above [probe] max_price_usd")
+            if quote.ask > config.webull_probe.max_price_usd:
+                raise ManualRefused(
+                    f"ask {quote.ask} is above [brokers.webull.probe] max_price_usd")
             shapes: dict[str, dict[str, str]] = {}
             summary["shapes"] = shapes
             for name, roles in SHAPES:

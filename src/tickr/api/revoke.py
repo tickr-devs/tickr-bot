@@ -1,17 +1,24 @@
 """The revoke listener: a third loopback port (`[api] revoke_port`, 0 = off) that answers one
 request, POST /internal/revoke, from tickr-auth only. It is never put behind a proxy.
 
-tickr-auth sends {"event_id", "account", "security_version", "cause"} after a security change on
-the account, with a bearer token whose SHA-256 is in `[api] revoke_token_hash_file` (the token is
-only in tickr-auth's secret). Under the pairing locks, the account's floor rises to the version
-and is written first (api/revocation.py), so every sign-in below it loses access and refresh at
-that moment. Then the device list drops them in one write, their open challenges are voided,
-their push tokens dropped, and push tokens left by any ended sign-in, or bound to an earlier
-holder of a name a new sign-in took, are swept. The answer is 204 only after all of that; if the
-push store could not be cleaned, it is 503 (the floor stands) and tickr-auth's retry of the same
-event repeats the sweep until it succeeds. The operation is idempotent: a repeated or older
-event leaves the floor where it is and only finishes cleanup, so duplicate or out-of-order
-delivery never ends a later sign-in. Nothing secret is logged; the token is never echoed.
+tickr-auth sends {"event_id", "account", "security_version", "cause", "generation", "revision"}
+after a security change on the account (`parse_event`), with a bearer token whose SHA-256 is in
+`[api] revoke_token_hash_file` (the token is only in tickr-auth's secret). Under the pairing
+locks, the account's floor rises to the version and is written first (api/revocation.py), so
+every sign-in below it loses access and refresh at that moment. Then the device list drops them
+in one write, their open challenges are voided, their push tokens dropped, and push tokens left
+by any ended sign-in, or bound to an earlier holder of a name a new sign-in took, are swept. The
+answer is 204 only after all of that; if the push store could not be cleaned, it is 503 (the
+floor stands) and tickr-auth's retry of the same event repeats the sweep until it succeeds. The
+operation is idempotent: a repeated or older event leaves the floor where it is and only
+finishes cleanup, so duplicate or out-of-order delivery never ends a later sign-in. Nothing
+secret is logged; the token is never echoed.
+
+`generation` and `revision` are tickr-auth's store identity and the store revision of the
+change. While `[api] auth_sync_enabled` is true, every event is also applied to the authority
+checkpoint (`ApiServer.reconciler`, api/authsync.py) after the floor, and a body without them
+is refused; while it is false they are only checked, and a body without them (from a tickr-auth
+older than this format) is still read.
 """
 
 from __future__ import annotations
@@ -25,7 +32,7 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from tickr.api import contract, devices, revocation
+from tickr.api import authsync, contract, devices, revocation
 from tickr.api.server import (
     LOCAL_DEVICE,
     SIMULATOR_DEVICE,
@@ -40,10 +47,13 @@ from tickr.runtime.push_tokens import StoreError
 
 ROUTE = "/internal/revoke"
 BEARER = "Bearer "
-FIELDS = frozenset({"event_id", "account", "security_version", "cause"})
+FIELDS = frozenset({"event_id", "account", "security_version", "cause", "generation",
+                    "revision"})
+SYNC_FIELDS = frozenset({"generation", "revision"})  # optional while auth sync is off
 EVENT_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")  # tickr-auth's outbox row id
 CAUSE = re.compile(r"^[a-z_]{1,32}$")  # e.g. password_set, passkey_removed, account_disabled
 MIN_VERSION = 1  # a revoke always raises the floor above a fresh account's 0
+MIN_REVISION = 1  # queuing the event itself is a step of the store revision
 
 
 class RevokeServer(ThreadingHTTPServer):
@@ -112,9 +122,31 @@ class RevokeHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"api revoke: event {body['event_id']} ({body['cause']}) applied for "
                          f"account {body['account']!r} at version {body['security_version']}: "
                          f"{len(ended)} sign-in(s) ended\n")
+        if not self._reconcile(body):
+            return
         self.send_response(204)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def _reconcile(self, body: dict[str, Any]) -> bool:
+        """Hand the event to the authority checkpoint (api/authsync.py) after the floor: the
+        account's version rises there and it is held until a complete snapshot at or past the
+        event's revision. False (503 answered, so tickr-auth sends it again) only when the
+        checkpoint could not be written; any other cause is logged and the event acknowledged,
+        since repeating it cannot change that cause."""
+        reconciler = self.server.api.reconciler
+        if reconciler is None:
+            return True
+        cause = reconciler.event(body["generation"], body["account"],
+                                 body["security_version"], body["revision"], None)
+        if cause is None:
+            return True
+        sys.stderr.write(f"api revoke: event {body['event_id']} not kept for reconciliation "
+                         f"({cause})\n")
+        if cause == authsync.UNREADABLE:
+            self._error(503, "unavailable")
+            return False
+        return True
 
     def _token_matches(self) -> bool:
         header = self.headers.get("Authorization") or ""
@@ -144,12 +176,7 @@ class RevokeHandler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeDecodeError):
             body = None
-        if not isinstance(body, dict) or set(body) != FIELDS \
-                or not isinstance(body["event_id"], str) or not EVENT_ID.match(body["event_id"]) \
-                or not isinstance(body["account"], str) or not body["account"] \
-                or type(body["security_version"]) is not int \
-                or body["security_version"] < MIN_VERSION \
-                or not isinstance(body["cause"], str) or not CAUSE.match(body["cause"]):
+        if not parse_event(body, sync=settings.auth_sync is not None):
             self._error(400, "bad_request")
             return None
         return body
@@ -161,6 +188,27 @@ class RevokeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
+
+
+def parse_event(body: Any, sync: bool) -> bool:
+    """Whether `body` is a revoke event this listener applies: exactly FIELDS (or, with `sync`
+    off, FIELDS without SYNC_FIELDS), each of its type and shape."""
+    if not isinstance(body, dict):
+        return False
+    keys = set(body)
+    if keys != FIELDS and (sync or keys != FIELDS - SYNC_FIELDS):
+        return False
+    if not isinstance(body["event_id"], str) or not EVENT_ID.match(body["event_id"]) \
+            or not isinstance(body["account"], str) or not body["account"] \
+            or type(body["security_version"]) is not int \
+            or body["security_version"] < MIN_VERSION \
+            or not isinstance(body["cause"], str) or not CAUSE.match(body["cause"]):
+        return False
+    if keys == FIELDS:
+        return isinstance(body["generation"], str) \
+            and authsync.GENERATION.fullmatch(body["generation"]) is not None \
+            and type(body["revision"]) is int and body["revision"] >= MIN_REVISION
+    return True
 
 
 class CleanupPending(Exception):

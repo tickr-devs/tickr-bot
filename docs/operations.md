@@ -12,9 +12,9 @@ trades and the Sandbox probe day are in docs/manual-trade.md.
 | preflight | `tickr-preflight.timer` | `[runtime] preflight_start_local` on `launch_weekdays` | never |
 | bot | `tickr-bot.timer` | `[runtime] bot_start_local` on `launch_weekdays` | never (a crash raises an alert) |
 | watchdog | `tickr-watchdog.timer` | `[runtime] watchdog_start_local` on `launch_weekdays`; then runs at every hour, nights and weekends too | |
-| nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (after the close); stops itself before the next open | never |
+| nightly-fetch | `tickr-nightly-fetch.timer` | `[runtime] nightly_fetch_start_local` on `launch_weekdays` (the extended close); refuses inside the bot's trading day and stops itself before the next pre-market open | never |
 | api | `tickr-api.service` | always on, loopback only; holds no credential | Docker keeps it alive |
-| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Webull | Docker keeps it alive |
+| chart-feed | `tickr-chart-feed.service` | always on, listens on no port; reads GET /chart's bars from Massive | Docker keeps it alive |
 
 The bot job has one starter besides its schedule: near the flatten time the watchdog may start it
 once a day (see "Watchdog", `watchdog-restarted-bot`). Times in `[runtime]` are wall-clock times
@@ -91,7 +91,7 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
    work): they record the run without a version and print the cause.
 2. Data folder exists; free disk on it at least `[runtime] min_free_disk_mb`.
 3. Calendar knows today (New York date).
-4. Credential variables named in the active `[environments.*]` table are set. Only the names are
+4. Credential variables named in the active `[brokers.webull.<environment>]` table are set. Only the names are
    checked and reported, never the values.
 5. There is an alert channel (cause `alert-channel-missing`): Telegram is set up, that is
    `[alerts] bot_token_variable` or `chat_id_variable` is set. The same on every operating
@@ -112,7 +112,7 @@ Every run prints JSON lines (`"record": "preflight" | "alert" | "bot-exit"`) to 
    failure is reported, but the bot still starts with entries off so it can protect positions.
 9. Broker token usable (only when no earlier check blocks the start and today has a session):
    the Webull SDK creates or checks the token. If Webull says it is PENDING, preflight alerts `token-needs-confirmation`
-   and waits up to `[environments.*] token_check_duration_seconds` for you to approve it in the
+   and waits up to `[brokers.webull.*] token_check_duration_seconds` for you to approve it in the
    Webull app. INVALID, EXPIRED, not approved in time, or any other token error fails the check
    with cause `token-unusable`. Where Webull has token checking off, this is one config read.
    `tickr run` alerts the same way (journaled as an `alert` record) if its token waits.
@@ -171,12 +171,9 @@ range that touches one.
 ## Feed-arrival measurement (one trading day)
 
 Read-only: no orders, no model. It records when Massive's minute bars (every symbol, every
-correction) and Webull's three lists (request sent, answer received, members) reach this machine,
-plus every stream drop. Start it before 04:00 ET in its own terminal; it
+correction) reach this machine, plus every stream drop. Start it before 04:00 ET in its own terminal; it
 ends by itself at 20:05 ET (`[massive] arrival_tail_seconds` after the close), or on Ctrl-C.
-It reads the lists at the bot's own cadence and budget (3 screener requests a minute); it may run
-next to the bot (a second market-data client, C1 passed in Sandbox), but only one process should
-hold a Massive stream, so nothing else may stream Massive meanwhile.
+Only one process should hold a Massive stream, so nothing else may stream Massive meanwhile.
 
 ```sh
 cd ~/Development/Tickr && source .venv/bin/activate && set -a && . ~/.config/tickr/env && set +a && tickr probe-feed-arrival
@@ -192,8 +189,7 @@ tickr report-feed-arrival 2026-11-27 > arrival-2026-11-27.txt
 It prints per session the bar delay after the minute's end, what share of the file's
 symbol-minutes had arrived at each `[massive] arrival_report_points_seconds` (present, late,
 lost in a gap, never streamed; minutes without a trade are not in the file and are never counted
-as missing), corrections, list latency and, for each list member, whether its bar for the
-decision minute had arrived. `--flat-file PATH` uses a file already on disk. The report points
+as missing) and corrections. `--flat-file PATH` uses a file already on disk. The report points
 are report columns only; no guard reads them. Keep the machine's clock synchronised (NTP):
 delays are measured on its wall clock.
 
@@ -214,16 +210,19 @@ apart.
 ## Disk upkeep: `tickr maintain`
 
 What grows under `data/`, per environment and New York date: `capture/<env>/<date>/`
-(`quotes.jsonl` is by far the largest: every stream quote; then `bars.jsonl`, `screener.jsonl`,
-`notices.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
+(`quotes.jsonl` is by far the largest; then `bars.jsonl`, `screener.jsonl`) and `decisions/<env>/<date>/decisions.jsonl`. The database (`tickr.sqlite3`)
 grows slowly and is never pruned: the journal is the audit trail. `history/` is a cache of
 prior-session bars, the backup folder keeps one file, `watchdog.jsonl` gets a few lines a day;
 the containers' logs are rotated by Docker (compose.yaml `logging`).
 
-Never run it during the trading session, not even as a dry run: it takes the bot's
-single-instance lock and writes its own pid into the lock file, so a bot job starting meanwhile
-is refused and the watchdog and `status` see a pid that is not the bot. Run it with the bot
-stopped, after the close or on a non-trading day:
+On the server it runs every weekday evening by itself: the `tickr-nightly-fetch` unit starts the
+compose job `maintain` (`maintain --apply`) after the previous-closes job and before the fetch;
+its output is in that unit's journal (`journalctl -u tickr-nightly-fetch`). It runs beside the
+bot process: it touches only finished days and caches the bot no longer reads, under its own lock
+(`maintain.lock`, so two runs never overlap). While the bot runs, the database checkpoint is
+passive (never waits on the bot's writes); when the bot's lock is free, the run holds it too, so a
+bot job starting meanwhile is refused until it ends, and the checkpoint truncates the WAL. By
+hand:
 
 ```sh
 .venv/bin/python -m tickr.cli maintain          # dry run: prints what it would archive and why it keeps the rest
@@ -293,7 +292,7 @@ never touches the publisher's state file. On the server, like the test alert:
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
 deploy-server.md, "The API holds no Webull credential") and `remote-auth-blocked` (an address used up its
 failed-authentication budget on the remote port, docs/api.md; feed only), and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
@@ -315,7 +314,9 @@ still recorded (in the bot's journal, the watchdog's journal, or the job log for
 
 Every process that alerts (bot, supervisor, preflight, watchdog, API) also appends one JSON line
 per alert, `{"at", "title", "text"}`, to `data/alerts.jsonl` (`[alerts] feed_file` under
-`[run] data_dir`; the title holds the kind, as in the Telegram message). A Claude session
+`[run] data_dir`; the title holds the kind, as in the Telegram message). A `device-session` line
+of a sign-in also has `"device"`, the public family id of that sign-in, which the watchdog's relay
+reads to leave that sign-in's own app out of the push. A Claude session
 (the live-bot monitor) waits on that file in the background and wakes at the first new line, so
 the project chat hears of a crash within seconds, not only the owner's phone:
 
@@ -355,7 +356,10 @@ signed out for a reused refresh token is either a copy of that token in use, or 
 answer to its own refresh (a dropped connection); sign in again on the device, and if it happens
 again without a network fault, treat it as a stolen token. It cannot be switched off and goes to
 the alerts feed; the watchdog relays each one to Telegram, marked `RELAYED from the API:` with the
-API's time (`runtime/watchdog.py`, `Sentinel.relay`). The push sender (bot or watchdog) writes
+API's time (`runtime/watchdog.py`, `Sentinel.relay`), and pushes it to every app but the sign-in
+that just happened (the feed line's `device`, that sign-in's public family id): the push tokens
+it registered get no notification of what it did itself, while the owner's other devices,
+a later sign-in under the same name, and Telegram still get it. The push sender (bot or watchdog) writes
 the same kind of line when a signed-in device stopped refreshing and its push tokens are dropped
 ("signed out: it stopped refreshing"): that device gets no alerts until it signs in again; it is
 expected for a device you no longer use, and needs nothing else.
@@ -430,30 +434,28 @@ next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
 loads the prior-session history of the screener recorder's symbols (below), one batch of up to
-20 symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
+`[market_data] symbols_per_pass` symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read writes one with
-`error` and the preload pauses `history_preload_retry_seconds` (a budget refusal pauses
-silently). History refusals of the strategy's symbols are `history-refused` rows, once a
+`error` and the preload pauses `history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
 symbol a day.
 
 The evaluation keeps at most `[market_data] history_memory_symbols` prior-session histories in
 memory; one pushed out is read again from its cache file. A minute that read any back writes one
 `history-reloaded` row (`bar_start`, `reloads`) once the next minute is evaluated. Such rows every
 minute mean the limit is below what a minute asks: raise it. A cache file deleted during the day
-is fetched again (request budget) the next time its history is not in memory.
+is fetched again the next time its history is not in memory.
 
 ### Screener lists outside the regular session
 
 From the pre-market open to the regular open, and from the regular close to the extended close
 (the calendar's hours), the bot reads the gainers, losers and top actives every `[market_data]
 screener_record_seconds`, on the first loop pass of a minute, and appends them as they came to
-`<capture>/<date>/screener-recorded.jsonl` (discovery's own reads in the regular session stay in
-`screener.jsonl`). There the gainers and losers rank by the pre-market's or the post-market's
-change (`[market_data] premarket_gainers_losers_rank_type`,
-`postmarket_gainers_losers_rank_type`), and each record says which in `session`. A list not
-read, because the request budget was spent or the read failed, is written to `events.jsonl` in
-the same folder as one `screener-skipped` row per list: `kind`, `cause` (`budget` or the error's
-type) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
+`<capture>/<date>/screener-recorded.jsonl` (discovery's own reads, in every session it runs in, go
+to `screener.jsonl`, the file the app's flow splits into passes). The lists are the Massive lists (data/massive_lists.py), ranked as they are for that session,
+and each record names the session in `session`. A list not
+read, because the read failed, is written to `events.jsonl` in
+the same folder as one `screener-skipped` row per list: `kind`, `cause` (the error's type; older
+files may say `budget`) and `source` (`recorder` or `discovery`). The same file has a `bot-start` and a `bot-stop`
 row for each run (`run_id`, `code_version`, the stop's `cause`), so a gap in the lists can be
 told apart from a bot that was not running.
 
@@ -461,14 +463,11 @@ told apart from a bot that was not running.
 
 With each round of lists (a discovery pass, or a recorder round), the bot reads the instrument
 profiles of the listed instruments and appends them to `profiles.jsonl` in the same folder:
-`shortable`, `easy_to_borrow`, `marginable` and the short margin requirements, as Webull sent
-them (Webull states no borrow quantity). Each instrument is read once a day when first listed,
-and again every `[market_data] profile_refresh_seconds` while it is a loser or a gainer up at
-least `profile_refresh_gainer_move_percent`. At most `profile_max_requests_per_round` requests
-are sent a round, leaving `profile_reserve_requests` of the route free for discovery. A refused
-or failed request ends its round with a `profiles-skipped` row in `events.jsonl` (that request's
-`symbols`, its `cause`, and how many more were `waiting`); the round cap alone writes one with
-cause `round-cap`. What was not read is asked again in the next round. The reads run on a thread
+the row of the day's ticker table as the profile source states it. Each instrument is read once a
+day when first listed (the table is one per day, so a later read would return the same row). A
+failed read ends its round with a
+`profiles-skipped` row in `events.jsonl` (that request's `symbols`, its `cause`, and how many
+more were `waiting`). What was not read is asked again in the next round. The reads run on a thread
 of their own, after a discovery pass is collected: neither the pass, its candidates nor the loop
 waits for them. A capture that cannot be written is a `capture-failed` journal row (`what`:
 `screener-recorder` or `profile-recorder`); the bot goes on.
@@ -493,8 +492,9 @@ measured (`fill_to_observed_seconds` is null). Only the first fill of a trade is
 checks the latest broker reads (positions and open orders read after the flatten time, never
 our records alone) and journals one `day-end` row per trading day: `broker_flat`,
 `own_positions`, `own_open_orders`, `trades_today`, `trades_closed`, `open_trades`, `agree`
-(broker positions and open orders equal what our records expect, nothing foreign) and
-`day_clean`. If the reads failed, `broker_read` is false and `day_clean` is null: the day is
+(broker positions in our trades' symbols and our open orders equal what our records expect;
+a manual position or order is the owner's and left out) and `day_clean` (none of our
+positions or orders left, `agree`, and no trade open; `broker_flat` is a fact only). If the reads failed, `broker_read` is false and `day_clean` is null: the day is
 not counted as clean. Preflight refuses a grace not above `[orders] reconcile_interval_seconds`.
 The row is in the journal only; `status.json` (status-v1) has no field for it, because v1
 refuses unknown keys and adding one would be a version 2.
@@ -513,6 +513,29 @@ liquidity). The alert repeats every `[alerts] dedupe_window_seconds` while it la
    Webull app (sell in extended hours, or place your own stop for the next session). The bot
    does not resolve this on its own; review the journal before the next session.
 
+### `market-feed-down`
+
+The bot's Massive stocks stream (`runtime.massive_feed`: the NBBO and trades the bot-watched
+stop reads outside 09:30-16:00) is not connected. Entries are blocked at once (fence
+`market-feed-down`); the alert follows after `[alerts] fence_alert_after_seconds`. Outside the
+regular session a watched position waits `[session] extended_stream_down_blind_seconds` for the
+book to return (one reconnect) and is then sold from its last usable bid (`watch-blind`). In the
+regular session the broker stop protects. Causes, in order:
+
+1. `MASSIVE_API_KEY` missing or rejected: preflight names a missing variable; a rejected key ends
+   the stream for the run (the bot's log line `massive feed ended: <cause>`); fix it and restart.
+2. A second Massive stocks connection on the same account (for example a script on the Mac):
+   Massive allows one, and the newer one closes the bot's. Stop the other one.
+3. A network drop: the stream reconnects by itself and the fence clears.
+4. A message the bot cannot read: a frame that is not JSON ends the whole stream for the run,
+   and one trade or quote row it cannot read ends that channel's consumer for the run (log line
+   `massive feed: a trades/quotes consumer failed: <cause>`). Either way the feed counts as down
+   until a restart: entries stay fenced and watched positions go blind in their time rather
+   than run on a frozen book or lost prints. Report the cause with the log line.
+
+After a reconnect a watched symbol keeps the one-reconnect limit until its first quote arrives
+(Massive sends a quote only when the NBBO changes); a quote from before the drop is never used.
+
 ### `exit-not-filled`
 
 A closing order (MARKET SELL) is still not filled `[orders] max_exit_seconds` after it was
@@ -523,8 +546,14 @@ broker stop while it works (the stop was cancelled before the close was sent).
 2. If the order is still working, let it work or cancel it in the app. If it ends (filled,
    cancelled, expired), the bot sees it: filled closes the trade; otherwise the bot puts a stop
    back on what is still held and sends no other close.
-3. When you have looked, `tickr clear-fence exit-not-filled:<trade>`. If the trade is still
-   open, the bot then sends one new closing order.
+3. If the bot's own order fills late and the broker then holds none of the trade, the trade
+   closes and the fence clears itself: entries resume without a command. A sale by hand in the
+   app is not the bot's order: the trade stays open with `quantity-mismatch:<trade>` (the broker
+   holds fewer shares than the trade), and this fence and the entry block stay. No command
+   closes such a trade today (`resolve-order` refuses a trade with no live order), so to get
+   entries back do not sell by hand: clear the fence and let the bot send the close.
+4. If shares are still held, the fence stays. When you have looked,
+   `tickr clear-fence exit-not-filled:<trade>`: the bot then sends one new closing order.
 
 ### `flatten-after-close`
 
@@ -543,12 +572,17 @@ stop with exit 4 and print the fence.
 
 1. Open the Webull app: the position and its stop. The stop is a DAY order and expires at the
    close; after that the position has no broker-side stop.
-2. Close it in the Webull app (extended hours, or at the next open), or place your own stop
-   for the next session.
-3. The fence does not clear itself, so nothing is sold at the next open on its own. If you
-   want the bot to close the trade instead, `tickr clear-fence market-closed:<trade>`
-   during the regular session: the bot then sends one closing order. Cleared outside the
-   session, the fence is set again at once with the same alert.
+2. Place your own stop for the next session if the position must stay protected overnight. A
+   sale by hand in the app (extended hours, or at the next open) does not close the bot's trade:
+   it stays open with `quantity-mismatch:<trade>` (the broker holds fewer shares than the
+   trade), the fence and the entry block stay, and no command closes such a trade today
+   (`resolve-order` refuses a trade with no live order). Sell by hand only if you accept that.
+3. While shares are held the fence does not clear itself, so nothing is sold at the next open
+   on its own. Once the trade's own broker stop has sold its shares, the trade closes and the
+   fence clears itself. To have the bot close the trade and get entries back,
+   `tickr clear-fence market-closed:<trade>` during the regular session: the bot then
+   sends one closing order. Cleared outside the session, the fence is set again at once with
+   the same alert.
 
 ## Watchdog
 

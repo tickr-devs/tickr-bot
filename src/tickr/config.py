@@ -20,13 +20,9 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, get_type_hints
 
-# The Webull bars route (protocol constant, also `broker.webull.Route.BARS`): the chart's
-# request slice is carved from this route's limit, which must be counted per 60 s.
-BARS_ROUTE = "/market-data/stocks/bars/list"
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
-WEBULL_TICKS_MAX_COUNT = 1000  # protocol constant: most trades per ticks read (SDK get_tick)
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
 
@@ -111,8 +107,6 @@ class RiskConfig:
     position_notional_cap_percent: Decimal
     max_daily_loss_percent: Decimal
     tradability_check_enabled: bool
-    tradability_entry_profile_statuses: tuple[str, ...]
-    tradability_blocked_profile_statuses: tuple[str, ...]
     entry_collar_bar_ratio: Decimal
     entry_collar_quote_ratio: Decimal
 
@@ -142,24 +136,31 @@ class SessionConfig:
     premarket_max_spread_ratio: Decimal
     postmarket_max_spread_ratio: Decimal
     extended_stop_confirm_checks: int
+    extended_stop_trails: bool
     extended_watch_max_gap_seconds: Decimal
     extended_blind_seconds: Decimal
+    extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
-    handed_watch_ticks_count: int
-    extended_alive_book_max_age_seconds: Decimal
+    watch_prints_max: int
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
     extended_exit_max_offset_percent: Decimal
     extended_exit_reprice_seconds: Decimal
     extended_exit_slow_after_attempts: int
     extended_exit_slow_seconds: Decimal
+    regular_stop_trails: bool
+    regular_trail_min_step_percent: Decimal
+    regular_trail_min_interval_seconds: Decimal
+    regular_trail_replaces_per_minute: int
+    regular_trail_confirm_seconds: Decimal
+    regular_trail_escalate_seconds: Decimal
+    regular_trail_max_spread_ratio: Decimal
 
 
 @dataclass(frozen=True)
 class OrdersConfig:
     client_order_id_prefix: str
     probe_client_order_id_prefix: str
-    client_order_id_max_length: int
     detail_poll_seconds: Decimal
     stop_retry_attempts: int
     stop_retry_spacing_seconds: Decimal
@@ -169,10 +170,8 @@ class OrdersConfig:
     cancel_not_sent_alert_seconds: Decimal
     max_unprotected_seconds: Decimal
     max_stops_per_trade: int
-    stop_listing_polls: int
     stop_split_tick_share: Decimal
     history_fill_poll_seconds: Decimal
-    history_fill_max_pages: int
     detail_unreadable_seconds: Decimal
     max_exit_seconds: Decimal
     shutdown_deadline_seconds: Decimal
@@ -184,10 +183,29 @@ class OrdersConfig:
     reconcile_max_gap_seconds: Decimal
     balance_read_seconds: Decimal
     fees_unknown_alert_seconds: Decimal
+    trade_event_wakes: bool
+    event_wake_connect_seconds: Decimal
+    event_wake_reconnect_seconds: Decimal
+    event_wake_head_start_seconds: Decimal
 
 
 @dataclass(frozen=True)
 class ProbeConfig:
+    """`[probe]`: settings shared by the probes (`evidence_dir`) and the Massive overnight probe
+    (`prev_day_*`, tickr.model.prevday_probe)."""
+
+    evidence_dir: str
+    prev_day_window_start: str
+    prev_day_window_end: str
+    prev_day_poll_seconds: int
+    prev_day_tick_prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WebullProbeConfig:
+    """`[brokers.webull.probe]`: the Webull probes (tickr probe-*, tickr trade): measurements of
+    the broker, never part of trading."""
+
     quantity: int
     max_price_usd: Decimal
     stop_percent_below_fill: Decimal
@@ -198,12 +216,6 @@ class ProbeConfig:
     hold_seconds: int
     replace_max_move_usd: Decimal
     replace_observe_seconds: int
-    evidence_dir: str
-    chart_limit_processes: int
-    chart_limit_requests: int
-    chart_limit_start_delay_seconds: int
-    chart_client_reads: int
-    chart_client_interval_seconds: int
     extended_end_margin_minutes: int
     extended_max_quote_age_seconds: Decimal
     extended_far_stop_percent: Decimal
@@ -226,10 +238,6 @@ class ProbeConfig:
     listing_stops: int
     listing_far_percent: Decimal
     listing_wait_seconds: int
-    tick_connect_wait_seconds: int
-    tick_flow_wait_seconds: int
-    tick_cap_steps: tuple[int, ...]
-    tick_step_wait_seconds: int
     history_max_pages: int
     paging_orders: int
     paging_far_percent: Decimal
@@ -238,10 +246,22 @@ class ProbeConfig:
     open_orders_end_margin_minutes: int
     trade_events_minutes: int
     trade_events_reconnect_seconds: int
-    prev_day_window_start: str
-    prev_day_window_end: str
-    prev_day_poll_seconds: int
-    prev_day_tick_prefixes: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class BrokerProfileConfig:
+    """`[brokers.<name>]`: the facts of one broker that the engine, the order ids and the
+    start-time checks depend on (each proven by a probe); an environment names its broker in
+    `[environments.*] broker`."""
+
+    display_name: str
+    client_order_id_max_length: int
+    open_orders_per_read: int
+    history_fill_max_pages: int
+    stop_listing_polls: int
+    row_price_step: Decimal
+    refuses_identical_stops: bool
+    replaces_stops: bool
 
 
 # [api] system_services values: the machine services GET /system can report (docs/api.md).
@@ -290,6 +310,10 @@ class ApiConfig:
     auth_sync_uid: int
     auth_sync_timeout_seconds: int
     auth_sync_max_snapshot_bytes: int
+    auth_sync_poll_seconds: int
+    auth_sync_enroll_socket: str
+    auth_sync_deployment: str
+    auth_sync_recipient: str
     auth_sync_host_dir: str
     web_session_enabled: bool
     web_origin: str
@@ -325,6 +349,20 @@ class ApiConfig:
     poll_seconds: Decimal
     max_request_body_bytes: int
     request_timeout_seconds: Decimal
+    live_max_sockets: int
+    live_max_sockets_per_device: int
+    live_beat_seconds: Decimal
+    live_silent_seconds: Decimal
+    live_auth_recheck_seconds: Decimal
+    live_read_workers: int
+    live_fast_read_workers: int
+    live_max_frame_bytes: int
+    live_max_watches: int
+    live_frames_per_minute: int
+    live_send_timeout_seconds: Decimal
+    live_fast_watch_paths: tuple[str, ...]
+    live_fast_watch_seconds: Decimal
+    live_watch_seconds: Decimal
     max_pending_commands: int
     command_max_age_seconds: Decimal
     status_recent_commands: int
@@ -366,57 +404,33 @@ class ApiConfig:
 @dataclass(frozen=True)
 class MarketDataConfig:
     discovery_interval_seconds: Decimal
-    stream_lost_exit_seconds: Decimal
     allowed_exchanges: tuple[str, ...]
     allowed_currencies: tuple[str, ...]
-    screener_category: str
     allowed_security_types: tuple[str, ...]
-    profile_symbols_per_request: int
-    gainers_losers_rank_type: str
-    premarket_gainers_losers_rank_type: str
-    postmarket_gainers_losers_rank_type: str
-    top_actives_rank_type: str
-    snapshot_symbols_per_request: int
-    bars_symbols_per_request: int
+    discovery_first_book_wait_seconds: Decimal
+    discovery_first_book_poll_seconds: Decimal
+    symbols_per_pass: int
     bars_per_symbol: int
-    discovery_bars_reserve_requests: int
-    discovery_budget_wait_seconds: Decimal
-    history_bars_per_request: int
-    history_max_pages_per_symbol: int
     history_max_lookback_days: int
     history_sessions: int
     history_memory_symbols: int
-    candidate_subscriptions: int
-    observer_subscriptions: int
-    observer_resync_seconds: Decimal
-    stream_reserved_subscribe_requests: int
-    candidate_retry_seconds: Decimal
     refused_symbol_recheck_seconds: Decimal
     failure_detail_max_chars: int
     history_dir: str
     history_cache_max_age_days: int
     history_preload_minutes_before_open: int
     screener_record_seconds: Decimal
-    profile_refresh_seconds: Decimal
-    profile_refresh_gainer_move_percent: Decimal
-    profile_max_requests_per_round: int
-    profile_reserve_requests: int
     history_preload_retry_seconds: Decimal
-    stream_reconnect_delay_seconds: Decimal
-    stream_max_symbols: int
-    stream_reserved_symbols: int
     stream_ticks_enabled: bool
     stream_ticks_buffer: int
-    stream_ticks_retry_seconds: Decimal
     quiet_after_seconds: Decimal
     capture_dir: str
 
 
 @dataclass(frozen=True)
 class ChartConfig:
-    webull_enabled: bool
-    requests_per_minute: int
-    quiet_requests_per_minute: int
+    massive_enabled: bool
+    read_timeout_seconds: int
     bars_per_request: int
     live_ttl_seconds: Decimal
     closed_day_settle_seconds: Decimal
@@ -529,6 +543,11 @@ class MassiveConfig:
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
+    bars_backfill_settle_seconds: Decimal
+    bars_before_lookback_days: int
+    rest_read_workers: int
+    bars_lane_lag_seconds: Decimal
+    bars_stale_seconds: Decimal
     calendar_lookback_days: int
     revision_poll_enabled: bool
     revision_store_dir: str
@@ -549,6 +568,26 @@ class MassiveConfig:
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    profile_cache_dir: str
+    profile_security_types: dict[str, str]
+    profile_unknown_refresh_seconds: Decimal
+    lists_size: int
+    lists_load_retry_seconds: Decimal
+    snapshot_path: str
+    last_quote_path: str
+    previous_closes_file: str
+    discovery_follow_max_lag_seconds: Decimal
+    stream_stats_log_seconds: Decimal
+    stream_lag_down_seconds: Decimal
+    stream_silent_seconds: Decimal
+    watch_rest_workers: int
+    watch_rest_retry_seconds: Decimal
+    watch_rest_timeout_seconds: int
+    unfollow_after_seconds: Decimal
+    grouped_daily_path: str
+    previous_closes_workers: int
+    previous_closes_read_attempts: int
+    previous_closes_resend_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -609,6 +648,11 @@ class AlertsConfig:
     apns_token_lifetime_seconds: int
 
 
+# The two APNs priorities a Live Activity push may carry (Apple: 10 = at once, 5 = when the
+# device's budget allows); protocol constants.
+APNS_PRIORITIES = (5, 10)
+
+
 @dataclass(frozen=True)
 class LiveActivityConfig:
     enabled: bool
@@ -616,6 +660,7 @@ class LiveActivityConfig:
     attributes_type: str
     pnl_refresh_seconds: int
     keepalive_seconds: int
+    routine_priority: int
     stale_after_seconds: int
     end_linger_seconds: int
     restart_after_seconds: int
@@ -640,13 +685,29 @@ class OffsiteAlarmConfig:
 
 @dataclass(frozen=True)
 class EnvironmentConfig:
+    """`[environments.<name>]`: what an environment is, whatever its broker: the broker it
+    trades with, the trading gate and the broker keys entered on the site. How the adapter
+    connects there lives under the broker (`[brokers.webull.<name>]`)."""
+
+    broker: str
     trading_enabled: bool
     requires_owner_authorization: bool
     authorization_file: str
+    # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
+    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
+    # no generation is checked.
+    credential_state_file: str
+    # Name of the env variable holding the credential generation this process was started with
+    # (a counter, not a credential); read by the trading gate when credential_state_file is set.
+    generation_variable: str
+
+
+@dataclass(frozen=True)
+class WebullConnectionConfig:
+    """`[brokers.webull.<environment>]`: how the Webull adapter connects in one environment."""
+
     http_host: str
     http_port: int
-    mqtt_host: str
-    mqtt_port: int
     events_host: str
     events_port: int
     app_key_variable: str
@@ -664,18 +725,11 @@ class EnvironmentConfig:
     history_max_pages: int
     cash_activities_max_pages: int
     route_limits: dict[str, tuple[int, Decimal]]
-    # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
-    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
-    # no generation is checked.
-    credential_state_file: str
-    # Name of the env variable holding the credential generation this process was started with
-    # (a counter, not a credential); read by the trading gate when credential_state_file is set.
-    generation_variable: str
 
     @property
     def hosts(self) -> frozenset[str]:
         """Every host this environment may contact (the outbound allowlist)."""
-        return frozenset({self.http_host, self.mqtt_host, self.events_host})
+        return frozenset({self.http_host, self.events_host})
 
 
 @dataclass(frozen=True)
@@ -686,6 +740,7 @@ class Config:
     session: SessionConfig
     orders: OrdersConfig
     probe: ProbeConfig
+    webull_probe: WebullProbeConfig
     api: ApiConfig
     runtime: RuntimeConfig
     alerts: AlertsConfig
@@ -702,6 +757,8 @@ class Config:
     trailing_stop: TrailingStopConfig
     parity: ParityConfig
     environments: dict[str, EnvironmentConfig]
+    brokers: dict[str, BrokerProfileConfig]
+    webull_connections: dict[str, WebullConnectionConfig]  # by environment name
     root: Path
     digest: str
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
@@ -714,6 +771,16 @@ class Config:
     @property
     def environment(self) -> EnvironmentConfig:
         return self.environments[self.run.environment]
+
+    @property
+    def broker(self) -> BrokerProfileConfig:
+        """The profile of the broker the active environment trades with."""
+        return self.brokers[self.environment.broker]
+
+    @property
+    def connection(self) -> WebullConnectionConfig:
+        """How the Webull adapter connects in the active environment."""
+        return self.webull_connections[self.run.environment]
 
 
 _SECTIONS: dict[str, type] = {
@@ -808,6 +875,59 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+# The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
+BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
+
+
+def build_brokers(raw: Any, environments: dict[str, EnvironmentConfig],
+                  ) -> tuple[dict[str, BrokerProfileConfig], WebullProbeConfig,
+                             dict[str, WebullConnectionConfig]]:
+    """`[brokers.*]`: one profile per broker the code has an adapter for, each with its probe
+    table and one connection table per environment that trades with it
+    (`[brokers.<name>.<environment>]`). A broker without an adapter is refused, and so is a
+    profile value no broker has, a missing connection table and one for no such environment."""
+    if not isinstance(raw, dict) or not raw:
+        raise ConfigError("[brokers] must define at least one broker")
+    if unknown := sorted(set(raw) - set(BROKER_PROBES)):
+        raise ConfigError(f"[brokers] has no adapter for: {', '.join(unknown)}")
+    profiles: dict[str, BrokerProfileConfig] = {}
+    probes: dict[str, Any] = {}
+    connections: dict[str, WebullConnectionConfig] = {}
+    for name, table in raw.items():
+        if not isinstance(table, dict):
+            raise ConfigError(f"[brokers.{name}] must be a table")
+        rest = dict(table)
+        probes[name] = build_section(f"brokers.{name}.probe", rest.pop("probe", None),
+                                     BROKER_PROBES[name])
+        for env_name, env in environments.items():
+            if env.broker != name:
+                continue
+            if env_name not in rest:
+                raise ConfigError(f"[brokers.{name}.{env_name}] is missing: "
+                                  f"[environments.{env_name}] trades with {name}")
+            connections[env_name] = build_section(f"brokers.{name}.{env_name}",
+                                                  rest.pop(env_name), WebullConnectionConfig)
+        if stray := sorted(k for k in rest if isinstance(rest[k], dict)):
+            raise ConfigError(f"[brokers.{name}] has tables for no environment trading with "
+                              f"it: {', '.join(stray)}")
+        profile: BrokerProfileConfig = build_section(f"brokers.{name}", rest, BrokerProfileConfig)
+        if not profile.display_name.strip():
+            raise ConfigError(f"[brokers.{name}] display_name must not be empty")
+        if (profile.client_order_id_max_length < 1 or profile.open_orders_per_read < 1
+                or profile.history_fill_max_pages < 1):
+            raise ConfigError(f"[brokers.{name}] client_order_id_max_length, "
+                              "open_orders_per_read and history_fill_max_pages must be at least 1")
+        if profile.stop_listing_polls < 0:
+            raise ConfigError(f"[brokers.{name}] stop_listing_polls must not be negative")
+        step = profile.row_price_step.normalize()
+        if not 0 < step <= 1 or step != Decimal(1).scaleb(step.as_tuple().exponent):
+            raise ConfigError(f"[brokers.{name}] row_price_step must be a power of ten above 0 "
+                              "and at most 1 (0.01: cents)")
+        profiles[name] = profile
+    # Webull is the one broker with an adapter, so it is always here.
+    return profiles, probes["webull"], connections
+
+
 def build_section(name: str, table: Any, cls: type) -> Any:
     """Build a frozen dataclass from a TOML table, refusing unknown and missing keys."""
     if not isinstance(table, dict):
@@ -829,14 +949,10 @@ EXTENDED_SESSIONS = ("premarket", "postmarket")
 
 
 def check_extended_sessions(session: SessionConfig) -> None:
-    """Refuse an extended session turned on before the path that trades it exists (it would
-    be a silent no-op), and offsets or a size the windows could never use. Whether the offsets
+    """Refuse offsets or a size the extended windows could never use. Whether the offsets
     fit the day's session length is checked by `risk.timers.trading_windows`, which has the
     calendar."""
     for name in EXTENDED_SESSIONS:
-        if getattr(session, f"{name}_enabled"):
-            raise ConfigError(f"[session] {name}_enabled = true is not supported yet: nothing "
-                              f"trades that session (docs/decisions.md 2026-11-16)")
         first = getattr(session, f"{name}_first_entry_minutes_after_open")
         last = getattr(session, f"{name}_last_entry_minutes_before_close")
         flatten = getattr(session, f"{name}_flatten_minutes_before_close")
@@ -862,13 +978,24 @@ def check_extended_sessions(session: SessionConfig) -> None:
                           "extended_exit_max_offset_percent < 100")
     if session.extended_liveness_seconds <= 0:
         raise ConfigError("[session] extended_liveness_seconds must be above 0")
-    if not 0 < session.handed_watch_ticks_count <= WEBULL_TICKS_MAX_COUNT:
-        raise ConfigError("[session] handed_watch_ticks_count must be 1.."
-                          f"{WEBULL_TICKS_MAX_COUNT} (the ticks read's maximum)")
-    if session.extended_alive_book_max_age_seconds < max(
-            session.premarket_max_quote_age_seconds, session.postmarket_max_quote_age_seconds):
-        raise ConfigError("[session] extended_alive_book_max_age_seconds must be at least "
-                          "premarket_ and postmarket_max_quote_age_seconds")
+    if session.watch_prints_max < 1:
+        raise ConfigError("[session] watch_prints_max must be at least 1")
+    if session.regular_trail_min_step_percent <= 0:
+        raise ConfigError("[session] regular_trail_min_step_percent must be above 0")
+    if session.regular_trail_min_interval_seconds <= 0:
+        raise ConfigError("[session] regular_trail_min_interval_seconds must be above 0")
+    if session.regular_trail_replaces_per_minute < 1:
+        raise ConfigError("[session] regular_trail_replaces_per_minute must be at least 1")
+    if session.regular_trail_confirm_seconds <= 0:
+        raise ConfigError("[session] regular_trail_confirm_seconds must be above 0")
+    if session.regular_trail_escalate_seconds <= session.regular_trail_confirm_seconds:
+        raise ConfigError("[session] regular_trail_escalate_seconds must be above "
+                          "regular_trail_confirm_seconds")
+    if not 0 < session.regular_trail_max_spread_ratio < 1:
+        raise ConfigError("[session] regular_trail_max_spread_ratio must be above 0 and below 1")
+    if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
+        raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
+                          "extended_blind_seconds")
     if session.extended_exit_offset_step_percent < 0:
         raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
     if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
@@ -876,6 +1003,14 @@ def check_extended_sessions(session: SessionConfig) -> None:
                           "extended_exit_slow_seconds")
     if session.extended_exit_slow_after_attempts < 1:
         raise ConfigError("[session] extended_exit_slow_after_attempts must be at least 1")
+
+
+def beside(config_path: Path, given: Path | None, name: str) -> Path:
+    """The settings file `given` on the command line, else the file `name` in the folder of
+    the bot config `config_path`. The settings files sit next to bot.toml (config/), so a tool
+    started from any working folder (the server image runs its jobs in /app/data) finds the
+    ones of the bot config it was given, never a file relative to where it was started."""
+    return given if given is not None else config_path.parent / name
 
 
 def load(path: Path | str, root: Path | str | None = None) -> Config:
@@ -892,7 +1027,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: {exc}") from exc
 
-    expected_tables = set(_SECTIONS) | {"environments"}
+    expected_tables = set(_SECTIONS) | {"environments", "brokers"}
     unknown = sorted(set(data) - expected_tables)
     missing = sorted(expected_tables - set(data))
     if unknown:
@@ -911,6 +1046,16 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         name: build_section(f"environments.{name}", table, EnvironmentConfig)
         for name, table in envs_raw.items()
     }
+
+    for name, env in environments.items():
+        if env.broker not in BROKER_PROBES:
+            raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
+                              f"{', '.join(BROKER_PROBES)}")
+    brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
+    for name, env in environments.items():
+        if env.broker not in brokers:
+            raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
+                              f"{', '.join(brokers)}")
 
     run: RunConfig = built["run"]
     if run.environment not in environments:
@@ -938,18 +1083,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
     md: MarketDataConfig = built["market_data"]
-    if (md.profile_refresh_seconds <= 0 or md.profile_refresh_gainer_move_percent <= 0
-            or md.profile_max_requests_per_round < 1 or md.profile_reserve_requests < 0):
-        raise ConfigError("[market_data] profile_refresh_seconds and "
-                          "profile_refresh_gainer_move_percent must be above 0, "
-                          "profile_max_requests_per_round at least 1 and "
-                          "profile_reserve_requests at least 0")
-    if not 0 <= md.discovery_budget_wait_seconds < md.discovery_interval_seconds:
-        raise ConfigError("[market_data] discovery_budget_wait_seconds must be at least 0 and "
-                          "below discovery_interval_seconds")
-    if md.stream_ticks_buffer < 1 or md.stream_ticks_retry_seconds <= 0:
-        raise ConfigError("[market_data] stream_ticks_buffer must be at least 1 and "
-                          "stream_ticks_retry_seconds above 0")
+    if md.stream_ticks_buffer < 1:
+        raise ConfigError("[market_data] stream_ticks_buffer must be at least 1")
+    if md.discovery_first_book_wait_seconds < 0 or md.discovery_first_book_poll_seconds <= 0:
+        raise ConfigError("[market_data] discovery_first_book_wait_seconds must be at least 0 "
+                          "and discovery_first_book_poll_seconds above 0")
     if md.refused_symbol_recheck_seconds <= 0:
         raise ConfigError("[market_data] refused_symbol_recheck_seconds must be above 0")
     if md.failure_detail_max_chars < 1:
@@ -964,12 +1102,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[market_data] history_preload_minutes_before_open must be at least 0, "
                           "screener_record_seconds and history_preload_retry_seconds "
                           "above 0")
-    if (md.candidate_subscriptions + md.observer_subscriptions
-            > md.stream_max_symbols - md.stream_reserved_symbols):
-        raise ConfigError(
-            "[market_data] candidate_subscriptions plus observer_subscriptions must leave "
-            "stream_reserved_symbols free within stream_max_symbols"
-        )
     if built["observers"].watching_seconds <= 0:
         raise ConfigError("[observers] watching_seconds must be above 0")
     if built["observers"].forget_symbol_seconds <= 0:
@@ -1012,12 +1144,37 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
-            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types):
+            or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
+            or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
+            or massive.rest_read_workers < 1
+            or massive.bars_lane_lag_seconds < 0 or massive.bars_stale_seconds <= 0
+            or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.previous_closes_read_attempts < 1
+            or massive.previous_closes_resend_seconds < 0
+            or massive.lists_load_retry_seconds <= 0
+            or massive.discovery_follow_max_lag_seconds <= 0
+            or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
+            or massive.stream_silent_seconds <= 0
+            or massive.watch_rest_workers < 1 or massive.watch_rest_retry_seconds <= 0
+            or massive.watch_rest_timeout_seconds < 1
+            or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
                           "stream_ack_timeout_seconds not below 0, stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
-                          "revision_poll_overlap_seconds at least 0")
+                          "revision_poll_overlap_seconds at least 0, "
+                          "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
+                          "and rest_read_workers at least 1, bars_lane_lag_seconds not below 0, "
+                          "bars_stale_seconds above 0, lists_size and "
+                          "previous_closes_workers and previous_closes_read_attempts at least 1, "
+                          "previous_closes_resend_seconds not below 0, lists_load_retry_seconds, "
+                          "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
+                          "stream_lag_down_seconds, stream_silent_seconds, "
+                          "watch_rest_retry_seconds and unfollow_after_seconds above 0, "
+                          "watch_rest_workers and watch_rest_timeout_seconds at least 1")
+    if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
+        raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
+                          "history_max_lookback_days: one history read covers the whole window")
     if massive.tick_subscription not in ("symbols", "market") or massive.tick_page_limit < 1:
         raise ConfigError("[massive] tick_subscription must be \"symbols\" or \"market\", "
                           "tick_page_limit at least 1")
@@ -1041,7 +1198,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if risk.symbol_cooldown_minutes_after_loss < 1:
         raise ConfigError("[risk] symbol_cooldown_minutes_after_loss must be at least 1; to "
                           "turn the cooldown off set symbol_cooldown_after_loss_enabled = false")
-    probe: ProbeConfig = built["probe"]
+    probe: WebullProbeConfig = webull_probe
     if (probe.trailing_wide_percent <= 0 or not probe.trailing_tight_percents
             or not probe.trailing_amount_steps_usd
             or min(probe.trailing_tight_percents + probe.trailing_amount_steps_usd) <= 0
@@ -1049,38 +1206,33 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or probe.trailing_trigger_seconds <= 0 or probe.trailing_unit_factor <= 1
             or probe.history_wait_seconds <= 0 or probe.listing_stops < 1
             or probe.listing_far_percent <= 0 or probe.listing_wait_seconds <= 0):
-        raise ConfigError("[probe] trailing_*, history_wait_seconds and listing_* values must be "
-                          "above 0 and trailing_unit_factor above 1")
+        raise ConfigError("[brokers.webull.probe] trailing_*, history_wait_seconds and listing_* "
+                          "values must be above 0 and trailing_unit_factor above 1")
     if max(probe.trailing_tight_percents) >= probe.trailing_wide_percent:
-        raise ConfigError("[probe] trailing_tight_percents must be below trailing_wide_percent")
-    if (probe.tick_connect_wait_seconds <= 0 or probe.tick_flow_wait_seconds <= 0
-            or probe.tick_step_wait_seconds < 0 or not probe.tick_cap_steps
-            or min(probe.tick_cap_steps) < 1):
-        raise ConfigError("[probe] tick_* waits must be above 0 (tick_step_wait_seconds at "
-                          "least 0) and tick_cap_steps at least 1")
+        raise ConfigError("[brokers.webull.probe] trailing_tight_percents must be below "
+                          "trailing_wide_percent")
     if probe.history_max_pages < 1:
-        raise ConfigError("[probe] history_max_pages must be at least 1")
+        raise ConfigError("[brokers.webull.probe] history_max_pages must be at least 1")
     if (probe.paging_orders < 1 or probe.open_orders_paging_orders < 1
             or probe.open_orders_end_margin_minutes < 1
             or not 0 < probe.paging_far_percent < PERCENT_WHOLE
             or probe.paging_send_interval_seconds <= 0):
-        raise ConfigError("[probe] paging_orders, open_orders_paging_orders, "
+        raise ConfigError("[brokers.webull.probe] paging_orders, open_orders_paging_orders, "
                           "open_orders_end_margin_minutes and paging_send_interval_seconds "
                           "must be above "
                           "0 and paging_far_percent between 0 and 100")
     for name, values in (("trailing_tight_percents", probe.trailing_tight_percents),
-                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd),
-                         ("tick_cap_steps", probe.tick_cap_steps)):
+                         ("trailing_amount_steps_usd", probe.trailing_amount_steps_usd)):
         if list(values) != sorted(set(values)):
-            raise ConfigError(f"[probe] {name} must be ascending, without repeats")
-    if (probe.prev_day_poll_seconds < 1 or not probe.prev_day_tick_prefixes
+            raise ConfigError(f"[brokers.webull.probe] {name} must be ascending, without repeats")
+    shared: ProbeConfig = built["probe"]
+    if (shared.prev_day_poll_seconds < 1 or not shared.prev_day_tick_prefixes
             or not all(re.fullmatch(r"\d{2}:\d{2}", w) for w in (
-                probe.prev_day_window_start, probe.prev_day_window_end))):
+                shared.prev_day_window_start, shared.prev_day_window_end))):
         raise ConfigError("[probe] prev_day_window_start/end must be HH:MM, "
                           "prev_day_poll_seconds at least 1, prev_day_tick_prefixes not empty")
-    if not 1 <= risk.max_open_positions <= md.stream_reserved_symbols:
-        raise ConfigError("[risk] max_open_positions must be at least 1 and at most "
-                          "[market_data] stream_reserved_symbols (a stream slot per position)")
+    if risk.max_open_positions < 1:
+        raise ConfigError("[risk] max_open_positions must be at least 1")
     if risk.max_working_entries < 1:
         raise ConfigError("[risk] max_working_entries must be at least 1")
     check_extended_sessions(built["session"])
@@ -1108,6 +1260,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[orders] stop_held_proof_seconds must be above 0")
     if built["orders"].balance_read_seconds <= 0:
         raise ConfigError("[orders] balance_read_seconds must be above 0")
+    for key in ("event_wake_connect_seconds", "event_wake_reconnect_seconds",
+                "event_wake_head_start_seconds"):
+        if getattr(built["orders"], key) <= 0:
+            raise ConfigError(f"[orders] {key} must be above 0")
     if built["orders"].fees_unknown_alert_seconds <= built["orders"].balance_read_seconds:
         raise ConfigError("[orders] fees_unknown_alert_seconds must be above "
                           "balance_read_seconds")
@@ -1131,17 +1287,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if system.sleep_check_timeout_seconds <= 0 or system.system_restart_rows < 1:
         raise ConfigError("[api] sleep_check_timeout_seconds must be above 0 and "
                           "system_restart_rows at least 1")
-    risk_cfg: RiskConfig = built["risk"]
-    both = sorted(set(risk_cfg.tradability_entry_profile_statuses)
-                  & set(risk_cfg.tradability_blocked_profile_statuses))
-    if both:
-        raise ConfigError("[risk] tradability_entry_profile_statuses and "
-                          f"tradability_blocked_profile_statuses both list {', '.join(both)}")
+    if built["massive"].profile_unknown_refresh_seconds < 0:
+        raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]
-    if chart.requests_per_minute < 1 or chart.bars_per_request < 1:
-        raise ConfigError("[chart] requests_per_minute and bars_per_request must be at least 1")
-    if chart.quiet_requests_per_minute < chart.requests_per_minute:
-        raise ConfigError("[chart] quiet_requests_per_minute must be at least requests_per_minute")
+    if chart.bars_per_request < 1 or chart.read_timeout_seconds < 1:
+        raise ConfigError("[chart] bars_per_request and read_timeout_seconds must be at least 1")
     if chart.closed_day_settle_seconds < 0:
         raise ConfigError("[chart] closed_day_settle_seconds must not be negative")
     if chart.live_ttl_seconds <= 0 or chart.session_lookback_days < 1:
@@ -1155,38 +1305,25 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           f"other than cache_dir, not {chart.feed_dir!r}")
     if chart.feed_poll_seconds <= 0:
         raise ConfigError("[chart] feed_poll_seconds must be above 0")
-    for env_name, env_config in environments.items():
-        one_read = (env_config.http_connect_timeout_seconds
-                    + env_config.http_read_timeout_seconds + chart.feed_poll_seconds)
-        if chart.feed_answer_timeout_seconds <= one_read:
-            raise ConfigError("[chart] feed_answer_timeout_seconds must be above one bars read "
-                              f"of [environments.{env_name}] (connect + read timeout + "
-                              "feed_poll_seconds)")
+    if chart.feed_answer_timeout_seconds <= chart.read_timeout_seconds + chart.feed_poll_seconds:
+        raise ConfigError("[chart] feed_answer_timeout_seconds must be above one Massive read "
+                          "(read_timeout_seconds + feed_poll_seconds)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
-                          "pruned day a 1d or 5d range still reads is read again from Webull)")
-    if chart.webull_enabled:
-        for name, env in environments.items():
-            check_chart_slice(chart, name, env)
-    reserve = built["market_data"].discovery_bars_reserve_requests
-    for name, env in environments.items():
-        count, _ = env.route_limits.get(BARS_ROUTE,
-                                        (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-        # Discovery reads only while a session runs, so against the bot's daytime slice.
-        bot_count = count - (chart.requests_per_minute if chart.webull_enabled else 0)
-        if not 0 <= reserve < bot_count:
-            raise ConfigError(f"[market_data] discovery_bars_reserve_requests must be at least 0 "
-                              f"and below the bot's bars route limit of [environments.{name}] "
-                              f"({bot_count}), or discovery could never read bars")
+                          "pruned day a 1d or 5d range still reads is read again from Massive)")
     orders, api = built["orders"], built["api"]
     if not 0 < orders.stop_split_tick_share <= 1:
         raise ConfigError("[orders] stop_split_tick_share must be above 0 and at most 1")
-    if orders.history_fill_poll_seconds < orders.detail_poll_seconds \
-            or orders.history_fill_max_pages < 1:
+    if orders.history_fill_poll_seconds < orders.detail_poll_seconds:
         raise ConfigError("[orders] history_fill_poll_seconds must be at least "
-                          "detail_poll_seconds and history_fill_max_pages at least 1")
+                          "detail_poll_seconds")
     for name, env in environments.items():
-        check_history_share(orders, name, env)
+        check_history_share(orders, brokers[env.broker], name, env,
+                            webull_connections[name])
+        if built["session"].regular_stop_trails and not brokers[env.broker].replaces_stops:
+            raise ConfigError(f"[session] regular_stop_trails needs a broker that replaces a "
+                              f"working stop's price: [brokers.{env.broker}] replaces_stops is "
+                              f"false ([environments.{name}])")
     if not orders.reconcile_interval_seconds < api.broker_read_warn_seconds \
             < orders.broker_read_max_age_seconds:
         raise ConfigError("[api] broker_read_warn_seconds must be above [orders] "
@@ -1223,6 +1360,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if not alerts_cfg.push_tokens_file.strip():
         raise ConfigError("[alerts] push_tokens_file must name a file")
     check_live_activity(built["live_activity"], alerts_cfg)
+    if (built["live_activity"].keepalive_seconds > 0
+            and built["live_activity"].keepalive_seconds <= built["api"].poll_seconds):
+        # The keep-alive goes one look early so the next push meets refresh_at.
+        raise ConfigError("[live_activity] keepalive_seconds must be above [api] poll_seconds")
     check_offsite_alarm(built["offsite_alarm"])
     strategy: StrategySelection = built["strategy"]
     if strategy.active in strategy.observers:
@@ -1233,7 +1374,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
 
     return Config(
         **built,
+        webull_probe=webull_probe,
         environments=environments,
+        webull_connections=webull_connections,
+        brokers=brokers,
         root=Path(root) if root is not None else path.resolve().parent.parent,
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         renamed_keys=tuple(renamed),
@@ -1279,6 +1423,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] test_updates must be 0 (none) or above")
     if live.keepalive_seconds < 0:
         raise ConfigError("[live_activity] keepalive_seconds must be 0 (off) or above")
+    if live.routine_priority not in APNS_PRIORITIES:
+        raise ConfigError("[live_activity] routine_priority must be 5 or 10 (APNs priorities)")
     if live.keepalive_seconds > 0 and live.stale_after_seconds <= live.keepalive_seconds:
         # A stale date the next keep-alive cannot beat would mark every calm activity stale.
         raise ConfigError("[live_activity] stale_after_seconds must be above keepalive_seconds")
@@ -1296,34 +1442,20 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] attributes_type and state_file must not be empty")
 
 
-def check_history_share(orders: OrdersConfig, name: str, env: EnvironmentConfig) -> None:
-    """The engine's fill reads (`[orders] history_fill_max_pages` every
-    history_fill_poll_seconds) must fit the order-history route limit of `env` on their own;
+def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,
+                        env: EnvironmentConfig, connection: WebullConnectionConfig) -> None:
+    """The engine's fill reads (the broker's `history_fill_max_pages` every `[orders]
+    history_fill_poll_seconds`) must fit the order-history route limit of `env` on their own;
     a read our budget refuses (the display's reads share the route) is tried again the next
     step, nothing being sent."""
-    count, window = env.route_limits.get(HISTORY_ROUTE,
-                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-    engine = orders.history_fill_max_pages * math.ceil(window / orders.history_fill_poll_seconds)
+    count, window = connection.route_limits.get(
+        HISTORY_ROUTE, (connection.requests_per_route_per_minute, SECONDS_PER_MINUTE))
+    engine = broker.history_fill_max_pages * math.ceil(window / orders.history_fill_poll_seconds)
     if engine > count:
         raise ConfigError(
-            f"[orders] history_fill_max_pages every history_fill_poll_seconds ({engine} per "
-            f"{window} s) must fit the order-history route limit of [environments.{name}] "
-            f"({count} per {window} s)")
-
-
-def check_chart_slice(chart: ChartConfig, name: str, env: EnvironmentConfig) -> None:
-    """With the chart on, the bot's bars limit in `env` loses `[chart] requests_per_minute` per
-    60 s to the API (`quiet_requests_per_minute` while no session runs): refuse a bars limit over
-    another window or one either slice would empty."""
-    count, window = env.route_limits.get(BARS_ROUTE,
-                                         (env.requests_per_route_per_minute, SECONDS_PER_MINUTE))
-    if window != SECONDS_PER_MINUTE:
-        raise ConfigError(f"[chart] needs the bars route limit of [environments.{name}] per "
-                          f"{SECONDS_PER_MINUTE} s to carve its slice from, not per {window} s")
-    if max(chart.requests_per_minute, chart.quiet_requests_per_minute) >= count:
-        raise ConfigError(f"[chart] requests_per_minute and quiet_requests_per_minute must be "
-                          f"below the bars route limit of [environments.{name}] ({count} per "
-                          f"{SECONDS_PER_MINUTE} s)")
+            f"[brokers.{env.broker}] history_fill_max_pages every [orders] "
+            f"history_fill_poll_seconds ({engine} per {window} s) must fit the order-history "
+            f"route limit of [brokers.{env.broker}.{name}] ({count} per {window} s)")
 
 
 _KEY_LINE = re.compile(r"^\s*([A-Za-z0-9_\-\"\.]+)\s*=")
@@ -1412,8 +1544,8 @@ def credential_variables(config: Config) -> frozenset[str]:
                                 config.alerts.apns_key_id_variable,
                                 config.alerts.apns_team_id_variable,
                                 config.alerts.apns_key_variable) if name}
-    for env in config.environments.values():
-        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
+    for conn in config.webull_connections.values():
+        names |= {conn.app_key_variable, conn.app_secret_variable, conn.account_variable}
     return frozenset(names)
 
 

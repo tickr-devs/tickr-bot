@@ -7,24 +7,22 @@ symbols that pass the universe checks (exchange,
 currency, security type: the same rules as discovery, no quote or liquidity check before the
 open) and queues those not seen yet today, in screener order. Each later loop pass loads the
 prior-session history of ONE batch of queued symbols (`HistoryReader.prior_sessions`, at most
-`bars_symbols_per_request` symbols, a few pages), leaving `discovery_bars_reserve_requests` of
-the bars route free, so the work per pass stays bounded. The history goes to the reader's
-memory and disk cache, where the strategy's evaluation finds it from the first minute on.
+`[market_data] symbols_per_pass` symbols), so the work per pass stays bounded. The
+history goes to the reader's memory and disk cache, where the strategy's evaluation finds it
+from the first minute on.
 
 Only reads: nothing here decides, places or asks anything. A batch that settled symbols writes
 one `history-preload` journal row (counts, requests, symbols still queued); a failed history read
-(not a budget refusal) writes one row with the error (a screener kind not read is the
-recorder's `screener-skipped` capture event). After a history error, budget included, the
-preload pauses `history_preload_retry_seconds`. Symbols refused by
-history are not retried this day (the reader remembers the refusal); symbols the open reached
-first are loaded by the evaluation.
+writes one row with the error (a screener kind not read is the recorder's `screener-skipped`
+capture event). After a history error the preload pauses `history_preload_retry_seconds`.
+Symbols refused by history are not retried this day (the reader remembers the refusal);
+symbols the open reached first are loaded by the evaluation.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 
-from tickr.broker.base import RateLimited
 from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, ScreenerRow
@@ -72,13 +70,12 @@ class HistoryPreload:
         md = self.config.market_data
         if not self._queue:
             return
-        batch = self._queue[:md.bars_symbols_per_request]
-        read = self.history.prior_sessions(batch, day.ny_date, md.history_sessions,
-                                           budget_reserve=md.discovery_bars_reserve_requests)
+        batch = self._queue[:md.symbols_per_pass]
+        read = self.history.prior_sessions(batch, day.ny_date, md.history_sessions)
         settled = set(read.found) | set(read.refused)
         self._queue = [s for s in self._queue if s not in settled]
         error = read.error
-        if settled or (error is not None and not isinstance(error, RateLimited)):
+        if settled or error is not None:
             body: dict[str, object] = {
                 "symbols": len(batch), "loaded": len(set(read.found) & set(batch)),
                 "refused": len(set(read.refused) & set(batch)), "requests": read.requests,

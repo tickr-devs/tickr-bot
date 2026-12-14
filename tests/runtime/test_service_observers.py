@@ -9,7 +9,7 @@ from baseline import load_baseline
 
 from tickr.observers.loader import LoadedStrategy
 from tickr.observers.log import DecisionLog
-from tickr.observers.runner import ObserverSet
+from tickr.observers.runner import ObserverFeed, ObserverSet
 from tickr.runtime import service
 from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.runtime.watch import ALERT, Watch
@@ -49,15 +49,25 @@ class Evaluator:
         self.bot = bot
         self.symbols = symbols
         self.watch: set[str] = set()
-        self.contexts: list[SymbolContext] = []
+        self.contexts: list[ObserverFeed] = []
+        self.fed: set[str] = set()
         self.evaluated_at = None
 
     def tick(self, candidates) -> None:
         now = self.bot.now
         start = now.replace(second=0, microsecond=0) - timedelta(minutes=1)
         self.evaluated_at = now
-        self.contexts = [SymbolContext(s, (Bar(s, start, D(1), D(1), D(1), D(1), D(1)),))
+        self.contexts = [self.feed(SymbolContext(s, (Bar(s, start, D(1), D(1), D(1), D(1),
+                                                         D(1)),)))
                          for s in self.symbols]
+
+    def feed(self, context: SymbolContext) -> ObserverFeed:
+        """The one bar, read new the first time a symbol is fed; nothing new after that."""
+        bars = tuple(context.bars)
+        first = len(bars) if context.symbol in self.fed else 0
+        self.fed.add(context.symbol)
+        return ObserverFeed(context, first, len(bars), bars[first:], 1,
+                            lambda: (bars, (), len(bars)))
 
 
 class Market:

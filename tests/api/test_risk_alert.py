@@ -12,6 +12,7 @@ from tickr import config
 from tickr.api.server import settings_from_config
 from tickr.runtime.alerts import Alerter
 
+from .live_call import over_live
 from .test_remote import (  # noqa: F401 - fixtures
     PHONE,
     REMOTE,
@@ -58,8 +59,7 @@ def _only(recorder):
 
 def test_remote_entry_stop_off_names_the_device(wired, remote_api, remote_settings):  # noqa: F811
     token = paired(remote_api, remote_settings)
-    resp, _ = remote(remote_api, "POST", "/commands/entry-stop", token=token,
-                     body={"state": "off"})
+    resp, _ = over_live(remote_api, "POST", "/commands/entry-stop", token, body={"state": "off"})
     assert resp.status == 202
     text = _only(wired)
     assert f"'{PHONE}'" in text and "remote port" in text and "entry-stop off" in text
@@ -68,7 +68,7 @@ def test_remote_entry_stop_off_names_the_device(wired, remote_api, remote_settin
 
 def test_remote_start_bot_names_the_device(wired, remote_api, remote_settings):  # noqa: F811
     token = paired(remote_api, remote_settings)
-    resp, _ = remote(remote_api, "POST", "/commands/start-bot", token=token, body={})
+    resp, _ = over_live(remote_api, "POST", "/commands/start-bot", token, body={})
     assert resp.status == 202
     text = _only(wired)
     assert f"'{PHONE}'" in text and "start-bot" in text and token not in text
@@ -97,9 +97,8 @@ def test_refused_commands_raise_no_alert(wired, remote_api, remote_settings):  #
     assert resp.status == 401
     resp, _ = remote(remote_api, "POST", "/commands/start-bot", token="wrong", body={})
     assert resp.status == 401
-    resp, _ = remote(remote_api, "POST", "/commands/entry-stop", token=token,
-                     body={"state": "maybe"})
+    resp, _ = over_live(remote_api, "POST", "/commands/entry-stop", token, body={"state": "maybe"})
     assert resp.status == 400
-    resp, _ = remote(remote_api, "POST", "/commands/start-bot", token=token, body={"x": 1})
+    resp, _ = over_live(remote_api, "POST", "/commands/start-bot", token, body={"x": 1})
     assert resp.status == 400
     assert wired.shown == []

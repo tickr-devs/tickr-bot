@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import re
 import shutil
 import threading
 import tomllib
@@ -342,16 +343,42 @@ def test_rollback_refuses_values_the_config_loader_rejects(served, monkeypatch):
     assert _untouched(server, root) == before
 
 
-def test_promote_refuses_a_pending_value_the_config_loader_rejects(served, monkeypatch):
+def test_apply_refuses_a_pending_raise_the_bot_could_never_start_on(served):
     server, root = served
-    _without_rule(monkeypatch, "slots_fit_stream")
-    assert _apply(server, ("platform", SLOTS, "21"), biometric=True)[0].status == 200
     before = _untouched(server, root)
-    path = root / "config/bot.toml"
-    note, written = promote_at_start(config.load(path), path, T0 + timedelta(days=1))
-    assert not written and "would not load" in note and "stream_reserved_symbols" in note
+    resp, body = _apply(server, ("platform", SLOTS, "21"), biometric=True)
+    assert resp.status == 400 and "would not load" in body["cause"]
+    assert "flatten of every slot" in body["cause"]
     assert _untouched(server, root) == before
-    assert _history(server)[0]["changes"][0]["state"] == "pending"
+
+
+def test_apply_checks_a_pending_raise_together_with_the_earlier_pending_ones(served):
+    server, root = served
+    assert _apply(server, ("platform", SLOTS, "10"))[0].status == 200  # tightens: at once
+    assert _apply(server, ("platform", SLOTS, "20"), biometric=True)[0].status == 200  # pending
+    path = root / "config/bot.toml"
+    # The flatten of 20 slots no longer fits a slower poll; 10 still does.
+    path.write_text(re.sub(r"(?m)^detail_poll_seconds = \d+", "detail_poll_seconds = 4",
+                           path.read_text("utf-8")), "utf-8")
+    config.load(path)
+    resp, body = _apply(server, ("platform", QUOTE_AGE, "6"), biometric=True)  # pending too
+    assert resp.status == 400, body
+    assert "flatten of every slot" in body["cause"]
+
+
+def test_promote_refuses_a_pending_value_the_config_loader_rejects(served):
+    server, root = served
+    assert _apply(server, ("platform", SLOTS, "10"))[0].status == 200  # tightens: at once
+    assert _apply(server, ("platform", SLOTS, "20"), biometric=True)[0].status == 200  # pending
+    path = root / "config/bot.toml"
+    # Edited by hand after the apply: the flatten of 20 slots no longer fits; 10 still does.
+    path.write_text(re.sub(r"(?m)^detail_poll_seconds = \d+", "detail_poll_seconds = 4",
+                           path.read_text("utf-8")), "utf-8")
+    before = _untouched(server, root)
+    note, written = promote_at_start(config.load(path), path, T0 + timedelta(days=1))
+    assert not written and "would not load" in note and "flatten of every slot" in note
+    assert _untouched(server, root) == before
+    assert _history(server)[-1]["changes"][0]["state"] == "pending"
 
 
 @pytest.mark.parametrize("key", [

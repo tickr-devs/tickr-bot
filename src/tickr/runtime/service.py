@@ -43,9 +43,9 @@ from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, OrderRow, Sen
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
-from tickr.risk.admission import Admission, AdmissionLimits, session_refusal
+from tickr.risk.admission import Admission, AdmissionLimits, entry_window
 from tickr.risk.causes import AdmissionCause
-from tickr.risk.timers import WindowKind, flatten_times
+from tickr.risk.timers import WindowKind, flatten_times, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
     AccountReads,
@@ -59,6 +59,7 @@ from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
 from tickr.runtime.protection import LatencyLog, busy
+from tickr.runtime.trade_events import TradeEventWakes
 from tickr.runtime.watchdog import (
     BYTES_PER_MB,
     DiskFree,
@@ -71,7 +72,6 @@ from tickr.store import SettingsVersionConflict
 
 if TYPE_CHECKING:
     from tickr.observers.runner import ObserverSet
-    from tickr.runtime.entries import EntryQuotes
     from tickr.runtime.evaluation import Evaluator
     from tickr.runtime.market import MarketRuntime
     from tickr.runtime.quotes import QuoteFile
@@ -106,12 +106,12 @@ TRADES_LEFT_OPEN = ("{count} trade(s) left open: nothing closes them; their brok
 # A close_and_stop that a fence ended: one `; `-joined part per kind of fence, saying what is
 # then true at the broker, then STOP_CLOSE_KEPT.
 STOP_CLOSE_REFUSED = ("closing order refused for {trades}: the bot places their stop again; "
-                      "look in the Webull app")
+                      "look in the {broker} app")
 STOP_CLOSE_NOT_FILLED = ("closing order not filled for {trades}: it is still working at the "
-                         "broker and its shares are not under a stop; look in the Webull app")
+                         "broker and its shares are not under a stop; look in the {broker} app")
 STOP_CLOSE_NOT_SENT = ("close not sent for {trades} outside the regular session: nothing was "
                        "sent and the stop stays")
-STOP_CLOSE_FAILED = "close held for {trades} ({fences}): look in the Webull app"
+STOP_CLOSE_FAILED = "close held for {trades} ({fences}): look in the {broker} app"
 STOP_CLOSE_KEPT = "the bot keeps running and entry-stop stays on"
 STOP_CLOSE_PARTS = {Fence.EXIT_REFUSED: STOP_CLOSE_REFUSED,
                     Fence.EXIT_NOT_FILLED: STOP_CLOSE_NOT_FILLED,
@@ -144,20 +144,21 @@ NOT_WIRED = api.EntryBlock("entries_not_wired",
 ZERO = Decimal(0)
 
 
-def stop_close_failed(failed: list[tuple[str, Fence]]) -> str:
+def stop_close_failed(failed: list[tuple[str, Fence]], broker: str) -> str:
     """The cause of a close_and_stop a fence ended, from its (trade, fence) pairs: what is true
     at the broker for each kind of fence (exit-refused, exit-not-filled, market-closed, then
-    the other operator fences together), then that the bot runs on with entry-stop on."""
+    the other operator fences together), then that the bot runs on with entry-stop on.
+    `broker` is the broker's name the texts send the operator to."""
     parts = []
     for kind, text in STOP_CLOSE_PARTS.items():
         trades = sorted({trade for trade, fence in failed if fence is kind})
         if trades:
-            parts.append(text.format(trades=", ".join(trades)))
+            parts.append(text.format(trades=", ".join(trades), broker=broker))
     other = [(trade, fence) for trade, fence in failed if fence not in STOP_CLOSE_PARTS]
     if other:
         parts.append(STOP_CLOSE_FAILED.format(
             trades=", ".join(sorted({trade for trade, _ in other})),
-            fences=", ".join(sorted({str(fence) for _, fence in other}))))
+            fences=", ".join(sorted({str(fence) for _, fence in other})), broker=broker))
     return "; ".join([*parts, STOP_CLOSE_KEPT])
 
 
@@ -235,8 +236,12 @@ class Service:
                  account_reads: AccountReads | None = None,
                  quote_file: QuoteFile | None = None,
                  disk_free: DiskFree = disk_free,
-                 protection: LiveProtection | None = None) -> None:
+                 protection: LiveProtection | None = None,
+                 trade_events: TradeEventWakes | None = None) -> None:
         self.engine = engine
+        # The account's trade events waking Detail reads (`[orders] trade_event_wakes`), run
+        # by `run` on their own thread; None: polling alone.
+        self.trade_events = trade_events
         self._disk_free = disk_free
         self.market = market
         self.evaluator = evaluator
@@ -261,7 +266,6 @@ class Service:
         self.day_end = DayEnd(engine, calendar, watch)
         self.latency: LatencyLog | None = LatencyLog(engine)
         self._skipping: str | None = None  # cause of the current protect-first episode
-        self._entry_quotes: EntryQuotes | None = None  # built on the first entry guard
         self.stopped_by: str | None = None  # command_id of an obeyed stop-bot command
         # A close_and_stop being carried out: its command and the trades open when it began
         # (backlog V4).
@@ -408,19 +412,19 @@ class Service:
         refused = [t.trade_id for t in trades if f"{Fence.EXIT_REFUSED}:{t.trade_id}" in fences]
         if refused:
             return api.CommandOutcome.REFUSED, (
-                f"closing order refused before for {', '.join(refused)}: look in the Webull "
-                "app, then clear the fence")
+                f"closing order refused before for {', '.join(refused)}: look in the "
+                f"{engine.broker_name} app, then clear the fence")
         held = [t.trade_id for t in trades if f"{Fence.MARKET_CLOSED}:{t.trade_id}" in fences]
         if held:
             return api.CommandOutcome.REFUSED, (
                 f"a close of {', '.join(held)} was due outside the regular session and was not "
-                "sent (fence market-closed); the stop stays: close it in the Webull app, or "
-                "clear the fence in the regular session")
+                f"sent (fence market-closed); the stop stays: close it in the {engine.broker_name} "
+                "app, or clear the fence in the regular session")
         closed = engine.close_refusal() if trades else None
         if closed is not None:
             return api.CommandOutcome.REFUSED, (
                 f"no closing order is sent now: {closed}; the stops stay. Close the position "
-                "in the Webull app")
+                f"in the {engine.broker_name} app")
         for trade in trades:
             engine.exit_request_row(trade.trade_id, reason)
         return api.CommandOutcome.DONE, None if trades else "nothing open"
@@ -531,7 +535,7 @@ class Service:
                                                 for o in engine.orders(t.trade_id)))
                       for kind in CLOSE_FAILED_FENCES if f"{kind}:{key}" in fences]
             if failed:
-                cause = stop_close_failed(failed)
+                cause = stop_close_failed(failed, engine.broker_name)
         if cause is not None:
             self._closing = None
             self._progress = None
@@ -708,25 +712,11 @@ class Service:
         """A working entry is cancelled once its quote leaves the price window or goes stale,
         at the last-entry time, and while new entries are blocked (spec 9). Without a market
         there is no quote, so every working entry is cancelled ("no quote")."""
-        from tickr.runtime.entries import (
-            EntryQuotes,
-            guard_entries,  # entries imports this module
-        )
+        from tickr.runtime.entries import guard_entries  # entries imports this module
 
-        if self._entry_quotes is None:
-            market = self.market
-            self._entry_quotes = EntryQuotes(
-                self.engine, self.config,
-                market.inbox.latest if market is not None else _no_quote,
-                # read only when a stream quote is too old: a market's snapshot route
-                None if market is None else (lambda symbols: market.source.snapshot(symbols)),
-                self.engine.clock)
-        now = self.now()
-        quotes = self._entry_quotes
-        quotes.refresh({o.symbol for o in self.engine.live_orders() if o.leg is Leg.ENTRY},
-                       now)
-        guard_entries(self.engine, self.config, self.calendar,
-                      lambda symbol: quotes(symbol, now), now)
+        market = self.market
+        latest = market.inbox.latest if market is not None else _no_quote
+        guard_entries(self.engine, self.config, self.calendar, latest, self.now())
 
     # --- strategy --------------------------------------------------------------------------
 
@@ -899,9 +889,15 @@ class Service:
 
         now = self.now()
         day = entries.session_at(self.calendar, now)
-        refused = session_refusal(day, now, AdmissionLimits.from_config(self.config))
-        if refused is not None:
-            return self._session_block(day, refused)
+        limits = AdmissionLimits.from_config(self.config)
+        found = entry_window(day, now, limits)
+        if isinstance(found, Admission):
+            return self._session_block(day, found)
+        if (found.kind is not WindowKind.REGULAR
+                and self.config.strategy.active not in limits.extended_hours_strategies):
+            return api.EntryBlock("strategy_not_extended",
+                                  f"The active strategy does not trade the {found.kind}.",
+                                  attention=False, params={"window": str(found.kind)})
         if entries.slots_in_use(self.engine) >= self._entry_config().risk.max_open_positions:
             return api.EntryBlock(api.OWN_TRADE_OPEN, "The bot already has a trade open.",
                                   attention=False)
@@ -923,18 +919,26 @@ class Service:
             return api.EntryBlock("no_session_today",
                                   "Half day: the bot does not trade half days.",
                                   attention=False, params={"day": "half_day"})
-        if refused.cause is AdmissionCause.OUTSIDE_REGULAR_SESSION:
-            opens = f"{day.regular_open.astimezone(NEW_YORK):%H:%M}"
-            closes = f"{day.regular_close.astimezone(NEW_YORK):%H:%M}"
+        try:
+            windows = trading_windows(day, self.config.session)
+        except CalendarRefused:  # SESSION_TIMES_INVALID: the calendar block below
+            windows = ()
+        window = window_at(windows, self.now())
+        if refused.cause is AdmissionCause.OUTSIDE_REGULAR_SESSION and windows:
+            # The enabled windows touch end to end: their span is one interval.
+            opens = f"{windows[0].opens.astimezone(NEW_YORK):%H:%M}"
+            closes = f"{windows[-1].closes.astimezone(NEW_YORK):%H:%M}"
             return api.EntryBlock(
                 "outside_regular_session",
-                f"Outside the regular session ({opens}-{closes} New York).", attention=False,
+                f"Outside the trading sessions ({opens}-{closes} New York).", attention=False,
                 params={"open": opens, "close": closes})
-        if refused.cause is AdmissionCause.AFTER_LAST_ENTRY:
-            session = self.config.session
-            times = day.session_times(session.last_entry_minutes_before_close,
-                                      session.flatten_minutes_before_close)
-            last = f"{times.last_entry.astimezone(NEW_YORK):%H:%M}"
+        if refused.cause is AdmissionCause.BEFORE_FIRST_ENTRY and window is not None:
+            first = f"{window.first_entry.astimezone(NEW_YORK):%H:%M}"
+            return api.EntryBlock("before_first_entry",
+                                  f"Before the first entry time ({first} New York).",
+                                  attention=False, params={"time": first})
+        if refused.cause is AdmissionCause.AFTER_LAST_ENTRY and window is not None:
+            last = f"{window.last_entry.astimezone(NEW_YORK):%H:%M}"
             return api.EntryBlock("after_last_entry",
                                   f"Past the last entry time ({last} New York).",
                                   attention=False, params={"time": last})
@@ -1007,6 +1011,8 @@ class Service:
         if verified:
             return api.Stop(api.StopState.VERIFIED, trade.stop_price,
                             verified[0].client_order_id)
+        if self.engine.watches_stop(trade):
+            return api.Stop(api.StopState.WATCHED, trade.stop_price, None)
         # A stop once seen working whose broker row now disagrees or cannot be read is not
         # shown as verified: the engine does not count it either (`Engine.protects`).
         unknown = [s for s in live if s.send_state is SendState.UNKNOWN or s.verified]
@@ -1234,7 +1240,8 @@ class Service:
                               protection_in_force=self._protection_in_force(),
                               settings_version=self.strategy.settings_version,
                               trade_settings_versions=self._trade_versions,
-                              realized_loss_week_usd=week_loss, stop_out_streak=streak)
+                              realized_loss_week_usd=week_loss, stop_out_streak=streak,
+                              broker_name=self.engine.broker_name)
 
     def write_run_facts(self) -> None:
         """At the start and after each change of what it holds (an adoption, a change of the
@@ -1373,6 +1380,8 @@ class Service:
             self._record_exact_fills()
             self.write_account()
         self.state = api.BotState.RUNNING
+        if self.trade_events is not None:
+            self.trade_events.start()
         last_reconcile = monotonic()
         while not should_stop():
             self.process_commands()
@@ -1397,6 +1406,8 @@ class Service:
         self.write_status()
         self.day_end.finish()
         clean = drain(self.engine, sleep=sleep, monotonic=monotonic)
+        if self.trade_events is not None:
+            self.trade_events.stop(float(orders.detail_poll_seconds))
         self.state = api.BotState.STOPPED
         if self._progress is not None and self.stopped_by == self._progress[0]:
             cid, mode, _, _ = self._progress

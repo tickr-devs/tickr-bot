@@ -19,9 +19,10 @@ from tickr.backtest.errors import BacktestError
 KEYS = frozenset({
     "gainer_change_percent",
     "max_pool_per_day",
-    "instrument_max_pages",
     "minute_max_pages_per_run",
     "symbols_per_wave",
+    "read_failures_in_a_row",
+    "read_failure_wait_seconds",
     "workers",
     "bootstrap_samples",
     "bootstrap_seed",
@@ -29,7 +30,10 @@ KEYS = frozenset({
     "price_bucket_edges_usd",
     "split_tolerance_percent",
     "holdout_percent",
-    "instrument_statuses",
+    "exchanges",
+    "symbols_per_read",
+    "minute_bars_per_page",
+    "minute_page_limit",
     "liquid_top_count",
     "liquid_min_price_usd",
     "all_min_price_usd",
@@ -44,9 +48,10 @@ KEYS = frozenset({
 class BacktestSettings:
     gainer_change_percent: Decimal
     max_pool_per_day: int
-    instrument_max_pages: int
     minute_max_pages_per_run: int
     symbols_per_wave: int
+    read_failures_in_a_row: int
+    read_failure_wait_seconds: int
     workers: int
     bootstrap_samples: int
     bootstrap_seed: int
@@ -54,7 +59,10 @@ class BacktestSettings:
     price_bucket_edges_usd: tuple[Decimal, ...]
     split_tolerance_percent: Decimal
     holdout_percent: Decimal
-    instrument_statuses: tuple[str, ...]
+    exchanges: tuple[str, ...]
+    symbols_per_read: int
+    minute_bars_per_page: int
+    minute_page_limit: int
     liquid_top_count: int
     liquid_min_price_usd: Decimal
     all_min_price_usd: Decimal
@@ -92,10 +100,13 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
     return BacktestSettings(
         gainer_change_percent=_number("gainer_change_percent", table["gainer_change_percent"]),
         max_pool_per_day=_count("max_pool_per_day", table["max_pool_per_day"], 1),
-        instrument_max_pages=_count("instrument_max_pages", table["instrument_max_pages"], 1),
         minute_max_pages_per_run=_count(
             "minute_max_pages_per_run", table["minute_max_pages_per_run"], 1),
         symbols_per_wave=_count("symbols_per_wave", table["symbols_per_wave"], 1),
+        read_failures_in_a_row=_count(
+            "read_failures_in_a_row", table["read_failures_in_a_row"], 1),
+        read_failure_wait_seconds=_count(
+            "read_failure_wait_seconds", table["read_failure_wait_seconds"], 1),
         workers=_count("workers", table["workers"], 1),
         bootstrap_samples=_count("bootstrap_samples", table["bootstrap_samples"], 1),
         bootstrap_seed=_count("bootstrap_seed", table["bootstrap_seed"], 0),
@@ -104,7 +115,10 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
         split_tolerance_percent=_number("split_tolerance_percent",
                                         table["split_tolerance_percent"]),
         holdout_percent=_percent("holdout_percent", table["holdout_percent"]),
-        instrument_statuses=_texts("instrument_statuses", table["instrument_statuses"]),
+        exchanges=_texts("exchanges", table["exchanges"]),
+        symbols_per_read=_count("symbols_per_read", table["symbols_per_read"], 1),
+        minute_bars_per_page=_count("minute_bars_per_page", table["minute_bars_per_page"], 1),
+        minute_page_limit=_count("minute_page_limit", table["minute_page_limit"], 1),
         liquid_top_count=_count("liquid_top_count", table["liquid_top_count"], 1),
         liquid_min_price_usd=_number("liquid_min_price_usd", table["liquid_min_price_usd"]),
         all_min_price_usd=_number("all_min_price_usd", table["all_min_price_usd"]),

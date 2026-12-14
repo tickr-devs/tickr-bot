@@ -136,7 +136,7 @@ def test_another_symbol_has_no_bars(cfg):
 
 
 def test_refused_in_session_unless_switched_off(cfg):
-    with pytest.raises(TradeWhatIfRefused, match="regular session"):
+    with pytest.raises(TradeWhatIfRefused, match="trading day"):
         what_if(_settings(cfg), "scripted-v1", "ABCD", PAST, T0, CapturedBarsDays())
     anytime = replace(cfg, api=replace(cfg.api, trade_whatif_outside_session_only=False))
     found = what_if(_settings(anytime), "scripted-v1", "ABCD", PAST, T0, CapturedBarsDays())
@@ -164,9 +164,9 @@ def test_route_queries_and_refusal(cfg):
         assert request(server, "POST", path.split("?")[0], {})[0].status == 405
         clock.now = T0
         resp, payload = request(server, "GET", path)
-        assert resp.status == 409 and "regular session" in doc(payload)["cause"]
+        assert resp.status == 409 and "trading day" in doc(payload)["cause"]
         assert doc(payload)["cause_codes"] == [
-            {"code": "outside_session_only", "params": {"until": "16:00"}}]
+            {"code": "outside_session_only", "params": {"until": "20:00"}}]
     finally:
         server.shutdown()
         server.server_close()
@@ -190,3 +190,25 @@ def test_an_empty_cache_is_refused(cfg):
     _history(cfg).write_text("")
     found = what_if(_settings(cfg), "scripted-v1", "ABCD", PAST, SATURDAY, CapturedBarsDays())
     assert found.cause == "cached prior sessions hold no bar of ABCD"
+
+
+CLOSE = "2026-11-17T01:00:00.000Z"  # 20:00 New York on Monday 2026-11-16
+HALF_DAY_CLOSE = "2026-11-27T22:00:00.000Z"  # 17:00 New York, the half day's extended close
+
+
+@pytest.mark.parametrize("offset, until", [
+    (-timedelta(hours=6, minutes=1), None),  # 03:59, before the pre-market open
+    (-timedelta(hours=6), CLOSE),  # 04:00, the pre-market open
+    (timedelta(hours=9, minutes=59), CLOSE),  # 19:59, the post-market
+    (timedelta(hours=10), None),  # 20:00, the extended close
+    (timedelta(days=11), HALF_DAY_CLOSE),  # 10:00 on the half day 2026-11-27
+    (timedelta(days=11, hours=7), None),  # 17:00 that day, its extended close
+])
+def test_refused_through_the_whole_trading_day(cfg, offset, until):
+    if until is not None:
+        with pytest.raises(TradeWhatIfRefused, match=f"bot's trading day until {until}"):
+            what_if(_settings(cfg), "scripted-v1", "ABCD", PAST, T0 + offset, CapturedBarsDays())
+    else:
+        found = what_if(_settings(cfg), "scripted-v1", "ABCD", PAST, T0 + offset,
+                        CapturedBarsDays())
+        assert found.cause is not None  # answered (no bars here), not refused

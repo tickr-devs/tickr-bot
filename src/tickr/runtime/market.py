@@ -1,26 +1,26 @@
 """Market data for the bot loop (spec 6): the L1 stream's events, the subscription set, stream
-health, discovery on its interval (each pass starting at a minute's start, its bars reads kept in
-`TodayBars` for the strategy's evaluation), and the market exit when the stream is lost with a
+health, discovery on its interval (each pass starting at a minute's start, each symbol's session
+kept between passes in `SessionFolds`), and the market exit when the stream is lost with a
 position.
 
-Stream callbacks arrive on the provider's thread. They only touch `StreamInbox` (a lock and a
-few dicts); everything that writes the database happens on the trading loop in `tick()`.
-Discovery passes run on their own thread (`DiscoveryWorker`, one pass at a time), so the
-loop's broker work never waits for their ~40 market-data reads. That thread only reads market
-data, appends capture records (`CaptureWriter`, one lock around every write) and fills
-`TodayBars` (one lock); the loop collects a finished pass on a later pass (`collect`, never
-waits) and does everything else itself: the journal, the discovery.jsonl pass record, the
-candidate list. Strategy evaluation is `runtime.evaluation`; the service copies its WATCH set
-into `watch`. The screener-signal observer (`observers.ignition`, optional) gets each pass's
+Stream callbacks arrive on the provider's thread. They only touch `StreamInbox` (a lock and a few
+dicts); everything that writes the database happens on the trading loop in `tick()`. Discovery
+passes run on their own thread (`DiscoveryWorker`, one pass at a time), so the loop's broker work
+never waits for their ~40 market-data reads. That thread only reads market data, appends capture
+records (`CaptureWriter`, one lock around every write) and folds the session bars (`SessionFolds`,
+one lock); the loop collects a finished pass on a later pass (`collect`, never waits) and does
+everything else itself: the journal, the discovery.jsonl pass record, the candidate list. Strategy
+evaluation is `runtime.evaluation`; the service copies its WATCH set into `watch`. The
+screener-signal observer (`observers.ignition`, optional) gets each pass's
 screener rows and snapshot quotes on the discovery thread and the stream's quotes on the
-provider's thread (it has its own lock); its open paper trades come first in the observer tier.
+provider's thread (it has its own lock); its open paper trades are followed on the stream.
 """
 
 from __future__ import annotations
 
 import threading
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -36,7 +36,7 @@ from tickr.data.base import (
     ScreenerKind,
     ScreenerRow,
     ScreenerSession,
-    StreamNotice,
+    SessionRead,
     StreamTrade,
 )
 from tickr.data.capture import DISCOVERY_FILE, CaptureError, CaptureWriter
@@ -52,12 +52,12 @@ from tickr.data.discovery import (
     latest_refusals,
     pass_record,
 )
+from tickr.data.folds import SessionFolds
 from tickr.data.health import FanOut, StreamHealth, StreamState
-from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine, Leg
 from tickr.observers.ignition import Ignition
 from tickr.runtime.profiles import ProfileRecorder
-from tickr.runtime.screeners import ScreenerRecorder
+from tickr.runtime.screeners import ScreenerRecorder, decision_session
 from tickr.store import Store
 from tickr.strategy.base import Liquidity
 from tickr.types import Bar, Quote
@@ -78,7 +78,7 @@ PROFILE_RECORDER = "profile-recorder"  # its `what` for the profile recorder aft
 REFUSED_SYMBOLS_UNREAD = "refused-symbols-unread"
 STREAM_SUBSCRIPTIONS = "stream-subscriptions"
 STREAM_TICKS = "stream-ticks"
-STREAM_LOST_EXIT = "stream-lost"
+STREAM_LOST_EXIT = "stream-lost"  # the exit cause of a lost stream in earlier versions' journals
 DISCOVERY_THREAD = "tickr-discovery"
 
 
@@ -102,15 +102,20 @@ class StreamInbox:
                 if previous is not None:
                     self._previous[quote.symbol] = previous
 
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        """A book that is no longer firm: `latest` serves nothing for the symbol until its
+        next quote (the previous quote stays for the price collar)."""
+        with self._lock:
+            withdrawn = self._latest.pop(symbol, None)
+            if withdrawn is not None:
+                self._previous[symbol] = withdrawn
+
     def on_transport(self, up: bool, at: datetime, detail: str) -> None:
         with self._lock:
             if up:
                 self._connected_at = at
             self._events.append((STREAM_TRANSPORT, {"up": up, "at": at.isoformat(),
                                                     "detail": detail}))
-
-    def on_notice(self, notice: StreamNotice) -> None:
-        """Notice counters go to capture only (about one a minute), not to the journal."""
 
     def on_trade(self, trade: StreamTrade) -> None:
         """Trades go to capture only; nothing trades on them yet."""
@@ -200,14 +205,19 @@ class _StopsBetweenRequests:
         self._check()
         return self._source.snapshot(symbols)
 
-    def profiles(self, symbols: Sequence[str], *,
-                 budget_reserve: int = 0) -> list[InstrumentProfile]:
+    def profiles(self, symbols: Sequence[str]) -> list[InstrumentProfile]:
         self._check()
-        return self._source.profiles(symbols, budget_reserve=budget_reserve)
+        return self._source.profiles(symbols)
 
-    def bars(self, symbols: Sequence[str], count: int, *, budget_reserve: int = 0) -> list[Bar]:
+    def bars(self, symbols: Sequence[str], count: int, *,
+             session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._check()
-        return self._source.bars(symbols, count, budget_reserve=budget_reserve)
+        return self._source.bars(symbols, count, session=session)
+
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        self._check()
+        return self._source.session_bars(symbols, start, until, since)
 
 
 @dataclass(frozen=True)
@@ -237,19 +247,24 @@ class _Tee:
         except Exception as exc:  # noqa: BLE001 - an observer never stops discovery
             self.error = self.error or exc
 
-    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime) -> None:
+    def screener(self, rows: Sequence[ScreenerRow], provider: str, receipt_time: datetime,
+                 *, session: ScreenerSession | None = None) -> None:
+        """Captured to screener.jsonl, an extended pass's lists with their session; only
+        regular-session lists reach the ignition observer."""
         if self.capture is not None:
-            self.capture.screener(rows, provider, receipt_time)
-        self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
+            self.capture.screener(rows, provider, receipt_time, session=session)
+        if session is None:
+            self._observe(lambda: self.ignition.screener(rows, provider, receipt_time))
 
     def screener_skipped(self, kinds: Sequence[ScreenerKind], cause: str, source: str,
                          receipt_time: datetime) -> None:
         if self.capture is not None:
             self.capture.screener_skipped(kinds, cause, source, receipt_time)
 
-    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime) -> None:
+    def bars(self, bars: Sequence[Bar], provider: str, receipt_time: datetime,
+             *, session: ScreenerSession | None = None) -> None:
         if self.capture is not None:
-            self.capture.bars(bars, provider, receipt_time)
+            self.capture.bars(bars, provider, receipt_time, session=session)
 
     def quotes(self, quotes: Sequence[Quote], provider: str, source: str) -> None:
         if self.capture is not None:
@@ -328,10 +343,38 @@ class DiscoveryWorker:
         return True
 
 
+class TradedQuotes:
+    """The capture's quote listener, limited to the symbols the bot trades on (a position, a
+    working entry, a WATCH symbol: `MarketRuntime._apply_subscriptions` sets `symbols`). Every
+    candidate and observer symbol is followed on the stream, and writing each of their book
+    changes would grow quotes.jsonl with the number followed; their quotes are captured by
+    discovery's snapshot read each pass instead. Everything else passes through."""
+
+    def __init__(self, capture: CaptureWriter) -> None:
+        self.capture = capture
+        self.symbols: frozenset[str] = frozenset()  # replaced whole, read on the stream thread
+
+    def on_quote(self, quote: Quote) -> None:
+        if quote.symbol in self.symbols:
+            self.capture.on_quote(quote)
+
+    def on_quote_withdrawn(self, symbol: str) -> None:
+        self.capture.on_quote_withdrawn(symbol)
+
+    def on_trade(self, trade: StreamTrade) -> None:
+        self.capture.on_trade(trade)
+
+    def on_trade_refused(self, error: Exception) -> None:
+        self.capture.on_trade_refused(error)
+
+    def on_transport(self, up: bool, at: datetime, detail: str) -> None:
+        self.capture.on_transport(up, at, detail)
+
+
 class MarketRuntime:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  health: StreamHealth, inbox: StreamInbox, capture: CaptureWriter | None,
-                 calendar: SessionCalendar | None, today_bars: TodayBars,
+                 calendar: SessionCalendar | None,
                  now: Callable[[], datetime], monotonic: Callable[[], float],
                  spawn: Spawn = daemon_thread, ignition: Ignition | None = None) -> None:
         self.engine = engine
@@ -341,13 +384,15 @@ class MarketRuntime:
         self.inbox = inbox
         self.capture = capture
         self.calendar = calendar
-        self.today_bars = today_bars  # discovery's bars reads, shared with the evaluation
+        self.session_folds = SessionFolds()  # each symbol's session, from pass to pass
         self.now = now
         self.monotonic = monotonic
         self.ignition = ignition
         listeners: list[QuoteListener] = [health, inbox]
-        if capture is not None:
-            listeners.append(capture)
+        self.captured_quotes: TradedQuotes | None = (
+            None if capture is None else TradedQuotes(capture))
+        if self.captured_quotes is not None:
+            listeners.append(self.captured_quotes)
         if ignition is not None:
             listeners.append(ignition)
         self.listener = FanOut(*listeners, on_error=inbox.on_listener_error)
@@ -362,14 +407,7 @@ class MarketRuntime:
         # The active strategy's liquidity rules, set by the caller once the strategy is loaded;
         # until then discovery still captures screeners and quotes but keeps no candidate.
         self.screen: Liquidity = NoStrategy()
-        self._candidates_retry_at = monotonic()  # candidates off until then after a refusal
-        self._observers_retry_at = monotonic()  # observer symbols off until then after one
-        self._observers_next_sync = monotonic()  # observer tier changes at most once until then
-        self._observers_applied: set[str] = set()  # the observer tier as last chosen
-        self._optional: set[str] = set()  # subscribed through subscribe_optional
         self.ticked: set[str] = set()  # held for trades (TICK), as acknowledged
-        self._ticks_retry_at = monotonic()  # trades off until then after a failed request
-        self._ticks_transport: datetime | None = None  # the connection `ticked` belongs to
         self._pass_minute: datetime | None = None  # the minute of the latest loop pass
         self._first_pass = False  # this loop pass is the first of its minute (or the first)
         self._discovery_anchor: datetime | None = None  # interval counted from here
@@ -424,12 +462,12 @@ class MarketRuntime:
         minute = self.now().replace(second=0, microsecond=0)
         self._first_pass = minute != self._pass_minute
         self._pass_minute = minute
+        self.source.poll()  # a transport change reaches the listener on the loop's thread
         self._journal_stream_events()
         self.collect()
         self._sync_subscriptions()  # new candidates: on the next pass, a second later
         self._sync_ticks()
         self._flush_trades()
-        self._exit_on_stream_loss()
         if discover:
             self.discover()
             self.collect()  # a pass run in place (tests) is journaled in this same pass
@@ -472,59 +510,21 @@ class MarketRuntime:
         return {o.symbol for o in self.engine.live_orders() if o.leg is Leg.ENTRY}
 
     def _candidate_symbols(self) -> set[str]:
-        # Only on a live transport: a subscribe while down is queued silently and sent by the
-        # next connect's resubscribe of the full set, where a refusal cannot be rolled back.
-        if (self.discovery is None or not self.health.transport.up
-                or self.monotonic() < self._candidates_retry_at):
+        if self.discovery is None:
             return set()
-        best = self.discovery.candidates[:self.config.market_data.candidate_subscriptions]
-        return {c.instrument.symbol for c in best}
+        return {c.instrument.symbol for c in self.discovery.candidates}
 
-    def _trim(self, symbols: set[str], room: int,
-              first: frozenset[str] | set[str] = frozenset()) -> set[str]:
-        """At most `room` of `symbols`: those in `first`, then those already subscribed, then
-        by name."""
-        ordered = sorted(symbols, key=lambda s: (s not in first, s not in self.subscribed, s))
-        return set(ordered[:max(room, 0)])
-
-    def _observer_symbols(self, taken: set[str], trading: bool) -> set[str]:
-        """The observer tier: symbols the observers watch that the higher tiers (`taken`) do
-        not, at most `observer_subscriptions` and never more than the slots left free after
-        the higher tiers and `stream_reserved_symbols`, so it shrinks at once when they need
-        room. Otherwise it changes at most once per `observer_resync_seconds`, so it costs at
-        most one subscribe and one unsubscribe request per period; symbols already subscribed
-        keep their slot. While `trading` (a position or a working entry) it is not changed
-        except to give slots back: any failed (un)subscribe reconnects the whole stream,
-        which must not happen to a position's quotes for an observer. Same live-transport
-        rule as candidates. The screener-signal observer's open paper trades come first."""
-        now = self.monotonic()
-        if not self.health.transport.up:
-            self._observers_applied = set()
-            return set()
-        md = self.config.market_data
-        free = md.stream_max_symbols - md.stream_reserved_symbols - len(taken)
-        cap = max(min(md.observer_subscriptions, free), 0)
-        live = self._observers_applied & self.subscribed  # what this tier really holds
-        if now >= self._observers_next_sync and not trading and now >= self._observers_retry_at:
-            self._observers_next_sync = now + float(md.observer_resync_seconds)
-            # A symbol a higher tier subscribed and is dropping leaves by that tier's path;
-            # the observer tier may take it again on a later resync, optionally.
-            paper = set() if self.ignition is None else self.ignition.watching()
-            wanted = (self.observer_watch | paper) - taken - (self.subscribed - self._optional)
-            self._observers_applied = self._trim(wanted, cap, paper)
-        else:
-            # No new symbol while trading, in a retry pause or between resyncs: only what is
-            # live stays, trimmed to the room left.
-            self._observers_applied = self._trim(live - taken, cap)
-        return set(self._observers_applied)
+    def _observer_symbols(self) -> set[str]:
+        """The symbols the observers watch, the screener-signal observer's open paper trades
+        included."""
+        paper = set() if self.ignition is None else self.ignition.watching()
+        return self.observer_watch | paper
 
     def _sync_subscriptions(self) -> None:
         """One pass of `_apply_subscriptions`; a change of the bot's subscribed set is
         journaled as `stream-subscriptions`: the symbols `added` and `removed` by this pass,
-        then the whole set (`subscribed`) and the part of it on the optional path
-        (`optional`). It is the bot's own record of what it asked for and was not refused,
-        so a day's quotes and latency can be read against what was subscribed when; the
-        symbols a failed unsubscribe may have left on the connection are not in it."""
+        then the whole set (`subscribed`). It is the bot's own record of what it asked for,
+        so a day's quotes and latency can be read against what was subscribed when."""
         before = set(self.subscribed)
         try:
             self._apply_subscriptions()
@@ -535,107 +535,50 @@ class MarketRuntime:
                     store.append(STREAM_SUBSCRIPTIONS, {
                         "added": sorted(self.subscribed - before),
                         "removed": sorted(before - self.subscribed),
-                        "subscribed": sorted(self.subscribed),
-                        "optional": sorted(self._optional & self.subscribed)},
+                        "subscribed": sorted(self.subscribed)},
                         run_id=self.engine.run_id)
 
     def _apply_subscriptions(self) -> None:
-        """L1 for the open position and the strategy's WATCH symbols (spec 6), then the best
-        discovery candidates, so a quote is there the first minute the strategy says ENTER,
-        then the observers' WATCH symbols so their results are not limited to the active
-        strategy's symbols. Candidates and observer symbols are kept only while the transport
-        is up, and each tier goes in its own request after the one above it; lower tiers give
-        their slots back first. A refused tier stays off for `candidate_retry_seconds`.
-        Candidates and observer symbols go through `subscribe_optional` /
-        `unsubscribe_optional`: no position or entry depends on them, so they never take the
-        subscribe budget reserve, and their failure never reconnects the stream (a reconnect
-        cuts the position's quotes and can end in the stream-loss exit). Only subscribing the
-        position, entry and WATCH symbols uses the required path; every unsubscribe is
-        optional."""
-        trading = self._position_symbols() | self._entry_symbols()
-        essential = trading | self.watch
-        md = self.config.market_data
-        # Lower tiers give their slots back first, so the essential request fits whenever it
-        # fits the connection at all.
-        candidates = self._trim(self._candidate_symbols() - essential,
-                                md.stream_max_symbols - len(essential))
-        observed = self._observer_symbols(essential | candidates, bool(trading))
-        desired = essential | candidates | observed
+        """Quotes for the open positions, the working entries and the strategy's WATCH symbols
+        (spec 6), the discovery candidates (so a quote is there the first minute the strategy
+        says ENTER) and the observers' symbols, in one subscribe of what is new and one
+        unsubscribe of what is no longer wanted. The stream has one connection for the whole
+        market (runtime.massive_market): following a symbol is bookkeeping, so no set is
+        capped, paused or ordered. Only the position, entry and WATCH symbols' quotes are
+        written to the capture (`captured_quotes`)."""
+        essential = self._position_symbols() | self._entry_symbols() | self.watch
+        if self.captured_quotes is not None:
+            self.captured_quotes.symbols = frozenset(essential)
+        desired = essential | self._candidate_symbols() | self._observer_symbols()
         removed = self.subscribed - desired
-        if self._ticks_connection() and removed & self.source.tick_slots():
-            # TICK goes first: a symbol still held for trades keeps its slot at the provider,
-            # and a required subscribe in this same pass could then pass the cap (a 417 and a
-            # reconnect).
-            self._hold_ticks(self.ticked - removed)
         if removed:
-            # Every removal goes the optional way, whatever tier subscribed the symbol: no
-            # quote anyone needs is lost by it, and its failure must never reconnect the
-            # stream (the leftovers are counted as maybe-held instead).
             try:
-                self.source.unsubscribe_optional(sorted(removed),
-                                                 md.stream_reserved_subscribe_requests)
-            except Exception as exc:  # noqa: BLE001 - never ends the loop, no reconnect
+                self.source.unsubscribe(sorted(removed))
+            except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
                 self.inbox.on_error("unsubscribe", exc)
-            self._optional -= removed
             self.health.untrack(removed)
             for symbol in removed:
                 self.inbox.forget(symbol)
             self.subscribed -= removed
-        if not self._subscribe(essential - self.subscribed, "subscribe"):
-            return
-        retry = float(self.config.market_data.candidate_retry_seconds)
-        if not self._subscribe(candidates - self.subscribed, "subscribe-candidates",
-                               optional=True):
-            self._candidates_retry_at = self.monotonic() + retry
-            return
-        if not self._subscribe(observed - self.subscribed, "subscribe-observers",
-                               optional=True):
-            # The live part of the tier stays; only the refused additions wait.
-            self._observers_retry_at = self.monotonic() + retry
+        self._subscribe(desired - self.subscribed)
 
     def _sync_ticks(self) -> None:
-        """Hold TICK (stream trades) for the position, entry and WATCH symbols that are
-        subscribed for quotes, while `[market_data] stream_ticks_enabled` and the transport is
-        up. A change is journaled as `stream-ticks` (added, removed, the whole set); a failed
-        request is a stream error and trades stay off for `stream_ticks_retry_seconds`. It
-        never touches the quote subscriptions. A new connection holds no TICK until this asks
-        again, so the set is cleared on every transport change."""
-        md = self.config.market_data
-        if not self._ticks_connection():
-            return
-        if not md.stream_ticks_enabled:
-            wanted: set[str] = set()
-        else:
-            if self.monotonic() < self._ticks_retry_at:
-                return
+        """Hold the stream's trades for the position, entry and WATCH symbols that are
+        subscribed for quotes, while `[market_data] stream_ticks_enabled`; they go to the
+        capture (ticks.jsonl). Every other symbol's trades are in Massive's flat files, so the
+        capture keeps only what the bot traded or watched. A change is journaled as
+        `stream-ticks` (added, removed, the whole set); a failed request is a stream error and
+        is asked again on the next pass. It never touches the quote subscriptions."""
+        wanted: set[str] = set()
+        if self.config.market_data.stream_ticks_enabled:
             essential = self._position_symbols() | self._entry_symbols() | self.watch
             wanted = essential & self.subscribed
-        self._hold_ticks(wanted)
-
-    def _ticks_connection(self) -> bool:
-        """True while the transport is up. `ticked` belongs to one connection: on any transport
-        change it is cleared first, so nothing is released or asked on a connection that never
-        held it, and a retry wait from the old connection does not carry over."""
-        transport = self.health.transport
-        if not transport.up or transport.since != self._ticks_transport:
-            if transport.since != self._ticks_transport:
-                self._ticks_retry_at = self.monotonic()
-            self._ticks_transport = transport.since
-            self.ticked = set()
-        return transport.up
-
-    def _hold_ticks(self, wanted: set[str]) -> None:
-        """One `set_ticks` when `wanted` differs from what is held; `ticked` then follows what
-        the session really holds (a failed request may have done part of it), and a change is
-        journaled once."""
-        if wanted == self.ticked and self.source.tick_slots() <= wanted:
-            return  # nothing to ask, and nothing unwanted may still take a slot
-        md = self.config.market_data
+        if wanted == self.ticked:
+            return
         try:
-            self.source.set_ticks(sorted(wanted), md.stream_reserved_subscribe_requests)
+            self.source.set_ticks(sorted(wanted))
         except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
             self.inbox.on_error("ticks", exc)
-            self._ticks_retry_at = self.monotonic() + float(md.stream_ticks_retry_seconds)
         held = set(self.source.held_ticks())
         if held == self.ticked:
             return
@@ -656,25 +599,17 @@ class MarketRuntime:
             journal_capture_failed(self.engine.store, self.engine.run_id, "ticks", exc,
                                    self.config.market_data.failure_detail_max_chars)
 
-    def _subscribe(self, added: set[str], where: str, optional: bool = False) -> bool:
+    def _subscribe(self, added: set[str]) -> None:
         if not added:
-            return True
+            return
         self.health.track(added)
         try:
-            if optional:
-                self.source.subscribe_optional(
-                    sorted(added), self.listener,
-                    self.config.market_data.stream_reserved_subscribe_requests)
-            else:
-                self.source.subscribe(sorted(added), self.listener)
+            self.source.subscribe(sorted(added), self.listener)
         except Exception as exc:  # noqa: BLE001 - a stream problem never ends the loop
-            self.inbox.on_error(where, exc)
+            self.inbox.on_error("subscribe", exc)
             self.health.untrack(added)
-            return False
+            return
         self.subscribed |= added
-        if optional:
-            self._optional |= added
-        return True
 
     def _in_regular_session(self, now: datetime) -> tuple[bool, datetime | None]:
         if self.calendar is None:
@@ -700,35 +635,18 @@ class MarketRuntime:
             self.profiles.submit(rows)  # read on their own thread: the loop never waits
         return rows
 
-    def _exit_on_stream_loss(self) -> None:
-        """Transport lost with a position open, in the regular session: market exit through
-        the normal path, after `stream_lost_exit_seconds` (spec 6)."""
-        now = self.now()
-        regular, _ = self._in_regular_session(now)
-        if not regular:
-            return
-        transport = self.health.transport
-        if transport.up:
-            return
-        since = transport.since or self._started
-        if now - since < timedelta(seconds=float(self.config.market_data.stream_lost_exit_seconds)):
-            return
-        positions = self._position_symbols()
-        for trade in self.engine.trades():
-            if trade.symbol in positions and not trade.exit_requested:
-                self.engine.request_exit(trade.trade_id, STREAM_LOST_EXIT)
-
     def discover(self) -> None:
-        """Start one discovery pass on the discovery thread, in the regular session, only in
+        """Start one discovery pass on the discovery thread, in a session the active strategy
+        decides in (`decision_session`: the regular one, or an enabled extended window it is
+        listed for), only in
         the first loop pass of a minute (after `tick` of that pass), only when no pass is in
         flight, and at least `discovery_interval_seconds` after the previous start, so the bars
         route's 60 s window is not asked twice for a whole pass. The interval is counted from
         the start of the minute the previous pass began in (the first pass of a minute starts
         a fraction of a second after it, so counting from the exact start would skip every
         other minute), except after the bot's very first pass, which may be mid-minute: then
-        from that exact start. With 60 s every pass starts at the start of a minute, so its
-        bars reads were sent after the minute just completed and the evaluation of that minute
-        reuses them (TodayBars). A pass still in flight at a minute's first pass skips that
+        from that exact start. With 60 s every pass starts at the start of a minute, so it
+        reads the minute just completed. A pass still in flight at a minute's first pass skips that
         minute (one pass at a time); `collect` takes the outcome on a later loop pass."""
         if not self._first_pass:
             return
@@ -737,11 +655,16 @@ class MarketRuntime:
         interval = timedelta(seconds=float(self.config.market_data.discovery_interval_seconds))
         if self._discovery_anchor is not None and now - self._discovery_anchor < interval:
             return
-        regular, session_open = self._in_regular_session(now)
-        if not regular or session_open is None:
+        if self.calendar is None:
             return
-        assert self.calendar is not None  # a regular session was found in it
-        day = self.calendar.day_at(now)
+        try:
+            day = self.calendar.day_at(now)
+            deciding = decision_session(day, now, self.config)
+        except CalendarRefused:
+            return
+        if deciding is None:
+            return
+        session, session_open = deciding
         if self._worker.busy():
             return
         startup = self._discovery_anchor is None and now - self._started < interval
@@ -752,17 +675,15 @@ class MarketRuntime:
         settings, screen, ignition = self.settings, self.screen, self.ignition
         tee = None if ignition is None else _Tee(self.capture, ignition)
         capture = self.capture if tee is None else tee
-        refused, checked, today_bars, clock, monotonic = (
-            self._refused_symbols, self._checked_symbols, self.today_bars, self.now,
+        refused, checked, folds, clock, monotonic = (
+            self._refused_symbols, self._checked_symbols, self.session_folds, self.now,
             self.monotonic)
-        # A wait for the budget ends at once when the run stops; the next read then refuses.
-        wait = self._worker.stopping.wait
 
         def job() -> DiscoveryOutcome:
             begun = monotonic()
             try:
                 result = discover(source, settings, screen, session_open, clock, capture,
-                                  refused, today_bars, wait, checked)
+                                  refused, folds, checked, session)
             except Exception as exc:  # noqa: BLE001 - collected and journaled by the loop
                 return DiscoveryOutcome(now, clock(), monotonic() - begun, None, exc)
             failed: Exception | None = None
@@ -832,10 +753,10 @@ class MarketRuntime:
             self.engine.store.append(DISCOVERY_FAILED, body, run_id=self.engine.run_id)
 
     def _with_earlier(self, result: DiscoveryResult) -> tuple[tuple[Candidate, ...], list[str]]:
-        """A pass that stopped early (bars budget, delayed data, a screener or snapshot
-        budget) never shrinks the candidate list by what it did not reach: the previous
-        pass's candidates whose symbol this pass neither accepted nor refused stay, after this
-        pass's own. Returns the candidates and the symbols kept from before."""
+        """A pass that stopped early (delayed data) never shrinks the candidate list by what it
+        did not reach: the previous pass's candidates whose symbol this pass neither accepted
+        nor refused stay, after this pass's own. Returns the candidates and the symbols kept
+        from before."""
         if result.stopped is None or self.discovery is None:
             return result.candidates, []
         reached = ({c.instrument.symbol for c in result.candidates}

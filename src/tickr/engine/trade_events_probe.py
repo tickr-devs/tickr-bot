@@ -10,10 +10,11 @@ Backlog M3 (gRPC trade events instead of polling) waits for these answers
    work?
 4. Ordering: do an order's events arrive in the order its changes happened?
 
-For the whole run (`--minutes`, else `[probe] trade_events_minutes`) it holds one
+For the whole run (`--minutes`, else `[brokers.webull.probe] trade_events_minutes`) it holds one
 subscription and records every message raw (the account id replaced by `<account>`) with the
 time it was received, in `events.jsonl`. When the stream ends with a code the SDK itself
-would subscribe again on, it subscribes again after `[probe] trade_events_reconnect_seconds`.
+would subscribe again on, it subscribes again after `[brokers.webull.probe]
+trade_events_reconnect_seconds`.
 
 Polling, into `polls.jsonl`, one row whenever an order's status or filled quantity changes
 for a source:

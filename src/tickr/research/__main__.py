@@ -34,7 +34,7 @@ from tickr.research import (
 from tickr.research import gate as gate_report
 from tickr.research.collar import collar_report
 from tickr.research.errors import ResearchError
-from tickr.research.latency import NOTICE_KEYS, QUOTE_KEYS, capture_times, latency_report
+from tickr.research.latency import QUOTE_KEYS, capture_times, latency_report
 from tickr.research.outcomes import outcomes
 from tickr.research.records import DecisionRecord, load_records, write_records
 from tickr.research.sealed import (
@@ -61,14 +61,14 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--out", type=Path, required=True, help="output directory")
 
     def places_source(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"),
+        p.add_argument("--replay-settings", type=Path, default=None,
                        help="replay settings TOML (output_decimal_places for the reports)")
         p.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                        help="bot config: its [market_data] history_sessions goes to the replay "
                        "settings; the outcomes calendar gives each day's regular close")
 
     def clock(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--replay-settings", type=Path, default=Path("config/replay.toml"),
+        p.add_argument("--replay-settings", type=Path, default=None,
                        help="replay settings TOML (fill model)")
         p.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                        help="bot config: [session] offsets and the calendar give each day's clock")
@@ -117,10 +117,8 @@ def _parser() -> argparse.ArgumentParser:
     places_source(p)
     p.add_argument("--out", type=Path, required=True, help="output directory")
 
-    p = sub.add_parser("latency", help="quote latency and stream notice counters from capture")
+    p = sub.add_parser("latency", help="quote latency from capture")
     p.add_argument("--quotes", type=Path, nargs="+", required=True, help="captured quotes.jsonl")
-    p.add_argument("--notices", type=Path, nargs="*", default=[],
-                   help="captured notices.jsonl")
     p.add_argument("--source", choices=("stream", "snapshot"), default="stream",
                    help="which captured quotes to measure")
     p.add_argument("--settings", type=Path, required=True, help="research TOML (time zone)")
@@ -216,7 +214,7 @@ def _bars(paths: Sequence[Path]) -> dict[str, tuple[Bar, ...]]:
 
 
 def _captured(what: str, paths: Sequence[Path], keys: frozenset[str]) -> None:
-    """Refuse capture files (quotes, notices) holding a receipt in the sealed exam window."""
+    """Refuse capture files (quotes, bars) holding a receipt in the sealed exam window."""
     refuse_sealed(what, days=capture_times(paths, keys))
 
 
@@ -342,11 +340,7 @@ def _run(args: argparse.Namespace) -> dict:
     if args.command == "latency":
         settings = load_research_settings(args.settings)
         _captured("--quotes", args.quotes, QUOTE_KEYS)
-        # Stream notices are the bot's own timing records; the quotes above are market data.
-        refuse_sealed_own_records(args.command, "--notices",
-                                  days=capture_times(args.notices, NOTICE_KEYS))
-        result = latency_report(args.quotes, args.notices, args.source,
-                                settings.session_timezone)
+        result = latency_report(args.quotes, args.source, settings.session_timezone)
         return report.write_latency(result, args.source, args.out,
                                     places)
     if args.command == "collar":
@@ -415,6 +409,8 @@ def _run(args: argparse.Namespace) -> dict:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if hasattr(args, "replay_settings"):
+        args.replay_settings = bot_config.beside(args.config, args.replay_settings, "replay.toml")
     try:
         check_command(args.command, COMMANDS)
         summary = _run(args)

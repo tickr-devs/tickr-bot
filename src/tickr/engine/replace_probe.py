@@ -1,7 +1,7 @@
 """Probe F5: move the price of the bot's own resting STOP_LOSS once, and report what Webull shows.
 
 For the manual probe only (docs/manual-trade.md). Tightening only, strictly below a
-fresh bid, at most `[probe] replace_max_move_usd`. The intent is journaled and a
+fresh bid, at most `[brokers.webull.probe] replace_max_move_usd`. The intent is journaled and a
 `replace-unresolved` operator fence is set BEFORE the request; the request is sent once and
 never resent. Afterwards Detail of the stop is polled and open orders are read, and only an
 unambiguous result changes our records:
@@ -27,7 +27,7 @@ from enum import StrEnum
 
 from tickr.broker.base import BrokerError, OrderNotFound, RateLimited, Refused
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError
+from tickr.data.base import MarketDataError, QuoteSource
 from tickr.engine.core import Engine, Leg, OrderRow, TradeState
 from tickr.engine.manual import CENT, ManualRefused
 from tickr.types import OrderDetail, OrderState, OrderType, Quote, Side
@@ -71,7 +71,7 @@ def _detail_line(d: OrderDetail) -> str:
             f"stop_price={stop}")
 
 
-def read_quote(market: MarketData, symbol: str) -> Quote:
+def read_quote(market: QuoteSource, symbol: str) -> Quote:
     """One snapshot quote for `symbol`; a failed read or a missing row is refused."""
     try:
         quotes = [q for q in market.snapshot([symbol]) if q.symbol == symbol]
@@ -95,7 +95,7 @@ def stale_cause(config: Config, quote: Quote, now: datetime,
     return age, None
 
 
-def _fresh_bid(config: Config, market: MarketData, symbol: str, now: datetime) -> Decimal:
+def _fresh_bid(config: Config, market: QuoteSource, symbol: str, now: datetime) -> Decimal:
     quote = read_quote(market, symbol)
     _, stale = stale_cause(config, quote, now)
     if stale is not None:
@@ -105,7 +105,7 @@ def _fresh_bid(config: Config, market: MarketData, symbol: str, now: datetime) -
     return quote.bid
 
 
-def plan_replace(engine: Engine, market: MarketData, new: Decimal, now: datetime) -> ReplacePlan:
+def plan_replace(engine: Engine, market: QuoteSource, new: Decimal, now: datetime) -> ReplacePlan:
     """Refuse unless the one open trade is held exactly as recorded, protected by one verified
     working stop, and `new` tightens it within the limit and below a fresh bid."""
     fences = engine.fences()
@@ -129,7 +129,7 @@ def plan_replace(engine: Engine, market: MarketData, new: Decimal, now: datetime
         raise ManualRefused("new stop price must be in whole cents")
     if new <= current:
         raise ManualRefused(f"only tightening: new stop must be above the current {current}")
-    limit = engine.config.probe.replace_max_move_usd
+    limit = engine.config.webull_probe.replace_max_move_usd
     if new - current > limit:
         raise ManualRefused(f"move {new - current} USD exceeds {limit} USD")
 
@@ -200,7 +200,7 @@ def observe(engine: Engine, plan: ReplacePlan, *, sleep: Callable[[float], None]
         except BrokerError as exc:
             last = None
             out(f"Detail: read failed ({type(exc).__name__})")
-        if monotonic() - started >= engine.config.probe.replace_observe_seconds:
+        if monotonic() - started >= engine.config.webull_probe.replace_observe_seconds:
             break
     try:
         rows: list[OrderDetail] | None = [o for o in engine.broker.open_orders()

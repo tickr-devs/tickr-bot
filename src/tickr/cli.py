@@ -18,33 +18,47 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tickr import config as config_module
+from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
-from tickr.data.base import ExtendedQuotes, MarketData
+from tickr.data.base import MarketData, QuoteSource
+from tickr.data.massive_lists import MassiveScreeners, StreamTotals
+from tickr.data.massive_profiles import MassiveProfiles
 from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
     ManualRefused,
     check_window,
     close_refusal,
-    flatten_deadline,
+    operator_flatten_deadline,
     plan_probe,
     run_until_closed,
 )
 from tickr.lock import (
     LOCK_FILE,
+    MAINTAIN_LOCK_FILE,
     AlreadyRunning,
     SingleInstanceLock,
     recorded_holder,
 )
+from tickr.model.stream import GapBarSink
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
-from tickr.runtime.extended_watch import ExtendedWatchFeed, regular_open
+from tickr.runtime.extended_watch import ExtendedWatchFeed
+from tickr.runtime.massive_bars import StreamBars
+from tickr.runtime.massive_feed import MassiveFeed
+from tickr.runtime.massive_market import (
+    BarSinks,
+    DayLists,
+    GuardedTotals,
+    MassiveMarket,
+    known_by,
+)
+from tickr.runtime.trade_events import TradeEventWakes
 from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
-    from tickr.data.todaybars import TodayBars
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
     from tickr.runtime.evaluation import Evaluator
@@ -135,56 +149,86 @@ def _diagnostics(args: argparse.Namespace) -> int:
     return 0
 
 
-def _webull_broker(cfg: config_module.Config) -> Broker:
-    from tickr.broker.webull import broker_from_config  # optional dependency
+def _configured_broker(cfg: config_module.Config) -> Broker:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.environment.token_check_duration_seconds
-        print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
+        print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
-    return broker_from_config(cfg, on_token_pending=token_pending)
+    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=token_pending)
 
 
 @dataclass(frozen=True)
 class RunAdapters:
-    """What `tickr run` talks to: the broker, market data, and the L1 stream's lifecycle."""
+    """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
+    data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
+    data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
+    without it `market` is used as it is (one of the two is set)."""
 
     broker: Broker
-    market: MarketData
+    market: MarketData | None
     start_stream: Callable[[], None]
     stop_stream: Callable[[], None]
     # The broker behind the account file's balances and fills, read on their own thread; None
     # when there is no real broker to read (the demo's simulated exchange keeps simulated time
     # and is not made for a second thread): those fields then stay null.
     display_reads: DisplayReads | None = None
+    on_feed: Callable[[MassiveFeed], MarketData] | None = None
+    # The minute-bar sink of the run's Massive stream, built on the run's calendar; None when
+    # the run reads no bars from the stream (the demo's and the tests' fakes).
+    stream_bars: Callable[[SessionCalendar], GapBarSink] | None = None
 
 
-def _webull_run_adapters(cfg: config_module.Config,
-                         on_stream_error: Callable[[str, Exception], None],
-                         on_token_pending: Callable[[], None]) -> RunAdapters:
-    from tickr.broker.webull import bot_adapters  # optional dependency
-    broker, market, stream = bot_adapters(cfg, on_stream_error, on_token_pending)
-    return RunAdapters(broker, market, stream.start, stream.stop, display_reads=broker)
+def _configured_run_adapters(cfg: config_module.Config,
+                             on_stream_error: Callable[[str, Exception], None],
+                             on_token_pending: Callable[[], None]) -> RunAdapters:
+    broker = registry.adapter(cfg).bot_adapters(cfg, on_token_pending)
+    profiles = MassiveProfiles(cfg, now=NOW)
+    # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
+    # the lists' whole-market totals, both in the stream's bars slot
+    built: list[tuple[StreamBars, GuardedTotals]] = []
+
+    def stream_bars(calendar: SessionCalendar) -> GapBarSink:
+        built.append((StreamBars(cfg, calendar, known_by(profiles)),
+                      GuardedTotals(StreamTotals(cfg, calendar), on_stream_error)))
+        return BarSinks(*built[-1])
+
+    def on_feed(feed: MassiveFeed) -> MarketData:
+        if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
+            raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
+        bars, totals = built[0]
+        lists = DayLists(cfg, MassiveScreeners(cfg, totals), now=NOW)
+        return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
+                             on_error=on_stream_error)
+
+    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
+                       on_feed=on_feed,
+                       stream_bars=stream_bars)
 
 
-def _webull_probe_adapters(cfg: config_module.Config) -> tuple[Broker, MarketData]:
-    from tickr.broker.webull import probe_adapters  # optional dependency
+def _nothing() -> None:
+    """No stream of the market data's own: the quotes come from the Massive feed."""
+
+
+def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
+    """The broker and Massive's one-off quotes for the manual probe commands."""
+    from tickr.data.massive_quote import MassiveLastQuote
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.environment.token_check_duration_seconds
-        print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
+        print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
-    return probe_adapters(cfg, token_pending)
+    return registry.adapter(cfg).probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
 
 
 # Replaced in tests with fakes.
-PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, MarketData]] = \
-    _webull_probe_adapters
+PROBE_ADAPTERS: Callable[[config_module.Config], tuple[Broker, QuoteSource]] = \
+    _probe_adapters
 # Replaced in tests with fakes. Arguments: config, stream error sink, token-pending hook.
 RUN_ADAPTERS: Callable[[config_module.Config, Callable[[str, Exception], None],
-                        Callable[[], None]], RunAdapters] = _webull_run_adapters
+                        Callable[[], None]], RunAdapters] = _configured_run_adapters
+# The Massive market stream of a run (runtime.massive_feed); replaced in tests with fakes.
+MARKET_FEED: Callable[[config_module.Config, GapBarSink | None], MassiveFeed] = MassiveFeed
 
 
 def _default_notifier(cfg: config_module.Config) -> Any:
@@ -206,7 +250,7 @@ DISK_FREE: Callable[[Path], int] = _disk_free
 # Replaced in tests: the notifier `tickr run` alerts through (None = journal only).
 NOTIFIER: Callable[[config_module.Config], Any] = _default_notifier
 # Replaced in tests with a FakeBroker factory.
-BROKER_FACTORY: Callable[[config_module.Config], Broker] = _webull_broker
+BROKER_FACTORY: Callable[[config_module.Config], Broker] = _configured_broker
 NOW: Callable[[], datetime] = lambda: datetime.now(UTC)  # noqa: E731
 SLEEP: Callable[[float], None] = time.sleep
 # Replaced in tests (with SLEEP and NOW) so `tickr run` can live a whole day on a fake clock.
@@ -275,7 +319,7 @@ def _engine(path: Path, broker: Broker | None = None,
                 calendar: SessionCalendar | None = SessionCalendar.load(
                     (cfg.root / cfg.session.calendar_file).parent)
             except CalendarRefused:
-                calendar = None  # closes at once, as `flatten_deadline` without a calendar
+                calendar = None  # closes at once, as `operator_flatten_deadline` without a calendar
             engine = Engine(store, broker if broker is not None else BROKER_FACTORY(cfg), cfg,
                             run_id, lambda: config_module.trading_gate(cfg),
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()))
@@ -311,7 +355,7 @@ def _drive(engine: Engine, flatten_at: datetime | None, hold: float | None) -> i
         name = next((f"{f}:{trade_id}" for f in CLOSE_WAITS if f"{f}:{trade_id}" in fences),
                     f"exit-refused:{trade_id}")
         cause = fences.get(name, "closing order refused")
-        print(f"trade {trade_id}: {cause}. Look in the Webull app, then "
+        print(f"trade {trade_id}: {cause}. Look in the {engine.broker_name} app, then "
               f"`tickr clear-fence {name}` and `tickr exit`.", file=sys.stderr)
     return 4 if waiting else 0
 
@@ -343,8 +387,9 @@ def _trade(args: argparse.Namespace) -> int:
     with _engine(args.config, opens_trades=True) as engine:
         engine.open_trade(plan.symbol, plan.quantity, plan.limit_price, plan.stop_price,
                           plan.planned_loss_usd,
-                          None if args.stop is not None else cfg.probe.stop_percent_below_fill)
-        code = _drive(engine, flatten_at, float(cfg.probe.hold_seconds))
+                          None if args.stop is not None
+                          else cfg.webull_probe.stop_percent_below_fill)
+        code = _drive(engine, flatten_at, float(cfg.webull_probe.hold_seconds))
         _report(engine)
     return code
 
@@ -353,7 +398,7 @@ def _resume(args: argparse.Namespace, *, exit_all: bool) -> int:
     cfg = config_module.load(args.config)
     try:
         calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
-        flatten_at = flatten_deadline(cfg, calendar, NOW())
+        flatten_at = operator_flatten_deadline(cfg, calendar, NOW())
     except CalendarRefused as exc:
         print(f"calendar unreadable ({exc}): closing open trades now", file=sys.stderr)
         flatten_at = NOW()
@@ -523,30 +568,9 @@ def _probe_trailing(args: argparse.Namespace) -> int:
         return code
 
 
-def _probe_quote_sources(args: argparse.Namespace) -> int:
-    """Read-only probe Q1 (docs/manual-trade.md): which read is fresh outside the regular
-    session. Sends no orders. Exit 0 when every read was answered, 3 otherwise."""
-    from tickr.engine import quote_sources_probe, session_probe
-
-    bad = [s for s in args.symbols if not session_probe.SYMBOL.match(s)]
-    if bad:
-        print(f"refused: not a symbol: {', '.join(bad)}", file=sys.stderr)
-        return 2
-    cfg = config_module.load(args.config)
-    _, market = PROBE_ADAPTERS(cfg)
-    if not isinstance(market, quote_sources_probe.QuoteSources):
-        print("refused: this market data cannot run probe Q1", file=sys.stderr)
-        return 2
-    folder = session_probe.evidence_folder(cfg, NOW(), "quote-sources")
-    print(f"probe-quote-sources {' '.join(args.symbols)}; evidence in {folder}")
-    code = quote_sources_probe.run(market, args.symbols, folder, print)
-    print(f"answers: {folder / quote_sources_probe.SOURCES_FILE}")
-    return code
-
-
 def _probe_tradability(args: argparse.Namespace) -> int:
     """Read-only probe T8 (docs/manual-trade.md): how a halted or non-tradable instrument shows
-    in the snapshot, the profile and the trade instrument. Sends no orders. Exit 0 when every
+    in the instrument profile and the trade instrument. Sends no orders. Exit 0 when every
     read was answered, 3 otherwise."""
     from tickr.engine import session_probe, tradability_probe
 
@@ -566,13 +590,23 @@ def _probe_tradability(args: argparse.Namespace) -> int:
     return code
 
 
-def _webull_trade_events_source(cfg: config_module.Config) -> Any:
-    from tickr.broker.webull import trade_events_source_from_config  # optional dependency
-    return trade_events_source_from_config(cfg)
+def _configured_trade_events_source(cfg: config_module.Config) -> Any:
+    return registry.adapter(cfg).trade_events_source_from_config(cfg)
 
 
 # Replaced in tests with a fake event source.
-TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _webull_trade_events_source
+TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _configured_trade_events_source
+
+
+def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventWakes | None:
+    """The account's trade events waking Detail reads, or None when `[orders]
+    trade_event_wakes` is off. The source is built on the events thread: a missing SDK or
+    credential leaves the bot to polling alone."""
+    if not cfg.orders.trade_event_wakes:
+        return None
+    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg), engine.wake_detail,
+                           connect_seconds=float(cfg.orders.event_wake_connect_seconds),
+                           reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds))
 
 
 def _bot_journal_changes(cfg: config_module.Config, since: datetime) -> list[dict[str, Any]]:
@@ -598,13 +632,13 @@ def _probe_trade_events(args: argparse.Namespace) -> int:
     from tickr.engine import session_probe, trade_events_probe
 
     cfg = config_module.load(args.config)
-    minutes = cfg.probe.trade_events_minutes if args.minutes is None else args.minutes
+    minutes = cfg.webull_probe.trade_events_minutes if args.minutes is None else args.minutes
     if minutes <= 0:
         print("refused: --minutes must be above 0", file=sys.stderr)
         return 2
     settings = trade_events_probe.ProbeSettings(
         timedelta(minutes=minutes).total_seconds(),
-        float(cfg.probe.trade_events_reconnect_seconds),
+        float(cfg.webull_probe.trade_events_reconnect_seconds),
         float(cfg.orders.detail_poll_seconds), cfg.orders.detail_reads_per_step)
     _, lock_path = data_paths(cfg)
     pid = recorded_holder(lock_path)
@@ -651,8 +685,8 @@ def _probe_prev_day(args: argparse.Namespace) -> int:
 
 
 def _probe_feed_arrival(args: argparse.Namespace) -> int:
-    """Read-only measurement for one trading day (tickr.model.arrival): Massive minute bars and
-    the Webull lists with their receipt times, into a compressed capture. No orders, no model.
+    """Read-only measurement for one trading day (tickr.model.arrival): Massive minute bars with
+    their receipt times, into a compressed capture. No orders, no model.
     Exit 0 recorded, 3 refused, 1 the stream failed."""
     import threading
 
@@ -668,12 +702,11 @@ def _probe_feed_arrival(args: argparse.Namespace) -> int:
     except (CalendarRefused, ModelRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
-    _, market = PROBE_ADAPTERS(cfg)
     stop = threading.Event()
     previous = {sig: signal.signal(sig, lambda *_: stop.set())
                 for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        return arrival.record(cfg, day, market, stop, print)
+        return arrival.record(cfg, day, stop, print)
     except ModelRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 3
@@ -731,7 +764,7 @@ def _compare_stream_day(args: argparse.Namespace) -> int:
 
 
 def _check_quote(args: argparse.Namespace) -> int:
-    """Read-only: one snapshot quote through the probes' market-data path, and whether its age
+    """Read-only: one Massive last quote through the probes' quote path, and whether its age
     passes the check `probe-replace-stop` applies. Sends no orders. Exit 0 fresh, 3 not."""
     from tickr.engine.replace_probe import read_quote, stale_cause
 
@@ -783,9 +816,9 @@ def _explain(args: argparse.Namespace) -> int:
 
 def _maintain(args: argparse.Namespace) -> int:
     """Archive finished days' capture and decision files, prune caches and old archives,
-    checkpoint the database (see
-    `tickr.maintain`). Holds the bot's lock: refused while the bot runs. Dry run unless
-    --apply. Exit 0 done, 1 an archive or delete failed, 3 refused."""
+    checkpoint the database (see `tickr.maintain`). Runs beside a running bot under its own
+    lock (a second run is refused); holds the bot's lock too when it is free, so no bot starts
+    meanwhile. Dry run unless --apply. Exit 0 done, 1 an archive or delete failed, 3 refused."""
     from tickr import maintain
 
     cfg = config_module.load(args.config)
@@ -794,12 +827,20 @@ def _maintain(args: argparse.Namespace) -> int:
         calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
     except CalendarRefused as exc:
         raise ManualRefused(f"calendar unreadable: {exc}") from exc
-    with SingleInstanceLock(lock_path):
+    with SingleInstanceLock(lock_path.with_name(MAINTAIN_LOCK_FILE)):
+        bot_lock = SingleInstanceLock(lock_path)
+        try:
+            bot_lock.acquire()
+        except AlreadyRunning:
+            bot_lock = None
         try:
             return maintain.run(cfg, calendar, database, ny_date_of(NOW()), apply=args.apply,
-                                out=print)
+                                out=print, bot_running=bot_lock is None)
         except maintain.MaintainRefused as exc:
             raise ManualRefused(str(exc)) from exc
+        finally:
+            if bot_lock is not None:
+                bot_lock.release()
 
 
 def _clear_stop(path: Path) -> int:
@@ -838,7 +879,7 @@ def _resolve_order(args: argparse.Namespace) -> int:
 
 
 def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
-               inbox: StreamInbox, calendar: SessionCalendar | None, today_bars: TodayBars,
+               inbox: StreamInbox, calendar: SessionCalendar | None,
                last_broker_read_at: Callable[[], datetime | None],
                observers_refused: Callable[[str], None]
                ) -> tuple[Evaluator, ObserverSet] | None:
@@ -871,7 +912,7 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, today_bars=today_bars, now=NOW)
+                          inbox=inbox, calendar=calendar, now=NOW)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:
@@ -933,13 +974,12 @@ def _run(path: Path) -> int:
     from tickr.api.settingsapply import promote_at_start
     from tickr.data.capture import BOT_START, BOT_STOP, CaptureError, CaptureWriter
     from tickr.data.health import StreamHealth
-    from tickr.data.todaybars import TodayBars
     from tickr.observers import ignition as ignition_module
     from tickr.observers.errors import ObserverError
     from tickr.runtime import service
     from tickr.runtime.account import AccountReads
     from tickr.runtime.alert_routing import routing_path, skipped_by
-    from tickr.runtime.alerts import Alerter, AlertKind, token_pending_text
+    from tickr.runtime.alerts import ALERT_TITLE, Alerter, AlertKind, token_pending_text
     from tickr.runtime.liveprotection import LiveProtection
     from tickr.runtime.market import (
         IGNITION_NOT_LOADED,
@@ -984,32 +1024,44 @@ def _run(path: Path) -> int:
         account_reads: AccountReads | None = None
         market: MarketRuntime | None = None
         quote_file: QuoteFile | None = None
+        feed: MassiveFeed | None = None
+        watch_feed: ExtendedWatchFeed | None = None
         try:
-            alerter = Alerter(cfg.alerts, f"Tickr {cfg.environment_name}",
+            alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
                               routing=skipped_by(routing_path(cfg)))
 
             def token_pending() -> None:  # before the SDK waits for the owner (no engine yet)
-                outcome = alerter.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION, token_pending_text(
-                    cfg.environment.token_check_duration_seconds))
+                outcome = alerter.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION, token_pending_text(cfg))
                 with store.transaction():
                     store.append(ALERT, outcome.journal_body(), run_id=run_id)
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
-            watch_feed = (ExtendedWatchFeed(cfg, adapters.market, store, run_id, NOW, MONOTONIC,
-                                            regular_open=lambda at: regular_open(calendar, at))
-                          if isinstance(adapters.market, ExtendedQuotes) else None)
+            feed = MARKET_FEED(cfg, None if adapters.stream_bars is None
+                               else adapters.stream_bars(calendar))
+            if adapters.on_feed is not None:
+                source = adapters.on_feed(feed)
+            elif adapters.market is not None:
+                source = adapters.market
+            else:
+                raise RuntimeError("run adapters give no market data")
+            from tickr.data.massive_quote import MassiveLastQuote
+            last_nbbo = MassiveLastQuote(  # a watched symbol's book until its stream quote
+                cfg, timeout_seconds=cfg.massive.watch_rest_timeout_seconds)
+            watch_feed = ExtendedWatchFeed(
+                cfg, feed, store, run_id, NOW,
+                window_of=lambda at: current_window(calendar, cfg.session, at),
+                last_quote=lambda symbol: last_nbbo.snapshot([symbol])[0])
             engine = Engine(store, adapters.broker, cfg, run_id,
                             lambda: config_module.trading_gate(cfg),
                             clock=lambda: NOW().timestamp(),
                             close_refusal=lambda: close_refusal(cfg, calendar, NOW()),
-                            watch_quote=(lambda _s: None) if watch_feed is None
-                            else watch_feed.quote,
-                            watch_refresh=(lambda _s, _h: None) if watch_feed is None
-                            else watch_feed.refresh, monotonic=MONOTONIC,
-                            window_now=lambda: current_window(calendar, cfg.session, NOW()))
-            capture = CaptureWriter.from_config(cfg, adapters.market.provider)
+                            watch_quote=watch_feed.quote, watch_refresh=watch_feed.refresh,
+                            monotonic=MONOTONIC,
+                            window_now=lambda: current_window(calendar, cfg.session, NOW()),
+                            market_live=feed.up)
+            capture = CaptureWriter.from_config(cfg, source.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
             try:
@@ -1017,16 +1069,15 @@ def _run(path: Path) -> int:
             except CaptureError as exc:
                 journal_capture_failed(store, run_id, BOT_START, exc,
                                        cfg.market_data.failure_detail_max_chars)
-            today_bars = TodayBars()  # one bars read shared by discovery and evaluation
             try:
                 ignition = ignition_module.from_config(cfg)
             except ignition_module.IgnitionError as exc:  # trading goes on without it
                 ignition = None
                 with store.transaction():
                     store.append(IGNITION_NOT_LOADED, {"cause": str(exc)}, run_id=run_id)
-            market = MarketRuntime(engine, cfg, adapters.market,
+            market = MarketRuntime(engine, cfg, source,
                                    health=StreamHealth.from_config(cfg), inbox=inbox,
-                                   capture=capture, calendar=calendar, today_bars=today_bars,
+                                   capture=capture, calendar=calendar,
                                    now=NOW, monotonic=MONOTONIC, spawn=DISCOVERY_SPAWN,
                                    ignition=ignition)
             watch = Watch(engine, cfg, alerter, NOW)
@@ -1039,7 +1090,7 @@ def _run(path: Path) -> int:
             entries_off = None
             evaluator, observers = None, None
             try:
-                wired = _evaluator(cfg, engine, adapters.market, inbox, calendar, today_bars,
+                wired = _evaluator(cfg, engine, source, inbox, calendar,
                                    lambda: bot.last_broker_read_at, observers_refused)
             except ObserverError as exc:  # the bot still protects and exits; no entries
                 wired, entries_off = None, _entries_off(store, watch, run_id, exc)
@@ -1062,8 +1113,10 @@ def _run(path: Path) -> int:
                                   observers=observers, watch=watch,
                                   account_reads=account_reads, quote_file=quote_file,
                                   disk_free=DISK_FREE,
-                                  protection=LiveProtection(cfg, Path(path)))
+                                  protection=LiveProtection(cfg, Path(path)),
+                                  trade_events=_trade_event_wakes(cfg, engine))
             market.bind()
+            feed.start()
             adapters.start_stream()
             quote_file.start()
             if account_reads is not None:
@@ -1078,6 +1131,8 @@ def _run(path: Path) -> int:
             # The discovery pass in flight ends before the capture files close.
             discovery_stop = float(cfg.runtime.discovery_stop_seconds)
             for step in ((adapters.stop_stream if adapters is not None else None),
+                         ((lambda: feed.stop(0)) if feed is not None else None),
+                         ((lambda: watch_feed.close()) if watch_feed is not None else None),
                          ((lambda: account_reads.stop(0)) if account_reads is not None
                           else None),
                          ((lambda: quote_file.stop(0)) if quote_file is not None else None),
@@ -1102,7 +1157,7 @@ def _run(path: Path) -> int:
                     print(f"shutdown step failed: {type(exc).__name__}", file=sys.stderr)
     if not clean:
         print("shutdown deadline reached with work pending: check orders and position in the "
-              "Webull app, then `tickr status`", file=sys.stderr)
+              f"{cfg.broker.display_name} app, then `tickr status`", file=sys.stderr)
     return 0 if clean else 5
 
 
@@ -1142,11 +1197,14 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check-config", help="validate config and show the trading gate")
     sub.add_parser("status", help="show environment, gate, bot liveness and last run")
-    trade = sub.add_parser("trade", help="one protected manual trade within the [probe] limits")
+    trade = sub.add_parser("trade", help="one protected manual trade within the "
+                           "[brokers.webull.probe] limits")
     trade.add_argument("symbol")
     trade.add_argument("--limit", type=_decimal, required=True, help="entry limit price, USD")
-    trade.add_argument("--stop", type=_decimal, help="stop price, USD (default from [probe])")
-    trade.add_argument("--quantity", type=_decimal, help="shares (default from [probe])")
+    trade.add_argument("--stop", type=_decimal,
+                       help="stop price, USD (default from [brokers.webull.probe])")
+    trade.add_argument("--quantity", type=_decimal,
+                       help="shares (default from [brokers.webull.probe])")
     replace = sub.add_parser("probe-replace-stop",
                              help="probe F5: tighten the open trade's stop once by replace")
     replace.add_argument("--to", type=_decimal, required=True, help="new stop price, USD")
@@ -1174,28 +1232,24 @@ def main(argv: list[str] | None = None) -> int:
                    "SIGTERM")
     sub.add_parser("resume", help="recover after a crash and keep protecting open trades")
     sub.add_parser("exit", help="close every open trade through the normal exit path")
-    quote = sub.add_parser("check-quote", help="read-only: is the snapshot quote fresh enough "
+    quote = sub.add_parser("check-quote", help="read-only: is the Massive quote fresh enough "
                            "for the probes? Sends no orders")
     quote.add_argument("symbol")
-    sources = sub.add_parser("probe-quote-sources", help="read-only probe Q1: snapshot, "
-                             "extended snapshot, top of book and newest trades, with the age "
-                             "of each; sends no orders")
-    sources.add_argument("symbols", nargs="+")
-    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: snapshot, "
+    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: "
                               "instrument profile and trade instrument (trade_policy, "
                               "forbid_reason) of each symbol; sends no orders")
     tradable.add_argument("symbols", nargs="+")
     events = sub.add_parser("probe-trade-events", help="read-only probe M3: record the "
                             "account's gRPC trade events next to the polling; sends no orders")
-    events.add_argument("--minutes", type=int, help="how long to listen (default [probe] "
-                        "trade_events_minutes)")
+    events.add_argument("--minutes", type=int, help="how long to listen (default "
+                        "[brokers.webull.probe] trade_events_minutes)")
     prev_day = sub.add_parser("probe-prev-day", help="read-only, overnight ([probe] "
                               "prev_day_*): when the previous session's Massive day files and "
                               "splits appear before the 04:00 ET start; sends no orders")
     prev_day.add_argument("--summary", action="store_true", help="print the first-available "
                           "times over every captured night; sends no request")
     sub.add_parser("probe-feed-arrival", help="read-only measurement for today, 04:00-20:00 "
-                   "ET: Massive minute bars and the Webull lists with their receipt times into "
+                   "ET: Massive minute bars with their receipt times into "
                    "a compressed capture (docs/operations.md); no orders, no model")
     arrival_report = sub.add_parser("report-feed-arrival", help="read-only: the arrival "
                                     "report of a day's captures against its flat file")
@@ -1220,14 +1274,14 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--out", type=Path, required=True, help="the zip to write (must not exist)")
     diag.add_argument("--days", type=int, default=None,
                       help="days of logs and alerts; default [run] diagnostics_days")
-    maint = sub.add_parser("maintain", help="with the bot stopped: gzip finished days' capture "
-                           "and decision files, prune caches and old archives, checkpoint the "
-                           "database (dry run by default)")
+    maint = sub.add_parser("maintain", help="gzip finished days' capture and decision files, "
+                           "prune caches and old archives, checkpoint the database (also beside "
+                           "a running bot; dry run by default)")
     maint.add_argument("--apply", action="store_true", help="act; without it only print")
     fence = sub.add_parser("clear-fence", help="clear an operator fence after looking at it")
     fence.add_argument("name")
     resolve = sub.add_parser("resolve-order", help="with the bot stopped and the symbol flat "
-                             "with no open orders in the Webull app: end an order no broker "
+                             "with no open orders in the broker's app: end an order no broker "
                              "read can settle and close its trade (docs/operations.md)")
     resolve.add_argument("order_id", help="the client order id the order-conflict, "
                          "order-missing or status-unknown fence names")
@@ -1239,8 +1293,8 @@ def main(argv: list[str] | None = None) -> int:
                    "revision_poll_enabled: polls Benzinga earnings and news and keeps every "
                    "version received, with the poll coverage (docs/operations.md)")
     demo_parser = sub.add_parser("demo", help="a made-up trading day in its own folder "
-                                 "(config/demo.toml) served on [api] demo_port; never talks to "
-                                 "Webull")
+                                 "(config/demo.toml) served on [api] demo_port; never talks to a "
+                                 "broker")
     demo_parser.add_argument("--build-fixture", action="store_true",
                              help="replay the day up to [demo] clock and store it in "
                              "demo-fixture/ (`tickr demo` does this on its own; docs/demo.md)")
@@ -1277,8 +1331,6 @@ def main(argv: list[str] | None = None) -> int:
             return _compare_stream_day(args)
         if args.command == "check-quote":
             return _check_quote(args)
-        if args.command == "probe-quote-sources":
-            return _probe_quote_sources(args)
         if args.command == "probe-tradability":
             return _probe_tradability(args)
         if args.command == "probe-trade-events":

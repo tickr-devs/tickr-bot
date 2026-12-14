@@ -1311,6 +1311,7 @@ dependencies = [
     { name = "cryptography", version = "42.0.8", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.14'" },
     { name = "cryptography", version = "50.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.14'" },
     { name = "h2" },
+    { name = "websockets" },
 ]
 
 [package.optional-dependencies]
@@ -1328,7 +1329,6 @@ model = [
     { name = "numba" },
     { name = "numpy" },
     { name = "pandas" },
-    { name = "websockets" },
 ]
 webull = [
     { name = "webull-openapi-python-sdk" },
@@ -1347,7 +1347,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
-    { name = "websockets", marker = "extra == 'model'", specifier = "==15.0.1" },
+    { name = "websockets", specifier = "==15.0.1" },
     { name = "webull-openapi-python-sdk", marker = "extra == 'webull'", specifier = "==3.0.3" },
 ]
 provides-extras = ["dev", "webull", "advisor", "model"]

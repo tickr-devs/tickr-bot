@@ -35,6 +35,7 @@ from tickr.config import (
     Config,
     EnvironmentConfig,
     GateResult,
+    WebullConnectionConfig,
     _authorization_valid,
     credential_state,
     trading_gate,
@@ -69,15 +70,8 @@ class ReadinessSettings:
                    host=config.api.system_services)
 
 
-def _chart_probe(cfg: Config) -> str | None:
-    from tickr.probes import chart_client_gate  # the probes pull in the broker module
-
-    return chart_client_gate(cfg)
-
-
 def readiness_document(settings: ReadinessSettings, served_at: datetime,
                        clean_days: CleanDays, environ: Mapping[str, str] = os.environ,
-                       chart_probe: Callable[[Config], str | None] = _chart_probe,
                        ) -> api.ReadinessV1:
     cfg = settings.config
     today = ny_date_of(served_at)
@@ -86,7 +80,7 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
                  _safeguard(settings, today)]
     for env in environments:
         if env.requires_owner_authorization:
-            checklist += _target(_as_loaded(cfg, env.name), env, chart_probe)
+            checklist += _target(env)
     return api.ReadinessV1(
         served_at=served_at, environment=cfg.environment_name, config_digest=cfg.digest,
         gate=_gate(trading_gate(cfg)), environments=environments, checklist=tuple(checklist))
@@ -102,7 +96,7 @@ def _gate(result: GateResult) -> api.Gate:
     return api.Gate(result.open, result.cause, reason.code, reason.params)
 
 
-def _keys(env: EnvironmentConfig, environ: Mapping[str, str]) -> bool | None:
+def _keys(env: WebullConnectionConfig, environ: Mapping[str, str]) -> bool | None:
     names = (env.app_key_variable, env.app_secret_variable, env.account_variable)
     present = [bool(environ.get(name)) for name in names]
     return True if all(present) else None if not any(present) else False
@@ -115,7 +109,8 @@ def _environment(cfg: Config, name: str,
     return api.EnvironmentReadinessV1(
         name=name, loaded=name == cfg.environment_name, trading_enabled=env.trading_enabled,
         requires_owner_authorization=env.requires_owner_authorization,
-        keys_present=_keys(env, environ), gate=_gate(trading_gate(as_loaded)),
+        keys_present=_keys(cfg.webull_connections[name], environ),
+        gate=_gate(trading_gate(as_loaded)),
         authorization=(_authorization(as_loaded, env) if env.requires_owner_authorization
                        else None))
 
@@ -207,17 +202,13 @@ def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
                   f"the watchdog last started on {value}, not today")
 
 
-def _target(cfg: Config, env: api.EnvironmentReadinessV1,
-            chart_probe: Callable[[Config], str | None]) -> list[api.ReadinessCheckV1]:
-    """The checks of one environment that requires owner authorization, `cfg` loaded as it."""
+def _target(env: api.EnvironmentReadinessV1) -> list[api.ReadinessCheckV1]:
+    """The checks of one environment that requires owner authorization."""
     name = env.name
     keys = (_check(api.ReadinessCode.KEYS, name, PASS) if env.keys_present else
             _check(api.ReadinessCode.KEYS, name, UNKNOWN, cause=NOT_HELD)
             if env.keys_present is None else
             _check(api.ReadinessCode.KEYS, name, FAIL, cause=SOME_HELD))
-    probe = chart_probe(cfg)
-    data = (_check(api.ReadinessCode.DATA_PROBE, name, PASS) if probe is None else
-            _check(api.ReadinessCode.DATA_PROBE, name, FAIL, cause=probe))
     enabled = (_check(api.ReadinessCode.TRADING_ENABLED, name, PASS) if env.trading_enabled
                else _check(api.ReadinessCode.TRADING_ENABLED, name, FAIL,
                            cause=f"[environments.{name}] trading_enabled is false"))
@@ -226,4 +217,4 @@ def _target(cfg: Config, env: api.EnvironmentReadinessV1,
         raise ValueError(f"{name} requires no owner authorization")
     authorization = (_check(api.ReadinessCode.AUTHORIZATION, name, PASS) if record.valid else
                      _check(api.ReadinessCode.AUTHORIZATION, name, FAIL, cause=record.cause))
-    return [keys, data, enabled, authorization]
+    return [keys, enabled, authorization]

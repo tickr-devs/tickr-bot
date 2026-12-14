@@ -33,7 +33,6 @@ from tickr.api.contract import (
     BotState,
     ChartBarV1,
     ChartInterval,
-    ChartPendingV1,
     ChartRange,
     ChartSession,
     ChartV1,
@@ -41,6 +40,7 @@ from tickr.api.contract import (
     CleanCause,
     CleanCauseKind,
     CleanDay,
+    CleanOccurrence,
     CleanVerdict,
     CommandAcceptedV1,
     CommandKind,
@@ -137,7 +137,7 @@ from tickr.runtime.alerts import AlertKind
 from tickr.settings_schema import Applies, Cause, Compare, Kind, Loosens, Unit
 from tickr.strategy.base import Verdict
 
-from .samples import T0, account, entry, run_facts, served, status
+from .samples import POSITION, T0, account, entry, run_facts, served, status
 from .schema_check import errors
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -205,8 +205,6 @@ def _readiness() -> contract.ReadinessV1:
                                       "not today"),
             contract.ReadinessCheckV1(code.KEYS, "production", state.UNKNOWN, None,
                                       "this process holds none of them"),
-            contract.ReadinessCheckV1(code.DATA_PROBE, "production", state.FAIL, None,
-                                      "chart probe C1 is not recorded for production"),
             contract.ReadinessCheckV1(code.TRADING_ENABLED, "production", state.FAIL, None,
                                       "[environments.production] trading_enabled is false"),
             contract.ReadinessCheckV1(code.AUTHORIZATION, "production", state.FAIL, None,
@@ -307,6 +305,10 @@ def documents() -> dict[str, object]:
                                       contract.SendOutcome.ACKNOWLEDGED,
                                       contract.SendOutcome.ACKNOWLEDGED, 1, None),
                                   None, False),)), Decimal("2.000"), False),
+        # A pre-market position: no broker stop acts before 09:30, the bot watches its stop.
+        "status-response-v1.watched-stop": _response(status(positions=(
+            replace(POSITION, stop=contract.Stop(contract.StopState.WATCHED, Decimal("11.90"),
+                                                 None)),)), Decimal("2.000"), False),
         "status-response-v1.unavailable": _response(
             None, None, False, "the bot has not written a status file"),
         # Off by schedule over a weekend: the bot's last status, stale, and no alarm.
@@ -364,6 +366,35 @@ def documents() -> dict[str, object]:
         "command-receipt-v1.not-queued": contract.CommandReceiptV1(queued=False, accepted=None),
         "pending-commands-v1": PendingCommandsV1(commands=(command,)),
         "pending-commands-v1.empty": PendingCommandsV1(commands=()),
+        # The live socket (api/live.py): frames around the routes' own documents.
+        "live-hello-v1": contract.LiveHelloV1(
+            protocol=1, epoch="5f0c2a9e71d4b836", server_now=T0,
+            access_expires_at=T0 + timedelta(minutes=15), beat_seconds=Decimal("5"),
+            silent_seconds=Decimal("30")),
+        "live-request-v1": contract.LiveRequestV1(
+            id="r-41", method=contract.LiveMethod.POST, path="/commands/flatten",
+            key="press-2026-11-16-1", body=contract.JsonBody({"symbol": "ABCD"})),
+        "live-request-v1.read": contract.LiveRequestV1(
+            id="r-42", method=contract.LiveMethod.GET, path="/flow?date=2026-11-16", key=None,
+            body=None),
+        "live-watch-v1": contract.LiveWatchV1(id="w-7", watches=(
+            contract.LiveWatchItemV1("status", "/status", None),
+            contract.LiveWatchItemV1("flow", "/flow?date=2026-11-16", contract.LiveHaveV1(
+                "5f0c2a9e71d4b836", "9" * 64)))),
+        "live-reply-v1": contract.LiveReplyV1(
+            id="r-41", status=202, retry_after_seconds=None,
+            body=contract.JsonObject(contract.to_jsonable(CommandAcceptedV1(
+                command=command, warning=None)))),
+        "live-reply-v1.refused": contract.LiveReplyV1(
+            id="r-43", status=403, retry_after_seconds=None,
+            body=contract.JsonObject(contract.to_jsonable(ErrorV1(
+                "forbidden_host", "Host 'evil.example:8766' is not allowed")))),
+        "live-doc-v1": contract.LiveDocV1(
+            watch="pending", rev=3, status=200, built_at=T0, sha256="a" * 64,
+            body=contract.JsonObject(contract.to_jsonable(PendingCommandsV1(
+                commands=(command,))))),
+        "live-beat-v1": contract.LiveBeatV1(server_now=T0, fresh=(
+            contract.LiveFreshV1("status", T0), contract.LiveFreshV1("flow", T0))),
         "error-v1": ErrorV1("forbidden_host", "Host 'evil.example:8766' is not allowed"),
         "days-v1": DaysV1("sandbox", (
             DaySummary(DAY, 2, 1, 1, Decimal("2.50"), True, CleanDay(
@@ -375,13 +406,24 @@ def documents() -> dict[str, object]:
             DaySummary(DAY - timedelta(days=4), 1, 0, 1, Decimal("-1.60"), True, CleanDay(
                 CleanVerdict.NOT_CLEAN, None, (
                     CleanCause(CleanCauseKind.RECONCILE_MISMATCH,
-                               "foreign-order:manual-1: open order not in our records; "
-                               "reconcile: foreign-order:manual-1: open order not in our records",
-                               (8410, 8411), 2),
+                               "quantity-mismatch:t-0006: broker holds 3, Detail says 2",
+                               (8410, 8411), 1, symbols=("ABCD",),
+                               first_at=T0 - timedelta(days=4, hours=2),
+                               last_at=T0 - timedelta(days=4, hours=2), impact_seconds=240,
+                               occurrences=(CleanOccurrence(
+                                   T0 - timedelta(days=4, hours=2),
+                                   T0 - timedelta(days=4, hours=2) + timedelta(minutes=4),
+                                   "ABCD",
+                                   "quantity-mismatch:t-0006: broker holds 3, Detail says 2"),)),
                     CleanCause(CleanCauseKind.SAFETY_EXIT, "exit stream-lost for trade t-0007",
-                               (8502,), 1)),
+                               (8502,), 1, symbols=("KLMN",),
+                               first_at=T0 - timedelta(days=4, hours=1),
+                               last_at=T0 - timedelta(days=4, hours=1),
+                               occurrences=(CleanOccurrence(
+                                   T0 - timedelta(days=4, hours=1), None, "KLMN",
+                                   "exit stream-lost for trade t-0007"),))),
                 82, T0 - timedelta(days=4, hours=6), T0 - timedelta(days=4) + timedelta(hours=1),
-                8890)),
+                8890, own_symbols=("SOFI", "UK"))),
             DaySummary(DAY - timedelta(days=5), 0, 0, 0, Decimal("0"), True, CleanDay(
                 CleanVerdict.UNKNOWN, "not recorded: no reconcile-checked row that date (the "
                 "bot records them since [orders] reconcile_proof_seconds was added)", (), 0,
@@ -556,7 +598,10 @@ def documents() -> dict[str, object]:
             next_session=NextSessionV1(DAY + timedelta(days=1),
                                        datetime(2026, 11, 17, 14, 30, tzinfo=UTC),
                                        datetime(2026, 11, 17, 21, 0, tzinfo=UTC),
-                                       SessionKind.REGULAR)),
+                                       SessionKind.REGULAR),
+            # Inside the bot's day (04:00-20:00 New York): it ends at 20:00.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
+                                                datetime(2026, 11, 17, 1, 0, tzinfo=UTC))),
         # A Saturday with the bot stopped: no session, the last backup failed after Friday's.
         "jobs-v1.weekend": JobsV1(
             T0 + timedelta(days=5), BotState.STOPPED, True, None,
@@ -572,7 +617,10 @@ def documents() -> dict[str, object]:
             next_session=NextSessionV1(DAY + timedelta(days=7),
                                        datetime(2026, 11, 23, 14, 30, tzinfo=UTC),
                                        datetime(2026, 11, 23, 21, 0, tzinfo=UTC),
-                                       SessionKind.REGULAR)),
+                                       SessionKind.REGULAR),
+            # Monday's pre-market opens the bot's next day at 04:00 New York.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.OPENS,
+                                                datetime(2026, 11, 23, 9, 0, tzinfo=UTC))),
         # New Year's Eve after the close on a Mac with no calendar file for 2027 yet.
         "jobs-v1.no-next-session": JobsV1(
             datetime(2026, 12, 31, 22, 0, tzinfo=UTC), BotState.STOPPED, False, None,
@@ -586,7 +634,10 @@ def documents() -> dict[str, object]:
                 datetime(2026, 12, 31, 9, 0, tzinfo=UTC),
                 datetime(2027, 1, 1, 1, 0, tzinfo=UTC)), None,
             NightlyFetchJobV1(None, None, None, "the nightly fetch has not run yet"),
-            next_session_cause="OUT_OF_COVERAGE: 2027-01-01 is not covered by any file"),
+            next_session_cause="OUT_OF_COVERAGE: 2027-01-01 is not covered by any file",
+            # 17:00 New York: still in the bot's day, which the 2026 file answers.
+            day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
+                                                datetime(2027, 1, 1, 1, 0, tzinfo=UTC))),
         # The System card at 10:00 New York on a Monday: link fresh, the morning check passed,
         # the wide model training, the watchdog started with two restarts on record.
         "system-v1": contract.SystemV1(
@@ -664,7 +715,14 @@ def documents() -> dict[str, object]:
         "live-activity-v1": contract.LiveActivityV1(True, contract.LiveActivityContentV1(
             contract.LiveActivityState.OPEN, 4439, (contract.LiveActivityPositionV1(
                 "SMMT", Decimal("12.34"), Decimal("11.90"), None, -50, True),),
-            1764604800, None, None, 1764604801)),
+            1764604800, None, None, 1764604801, None, 1764604802, 1764604817)),
+        # The silent bot's card at 07:10 New York: a pre-market position under the stop the bot
+        # watches, so nothing protects it while the bot is silent.
+        "live-activity-v1.silent-watched": contract.LiveActivityV1(
+            True, contract.LiveActivityContentV1(
+                contract.LiveActivityState.ALARM, -1250, (contract.LiveActivityPositionV1(
+                    "POAS", Decimal("2.58"), Decimal("2.40"), None, -1200, False, True),),
+                None, "bot_silent", None, 1764590400, contract.SilentStops.NONE)),
         # GET /live-activity while no card is live (flat, or none started yet).
         "live-activity-v1.none": contract.LiveActivityV1(False, None),
         # GET /app-support: iOS builds below 12 and Mac builds below 7 must update.
@@ -766,7 +824,7 @@ def documents() -> dict[str, object]:
                 ("12.34", "12.52", "12.34", "12.50", "40211"))))),
         # 5m candles around the regular open of 2026-11-16 (09:20 and 09:25 New York are
         # pre-market, 09:30 is the first regular candle).
-        "chart-v1": ChartV1("ABCD", ChartInterval.M5, ChartRange.D1, "webull",
+        "chart-v1": ChartV1("ABCD", ChartInterval.M5, ChartRange.D1, "massive",
                             datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC), None, tuple(
             ChartBarV1(datetime(2026, 11, 16, 14, 20, tzinfo=UTC) + timedelta(minutes=5 * i),
                        Decimal(o), Decimal(h), Decimal(lo), Decimal(c), Decimal(v), i < 2,
@@ -775,23 +833,9 @@ def documents() -> dict[str, object]:
                 ("12.10", "12.18", "12.05", "12.16", "3120"),
                 ("12.16", "12.31", "12.15", "12.30", "5410"),
                 ("12.30", "12.52", "12.28", "12.47", "182300"))))),
-        # A cold 5D whose chart budget ran out after the newest four sessions: the 09:30 New
-        # York 1h candle of 2026-11-11 to 2026-11-16; the oldest session (2026-11-10) follows
-        # once the budget refills.
-        "chart-v1.pending": ChartV1("ABCD", ChartInterval.H1, ChartRange.D5, "webull",
-                                    datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC), None,
-                                    tuple(
-            ChartBarV1(datetime(2026, 11, d, 14, 30, tzinfo=UTC), Decimal(o), Decimal(h),
-                       Decimal(lo), Decimal(c), Decimal(v), False, ChartSession.REGULAR)
-            for d, (o, h, lo, c, v) in zip((11, 12, 13, 16), (
-                ("12.10", "12.40", "12.05", "12.30", "41200"),
-                ("12.30", "12.35", "11.90", "12.00", "38900"),
-                ("12.00", "12.60", "11.95", "12.55", "52100"),
-                ("12.55", "12.70", "12.40", "12.47", "182300")), strict=True)),
-            ChartPendingV1(4, 5, Decimal("37.250"))),
-        "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "webull",
+        "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "massive",
                                   datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC),
-                                  "no 1d bars from webull for ABCD in range 1y", ()),
+                                  "no 1d bars from massive for ABCD in range 1y", ()),
         "account-v1": account(),
         # ABCD quoted 1 s after T0; EFGH's quote is from a quiet minute, still its market while
         # the stream delivers (last receipt: ABCD's).
@@ -920,6 +964,31 @@ def documents() -> dict[str, object]:
                 Fence("foreign-position:EFGH", T0, "position not opened by this bot",
                       "foreign_position"),),
                 None)),
+        # A pre-market trade closed before 09:30: its stop was the one the bot watched.
+        "flow-v1.watched": FlowV1("sandbox", DAY, (), (
+            FlowStageV1(FlowStage.SCREENERS, 0, ()), FlowStageV1(FlowStage.UNIVERSE, 0, ()),
+            FlowStageV1(FlowStage.STRATEGY, 1, ("POAS",)),
+            FlowStageV1(FlowStage.RISK, 1, ("POAS",)),
+            FlowStageV1(FlowStage.ORDER, 1, ("POAS",)),
+            FlowStageV1(FlowStage.STOP, 1, ("POAS",))), (
+            FlowStopV1("t-0004", "POAS", FlowStopState.WATCHED,
+                       T0 - timedelta(hours=1, minutes=5), None, T0 - timedelta(hours=1)),),
+            FlowReconcileV1(Agreement.MATCH, None, T0, None, (), None)),
+        # WFF bought twice (the order and stop stages count trades), one stop refused.
+        "flow-v1.refused": FlowV1("sandbox", DAY, (), (
+            FlowStageV1(FlowStage.SCREENERS, 0, ()), FlowStageV1(FlowStage.UNIVERSE, 0, ()),
+            FlowStageV1(FlowStage.STRATEGY, 2, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.RISK, 2, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.ORDER, 3, ("SOFI", "WFF")),
+            FlowStageV1(FlowStage.STOP, 2, ("WFF",))), (
+            FlowStopV1("t-0005", "WFF", FlowStopState.VERIFIED, T0 - timedelta(hours=2),
+                       T0 - timedelta(hours=2) + timedelta(seconds=3),
+                       T0 - timedelta(hours=1, minutes=30)),
+            FlowStopV1("t-0006", "SOFI", FlowStopState.REFUSED, T0 - timedelta(hours=1), None,
+                       T0 - timedelta(minutes=59)),
+            FlowStopV1("t-0007", "WFF", FlowStopState.VERIFIED, T0 - timedelta(minutes=30),
+                       T0 - timedelta(minutes=30) + timedelta(seconds=2))),
+            FlowReconcileV1(Agreement.MATCH, None, T0, None, (), None)),
         "flow-v1.empty": FlowV1("sandbox", DAY - timedelta(days=3), (), tuple(
             FlowStageV1(stage, 0, ()) for stage in FlowStage), (), FlowReconcileV1(
             None, "only the latest reconciliation is kept; it is not recorded per day", None,
@@ -1005,7 +1074,7 @@ def documents() -> dict[str, object]:
                         None, None, T0.replace(microsecond=0)),
             SymbolRowV1("SLOW", (SymbolSourceV1(ScreenerKind.LOSERS, 30),), Decimal("-4.00"),
                         T0.replace(microsecond=0) - timedelta(minutes=2), SymbolStage.BARS,
-                        SymbolStage.BARS, SymbolState.NOT_REACHED, "REQUEST_BUDGET", None,
+                        SymbolStage.BARS, SymbolState.NOT_REACHED, "DELAYED_DATA", None,
                         None, None, None, T0.replace(microsecond=0)))),
         "symbols-v1.empty": SymbolsV1(DAY - timedelta(days=3), None,
                                       "no discovery pass recorded for this day", tuple(

@@ -65,6 +65,9 @@ continuously: its timer starts it at `watchdog_start_local`):
   check reads the feed's new lines (from the offset kept in the state file; a first run starts
   at the end, a shorter file from its start) and alerts every `device-session` line again, its
   text marked `RELAYED` so the copy the watchdog's own alert adds to the feed is never relayed.
+  A line that names the sign-in it is about (`device`: the family of one that just signed in)
+  is pushed to every app but the tokens that sign-in registered, which needs no notification
+  of what it did itself; a later sign-in under the same name is still pushed to.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -107,6 +110,7 @@ STATE_FAILED = "watchdog-state-failed"
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
 RUN_MARKER_FAILED = "watchdog-run-marker-failed"
+LOGGED_AT = "logged_at"  # journal field: when the line was written (UTC)
 UNCLEAN_END_FIELD = "unclean_end"  # state-file field: the New York day last alerted
 BYTES_PER_MB = 1024 * 1024  # unit factor
 # Calendar answers that mean "no session today" (exit without an alert, like preflight).
@@ -195,7 +199,7 @@ def market_day(config: Config, now: datetime) -> MarketDay:
 
 def check_times(config: Config, day: MarketDay) -> tuple[datetime, datetime]:
     """The two broker checks of `day` (UTC): after the flatten time of the day's last enabled
-    window (the regular session as shipped), and before its close."""
+    window (the post-market as shipped), and before its close."""
     last = trading_windows(day, config.session)[-1]
     assert last.flatten is not None  # the day's last window always flattens
     flatten, close = last.flatten.astimezone(UTC), last.closes.astimezone(UTC)
@@ -301,14 +305,20 @@ def not_running(config: Config, lock_path: Path, status_path: Path,
 class Journal:
     """JSON lines to stdout and to the watchdog's own file (never the bot's database). Two
     threads write it (the watchdog's loop and the Live Activity publisher), so each line is
-    written whole under one lock: lines never interleave on stdout or in the file."""
+    written whole under one lock: lines never interleave on stdout or in the file. Every line
+    carries `logged_at` (UTC, ISO 8601), also the records whose body has no time of its own
+    (a start, a day without a session, a stop, the Live Activity publisher's), so a day's rows
+    can be counted from the file alone."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+                 ) -> None:
         self.path = path
+        self._clock = clock
         self._lock = threading.Lock()
 
     def write(self, record: str, body: dict[str, Any]) -> None:
-        line = json.dumps({"record": record, **body}, sort_keys=True, default=str)
+        line = json.dumps({"record": record, **body, LOGGED_AT: self._clock().isoformat()},
+                          sort_keys=True, default=str)
         with self._lock:
             print(line, flush=True)
             try:
@@ -324,9 +334,10 @@ RELAY_OFFSET = "relay_offset"  # state-file key: bytes of the alerts feed alread
 RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never relayed again
 
 
-def _relayed_text(raw: bytes) -> str | None:
-    """The text the watchdog relays for a feed line: the API's `device-session`, never its own
-    copy; None for any other line, or one that is not JSON."""
+def _relayed_text(raw: bytes) -> tuple[str, str | None] | None:
+    """The text the watchdog relays for a feed line, the API's `device-session` (never its own
+    copy), with the sign-in it is about (its `device`, a `Session.family`; None without one);
+    None for any other line, or one that is not JSON."""
     try:
         line = json.loads(raw)
     except ValueError:
@@ -338,8 +349,10 @@ def _relayed_text(raw: bytes) -> str | None:
         return None
     if not title.endswith(f" {AlertKind.DEVICE_SESSION.value}") or text.startswith(RELAYED):
         return None
+    device = line.get("device")
     # The API's time keeps two same-text sign-ins apart (the alerter drops a repeat of a text).
-    return f"{text} (at {at})" if isinstance(at, str) else text
+    return (f"{text} (at {at})" if isinstance(at, str) else text,
+            device if isinstance(device, str) else None)
 
 
 def mark_running(path: Path, now: datetime, journal: Journal, sentinel: Sentinel) -> None:
@@ -439,9 +452,9 @@ class Sentinel:
         except OSError as exc:
             self.journal.write(STATE_FAILED, {"write": type(exc).__name__})
 
-    def alert(self, kind: AlertKind, text: str) -> None:
+    def alert(self, kind: AlertKind, text: str, origin: str | None = None) -> None:
         self.alerted = True
-        self.journal.write(ALERT, self._alerter.alert(kind, text).journal_body())
+        self.journal.write(ALERT, self._alerter.alert(kind, text, origin).journal_body())
 
     def alert_once(self, field: str, key: str, kind: AlertKind, text: str) -> None:
         """Alert unless this finding (`key`) was already alerted, by this process or by an
@@ -491,9 +504,10 @@ class Sentinel:
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
         self._remember(RELAY_OFFSET, offset + complete)
         for raw in chunk[:complete].splitlines():
-            text = _relayed_text(raw)
-            if text is not None:
-                self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {text}")
+            relayed = _relayed_text(raw)
+            if relayed is not None:
+                # The sign-in the line is about gets no push of it: it did that itself.
+                self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {relayed[0]}", relayed[1])
 
     # --- the bot ---------------------------------------------------------------------------
 
@@ -612,6 +626,7 @@ class Watchdog:
         self.config = config
         self.sentinel = sentinel
         self.day = day
+        self.broker_name = config.broker.display_name  # the broker named in operator texts
         self.times = check_times(config, day)
         self.windows = trading_windows(day, config.session)
         last = self.windows[-1]
@@ -646,8 +661,7 @@ class Watchdog:
         window boundary, every open trade must be of the window open now (a hand-over that
         did not finish); after a window's own flatten (no carry), none of its trades may be
         open; a bot check interval after the day's last close, no trade at all (held
-        overnight). None with the regular session alone (as shipped): its broker checks cover
-        it, as before."""
+        overnight). None with the regular session alone: its broker checks cover it."""
         if len(windows) == 1:
             return []
         after = timedelta(seconds=self.interval)
@@ -667,7 +681,7 @@ class Watchdog:
         except sqlite3.Error as exc:
             self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
                        f"{_ny(now)}: the bot's database is unreadable ({type(exc).__name__}); "
-                       "check the Webull app yourself")
+                       f"check the {self.broker_name} app yourself")
             return
         if kind == "boundary":
             left = [w for w, _ in trades if w is not window]
@@ -684,7 +698,8 @@ class Watchdog:
                                    "window": window, "left": len(left)})
         if left:
             self.alert(AlertKind.WATCHDOG_NOT_FLAT,
-                       f"{_ny(now)}: {text}. Open the Webull app and check the position")
+                       f"{_ny(now)}: {text}. Open the {self.broker_name} app and check the "
+                       "position")
 
     def _background_outcomes(self, flush: bool = False) -> None:
         """Journal finished background sends (Telegram); at exit wait for them first."""
@@ -737,8 +752,8 @@ class Watchdog:
             self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
                                        "cause": cause})
             self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
-                       f"{_ny(now)}: broker read failed ({cause}). Open the Webull app and "
-                       "check positions and orders yourself: the stop is DAY")
+                       f"{_ny(now)}: broker read failed ({cause}). Open the {self.broker_name} "
+                       f"app and check positions and orders yourself: {self._stop_note(now)}")
             return
         left = ([f"position {p.symbol} {p.quantity}" for p in positions]
                 + [f"order {o.client_order_id} {o.symbol} {o.side} {o.order_type}"
@@ -750,8 +765,21 @@ class Watchdog:
         elif left:
             self.alert(AlertKind.WATCHDOG_NOT_FLAT,
                        f"{_ny(now)}: not flat after the flatten time: " + "; ".join(left)
-                       + ". Open the Webull app: close it, or place a stop by hand; the stop "
-                       f"is DAY and expires at {_ny(self.day.regular_close)}")
+                       + f". Open the {self.broker_name} app: close it by hand; "
+                       + self._stop_note(now))
+
+    def _stop_note(self, now: datetime) -> str:
+        """What broker stop a position has at `now`: none before the regular open (Webull takes
+        no stop in the pre-market; the bot's own watch protects it), a DAY stop until the regular
+        close, none after it until the day's last close."""
+        last_close = _ny(self.windows[-1].closes)
+        if now < self.day.regular_open:
+            return (f"{self.broker_name} holds no stop before {_ny(self.day.regular_open)}; "
+                    f"sell before {last_close}")
+        if now < self.day.regular_close:
+            return f"the stop is DAY and expires at {_ny(self.day.regular_close)}"
+        return (f"{self.broker_name} holds no stop after {_ny(self.day.regular_close)}; "
+                f"sell before {last_close}")
 
     def not_running(self, now: datetime) -> str | None:
         """Why the bot does not count as running, or None when it does."""
@@ -794,8 +822,8 @@ class Watchdog:
         self.alert(AlertKind.BOT_DOWN_WITH_OPEN_TRADE,
                    f"the bot is not running ({why}) and the database shows {count} open "
                    "trade(s): "
-                   "nothing will flatten it. Open the Webull app: check the stop, close by hand "
-                   f"before {_ny(self.day.regular_close)}")
+                   f"nothing will flatten it. Open the {self.broker_name} app: close by hand; "
+                   + self._stop_note(now))
 
     def _resting(self, now: datetime) -> bool:
         """An entry with a rest time may still work at the broker while the bot is down: a
@@ -823,14 +851,13 @@ class Watchdog:
         the window they are in (the extended restart); otherwise the regular DAY-stop text."""
         self.journal.write(RESTART, {"at": now.isoformat(), "started": False, "cause": cause})
         if bare is None:
-            act = (f"close the position by hand before {_ny(self.day.regular_close)}; "
-                   "the stop is DAY")
+            act = f"close the position by hand; {self._stop_note(now)}"
         else:
-            act = (f"Webull holds no stop for {bare[0]} position(s); sell by hand before "
-                   f"{_ny(bare[1].closes)}")
+            act = (f"{self.broker_name} holds no stop for {bare[0]} position(s); sell by hand "
+                   f"before {_ny(bare[1].closes)}")
         self.alert(AlertKind.WATCHDOG_RESTART_REFUSED,
                    "the bot is not running with an open trade and the watchdog will not start "
-                   f"it: {cause}. Open the Webull app: {act}")
+                   f"it: {cause}. Open the {self.broker_name} app: {act}")
         return True
 
     def restart(self, now: datetime, why: str, count: int, *, record: Path | None = None,
@@ -874,8 +901,8 @@ class Watchdog:
         if failure is not None:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT: the bot is not running ({why}) with {count} open trade(s) and "
-                       f"the watchdog could not start it: {failure}. Open the Webull app now: "
-                       f"close the position by hand before {_ny(self.day.regular_close)}")
+                       f"the watchdog could not start it: {failure}. Open the {self.broker_name} "
+                       f"app now: close the position by hand: {self._stop_note(now)}")
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "
@@ -915,8 +942,9 @@ class Watchdog:
                 self._extended_failed.add(window.value)
                 self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                            f"URGENT: the bot is still not running ({why}) after two starts in "
-                           f"the {window}, and Webull holds no stop for {count} position(s). "
-                           "Open the Webull app now and sell by hand")
+                           f"the {window}, and {self.broker_name} holds no stop for {count} "
+                           "position(s). "
+                           f"Open the {self.broker_name} app now and sell by hand")
             return True
         if attempts and (now - attempts[-1]).total_seconds() < grace:
             return True  # the first start is still within its grace
@@ -944,13 +972,13 @@ class Watchdog:
                                      "command": list(runtime.watchdog_restart_command)})
         if failure is not None:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
-                       f"URGENT: the bot is not running ({why}) and Webull holds no stop for "
-                       f"{count} position(s) in the {window}; the watchdog could not start "
-                       f"it: {failure}. Open the Webull app now and sell by hand")
+                       f"URGENT: the bot is not running ({why}) and {self.broker_name} holds no "
+                       f"stop for {count} position(s) in the {window}; the watchdog could not "
+                       f"start it: {failure}. Open the {self.broker_name} app now and sell by hand")
         else:
             self.alert(AlertKind.WATCHDOG_RESTARTED_BOT,
-                       f"the bot was not running ({why}) and Webull holds no stop for {count} "
-                       f"position(s) in the {window}: the watchdog started the bot job "
+                       f"the bot was not running ({why}) and {self.broker_name} holds no stop for "
+                       f"{count} position(s) in the {window}: the watchdog started the bot job "
                        f"(attempt {len(attempts) + 1} of 2). It watches and exits them; new "
                        "entries stay blocked (fence watchdog-started) until you run: tickr "
                        "clear-fence watchdog-started")
@@ -969,5 +997,5 @@ class Watchdog:
         if problems:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT {_ny(now)}: the watchdog restarted the bot today and it did not "
-                       "flatten: " + "; ".join(problems) + ". Open the Webull app now: close "
-                       f"by hand; the stop is DAY and expires at {_ny(self.day.regular_close)}")
+                       "flatten: " + "; ".join(problems) + f". Open the {self.broker_name} app "
+                       f"now: close by hand; {self._stop_note(now)}")

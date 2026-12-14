@@ -40,10 +40,14 @@ services:
         source: ${TICKR_AUTH_CONFIG_HOST:?absolute path of auth.toml}
         target: /app/config/auth.toml
         read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
       - type: bind
         source: ${TICKR_AUTH_ENV_HOST:?absolute path of the tickr-auth env file}
         target: /run/tickr-auth/env
         read_only: true
+        bind:
+          create_host_path: false  # a missing file refuses the start, never made a folder
       - type: bind
         source: ${TICKR_AUTH_DATA_HOST:?absolute path of the tickr-auth store folder}
         target: /app/data-auth
