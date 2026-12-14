@@ -64,6 +64,7 @@ from tickr.observers.log import DecisionLog
 from tickr.research.records import M1, Admission, DecisionRecord
 from tickr.settings_version import for_observer
 from tickr.strategy.base import Decision, Role, SymbolContext, Verdict, usable_quote
+from tickr.strategy.series import SeriesNeeds, SymbolSeries
 
 ALL_OBSERVERS = "all observers"
 DROPPED = "queue full"
@@ -147,7 +148,8 @@ class ObserverFeed:
     restart the child never got is seen even when it brought no new bar. `whole()` reads the
     history and the session so far (None when it cannot now: the observers then skip this
     evaluation); it is called only for a symbol the child does not hold up to `first` of the
-    same restart."""
+    same restart, and never when the context's series serves every observer (the child then
+    gets a copy of that series instead and folds the fresh bars into it)."""
 
     context: SymbolContext
     first: int
@@ -164,39 +166,54 @@ class _Encoder:
 
     def __init__(self, forget_after: timedelta) -> None:
         self.forget_after = forget_after
-        # symbol -> (bars held, session bars held, the feed's restarts when they were sent)
-        self._held: dict[str, tuple[int, int, int]] = {}
+        # symbol -> (bars held, session bars held, the feed's restarts when they were sent,
+        # whether the worker holds a series: then both counts are the session's bars folded)
+        self._held: dict[str, tuple[int, int, int, bool]] = {}
         self._last: dict[str, datetime] = {}
 
     def held(self, symbol: str) -> bool:
         return symbol in self._held
 
-    def whole(self, feed: ObserverFeed) -> bool:
-        """True when the next message of this symbol must carry its whole history."""
+    def whole(self, feed: ObserverFeed, series: SymbolSeries | None = None) -> bool:
+        """True when the next message of this symbol must carry its whole state: its history,
+        or the `series` to send when there is one."""
         held = self._held.get(feed.context.symbol)
         return (held is None or feed.first == 0 or held[1] != feed.first
-                or held[2] != feed.restarts)
+                or held[2] != feed.restarts or held[3] != (series is not None))
 
-    def message(self, frozen: SymbolContext, feed: ObserverFeed,
-                at: datetime) -> tuple[tuple[Any, ...], Callable[[], None]] | None:
+    def message(self, frozen: SymbolContext, feed: ObserverFeed, at: datetime,
+                series: SymbolSeries | None = None,
+                ) -> tuple[tuple[Any, ...], Callable[[], None]] | None:
         """(message, commit): commit only once the message was queued. A whole message has
-        base 0. None when the whole history cannot be read now."""
+        base 0 and carries a copy of `series` when given (the session's bars folded in up to
+        `feed.count`), else the history `feed.whole()` reads. None when that history cannot
+        be read now."""
         stale = [s for s, last in self._last.items()
                  if at - last > self.forget_after and s != frozen.symbol]
         symbol = frozen.symbol
-        prior: tuple[tuple[Any, ...], ...] | None
-        if self.whole(feed):
+        prior: tuple[tuple[Any, ...], ...] | None = None
+        # the series slot: None (the worker holds bars), True (fold `tail` into the series it
+        # holds), or (a series, the session's bars folded into it) to hold from now on
+        sent: tuple[SymbolSeries, int] | bool | None = None
+        tail: tuple[Any, ...] = ()
+        if not self.whole(feed, series):
+            length = self._held[symbol][0]
+            base, tail = length, feed.fresh
+            held = (length + len(tail), feed.count, feed.restarts, series is not None)
+            sent = True if series is not None else None
+        elif series is not None:
+            # a copy: the trading thread folds the next minute into its own while this one
+            # waits in the queue
+            base, sent = 0, (series.copy(), feed.count)
+            held = (feed.count, feed.count, feed.restarts, True)
+        else:
             got = feed.whole()
             if got is None:
                 return None
             tail, prior, session = got
-            base, held = 0, (len(tail), session, feed.restarts)
-        else:
-            length = self._held[symbol][0]
-            base, tail, prior = length, feed.fresh, None
-            held = (length + len(tail), feed.count, feed.restarts)
+            base, held = 0, (len(tail), session, feed.restarts, False)
         message = ("eval", symbol, at, frozen.quote, prior, base, tail, tuple(stale),
-                   frozen.session_open, frozen.sizing)
+                   frozen.session_open, frozen.sizing, sent)
 
         def commit() -> None:
             for name in stale:
@@ -224,6 +241,8 @@ class _Worker:
         self._slow: dict[str, int] = {}  # observer folder -> its slow evaluations in a row
         self._bars: dict[str, list[Any]] = {}
         self._prior: dict[str, tuple[tuple[Any, ...], ...]] = {}
+        # symbol -> its series and how many of the session's bars it holds
+        self._series: dict[str, tuple[SymbolSeries, list[int]]] = {}
         # (observer folder, symbol) -> the cause of its last IGNORE written, None after any
         # other verdict: an IGNORE repeating it is not written (compact records).
         self._ignored: dict[tuple[str, str], str | None] = {}
@@ -250,12 +269,18 @@ class _Worker:
             send(("done", events))
 
     def _handle(self, item: tuple[Any, ...], events: list[tuple[Any, ...]]) -> None:
-        _, symbol, at, quote, prior, base, tail, forget, session_open, sizing = item
+        _, symbol, at, quote, prior, base, tail, forget, session_open, sizing, series = item
         for name in forget:
             self._bars.pop(name, None)
             self._prior.pop(name, None)
+            self._series.pop(name, None)
             for key in [k for k in self._ignored if k[1] == name]:
                 del self._ignored[key]
+        if series is not None:
+            self._evaluate(self._folded(symbol, series, base, tail, quote, session_open,
+                                        sizing), at, events)
+            return
+        self._series.pop(symbol, None)
         bars = self._bars.setdefault(symbol, [])
         if base > len(bars):
             raise ValueError(f"{symbol}: {base} bars said to be held, {len(bars)} held")
@@ -266,6 +291,26 @@ class _Worker:
         context = SymbolContext(symbol, tuple(bars), self._prior.get(symbol, ()), quote,
                                 session_open=session_open, sizing=sizing)
         self._evaluate(context, at, events)
+
+    def _folded(self, symbol: str, series: tuple[SymbolSeries, int] | bool, base: int,
+                tail: tuple[Any, ...], quote: Any, session_open: Any,
+                sizing: Any) -> SymbolContext:
+        """The context of a symbol held as a series: a whole message replaces it, a fresh one
+        folds its bars in after the `base` session bars held."""
+        if isinstance(series, tuple):
+            self._bars.pop(symbol, None)
+            self._prior.pop(symbol, None)
+            self._series[symbol] = (series[0], [series[1]])
+        elif symbol not in self._series:
+            raise ValueError(f"{symbol}: bars to fold into a series not held")
+        held, count = self._series[symbol]
+        if tail:
+            if base != count[0]:
+                raise ValueError(f"{symbol}: {base} bars said to be held, {count[0]} held")
+            held.extend(tail)
+            count[0] += len(tail)
+        return SymbolContext(symbol, held.tail(), (), quote, session_open=session_open,
+                             sizing=sizing, series=held)
 
     def _off(self, observer: LoadedStrategy, at: datetime, cause: str,
              events: list[tuple[Any, ...]]) -> None:
@@ -411,6 +456,8 @@ class ObserverSet:
         # observer folder -> symbol -> bar of its latest WATCH/ENTER
         self._watching: dict[str, dict[str, datetime]] = {}
         self._encoder = _Encoder(self.limits.forget_after)
+        self._needs: tuple[SeriesNeeds | None, ...] = tuple(
+            getattr(o.strategy, "series_needs", None) for o in observers)
         self._pass: datetime | None = None
         self._whole_this_pass = 0
         self._sent = 0
@@ -482,12 +529,15 @@ class ObserverSet:
         if at != self._pass:
             self._pass, self._whole_this_pass = at, 0
         frozen = freeze(context, at, self.max_quote_age, self.max_clock_skew)
-        whole = self._encoder.whole(feed)
-        if whole and self._whole_this_pass >= self.limits.history_sends_per_pass:
+        series = self._series(context)
+        whole = self._encoder.whole(feed, series)
+        # a series is a copy of a few kilobytes: only a history read counts against the cap
+        if (whole and series is None
+                and self._whole_this_pass >= self.limits.history_sends_per_pass):
             return (self._dropped(at, context.symbol,
                                   f"{self.limits.history_sends_per_pass} whole histories "
                                   "this pass"),)
-        made = self._encoder.message(frozen, feed, at)
+        made = self._encoder.message(frozen, feed, at, series)
         if made is None:
             return (self._dropped(at, context.symbol, "history not readable now"),)
         message, commit = made
@@ -496,11 +546,20 @@ class ObserverSet:
         except queue.Full:
             return (self._dropped(at, context.symbol, str(self.queue_size)),)
         commit()
-        if whole:
+        if whole and series is None:
             self._whole_this_pass += 1
         with self._lock:
             self._sent += 1
         return ()
+
+    def _series(self, context: SymbolContext) -> SymbolSeries | None:
+        """The context's running series when it serves every observer this set started with
+        (the worker evaluates them on it), else None (they read the bars)."""
+        series = context.series
+        if series is None or not all(n is not None and series.needs.covers(n)
+                                     for n in self._needs):
+            return None
+        return series
 
     def _dropped(self, at: datetime, symbol: str, why: str) -> ObserverFailure:
         failure = ObserverFailure(ALL_OBSERVERS, ALL_OBSERVERS, at,

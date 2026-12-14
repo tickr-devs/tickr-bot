@@ -116,6 +116,7 @@ class StubEvaluator:
         self.rig = rig
         self.watch: set[str] = set()
         self.calls: list[int] = []  # pass numbers
+        self.contexts: list[object] = []  # nothing for the observers
         self.seconds = 0.0
         self.enter = True
 
@@ -170,6 +171,9 @@ def test_a_slow_strategy_no_longer_delays_the_stop_after_a_fill(tmp_path):
     slow = rig.store.journal(service.EVALUATION_SLOW)
     assert [r.body["seconds"] for r in slow] == [8.0, 8.0, 8.0] and 8.0 > BUDGET
     assert slow[0].body["budget"] == BUDGET
+    # the strategy's reads are the whole of it: nothing for the market or the observers
+    assert [(r.body["evaluation_seconds"], r.body["market_seconds"],
+             r.body["observers_seconds"]) for r in slow] == [(8.0, 0.0, 0.0)] * 3
 
 
 def test_latency_record_on_a_scripted_timeline(tmp_path):

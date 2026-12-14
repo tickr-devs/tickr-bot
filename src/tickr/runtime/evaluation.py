@@ -145,7 +145,9 @@ class _Kept:
     (`revision`, `count`: `MarketData.session_bars`), and either the strategy's running series
     (`base`: built once from the prior-session history and never appended; `series`: the base
     with the session's bars) or, for a strategy that reads no series, the session's bars.
-    `waiting` holds the session's bars read before the base exists (its history not read yet)."""
+    `waiting` holds the session's bars read before the base exists (its history not read yet).
+    The base serves every window of its trading day: a symbol idle for two minutes keeps only
+    it, so history is read and folded once a day per symbol, however often it comes back."""
 
     session_open: datetime
     revision: int = -1
@@ -403,7 +405,11 @@ class Evaluator:
             answer = got[symbol]
             kept = self._kept.get(symbol)
             if kept is None or kept.session_open != session_open:
-                kept = self._kept[symbol] = _Kept(session_open)
+                # another window of the same trading day reads the same prior sessions
+                same_day = (kept is not None and kept.session_open.astimezone(NEW_YORK).date()
+                            == session_open.astimezone(NEW_YORK).date())
+                kept = self._kept[symbol] = _Kept(session_open,
+                                                  base=kept.base if same_day else None)
             if answer.first == 0:  # from the session's first bar
                 kept.restarts = next(self._restarts)  # never repeats, even after a forget
                 kept.bars = []
@@ -432,6 +438,7 @@ class Evaluator:
                                self._needs)
         kept.series = base.copy()
         kept.series.extend(kept.bars)
+        kept.restarts = next(self._restarts)  # a new series: observers take it whole
         if lasting:
             kept.base, kept.bars = base, []
 
@@ -485,12 +492,22 @@ class Evaluator:
         return type(read.error).__name__, None
 
     def _forget_series(self, bar_start: datetime) -> None:
-        """Drop the series of symbols evaluated on neither of the two minutes before
-        `bar_start` (they hold that symbol's bars of the day): one that comes back is built
-        again from its history."""
+        """Bound what a symbol evaluated on neither of the two minutes before `bar_start`
+        keeps: its base only (a few kilobytes, built from history it never reads again this
+        trading day; a symbol that comes back folds the session's bars into a copy of it), or
+        nothing when it has none (a bar list: built again from its history). Every symbol of
+        an earlier trading day is dropped."""
         since = bar_start - 2 * M1
-        for symbol in [s for s, k in self._kept.items() if k.used is None or k.used < since]:
-            del self._kept[symbol]
+        today = bar_start.astimezone(NEW_YORK).date()
+        for symbol, kept in list(self._kept.items()):
+            if kept.session_open.astimezone(NEW_YORK).date() != today:
+                del self._kept[symbol]
+            elif kept.used is not None and kept.used >= since:
+                continue
+            elif kept.base is None:
+                del self._kept[symbol]
+            elif kept.series is not None:
+                self._kept[symbol] = _Kept(kept.session_open, base=kept.base)
 
     def _evaluate(self, symbol: str, kept: _Kept, history: SessionHistory | None,
                   position: PositionView | None, now: datetime,

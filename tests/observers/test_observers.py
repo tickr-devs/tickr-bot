@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import pickle
 import shutil
 import threading
 from dataclasses import replace
@@ -664,3 +665,78 @@ def test_a_restart_never_sent_is_seen_even_without_a_new_bar(tmp_path):
     assert encoder.whole(later)
     sent, _ = encoder.message(repaired, later, START + 4 * M1)
     assert sent[5:7] == (0, repaired.bars)
+
+
+# ------------------------------------------------------------------ series
+
+
+def _series_feed(series, first: int, count: int, fresh, restarts: int):
+    """A feed as the evaluation makes it for a series-reading strategy: the context carries
+    its running series and latest bars; the history is never to be read."""
+    from tickr.observers.runner import ObserverFeed
+
+    def never():
+        raise AssertionError("the history is read only when the series serves no observer")
+
+    ctx = SymbolContext("ABC", series.tail(), series=series)
+    return ObserverFeed(ctx, first, count, tuple(fresh), restarts, never)
+
+
+def test_observers_served_by_the_series_get_a_copy_and_then_only_new_bars(tmp_path):
+    """Every observer reads a series the context's covers: the worker gets a copy of it once,
+    folds the new bars of each later minute into it, and never reads the history."""
+    from tickr.strategy.series import SeriesNeeds, SymbolSeries
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 0)
+    fake = Fake("a")
+    fake.series_needs = needs
+    observers, _ = observer_set(tmp_path, fake)
+    all_bars = bars(6)
+    live = SymbolSeries.of("ABC", all_bars[:3], (), needs)
+    observers.on_evaluation(_series_feed(live, 0, 3, all_bars[:3], 1), START + 3 * M1)
+    for n in (4, 5, 6):
+        live.append(all_bars[n - 1])  # the trading thread folds the next minute into its own
+        observers.on_evaluation(_series_feed(live, n - 1, n, all_bars[n - 1:n], 1),
+                                START + n * M1)
+    assert settle(observers) == () and observers.close(5)
+    held = fake.seen[-1].series
+    assert held is not None and held is not live  # the worker's own
+    assert (held.count, held.ema(2), held.atr(3)) == (6, live.ema(2), live.atr(3))
+    assert [c.bars for c in fake.seen] == [all_bars[:3], *(all_bars[n - 3:n] for n in (4, 5, 6))]
+
+
+def test_an_observer_the_series_does_not_serve_gets_the_whole_history(tmp_path):
+    """One observer needing more than the context's series keeps every observer on bars."""
+    from tickr.observers.runner import ObserverFeed
+    from tickr.strategy.series import SeriesNeeds, SymbolSeries
+
+    served, wider = Fake("a"), Fake("b")
+    served.series_needs = SeriesNeeds((2,), (3,), 3, 2, 0)
+    wider.series_needs = SeriesNeeds((2, 50), (3,), 3, 2, 0)
+    observers, _ = observer_set(tmp_path, served, wider)
+    all_bars = bars(3)
+    live = SymbolSeries.of("ABC", all_bars, (), served.series_needs)
+    ctx = SymbolContext("ABC", live.tail(), series=live)
+    assert observers.on_evaluation(ObserverFeed(ctx, 0, 3, all_bars, 1,
+                                                lambda: (all_bars, (), 3)), START + 3 * M1) == ()
+    assert settle(observers) == () and observers.close(5)
+    assert [c.bars for c in served.seen] == [all_bars] and served.seen[0].series is None
+
+
+def test_a_symbol_held_as_bars_is_sent_whole_when_its_series_starts_to_serve(tmp_path):
+    from tickr.observers.runner import ObserverFeed
+    from tickr.strategy.series import SeriesNeeds, SymbolSeries
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 0)
+    live = SymbolSeries.of("ABC", bars(3), (), needs)
+    encoder = _Encoder(timedelta.max)
+    plain = ObserverFeed(context(3), 0, 3, bars(3), 1, lambda: (bars(3), (), 3))
+    _, commit = encoder.message(context(3), plain, START + 3 * M1)
+    commit()
+    grown = _series_feed(live, 3, 3, (), 1)
+    assert encoder.whole(grown, live)  # the worker holds bars, not a series
+    sent, _ = encoder.message(grown.context, grown, START + 4 * M1, live)
+    assert sent[5:7] == (0, ()) and sent[10][1] == 3 and sent[10][0] is not live
+    child = pickle.loads(pickle.dumps(sent[10][0]))  # as the queue carries it to the process
+    assert (child.count, child.ema(2), child.atr(3), child.tail()) == (
+        live.count, live.ema(2), live.atr(3), live.tail())

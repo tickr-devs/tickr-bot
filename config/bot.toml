@@ -1054,8 +1054,11 @@ max_evaluation_seconds = 0.5
 # observers.runner.
 max_slow_evaluations_in_row = 3
 # Evaluations waiting for the observer process; when full, the rest of that pass is dropped for the observers and
-# journaled as observers-dropped (never blocks trading, observers go on with the next pass); read by observers.runner.
-queue_size = 256
+# journaled as observers-dropped (never blocks trading, observers go on with the next pass). 1520 = one minute of every
+# symbol the lists can hold ([massive] lists_size 500 x 3 lists) plus [risk] max_open_positions 20, so a whole minute fits
+# in the queue; a message is a few kilobytes (new bars, or one copied series); read by
+# observers.runner.
+queue_size = 1520
 # Seconds an observer's WATCH or ENTER keeps its symbol on the L1 stream, counted from the start of the bar it was decided
 # on (180 = that bar, the next one while the worker is mid-bar, and one minute of pass timing); read by runtime.service.
 watching_seconds = 180
@@ -1065,8 +1068,9 @@ decisions_dir = "decisions"
 # Seconds a symbol may go unevaluated before the bot and the observer process forget its bars (it is sent whole again
 # if it comes back), so their memory stays bounded over the day; read by observers.runner.
 forget_symbol_seconds = 600
-# Most symbols per pass whose whole history (prior sessions and today's bars) is sent to the observer process; the
-# others wait for a later pass (recorded as dropped), so the first passes of the day never send everything at once;
+# Most symbols per pass whose whole history (prior sessions and today's bars) is read again and sent to the observer
+# process; the others wait for a later pass (recorded as dropped), so the first passes of the day never send everything
+# at once. Not counted: a symbol whose running series serves every observer (a copy of it is sent, no history read);
 # count; read by observers.runner.
 history_sends_per_pass = 30
 # Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,

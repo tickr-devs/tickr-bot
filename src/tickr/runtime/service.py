@@ -750,7 +750,9 @@ class Service:
         discovery starts and the strategy only when protection allows. The pass is timed
         against `[runtime] evaluation_budget_seconds`: discovery runs on its own thread
         (runtime/market.py), so this is the loop's own time; the pass's own duration is in its
-        `discovery` row."""
+        `discovery` row. A slow pass's row splits its time into the market upkeep, the
+        strategy's evaluation and the hand-over to the observers, with how many symbols it
+        evaluated."""
         allowed = self._protect_first()
         started = monotonic()
         if self.market is not None:
@@ -760,19 +762,27 @@ class Service:
             self._guard_entries()  # every pass: it protects a working entry
         if not allowed:
             return
-        self._evaluate()
+        upkept = monotonic()
+        evaluated = self._evaluate(monotonic)
         spent = monotonic() - started
         budget = float(self.config.runtime.evaluation_budget_seconds)
         if spent > budget:
+            market = upkept - started
+            evaluations = 0 if self.evaluator is None else len(self.evaluator.contexts)
             with self.engine.store.transaction():
-                self.engine.store.append(EVALUATION_SLOW, {"seconds": spent, "budget": budget},
-                                         run_id=self.engine.run_id)
+                self.engine.store.append(EVALUATION_SLOW, {
+                    "seconds": spent, "budget": budget, "market_seconds": market,
+                    "evaluation_seconds": evaluated,
+                    "observers_seconds": spent - market - evaluated,
+                    "evaluations": evaluations}, run_id=self.engine.run_id)
 
-    def _evaluate(self) -> None:
+    def _evaluate(self, monotonic: Callable[[], float] = time.monotonic) -> float:
         """The active strategy on the latest completed minute; its WATCH set feeds the L1
-        subscriptions (spec 6), and the observers' WATCH symbols a lower tier of them."""
+        subscriptions (spec 6), and the observers' WATCH symbols a lower tier of them. Returns
+        the seconds the strategy's evaluation took (the rest is the observers')."""
         if self.evaluator is None or self.market is None:
-            return
+            return 0.0
+        started = monotonic()
         try:
             self.evaluator.tick(self.market)
         except Exception as exc:  # noqa: BLE001 - evaluation never ends the trading loop
@@ -780,6 +790,7 @@ class Service:
                 self.engine.store.append(EVALUATION_FAILED, {"error": type(exc).__name__,
                                                              "detail": str(exc)},
                                          run_id=self.engine.run_id)
+        evaluated = monotonic() - started
         self.market.watch = set(self.evaluator.watch)
         self._feed_observers()
         observers = self.observers
@@ -787,6 +798,7 @@ class Service:
                                       else set(observers.watching(
                                           self.now(), timedelta(seconds=float(
                                               self.config.observers.watching_seconds)))))
+        return evaluated
 
     def _feed_observers(self) -> None:
         """The contexts the active strategy just saw go to the observers, after all broker
