@@ -262,6 +262,7 @@ resource "aws_launch_template" "training" {
   }
 
   user_data = base64encode(templatefile("${path.module}/user-data.sh", {
+    dispatch_boot       = ""
     max_runtime_minutes = var.max_runtime_hours * 60
     bucket              = aws_s3_bucket.research.id
     region              = var.region

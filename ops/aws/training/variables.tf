@@ -151,3 +151,85 @@ variable "installers" {
     error_message = "installers: every sha256 must be 64 lowercase hex characters."
   }
 }
+
+variable "reaper_job" {
+  description = "Value of the tickr:job tag whose machines the reaper (reaper.tf) may terminate past their tickr:kill-at; also the only tag value its TerminateInstances permission allows. Read by the reaper function and its IAM policy."
+  type        = string
+  default     = "train"
+}
+
+variable "reaper_heartbeat_key" {
+  description = "Bucket key the reaper writes after every run (its time in epoch seconds, the machines it saw, terminated, found without a kill-at, and the end records it wrote); a launcher refuses to dispatch when it is stale. Read by the reaper function and its IAM policy."
+  type        = string
+  default     = "jobs/train/reaper-heartbeat"
+}
+
+variable "reaper_obligation_prefix" {
+  description = "Bucket key prefix (ending in /) of the reaper's durable obligations: for every pilot machine it sees, <id>.json holds the identity first seen (run, dispatch token, kill-at, launch time), <id>.term the termination time EC2 showed, <id>.done that its end receipt is durable. Each object is written once, create-only; nothing is deleted. Read and written by the reaper function and its IAM policy."
+  type        = string
+  default     = "jobs/train/reaper-obligations/"
+  validation {
+    condition     = can(regex("^[a-z0-9/_-]+/$", var.reaper_obligation_prefix))
+    error_message = "reaper_obligation_prefix: lowercase key characters ending in /."
+  }
+}
+
+variable "reaper_max_life_seconds" {
+  description = "Seconds after its EC2 launch time beyond which a pilot machine's tickr:kill-at is not a plausible deadline (a value in milliseconds, or any far-future number); such a kill-at counts as missing and the fallback applies. At least the launcher's longest dispatch window (20 h) plus clock reserve. Read by the reaper function, and reported in its heartbeat for the launcher to compare."
+  type        = number
+  default     = 86400
+  validation {
+    condition     = var.reaper_max_life_seconds >= 72000 && var.reaper_max_life_seconds <= 172800
+    error_message = "reaper_max_life_seconds: between 72000 (20 h) and 172800 (48 h)."
+  }
+}
+
+variable "reaper_gap_seconds" {
+  description = "Seconds without a heartbeat after which the reaper's next pass records a gap (the schedule stopped, or every pass failed, for example a whole-store outage): a create-only object under reaper_obligation_prefix, listed in every later heartbeat, so a launcher treats a dispatch alive during the gap as unresolved until an exact-id read settles it. Three missed one-minute passes. Read by the reaper function."
+  type        = number
+  default     = 180
+  validation {
+    condition     = var.reaper_gap_seconds >= 120 && var.reaper_gap_seconds <= 600
+    error_message = "reaper_gap_seconds: between 120 and 600."
+  }
+}
+
+variable "reaper_timeout_seconds" {
+  description = "Seconds one reaper run may take before Lambda stops it (it runs every minute, so under 60). Read by the reaper function."
+  type        = number
+  default     = 50
+}
+
+variable "reaper_log_days" {
+  description = "Days the reaper's CloudWatch log lines are kept. Read by its log group."
+  type        = number
+  default     = 7
+}
+
+variable "reaper_owner" {
+  description = "Value of the tickr:owner tag that marks a machine as the pilot launcher's: the reaper acts only on machines with it and tickr:job, and IAM allows termination only with both. The launcher (pilot.sh) sets the same value on the instance in its fleet request. Read by the reaper function, its IAM policy and the pilot template."
+  type        = string
+  default     = "pilot"
+}
+
+variable "reaper_fallback_seconds" {
+  description = "Seconds after its EC2 launch time at which the reaper terminates a pilot machine whose tickr:kill-at is missing or invalid (the template's first shutdown is pilot_boot_minutes; this adds a reserve). Read by the reaper function."
+  type        = number
+  default     = 3600
+}
+
+variable "reaper_reserved_concurrency" {
+  description = "Runs of the reaper reserved out of the account's Lambda concurrency: null (the default) reserves none, 1 reserves exactly one. An account whose concurrency limit is 10 cannot reserve any (Lambda keeps 10 unreserved), so null is the default. Two overlapping passes are safe without it: every write of a pass is conditional (the heartbeat If-Match on the version the pass read, obligations, gaps and end receipts create-only with the stored bytes adopted), so the later writer of a heartbeat writes nothing and no pending id is dropped; a throttled minute is a missed pass, which leaves a stale heartbeat or a stored gap and the launcher refuses. Read by the Lambda function resource."
+  type        = number
+  default     = null
+  validation {
+    condition     = var.reaper_reserved_concurrency == null ? true : var.reaper_reserved_concurrency == 1
+    error_message = "The reaper's reserved concurrency is null (none) or exactly 1."
+  }
+}
+
+variable "pilot_boot_minutes" {
+  description = "Minutes after boot at which a machine of the pilot template (tickr-train-pilot) powers itself off unless its boot script has replaced that shutdown with the launch's exact cutoff: the guest-side bound that needs neither the reaper nor the boot script. Covers the wrapper's installs and the boot script's first lines (normally a few minutes). Read by the boot wrapper (its first line) through the pilot template."
+  type        = number
+  default     = 45
+}
