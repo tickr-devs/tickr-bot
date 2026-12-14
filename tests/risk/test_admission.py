@@ -388,13 +388,17 @@ def test_extended_window_refuses_a_strategy_not_allowed_there(lim):
 def test_extended_window_times(lim):
     on = _extended(lim, "price-action-v3")
     assert admit(_moved(_at(4, 0), decision=HALF), on).ok  # first entry 04:00
-    assert admit(_moved(_at(9, 15)), on).cause is C.AFTER_LAST_ENTRY
+    # Trades carry into the regular session, so the pre-market takes entries until 09:30;
+    # a pre-market that flattens itself stops at its own last entry (09:15).
+    assert admit(_moved(_at(9, 29), decision=HALF), on).ok
+    split = replace(on, session=replace(on.session, carry_across_sessions=False))
+    assert admit(_moved(_at(9, 15)), split).cause is C.AFTER_LAST_ENTRY
     assert admit(_moved(_at(16, 0), decision=HALF), on).ok  # first entry 16:00
     later = replace(on, session=replace(on.session, postmarket_first_entry_minutes_after_open=5))
     assert admit(_moved(_at(16, 4)), later).cause is C.BEFORE_FIRST_ENTRY  # first entry 16:05
     assert admit(_moved(_at(16, 5), decision=HALF), later).ok
-    assert admit(_moved(_at(18, 59), decision=HALF), on).ok
-    assert admit(_moved(_at(19, 0)), on).cause is C.AFTER_LAST_ENTRY
+    assert admit(_moved(_at(19, 42), decision=HALF), on).ok
+    assert admit(_moved(_at(19, 43)), on).cause is C.AFTER_LAST_ENTRY
     outside = admit(_moved(_at(3, 59)), on)
     assert outside.cause is C.OUTSIDE_REGULAR_SESSION
     assert refusal_of(_recorded(outside)).message == (

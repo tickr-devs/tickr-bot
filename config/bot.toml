@@ -147,7 +147,9 @@ timezone = "America/New_York"
 # Calendar file with standard hours and exceptions, relative to the repo root; read by the calendar.
 calendar_file = "config/calendar/us-equity-2026.json"
 # Last entry this many minutes before the regular close (15:35 ET on a normal day, ten minutes before
-# the flatten); read by safety.
+# the flatten) when the regular session flattens its own trades (no post-market, or carry_across_sessions = false;
+# with carry the regular session takes entries until 16:00, risk.timers.trading_windows), and for the operator probes
+# and replays, which always flatten the regular session; read by safety.
 last_entry_minutes_before_close = 25
 # All positions closed this many minutes before the regular close (15:45 ET on a normal day: room for
 # the flatten of up to 20 slots, one stop at a time, before close_order_cutoff_seconds) when the regular session flattens
@@ -156,7 +158,7 @@ flatten_minutes_before_close = 15
 # Seconds after the flatten time before broker reads must show nothing of ours left (alert not-flat-after-flatten,
 # day-end record); must cover the flatten of every slot ([risk] max_open_positions x [orders] max_stops_per_trade x 2 x
 # detail_poll_seconds, 480 s at 20 slots) plus [orders] reconcile_interval_seconds (start-time check,
-# runtime.jobtimes.check_timings); 500 s after the day's last flatten (19:38:20 ET with the post-market on, 15:53:20 ET
+# runtime.jobtimes.check_timings); 500 s after the day's last flatten (19:57:20 ET with the post-market on, 15:53:20 ET
 # without), sized for 20 slots; read by runtime.dayend.
 flatten_grace_seconds = 500
 # Seconds before the regular close (the calendar's early close on a half day) from which no closing MARKET order is sent
@@ -172,16 +174,17 @@ half_days_enabled = false
 # (risk.watched_stop, exits by LIMIT: risk.extended_exit) and a trade gets its broker stop at the 09:30 hand-over
 # (docs/decisions.md).
 # Hold open positions from one enabled session into the next enabled one on the same day:
-# true = a window followed by another enabled window does not flatten, its trades are
-# handed over at the boundary (09:30 to a broker stop, 16:00 to the bot-watched stop); false = every window flattens
-# itself; read by risk.timers.
+# true = a window followed by another enabled window does not flatten and takes entries until its close, its trades
+# are handed over at the boundary (09:30 to a broker stop, 16:00 to the bot-watched stop; a still-working entry is
+# cancelled there); false = every window flattens itself; read by risk.timers.
 carry_across_sessions = true
 # Trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
 premarket_enabled = true
 # Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET: entries from the
 # market's open); read by risk.timers.
 premarket_first_entry_minutes_after_open = 0
-# Pre-market: last entry this many minutes before the regular open (09:15 ET); read by risk.timers.
+# Pre-market: last entry this many minutes before the regular open (09:15 ET) when the pre-market flattens itself
+# (carry_across_sessions = false; with carry it takes entries until 09:30); read by risk.timers.
 premarket_last_entry_minutes_before_close = 15
 # Pre-market: everything closed this many minutes before the regular open (09:25 ET), so nothing meets the opening
 # auction; used only when the pre-market is the day's last enabled window or carry_across_sessions = false; read by
@@ -196,11 +199,15 @@ postmarket_enabled = true
 # Post-market: first entry this many minutes after the regular close (0 = 16:00 ET: entries from the post-market's
 # open); read by risk.timers.
 postmarket_first_entry_minutes_after_open = 0
-# Post-market: last entry this many minutes before the post-market closes (19:00 ET); read by risk.timers.
-postmarket_last_entry_minutes_before_close = 60
-# Post-market: everything closed this many minutes before the post-market closes (19:30 ET; assumed, not probed (F10
-# in docs/webull-facts.md): DAY orders with session ALL expire at 20:00 ET); read by risk.timers.
-postmarket_flatten_minutes_before_close = 30
+# Post-market: last entry this many minutes before the post-market closes (19:43 ET): the smallest gap the start-time
+# checks allow, as the watchdog's restart of a down bot ([runtime] watchdog_restart_before_flatten_seconds, 300 s) must
+# come after the last entry (runtime.jobtimes.check_timings); read by risk.timers.
+postmarket_last_entry_minutes_before_close = 17
+# Post-market: everything closed this many minutes before the post-market closes (19:49 ET; assumed, not probed (F10
+# in docs/webull-facts.md): DAY orders with session ALL expire at 20:00 ET). The smallest the start-time checks allow:
+# the watchdog's two checks ([runtime] watchdog_after_flatten_seconds 540 + watchdog_before_close_seconds 60) must fit
+# before the close (runtime.jobtimes.check_timings); read by risk.timers.
+postmarket_flatten_minutes_before_close = 11
 # Post-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
 # the regular session); read by risk.timers.
 postmarket_size_fraction = 1.0
@@ -1506,7 +1513,7 @@ nightly_fetch_out = "data/nightly"
 # A fetch-all folder the nightly job starts from while its folder has no current/ yet, relative to the repo root;
 # read by runtime.systemd (compose values).
 nightly_fetch_seed = "data/backtest"
-# First watchdog broker check this many seconds after the day's last flatten time (19:39 ET with the post-market on,
+# First watchdog broker check this many seconds after the day's last flatten time (19:58 ET with the post-market on,
 # 15:54 ET without); must be above
 # [session] flatten_grace_seconds so the bot's own day-end check comes first; read by runtime.watchdog.
 watchdog_after_flatten_seconds = 540
@@ -1535,7 +1542,7 @@ watchdog_running_file = "watchdog-running.json"
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
 # environment, which it must be above) and the startup reconcile; read by runtime.watchdog.
 watchdog_start_grace_seconds = 600
-# From this many seconds before the day's last flatten time (19:25 ET with the post-market on, 15:40 ET without) the
+# From this many seconds before the day's last flatten time (19:44 ET with the post-market on, 15:40 ET without) the
 # watchdog starts the bot job once a day
 # when the bot is not running and its database shows an open trade, so the bot's own flatten closes it; must be positive
 # and below the last-entry-to-flatten time so the restarted bot can never open a trade (the earlier restart for a resting entry starts a run fenced

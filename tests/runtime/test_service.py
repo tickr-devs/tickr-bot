@@ -1762,9 +1762,11 @@ def test_leave_open_is_refused_while_a_close_is_in_progress(tmp_path):
 @pytest.mark.parametrize("listed, now, cause, params", [
     (True, datetime(2026, 11, 16, 3, 0, tzinfo=NEW_YORK), "outside_regular_session",
      {"open": "04:00", "close": "20:00"}),
-    (True, datetime(2026, 11, 16, 9, 20, tzinfo=NEW_YORK), "after_last_entry", {"time": "09:15"}),
-    (True, datetime(2026, 11, 16, 19, 10, tzinfo=NEW_YORK), "after_last_entry",
-     {"time": "19:00"}),
+    (True, datetime(2026, 11, 16, 19, 45, tzinfo=NEW_YORK), "after_last_entry",
+     {"time": "19:43"}),
+    # The pre-market carries its trades on: its window still takes entries at 09:29.
+    (False, datetime(2026, 11, 16, 9, 29, tzinfo=NEW_YORK), "strategy_not_extended",
+     {"window": "pre-market"}),
     (True, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), None, None),
     (False, datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK), "strategy_not_extended",
      {"window": "post-market"}),

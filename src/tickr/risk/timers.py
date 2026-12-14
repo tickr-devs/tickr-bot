@@ -37,7 +37,8 @@ class TradingWindow:
     """One session the bot trades in. Entries only in [first_entry, last_entry); everything of
     ours closed from `flatten`; nothing may be left at `closes`. `flatten` is None when the
     window hands its open trades to the next enabled window of the day (`[session]
-    carry_across_sessions`); the day's last enabled window always flattens (nothing overnight).
+    carry_across_sessions`), and its `last_entry` is then its close (entries until the
+    hand-over); the day's last enabled window always flattens (nothing overnight).
     `order_session` is what our orders carry (Webull `support_trading_session`);
     `size_fraction` scales the planned loss and the notional cap of an entry in this window."""
 
@@ -101,7 +102,12 @@ def trading_windows(day: MarketDay, session: SessionConfig) -> tuple[TradingWind
             session.postmarket_flatten_minutes_before_close,
             TradingSession.EXTENDED, session.postmarket_size_fraction))
     if session.carry_across_sessions:
-        windows = [replace(w, flatten=None) for w in windows[:-1]] + windows[-1:]
+        # A window that hands its trades to the next one takes entries until its close: the
+        # hand-over cancels a still-working entry and moves a filled one to the next window's
+        # protection like any carried trade, so its last-entry offset applies only when it
+        # flattens itself.
+        windows = ([replace(w, last_entry=w.closes, flatten=None) for w in windows[:-1]]
+                   + windows[-1:])
     return tuple(windows)
 
 
