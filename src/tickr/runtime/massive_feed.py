@@ -201,6 +201,12 @@ class BotTicks:
 
     # --- the bot side -----------------------------------------------------------------------
 
+    def clear_books(self) -> None:
+        """Forget every book while the subscriptions stay live: each symbol has a book again
+        only at its next quote (a silent connection's books are not known to be current)."""
+        with self._lock:
+            self._books.clear()
+
     def watch(self, symbols: frozenset[str], max_prints: int) -> None:
         """Keep the trades of exactly `symbols` from now on, at most `max_prints` each between
         two `take`s; a symbol no longer watched loses what was kept for it."""
@@ -266,6 +272,8 @@ class MassiveFeed:
         self.run_failed: ModelRefused | None = None
         self._failure_logged = False
         self._lag_down = float(cfg.massive.stream_lag_down_seconds)
+        self._silent_down = float(cfg.massive.stream_silent_seconds)
+        self._silent = False
         self._lagging = False
         self._unfollow_after = float(cfg.massive.unfollow_after_seconds)
         self._monotonic = monotonic
@@ -367,6 +375,21 @@ class MassiveFeed:
         return not lagging
 
 
+    def silent(self) -> bool:
+        """Whether the open connection has sent no message of any kind for more than `[massive]
+        stream_silent_seconds`: an open connection that delivers nothing would keep serving its
+        last books, which a bot-watched stop reads as current (`runtime.extended_watch`)."""
+        quiet = self.stream.silent_seconds()
+        silent = quiet is not None and quiet > self._silent_down
+        if silent != self._silent:
+            self._silent = silent
+            if silent:
+                log.error("massive feed: nothing received for %.0f s on an open connection", quiet)
+            else:
+                log.warning("massive feed: messages arrive again")
+        return silent
+
+
 class IdleFeed(MassiveFeed):
     """A connected feed that never delivers anything: for the demo replay and tests that run the
     bot without Massive. Never wired by `tickr run`."""
@@ -396,6 +419,9 @@ class IdleFeed(MassiveFeed):
 
     def up(self) -> bool:
         return True
+
+    def silent(self) -> bool:
+        return False
 
     def bars_refusal(self, cutoff_ns: int) -> str | None:
         return None

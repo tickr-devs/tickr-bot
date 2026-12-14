@@ -84,6 +84,10 @@ class FakeStream:
         self.open = False
         self.ran = threading.Event()
         self.failed: ModelRefused | None = None
+        self.quiet: float | None = None
+
+    def silent_seconds(self) -> float | None:
+        return self.quiet
 
     def run(self, stop: threading.Event) -> None:
         self.ran.set()
@@ -188,3 +192,29 @@ def test_one_unreadable_row_fails_its_lane_in_the_real_stream(
     assert isinstance(stream, SharedStream) and stream.ticks_failed() is not None
     stream.connected = lambda: True  # type: ignore[method-assign]
     assert not feed.up()
+
+
+def test_an_open_connection_that_sends_nothing_is_silent(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = FakeStream()
+    stream.open = True
+    feed = MassiveFeed(CFG, make_stream=lambda cfg, bars, ticks: stream)  # type: ignore[arg-type,return-value]
+    limit = float(CFG.massive.stream_silent_seconds)
+    assert not feed.silent()  # no connection open: no silence to measure
+    stream.quiet = limit
+    assert not feed.silent()
+    stream.quiet = limit + 1
+    assert feed.silent() and feed.up()  # silence is the watch's own test, not a drop
+    stream.quiet = 0.0
+    assert not feed.silent()
+
+
+def test_the_real_stream_measures_silence_from_its_newest_message(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = MassiveFeed(CFG).stream
+    assert stream.silent_seconds() is None  # no connection
+    stream.clock = lambda: 7 * 10**9  # type: ignore[method-assign]
+    stream.last_message_ns = 2 * 10**9
+    assert stream.silent_seconds() == 5.0

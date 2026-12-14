@@ -54,7 +54,6 @@ class Rig:
         self.epoch = 1_000_000.0
         self.mono = 500.0
         self.bid: D | None = D("10.00")
-        self.alive = True
         self.ask_gap = D("0.01")
         self.last: tuple[D, float] | None = None  # newest extended trade: price, age in s
         self.stream_up = True  # the Massive market stream's connection
@@ -71,16 +70,16 @@ class Rig:
 
     def quote(self, symbol: str) -> WatchQuote | None:
         if not self.stream_up or self.no_book_yet:  # as the Massive watch serves a drop: no
-            return WatchQuote(None, False, stream_down=True)  # book, the stream named
+            return WatchQuote(None, stream_down=True)  # book, the stream named
         if self.bid is None:
             return None
         at = self.now() - timedelta(seconds=1)
         book = Quote(symbol, self.bid, self.bid + self.ask_gap, D(100), D(100), at, at)
         if self.last is None:
-            return WatchQuote(book, self.alive)
+            return WatchQuote(book)
         price, age = self.last
         print_ = (price, self.now() - timedelta(seconds=age))
-        return WatchQuote(book, self.alive, prints=(print_,), newest_print=print_)
+        return WatchQuote(book, prints=(print_,), newest_print=print_)
 
     def run(self, steps: int = 1, every: float = POLL) -> None:
         for _ in range(steps):
@@ -177,6 +176,20 @@ def test_no_book_goes_blind_and_asks_the_exit(rig: Rig, monkeypatch: pytest.Monk
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
     [verdict] = rig.verdicts(t)
     assert D(str(verdict["last_usable_bid"])) == D("10.00")
+
+
+def test_a_book_unchanged_for_long_above_the_stop_keeps_the_trade(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quiet post-market symbol: Massive sends no quote while the NBBO does not change, so the
+    live subscription's last quote stays the book, however old; no blind exit."""
+    t = rig.open(monkeypatch)
+    quoted = rig.now()
+    book = Quote("ABC", D("10.00"), D("10.02"), D(100), D(100), quoted, quoted)
+    rig.engine.watch_quote = lambda s: WatchQuote(book)
+    rig.run(int(BLIND // POLL) * 20)
+    assert rig.now() - quoted > timedelta(seconds=float(BLIND) * 10)
+    assert rig.engine.trade(t).exit_requested is None
+    assert rig.verdicts(t) == []
 
 
 def test_a_watch_gap_goes_blind(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -817,7 +830,6 @@ def test_after_0930_regular_prints_under_the_stop_exit_a_handed_trade_with_a_boo
     t = rig.open(monkeypatch, WindowKind.PRE)
     guard(rig, WindowKind.REGULAR)
     rig.broker.script("refuse")  # the broker stop does not go out
-    rig.alive = False
     cross = [(D("9.70"), rig.now() - timedelta(seconds=40 + i))
              for i in range(CONFIRM)]
     book = rig.quote
@@ -836,7 +848,6 @@ def test_a_handed_trade_exits_on_two_prints_under_the_stop_across_a_read_with_no
     t = rig.open(monkeypatch, WindowKind.PRE)
     guard(rig, WindowKind.REGULAR)
     rig.broker.script("refuse")  # the broker stop does not go out
-    rig.alive = False
     first = (D("9.70"), rig.now() - timedelta(seconds=30))
     book, calls = rig.quote, []
 
