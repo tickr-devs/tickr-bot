@@ -153,8 +153,7 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.connection.token_check_duration_seconds
-        print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
+        print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
     return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=token_pending)
 
@@ -217,8 +216,7 @@ def _probe_adapters(cfg: config_module.Config) -> tuple[Broker, QuoteSource]:
     from tickr.runtime.alerts import token_pending_text
 
     def token_pending() -> None:
-        wait = cfg.connection.token_check_duration_seconds
-        print(f"waiting: {token_pending_text(wait)}", file=sys.stderr, flush=True)
+        print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
     return registry.adapter(cfg).probe_broker(cfg, token_pending), MassiveLastQuote(cfg)
 
@@ -357,7 +355,7 @@ def _drive(engine: Engine, flatten_at: datetime | None, hold: float | None) -> i
         name = next((f"{f}:{trade_id}" for f in CLOSE_WAITS if f"{f}:{trade_id}" in fences),
                     f"exit-refused:{trade_id}")
         cause = fences.get(name, "closing order refused")
-        print(f"trade {trade_id}: {cause}. Look in the Webull app, then "
+        print(f"trade {trade_id}: {cause}. Look in the {engine.broker_name} app, then "
               f"`tickr clear-fence {name}` and `tickr exit`.", file=sys.stderr)
     return 4 if waiting else 0
 
@@ -1034,8 +1032,7 @@ def _run(path: Path) -> int:
                               routing=skipped_by(routing_path(cfg)))
 
             def token_pending() -> None:  # before the SDK waits for the owner (no engine yet)
-                outcome = alerter.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION, token_pending_text(
-                    cfg.connection.token_check_duration_seconds))
+                outcome = alerter.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION, token_pending_text(cfg))
                 with store.transaction():
                     store.append(ALERT, outcome.journal_body(), run_id=run_id)
 
@@ -1160,7 +1157,7 @@ def _run(path: Path) -> int:
                     print(f"shutdown step failed: {type(exc).__name__}", file=sys.stderr)
     if not clean:
         print("shutdown deadline reached with work pending: check orders and position in the "
-              "Webull app, then `tickr status`", file=sys.stderr)
+              f"{cfg.broker.display_name} app, then `tickr status`", file=sys.stderr)
     return 0 if clean else 5
 
 
@@ -1284,7 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
     fence = sub.add_parser("clear-fence", help="clear an operator fence after looking at it")
     fence.add_argument("name")
     resolve = sub.add_parser("resolve-order", help="with the bot stopped and the symbol flat "
-                             "with no open orders in the Webull app: end an order no broker "
+                             "with no open orders in the broker's app: end an order no broker "
                              "read can settle and close its trade (docs/operations.md)")
     resolve.add_argument("order_id", help="the client order id the order-conflict, "
                          "order-missing or status-unknown fence names")
@@ -1296,8 +1293,8 @@ def main(argv: list[str] | None = None) -> int:
                    "revision_poll_enabled: polls Benzinga earnings and news and keeps every "
                    "version received, with the poll coverage (docs/operations.md)")
     demo_parser = sub.add_parser("demo", help="a made-up trading day in its own folder "
-                                 "(config/demo.toml) served on [api] demo_port; never talks to "
-                                 "Webull")
+                                 "(config/demo.toml) served on [api] demo_port; never talks to a "
+                                 "broker")
     demo_parser.add_argument("--build-fixture", action="store_true",
                              help="replay the day up to [demo] clock and store it in "
                              "demo-fixture/ (`tickr demo` does this on its own; docs/demo.md)")

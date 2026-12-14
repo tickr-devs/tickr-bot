@@ -41,7 +41,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from tickr.api.contract import PushTokenKind
-from tickr.config import AlertsConfig
+from tickr.config import AlertsConfig, Config
 from tickr.runtime.push_tokens import (
     Key,
     PushToken,
@@ -1037,6 +1037,8 @@ class Alerter:
         return self.completed()
 
 
-def token_pending_text(wait_seconds: int) -> str:
-    """Text of the TOKEN_NEEDS_CONFIRMATION alert: the SDK now waits for the owner."""
-    return f"approve the API token in the Webull app within {wait_seconds} s"
+def token_pending_text(config: Config) -> str:
+    """Text of the TOKEN_NEEDS_CONFIRMATION alert: the SDK now waits for the owner, at most the
+    connection's token check duration."""
+    return (f"approve the API token in the {config.broker.display_name} app within "
+            f"{config.connection.token_check_duration_seconds} s")

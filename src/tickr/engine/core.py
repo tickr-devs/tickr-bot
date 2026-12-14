@@ -581,6 +581,11 @@ class Engine:
         self._wakes = 0
         self._woken_lock = threading.Lock()
 
+    @property
+    def broker_name(self) -> str:
+        """The broker's name as operator texts show it ("close it in the <name> app")."""
+        return self.broker.capabilities.name
+
     # --- fences ----------------------------------------------------------------------------
 
     def foreign_symbols(self) -> frozenset[str] | None:
@@ -712,11 +717,11 @@ class Engine:
         except BrokerError as exc:
             return f"broker read failed ({type(exc).__name__})"
         if held != 0:
-            return (f"the broker holds {held} {trade.symbol}: close it in the Webull app "
-                    "first")
+            return (f"the broker holds {held} {trade.symbol}: close it in the "
+                    f"{self.broker_name} app first")
         if listed:
             return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
-                    "cancel them in the Webull app first")
+                    f"cancel them in the {self.broker_name} app first")
         with self.store.transaction():
             for order, detail in ended:
                 # Recorded as Detail shows it; that read also settles its read-only fences.
@@ -1160,7 +1165,7 @@ class Engine:
             trade = self.trade(row.trade_id)
             if trade.stop_failures > self.config.orders.stop_retry_attempts:
                 text = ("closing order refused and the stop was refused after every retry: "
-                        "NO broker stop; close the position in the Webull app")
+                        f"NO broker stop; close the position in the {self.broker_name} app")
             else:
                 text = "closing order refused; the stop is placed again, operator must look"
             self._fence_row(Fence.EXIT_REFUSED, row.trade_id, text)
@@ -1303,8 +1308,8 @@ class Engine:
             return True, (f"broker shows {detail.filled_quantity} filled of {detail.quantity} "
                           f"{detail.symbol} {detail.side} {detail.order_type}, sent "
                           f"{row.quantity} {row.symbol} {row.side} {row.order_type}: not "
-                          "recorded; shares may be held without a stop: check it in the Webull "
-                          "app")
+                          f"recorded; shares may be held without a stop: check it in the "
+                          f"{self.broker_name} app")
         word, ours, shown = (("stop", row.stop_price, detail.stop_price)
                              if row.stop_price is not None
                              else ("limit", row.limit_price, detail.limit_price))
@@ -1523,10 +1528,11 @@ class Engine:
             return
         if row.leg is Leg.STOP and row.cancel_state in _CANCEL_AWAITING:
             cause = (f"stop cancel sent and its Detail unreadable for {int(waited)} s: the stop "
-                     "may be gone and nothing is sold; check the position in the Webull app")
+                     f"may be gone and nothing is sold; check the position in the "
+                     f"{self.broker_name} app")
         else:
             cause = (f"Detail unreadable for {int(waited)} s: order state unknown; check it in "
-                     "the Webull app")
+                     f"the {self.broker_name} app")
         self._set_fence(Fence.DETAIL_UNREADABLE, cid, cause)
 
     def _detail_answered(self, cid: str) -> None:
@@ -2250,7 +2256,7 @@ class Engine:
                                   run_id=self.run_id)
         if expected > 0 and cause == NO_WINDOW_OPEN:  # one clock read per pass decides both
             self._set_fence(Fence.HELD_OUTSIDE_SESSIONS, tid, (
-                f"{expected} {trade.symbol} held with no session open; Webull takes no "
+                f"{expected} {trade.symbol} held with no session open; {self.broker_name} takes no "
                 f"order now"))
         return True
 
@@ -2462,7 +2468,7 @@ class Engine:
                                   key=cid, run_id=self.run_id)
                 self._fence_row(Fence.REPLACE_UNRESOLVED, cid, (
                     f"stop ended {detail.state} unfilled during a trail replace to {target}; "
-                    "Webull may hold a new stop; operator must look"))
+                    f"{self.broker_name} may hold a new stop; operator must look"))
             return
         working = (detail.state in (OrderState.ACCEPTED, OrderState.PARTIALLY_FILLED)
                    and detail.filled_quantity == 0 and detail.quantity == row.quantity)
@@ -2598,7 +2604,7 @@ class Engine:
         if waits or slow:
             # The cause is fixed at the first set: say why the exits slowed down.
             why = (f"not filled after {len(attempts)} attempts" if slow
-                   else "refused or ended by Webull without a fill")
+                   else f"refused or ended by {self.broker_name} without a fill")
             self._set_fence(Fence.EXTENDED_EXIT_SLOW, tid, (
                 f"exit of {expected} {trade.symbol} {why}; "
                 f"offered again every {session.extended_exit_slow_seconds} s until flat"))
@@ -2862,7 +2868,7 @@ class Engine:
             self._held_reads[tid] = (started, live, 0)
             self._hold(tid, f"stop and close held: untracked SELL {', '.join(foreign)} rests "
                             f"in {trade.symbol} after an unresolved replace; resolve it in "
-                            f"the Webull app")
+                            f"the {self.broker_name} app")
             return True
         clean = 1 if last is None else last[2] + 1
         if clean < 2:
@@ -2882,7 +2888,7 @@ class Engine:
             if current is not None:
                 return
             cause = ("stop and close held after an unresolved replace: open orders not yet "
-                     "shown clean twice; check the Webull app")
+                     f"shown clean twice; check the {self.broker_name} app")
         if current == cause:
             return
         if current is not None:
@@ -2957,11 +2963,11 @@ class Engine:
                              for s in stops)
                 if refused:
                     text = (f"no verified stop for {int(age)} s and the closing order was "
-                            "refused before: close the position in the Webull app")
+                            f"refused before: close the position in the {self.broker_name} app")
                 elif unread:
                     text = (f"no verified stop for {int(age)} s and a stop's Detail cannot be "
                             "read: that stop is kept, nothing is sold; close the position in "
-                            "the Webull app")
+                            f"the {self.broker_name} app")
                 else:
                     text = f"no verified stop for {int(age)} s; exiting"
                 self._set_fence(Fence.UNPROTECTED_TIMEOUT, trade.trade_id, text)
@@ -3005,8 +3011,8 @@ class Engine:
             if refusal is not None:
                 self._set_fence(Fence.MARKET_CLOSED, trade.trade_id, (
                     f"{trade.exit_requested} of {expected} {trade.symbol} not sent: {refusal}; "
-                    "the stop stays. Close the position in the Webull app, or clear this fence in "
-                    "the next regular session and the bot sends the close"))
+                    f"the stop stays. Close the position in the {self.broker_name} app, or "
+                    "clear this fence in the next regular session and the bot sends the close"))
         if self._has_fence(Fence.MARKET_CLOSED, trade.trade_id):
             self._protect(trade, stops, expected - selling)  # no MARKET order outside the session
             return
@@ -3134,7 +3140,7 @@ class Engine:
                 f"{int(self.clock() - self._chase_began(tid))} s (filled "
                 f"{last.filled_quantity if last else ZERO}, state "
                 f"{(last.broker_state or last.send_state) if last else 'none'}); "
-                "nothing more is sent: look in the Webull app (halt? no buyers?)"))
+                f"nothing more is sent: look in the {self.broker_name} app (halt? no buyers?)"))
         return None
 
     def _chase_began(self, trade_id: str) -> float:
@@ -3188,7 +3194,7 @@ class Engine:
                             f"{trade.symbol} not filled after {int(age)} s "
                             f"(filled {row.filled_quantity}, state "
                             f"{row.broker_state or row.send_state}); nothing more is sent: "
-                            "look in the Webull app (halt? no buyers?)")
+                            f"look in the {self.broker_name} app (halt? no buyers?)")
             return
 
     def _set_trade_state(self, trade: TradeRow, state: TradeState) -> None:

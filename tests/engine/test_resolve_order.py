@@ -11,8 +11,9 @@ from decimal import Decimal as D
 import pytest
 
 from tickr import cli, config
+from tickr.api import reasons
 from tickr.api.history import trade_net
-from tickr.broker.fake import FakeBroker
+from tickr.broker.fake import WEBULL_CAPABILITIES, FakeBroker
 from tickr.engine.core import ORDER_RESOLVED, Engine, Fence, Leg, SendState, TradeState
 from tickr.runtime.entries import realized_loss_today
 from tickr.store import Store
@@ -44,6 +45,27 @@ def contradicted_entry(store, environment: str = "test") -> tuple[FakeBroker, En
     assert f"{Fence.ORDER_CONFLICT}:{cid}" in e.fences()
     assert e.trade(t).state is not TradeState.CLOSED
     return b, e, t, cid
+
+
+def test_operator_texts_name_the_broker_the_bot_trades_with(store):
+    """The fence text and the resolve refusal send the operator to their broker's own app;
+    the API still reads the fence into its code."""
+    b = FakeBroker()
+    b.capabilities = replace(WEBULL_CAPABILITIES, name="Other Broker")
+    run_id = store.start_run(environment="test", config_digest="d", strategy="s",
+                             strategy_version="1", code_version="x")
+    e = Engine(store, b, CFG, run_id, lambda: OPEN, clock=Clock())
+    t = enter(e, "2")
+    cid = legs(e, t, Leg.ENTRY)[0].client_order_id
+    b.orders[cid] = replace(b.orders[cid], filled_quantity=D(20), average_fill_price=D(10),
+                            state=OrderState.FILLED, raw_status="FILLED")
+    run(e, 12)
+    text = e.fences()[f"{Fence.ORDER_CONFLICT}:{cid}"]
+    assert text.endswith("check it in the Other Broker app") and "Webull" not in text
+    assert reasons.fence_reason(str(Fence.ORDER_CONFLICT), text).code == "broker_fill_contradicts"
+    b.add_foreign_position("ABC", D(20), D(10))
+    refused = e.resolve_order(cid)
+    assert refused is not None and refused.endswith("close it in the Other Broker app first")
 
 
 def test_a_never_ending_conflict_is_resolved_once_the_symbol_is_flat(store):

@@ -96,16 +96,16 @@ _FENCE = {
                              ("crashed_during_send", r"crashed during send")),
     "detail-unreadable": _shapes(
         ("detail_unreadable", r"Detail unreadable for (?P<seconds>[0-9]+) s: order state "
-         r"unknown; check it in the Webull app"),
+         r"unknown; check it in the .+? app"),
         ("stop_cancel_unconfirmed", r"stop cancel sent and its Detail unreadable for "
          r"(?P<seconds>[0-9]+) s: the stop may be gone and nothing is sold; check the position "
-         r"in the Webull app")),
+         r"in the .+? app")),
     "order-missing": _shapes(("order_missing", r"acknowledged order not found by Detail")),
     "order-conflict": _shapes(
         ("broker_fill_contradicts", r"broker shows (?P<filled>" + _NUM + r") filled of "
          r"(?P<quantity>" + _NUM + r") \S+ \S+ \S+, sent (?P<sent>" + _NUM + r") "
          r"(?P<symbol>\S+) \S+ \S+: not recorded; shares may be held without a stop: check "
-         r"it in the Webull app"),
+         r"it in the .+? app"),
         ("stop_changed_at_broker", r"changed at the broker: (?P<quantity>" + _NUM + r") at stop "
          r"(?P<price>" + _NUM + r"), sent (?P<sent>" + _NUM + r") at stop (?P<sent_price>"
          + _NUM + r"); not counted until it agrees"),
@@ -126,11 +126,11 @@ _FENCE = {
          r"filled after (?P<attempts>[0-9]+) attempts; offered again every (?P<seconds>"
          + _NUM + r") s until flat"),
         ("extended_exit_ended", r"exit of (?P<quantity>" + _NUM + r") (?P<symbol>\S+) refused "
-         r"or ended by Webull without a fill; offered again every (?P<seconds>" + _NUM
+         r"or ended by .+? without a fill; offered again every (?P<seconds>" + _NUM
          + r") s until flat")),
     "held-outside-sessions": _shapes(
         ("held_outside_sessions", r"(?P<quantity>" + _NUM + r") (?P<symbol>\S+) held with no "
-         r"session open; Webull takes no order now")),
+         r"session open; .+? takes no order now")),
     "closing": _shapes(
         ("close_selling", r"a close sells (?P<selling>" + _NUM + r") of (?P<expected>" + _NUM
          + r"); no stop while it works")),
@@ -142,16 +142,16 @@ _FENCE = {
          + _NUM + r")")),
     "unprotected-timeout": _shapes(
         ("unprotected_close_by_hand", r"no verified stop for (?P<seconds>[0-9]+) s and the "
-         r"closing order was refused before: close the position in the Webull app"),
+         r"closing order was refused before: close the position in the .+? app"),
         ("unprotected_exiting", r"no verified stop for (?P<seconds>[0-9]+) s; exiting"),
         ("unprotected_stop_unreadable", r"no verified stop for (?P<seconds>[0-9]+) s and a "
          r"stop's Detail cannot be read: that stop is kept, nothing is sold; close the position "
-         r"in the Webull app")),
+         r"in the .+? app")),
     "stop-rejected": _shapes(
         ("stop_rejected_exiting", r"protective stop refused after retries; exiting")),
     "exit-refused": _shapes(
         ("exit_refused_no_stop", r"closing order refused and the stop was refused after every "
-         r"retry: NO broker stop; close the position in the Webull app"),
+         r"retry: NO broker stop; close the position in the .+? app"),
         ("exit_refused_stop_again",
          r"closing order refused; the stop is placed again, operator must look")),
     "cancel-unknown": _shapes(
@@ -177,13 +177,13 @@ _FENCE = {
          r"operator must look")),
     "stop-held": _shapes(
         ("held_after_replace", r"stop and close held after an unresolved replace: open orders "
-         r"not yet shown clean twice; check the Webull app"),
+         r"not yet shown clean twice; check the .+? app"),
         ("held_untracked_sell", r"stop and close held: untracked SELL (?P<orders>.+) rests in "
-         r"(?P<symbol>\S+) after an unresolved replace; resolve it in the Webull app")),
+         r"(?P<symbol>\S+) after an unresolved replace; resolve it in the .+? app")),
     "exit-not-filled": _shapes(
         ("exit_not_filled", r"closing order (?P<order>\S+) for (?P<quantity>" + _NUM + r") "
          r"(?P<symbol>\S+) not filled after (?P<seconds>[0-9]+) s \(filled (?P<filled>\S+), "
-         r"state (?P<state>[^)]+)\); nothing more is sent: look in the Webull app "
+         r"state (?P<state>[^)]+)\); nothing more is sent: look in the .+? app "
          r"\(halt\? no buyers\?\)")),
     "watchdog-started": _shapes(
         ("watchdog_started", r"the watchdog started the bot at (?P<time>[0-9]{2}:[0-9]{2}) "
@@ -206,7 +206,7 @@ _FENCE = {
     "market-closed": _shapes(
         ("close_not_sent", r"(?P<quantity>" + _NUM + r") of (?P<expected>" + _NUM + r") "
          r"(?P<symbol>\S+) not sent: " + _CLOSE_REFUSAL + r"; the stop stays\. Close the "
-         r"position in the Webull app, or clear this fence in the next regular session and the "
+         r"position in the .+? app, or clear this fence in the next regular session and the "
          r"bot sends the close")),
 }
 
@@ -679,14 +679,14 @@ _PROSE = _shapes(
     ("trades_left_open", r"(?P<count>[0-9]+) trade\(s\) left open: nothing closes them; their "
                          r"broker stops are DAY orders"),
     ("stop_close_refused", r"closing order refused for (?P<trades>.+): the bot places their "
-                           r"stop again; look in the Webull app"),
+                           r"stop again; look in the .+? app"),
     ("stop_close_not_filled", r"closing order not filled for (?P<trades>.+): it is still working "
                               r"at the broker and its shares are not under a stop; look in the "
-                              r"Webull app"),
+                              r".+? app"),
     ("stop_close_not_sent", r"close not sent for (?P<trades>.+) outside the regular session: "
                             r"nothing was sent and the stop stays"),
     ("stop_close_failed", r"close held for (?P<trades>.+) \((?P<fences>[a-z, -]+)\): look in the "
-                          r"Webull app"),
+                          r".+? app"),
     ("stop_close_kept", r"the bot keeps running and entry-stop stays on"),
     ("stop_new_trade", r"trade\(s\) (?P<trades>.+) opened during close-and-stop: the bot keeps "
                        r"running and the closes already asked go on; send stop-bot again"),
@@ -696,13 +696,13 @@ _PROSE = _shapes(
     ("no_working_entry", r"no working entry in (?P<symbol>\S+)"),
     ("not_for_bot", r"(?P<kind>[a-z-]+) is not a bot command"),
     ("close_refused_before", r"closing order refused before for (?P<trades>.+): look in the "
-                             r"Webull app, then clear the fence"),
+                             r".+? app, then clear the fence"),
     ("close_held_outside_session",
      r"a close of (?P<trades>.+) was due outside the regular session and was not sent \(fence "
-     r"market-closed\); the stop stays: close it in the Webull app, or clear the fence in the "
+     r"market-closed\); the stop stays: close it in the .+? app, or clear the fence in the "
      r"regular session"),
     ("close_not_sent_now", r"no closing order is sent now: " + _CLOSE_REFUSAL + r"; the stops "
-                           r"stay\. Close the position in the Webull app"),
+                           r"stay\. Close the position in the .+? app"),
     ("nothing_open", r"nothing open"),
     ("entry_cancels_requested", r"(?P<count>[0-9]+) entry cancel\(s\) requested"),
     ("step_done", r"done"),
