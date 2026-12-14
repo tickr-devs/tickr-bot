@@ -205,11 +205,9 @@ def _token_probe(config_path: Path) -> TokenProbe:
     """Preflight check 6 over the Webull adapter: alerts token-needs-confirmation when the SDK
     starts waiting for the owner; returns the cause when the token is not usable."""
     def probe(cfg: config_module.Config) -> str | None:
-        wait = cfg.connection.token_check_duration_seconds
-
         def pending() -> None:
             _alert(config_path, cfg.environment_name, AlertKind.TOKEN_NEEDS_CONFIRMATION,
-                   token_pending_text(wait))
+                   token_pending_text(cfg))
 
         try:
             registry.adapter(cfg).check_token(cfg, pending)
@@ -386,7 +384,7 @@ def _watchdog(config_path: Path) -> int:
 
     def token_pending() -> None:
         sentinel.alert(AlertKind.TOKEN_NEEDS_CONFIRMATION,
-                    token_pending_text(cfg.connection.token_check_duration_seconds))
+                    token_pending_text(cfg))
 
     _push_threads(cfg, journal.write)
     status_path = cfg.root / cfg.run.data_dir / cfg.api.status_file
@@ -449,7 +447,8 @@ def _watchdog_day(cfg: config_module.Config, sentinel: watchdog.Sentinel, alerte
                                 f"{watchdog.ny_day(now).isoformat()} {exc.cause.value}",
                                 AlertKind.WATCHDOG_CANNOT_CHECK,
                                 f"calendar refused today ({exc.cause.value}): check the "
-                                "Webull app yourself after the flatten time")
+                                f"{cfg.broker.display_name} app yourself after the flatten "
+                                "time")
             code = int(ExitCode.FAILED)
         watchdog.watch_until(sentinel, until, clock=WATCHDOG_NOW, sleep=WATCHDOG_SLEEP)
         return code

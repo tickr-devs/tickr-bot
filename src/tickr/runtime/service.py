@@ -106,12 +106,12 @@ TRADES_LEFT_OPEN = ("{count} trade(s) left open: nothing closes them; their brok
 # A close_and_stop that a fence ended: one `; `-joined part per kind of fence, saying what is
 # then true at the broker, then STOP_CLOSE_KEPT.
 STOP_CLOSE_REFUSED = ("closing order refused for {trades}: the bot places their stop again; "
-                      "look in the Webull app")
+                      "look in the {broker} app")
 STOP_CLOSE_NOT_FILLED = ("closing order not filled for {trades}: it is still working at the "
-                         "broker and its shares are not under a stop; look in the Webull app")
+                         "broker and its shares are not under a stop; look in the {broker} app")
 STOP_CLOSE_NOT_SENT = ("close not sent for {trades} outside the regular session: nothing was "
                        "sent and the stop stays")
-STOP_CLOSE_FAILED = "close held for {trades} ({fences}): look in the Webull app"
+STOP_CLOSE_FAILED = "close held for {trades} ({fences}): look in the {broker} app"
 STOP_CLOSE_KEPT = "the bot keeps running and entry-stop stays on"
 STOP_CLOSE_PARTS = {Fence.EXIT_REFUSED: STOP_CLOSE_REFUSED,
                     Fence.EXIT_NOT_FILLED: STOP_CLOSE_NOT_FILLED,
@@ -144,20 +144,21 @@ NOT_WIRED = api.EntryBlock("entries_not_wired",
 ZERO = Decimal(0)
 
 
-def stop_close_failed(failed: list[tuple[str, Fence]]) -> str:
+def stop_close_failed(failed: list[tuple[str, Fence]], broker: str) -> str:
     """The cause of a close_and_stop a fence ended, from its (trade, fence) pairs: what is true
     at the broker for each kind of fence (exit-refused, exit-not-filled, market-closed, then
-    the other operator fences together), then that the bot runs on with entry-stop on."""
+    the other operator fences together), then that the bot runs on with entry-stop on.
+    `broker` is the broker's name the texts send the operator to."""
     parts = []
     for kind, text in STOP_CLOSE_PARTS.items():
         trades = sorted({trade for trade, fence in failed if fence is kind})
         if trades:
-            parts.append(text.format(trades=", ".join(trades)))
+            parts.append(text.format(trades=", ".join(trades), broker=broker))
     other = [(trade, fence) for trade, fence in failed if fence not in STOP_CLOSE_PARTS]
     if other:
         parts.append(STOP_CLOSE_FAILED.format(
             trades=", ".join(sorted({trade for trade, _ in other})),
-            fences=", ".join(sorted({str(fence) for _, fence in other}))))
+            fences=", ".join(sorted({str(fence) for _, fence in other})), broker=broker))
     return "; ".join([*parts, STOP_CLOSE_KEPT])
 
 
@@ -411,19 +412,19 @@ class Service:
         refused = [t.trade_id for t in trades if f"{Fence.EXIT_REFUSED}:{t.trade_id}" in fences]
         if refused:
             return api.CommandOutcome.REFUSED, (
-                f"closing order refused before for {', '.join(refused)}: look in the Webull "
-                "app, then clear the fence")
+                f"closing order refused before for {', '.join(refused)}: look in the "
+                f"{engine.broker_name} app, then clear the fence")
         held = [t.trade_id for t in trades if f"{Fence.MARKET_CLOSED}:{t.trade_id}" in fences]
         if held:
             return api.CommandOutcome.REFUSED, (
                 f"a close of {', '.join(held)} was due outside the regular session and was not "
-                "sent (fence market-closed); the stop stays: close it in the Webull app, or "
-                "clear the fence in the regular session")
+                f"sent (fence market-closed); the stop stays: close it in the {engine.broker_name} "
+                "app, or clear the fence in the regular session")
         closed = engine.close_refusal() if trades else None
         if closed is not None:
             return api.CommandOutcome.REFUSED, (
                 f"no closing order is sent now: {closed}; the stops stay. Close the position "
-                "in the Webull app")
+                f"in the {engine.broker_name} app")
         for trade in trades:
             engine.exit_request_row(trade.trade_id, reason)
         return api.CommandOutcome.DONE, None if trades else "nothing open"
@@ -534,7 +535,7 @@ class Service:
                                                 for o in engine.orders(t.trade_id)))
                       for kind in CLOSE_FAILED_FENCES if f"{kind}:{key}" in fences]
             if failed:
-                cause = stop_close_failed(failed)
+                cause = stop_close_failed(failed, engine.broker_name)
         if cause is not None:
             self._closing = None
             self._progress = None

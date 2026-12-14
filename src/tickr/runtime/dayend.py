@@ -128,8 +128,8 @@ class DayEnd:
             self._alerted = None
             return
         text = ("not flat after the flatten time: " + "; ".join(positions + orders)
-                + ". Check the Webull app: a DAY stop ends at the regular close and Webull "
-                "holds none after it")
+                + f". Check the {self.engine.broker_name} app: a DAY stop ends at the regular "
+                f"close and {self.engine.broker_name} holds none after it")
         window = timedelta(seconds=float(config.alerts.dedupe_window_seconds))
         if (self._alerted is not None and self._alerted[0] == text
                 and now - self._alerted[1] < window):

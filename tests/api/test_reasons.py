@@ -37,7 +37,7 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
     assert unread == []
 
 
-@pytest.mark.parametrize(("name", "text", "code", "params"), [
+FENCE_SHAPES = [
     ("startup-reconcile", "startup reconciliation pending", "startup_reconcile_pending", {}),
     ("broker-read-failed", "positions read failed: TimeoutError", "positions_read_failed",
      {"error": "TimeoutError"}),
@@ -110,9 +110,20 @@ def test_every_fixed_fence_text_the_engine_writes_is_recognized():
      "disk_low", {"mb": "2048"}),
     ("disk-low", "free space on the data disk unreadable (PermissionError): no new entry until "
      "it reads", "disk_unknown", {"error": "PermissionError"}),
-])
+]
+
+
+@pytest.mark.parametrize(("name", "text", "code", "params"), FENCE_SHAPES)
 def test_fence_shapes(name, text, code, params):
     assert reasons.fence_reason(name, text) == reasons.Reason(code, params)
+
+
+@pytest.mark.parametrize(("name", "text", "code", "params"),
+                         [row for row in FENCE_SHAPES if "Webull" in row[1]])
+def test_fence_shapes_read_the_same_for_any_broker_name(name, text, code, params):
+    """The texts name the broker the bot trades with; its name is no part of the code."""
+    other = text.replace("Webull", "Some Broker")
+    assert reasons.fence_reason(name, other) == reasons.Reason(code, params)
 
 
 @pytest.mark.parametrize(("name", "text"), [

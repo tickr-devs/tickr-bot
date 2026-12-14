@@ -1584,7 +1584,7 @@ def test_close_and_stop_ends_on_an_operator_fence_on_one_of_its_orders(tmp_path)
 def test_a_close_and_stop_cause_says_per_fence_what_is_true_at_the_broker():
     cause = service.stop_close_failed([("t2", Fence.MARKET_CLOSED), ("t1", Fence.EXIT_NOT_FILLED),
                                        ("t3", Fence.REPLACE_UNRESOLVED),
-                                       ("t1", Fence.UNPROTECTED_TIMEOUT)])
+                                       ("t1", Fence.UNPROTECTED_TIMEOUT)], "Webull")
     assert cause == (
         "closing order not filled for t1: it is still working at the broker and its shares are "
         "not under a stop; look in the Webull app; close not sent for t2 outside the regular "

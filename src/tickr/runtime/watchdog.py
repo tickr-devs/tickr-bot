@@ -626,6 +626,7 @@ class Watchdog:
         self.config = config
         self.sentinel = sentinel
         self.day = day
+        self.broker_name = config.broker.display_name  # the broker named in operator texts
         self.times = check_times(config, day)
         self.windows = trading_windows(day, config.session)
         last = self.windows[-1]
@@ -680,7 +681,7 @@ class Watchdog:
         except sqlite3.Error as exc:
             self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
                        f"{_ny(now)}: the bot's database is unreadable ({type(exc).__name__}); "
-                       "check the Webull app yourself")
+                       f"check the {self.broker_name} app yourself")
             return
         if kind == "boundary":
             left = [w for w, _ in trades if w is not window]
@@ -697,7 +698,8 @@ class Watchdog:
                                    "window": window, "left": len(left)})
         if left:
             self.alert(AlertKind.WATCHDOG_NOT_FLAT,
-                       f"{_ny(now)}: {text}. Open the Webull app and check the position")
+                       f"{_ny(now)}: {text}. Open the {self.broker_name} app and check the "
+                       "position")
 
     def _background_outcomes(self, flush: bool = False) -> None:
         """Journal finished background sends (Telegram); at exit wait for them first."""
@@ -750,8 +752,8 @@ class Watchdog:
             self.journal.write(CHECK, {"at": now.isoformat(), "broker_read": False,
                                        "cause": cause})
             self.alert(AlertKind.WATCHDOG_CANNOT_CHECK,
-                       f"{_ny(now)}: broker read failed ({cause}). Open the Webull app and "
-                       f"check positions and orders yourself: {self._stop_note(now)}")
+                       f"{_ny(now)}: broker read failed ({cause}). Open the {self.broker_name} "
+                       f"app and check positions and orders yourself: {self._stop_note(now)}")
             return
         left = ([f"position {p.symbol} {p.quantity}" for p in positions]
                 + [f"order {o.client_order_id} {o.symbol} {o.side} {o.order_type}"
@@ -763,7 +765,7 @@ class Watchdog:
         elif left:
             self.alert(AlertKind.WATCHDOG_NOT_FLAT,
                        f"{_ny(now)}: not flat after the flatten time: " + "; ".join(left)
-                       + ". Open the Webull app: close it by hand; "
+                       + f". Open the {self.broker_name} app: close it by hand; "
                        + self._stop_note(now))
 
     def _stop_note(self, now: datetime) -> str:
@@ -772,11 +774,12 @@ class Watchdog:
         close, none after it until the day's last close."""
         last_close = _ny(self.windows[-1].closes)
         if now < self.day.regular_open:
-            return (f"Webull holds no stop before {_ny(self.day.regular_open)}; sell before "
-                    f"{last_close}")
+            return (f"{self.broker_name} holds no stop before {_ny(self.day.regular_open)}; "
+                    f"sell before {last_close}")
         if now < self.day.regular_close:
             return f"the stop is DAY and expires at {_ny(self.day.regular_close)}"
-        return f"Webull holds no stop after {_ny(self.day.regular_close)}; sell before {last_close}"
+        return (f"{self.broker_name} holds no stop after {_ny(self.day.regular_close)}; "
+                f"sell before {last_close}")
 
     def not_running(self, now: datetime) -> str | None:
         """Why the bot does not count as running, or None when it does."""
@@ -819,7 +822,7 @@ class Watchdog:
         self.alert(AlertKind.BOT_DOWN_WITH_OPEN_TRADE,
                    f"the bot is not running ({why}) and the database shows {count} open "
                    "trade(s): "
-                   "nothing will flatten it. Open the Webull app: close by hand; "
+                   f"nothing will flatten it. Open the {self.broker_name} app: close by hand; "
                    + self._stop_note(now))
 
     def _resting(self, now: datetime) -> bool:
@@ -850,11 +853,11 @@ class Watchdog:
         if bare is None:
             act = f"close the position by hand; {self._stop_note(now)}"
         else:
-            act = (f"Webull holds no stop for {bare[0]} position(s); sell by hand before "
-                   f"{_ny(bare[1].closes)}")
+            act = (f"{self.broker_name} holds no stop for {bare[0]} position(s); sell by hand "
+                   f"before {_ny(bare[1].closes)}")
         self.alert(AlertKind.WATCHDOG_RESTART_REFUSED,
                    "the bot is not running with an open trade and the watchdog will not start "
-                   f"it: {cause}. Open the Webull app: {act}")
+                   f"it: {cause}. Open the {self.broker_name} app: {act}")
         return True
 
     def restart(self, now: datetime, why: str, count: int, *, record: Path | None = None,
@@ -898,8 +901,8 @@ class Watchdog:
         if failure is not None:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT: the bot is not running ({why}) with {count} open trade(s) and "
-                       f"the watchdog could not start it: {failure}. Open the Webull app now: "
-                       f"close the position by hand: {self._stop_note(now)}")
+                       f"the watchdog could not start it: {failure}. Open the {self.broker_name} "
+                       f"app now: close the position by hand: {self._stop_note(now)}")
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "
@@ -939,8 +942,9 @@ class Watchdog:
                 self._extended_failed.add(window.value)
                 self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                            f"URGENT: the bot is still not running ({why}) after two starts in "
-                           f"the {window}, and Webull holds no stop for {count} position(s). "
-                           "Open the Webull app now and sell by hand")
+                           f"the {window}, and {self.broker_name} holds no stop for {count} "
+                           "position(s). "
+                           f"Open the {self.broker_name} app now and sell by hand")
             return True
         if attempts and (now - attempts[-1]).total_seconds() < grace:
             return True  # the first start is still within its grace
@@ -968,13 +972,13 @@ class Watchdog:
                                      "command": list(runtime.watchdog_restart_command)})
         if failure is not None:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
-                       f"URGENT: the bot is not running ({why}) and Webull holds no stop for "
-                       f"{count} position(s) in the {window}; the watchdog could not start "
-                       f"it: {failure}. Open the Webull app now and sell by hand")
+                       f"URGENT: the bot is not running ({why}) and {self.broker_name} holds no "
+                       f"stop for {count} position(s) in the {window}; the watchdog could not "
+                       f"start it: {failure}. Open the {self.broker_name} app now and sell by hand")
         else:
             self.alert(AlertKind.WATCHDOG_RESTARTED_BOT,
-                       f"the bot was not running ({why}) and Webull holds no stop for {count} "
-                       f"position(s) in the {window}: the watchdog started the bot job "
+                       f"the bot was not running ({why}) and {self.broker_name} holds no stop for "
+                       f"{count} position(s) in the {window}: the watchdog started the bot job "
                        f"(attempt {len(attempts) + 1} of 2). It watches and exits them; new "
                        "entries stay blocked (fence watchdog-started) until you run: tickr "
                        "clear-fence watchdog-started")
@@ -993,5 +997,5 @@ class Watchdog:
         if problems:
             self.alert(AlertKind.WATCHDOG_RESTART_FAILED,
                        f"URGENT {_ny(now)}: the watchdog restarted the bot today and it did not "
-                       "flatten: " + "; ".join(problems) + ". Open the Webull app now: close "
-                       f"by hand; {self._stop_note(now)}")
+                       "flatten: " + "; ".join(problems) + f". Open the {self.broker_name} app "
+                       f"now: close by hand; {self._stop_note(now)}")
