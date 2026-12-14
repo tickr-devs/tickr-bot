@@ -142,7 +142,6 @@ class SessionConfig:
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
     watch_prints_max: int
-    extended_alive_book_max_age_seconds: Decimal
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
     extended_exit_max_offset_percent: Decimal
@@ -577,9 +576,12 @@ class MassiveConfig:
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
+    stream_silent_seconds: Decimal
     unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
+    previous_closes_read_attempts: int
+    previous_closes_resend_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -950,10 +952,6 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
                           "extended_blind_seconds")
-    if session.extended_alive_book_max_age_seconds < max(
-            session.premarket_max_quote_age_seconds, session.postmarket_max_quote_age_seconds):
-        raise ConfigError("[session] extended_alive_book_max_age_seconds must be at least "
-                          "premarket_ and postmarket_max_quote_age_seconds")
     if session.extended_exit_offset_step_percent < 0:
         raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
     if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
@@ -1103,9 +1101,12 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.rest_read_workers < 1
             or massive.bars_lane_lag_seconds < 0 or massive.bars_stale_seconds <= 0
             or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.previous_closes_read_attempts < 1
+            or massive.previous_closes_resend_seconds < 0
             or massive.lists_load_retry_seconds <= 0
             or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
+            or massive.stream_silent_seconds <= 0
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
@@ -1115,9 +1116,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
                           "and rest_read_workers at least 1, bars_lane_lag_seconds not below 0, "
                           "bars_stale_seconds above 0, lists_size and "
-                          "previous_closes_workers at least 1, lists_load_retry_seconds, "
+                          "previous_closes_workers and previous_closes_read_attempts at least 1, "
+                          "previous_closes_resend_seconds not below 0, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
-                          "stream_lag_down_seconds and unfollow_after_seconds above 0")
+                          "stream_lag_down_seconds, stream_silent_seconds and "
+                          "unfollow_after_seconds above 0")
     if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
         raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
                           "history_max_lookback_days: one history read covers the whole window")

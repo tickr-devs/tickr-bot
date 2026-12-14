@@ -260,29 +260,24 @@ regular_trail_max_spread_ratio = 0.02
 # a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
 extended_watch_max_gap_seconds = 10
 # Bot-watched stop: seconds without a usable book above the stop (usable: both sides, not crossed, spread within the
-# window's max_spread_ratio, provider time not ahead by more than [risk] max_clock_skew_seconds, and fresh or the feed
-# proven alive) and without a confirmed breach, after which the watch is blind. Not measured yet: revisit with recorded extended-hours data; read by
-# risk.watched_stop.
+# window's max_spread_ratio, provider time not ahead by more than [risk] max_clock_skew_seconds; no age limit: the book
+# is served only from a live subscription on an up, caught-up stream, and Massive sends a quote only when the NBBO
+# changes) and without a confirmed breach, after which the watch is blind. Not measured yet: revisit with recorded
+# extended-hours data; read by risk.watched_stop.
 extended_blind_seconds = 30
 # Bot-watched stop: the same limit while the Massive stream itself is down (a drop, then Massive's documented 10-30 s
 # release pause before it takes a new connection, then the reconnect): seconds without a usable book above the stop
 # after which the watch is blind and exits. 60 covers one reconnect; new entries are blocked from the drop on
 # (market-feed-down fence). Not measured yet: revisit with recorded drop and reconnect times; read by risk.watched_stop.
 extended_stream_down_blind_seconds = 60
-# Bot-watched stop: a symbol whose own newest trade of the trade's session (Massive) is at most this many seconds old is
-# proven live, so its unchanged book is a thin book, not a dead feed; without that proof the book must be fresh by its own
-# provider time (premarket_/postmarket_max_quote_age_seconds). Not measured yet: revisit with recorded
-# pre-market and post-market data; read by runtime.extended_watch.
+# Exit of a bot-watched trade with no usable book: the symbol's own newest trade of the trade's session (Massive) prices
+# the exit when it is at most this many seconds old; older, the last usable bid does. Not measured yet: revisit with
+# recorded pre-market and post-market data; read by Engine._exit_base.
 extended_liveness_seconds = 10
 # Bot-watched stop: most Massive trades kept for one watched symbol between two loop passes, count; more are lost and
 # journaled (watch-prints-lost), and a lost print is never evidence. Not measured yet: revisit with the recorded
 # losses; read by runtime.massive_feed.
 watch_prints_max = 20000
-# Bot-watched stop: oldest book, seconds from its provider time, that still counts as usable while the symbol's own trades
-# prove the feed live; older, it is not usable (the watch goes blind in its time and exits), so a book that stopped
-# moving cannot hold a trade forever while the symbol trades. Not measured yet: revisit with a measure of how long
-# pre-market and post-market books stay unchanged; read by risk.watched_stop.
-extended_alive_book_max_age_seconds = 120
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
 # percent under the base (the current usable bid, else the last usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
 # read by risk.extended_exit.
@@ -1405,6 +1400,13 @@ stream_stats_log_seconds = 60
 # lag is never read as a quiet symbol. A chosen
 # bound, not measured; read by tickr.runtime.massive_feed.
 stream_lag_down_seconds = 10
+# Seconds the whole stream may send nothing (no message of any kind on the open connection: no bar, quote, trade or
+# status) before a bot-watched stop counts it as down: the watch reads an unchanged book as current, so a connection that
+# stays open but delivers nothing would otherwise serve its last book. Between 04:00 and 20:00 ET the full market's
+# minute bars (AM.*) arrive every minute and the followed symbols' quotes in between, so a minute and a half of silence
+# means the data stopped. A chosen bound, not measured (measure the largest gap between two messages of a full day);
+# read by tickr.runtime.extended_watch.
+stream_silent_seconds = 90
 # Seconds a symbol stays followed on the stream after the last read that asked for it (a discovery pass, the extended
 # watch); then its trades and quotes are unsubscribed unless it is an open position, a working entry, a WATCH symbol, a
 # candidate or an observer symbol. Keeps the followed set to what the lists hold now: a set that only grew reached 2,944
@@ -1417,6 +1419,13 @@ grouped_daily_path = "/v2/aggs/grouped/locale/us/market/stocks"
 # Minute-aggregates reads made at once by the previous-closes job (about one per traded ticker and session); a pace for
 # one short nightly job on Massive's unmetered REST plan, not a measured limit; read by tickr.data.previous_closes.
 previous_closes_workers = 16
+# Sends in all of one previous-closes read (count) that got no answer or a 429 or 5xx answer: one lost answer among the
+# job's thousands of reads otherwise refuses the whole nightly file (a Friday 20:00 ET run failed on one URLError). Reads
+# only, so a resend changes nothing at Massive; a chosen bound, not measured; read by tickr.data.previous_closes.
+previous_closes_read_attempts = 3
+# Seconds the previous-closes job waits before it sends such a read again; a chosen pause, not measured; read by
+# tickr.data.previous_closes.
+previous_closes_resend_seconds = 5
 
 [runtime]
 # Minimum free disk space on the data_dir volume, megabytes; below it preflight fails and the running bot takes no new
