@@ -17,5 +17,6 @@
   "stop_out_streak": 1,
   "schema_version": 1,
   "settings_version": null,
-  "trade_settings_versions": []
+  "trade_settings_versions": [],
+  "broker_name": "Webull"
 }

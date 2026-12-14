@@ -134,6 +134,7 @@
  "fence_reasons": {
   "broker_fill_contradicts": [
    [
+    "broker",
     "filled",
     "quantity",
     "sent",
@@ -158,6 +159,7 @@
   ],
   "close_not_sent": [
    [
+    "broker",
     "close",
     "cutoff",
     "cutoff_seconds",
@@ -183,6 +185,7 @@
   ],
   "detail_unreadable": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -198,6 +201,7 @@
   ],
   "exit_not_filled": [
    [
+    "broker",
     "filled",
     "order",
     "quantity",
@@ -207,13 +211,16 @@
    ]
   ],
   "exit_refused_no_stop": [
-   []
+   [
+    "broker"
+   ]
   ],
   "exit_refused_stop_again": [
    []
   ],
   "extended_exit_ended": [
    [
+    "broker",
     "quantity",
     "seconds",
     "symbol"
@@ -237,16 +244,20 @@
    []
   ],
   "held_after_replace": [
-   []
+   [
+    "broker"
+   ]
   ],
   "held_outside_sessions": [
    [
+    "broker",
     "quantity",
     "symbol"
    ]
   ],
   "held_untracked_sell": [
    [
+    "broker",
     "orders",
     "symbol"
    ]
@@ -317,6 +328,7 @@
   ],
   "stop_cancel_unconfirmed": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -345,6 +357,7 @@
   ],
   "unprotected_close_by_hand": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -355,6 +368,7 @@
   ],
   "unprotected_stop_unreadable": [
    [
+    "broker",
     "seconds"
    ]
   ],
@@ -748,6 +762,7 @@
   ],
   "close_held_outside_session": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -756,6 +771,7 @@
   ],
   "close_not_sent_now": [
    [
+    "broker",
     "close",
     "cutoff",
     "cutoff_seconds",
@@ -766,6 +782,7 @@
   ],
   "close_refused_before": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -1493,6 +1510,7 @@
   ],
   "stop_close_failed": [
    [
+    "broker",
     "fences",
     "trades"
    ]
@@ -1502,6 +1520,7 @@
   ],
   "stop_close_not_filled": [
    [
+    "broker",
     "trades"
    ]
   ],
@@ -1512,6 +1531,7 @@
   ],
   "stop_close_refused": [
    [
+    "broker",
     "trades"
    ]
   ],

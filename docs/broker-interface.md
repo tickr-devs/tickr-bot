@@ -41,8 +41,9 @@ broker it trades with instead of knowing which broker that is.
 | `replaces_stops` | a working stop's price changes on a replace request | the load check: `[session] regular_stop_trails` needs it |
 
 Operator texts (fences, alerts, command refusals) name the broker from `display_name`. The API
-reads them into codes whatever that name is (`api/reasons.py` matches any name there), so a
-code never carries the broker's name.
+reads them into codes whatever that name is (`api/reasons.py` matches any name there) and passes
+the name as the code's `broker` param; GET /status carries it as `broker_name` (from the run
+facts), for the apps' own texts.
 
 What the engine still assumes of every broker, and why that stays safe: no broker stop acts
 outside the regular session (outside it the bot-watched stop protects, which needs nothing of
