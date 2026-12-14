@@ -24,8 +24,9 @@ A book served is the symbol's current NBBO, whatever its provider time: it is se
 the symbol's subscription is acknowledged and not dropped since (an unfollow or a drop removes
 it), the stream is up and caught up (`MassiveFeed.up`) and its connection is not silent
 (`MassiveFeed.silent`: no message of any kind for `[massive] stream_silent_seconds` counts as a
-drop here), and Massive sends a quote on every NBBO change, so an old one is a book that has not
-changed. A print that did not arrive is never
+drop here, and every book is forgotten, so after the silence a symbol has a book again only at
+its own next quote), and Massive sends a quote on every NBBO change, so an old one is a book
+that has not changed. A print that did not arrive is never
 evidence of anything (a drop, or more than `[session] watch_prints_max` trades between two
 passes, journaled each time).
 """
@@ -124,7 +125,10 @@ class ExtendedWatchFeed:
         for gone in set(self._newest) - wanted:
             del self._newest[gone]
         self._ahead &= wanted
-        up = self.feed.up() and not self.feed.silent()
+        silent = self.feed.silent()
+        if silent:  # nothing said whether Massive held back changes: no book until a new quote
+            self.feed.ticks.clear_books()
+        up = self.feed.up() and not silent
         self._transport(up, wanted)
         self._awaiting &= wanted
         if not up:

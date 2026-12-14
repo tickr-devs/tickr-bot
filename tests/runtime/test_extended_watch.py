@@ -183,7 +183,18 @@ def test_an_unchanged_book_is_served_whatever_its_age(rig: Rig) -> None:
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
     assert seen is not None and seen.quote is None and seen.stream_down
-    rig.market.quiet = False
+    rig.market.quiet = False  # the silence ends with another symbol's quote
+    rig.ack("XYZ")
+    rig.quote(symbol="XYZ")
+    assert rig.market.ticks.book("XYZ") is not None
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down  # the old book is gone
+    rig.quote(bid="9.79")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.79")
+    assert not seen.stream_down
     rig.market.connected = False  # a drop or a lag serves no book at all
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")

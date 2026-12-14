@@ -201,6 +201,12 @@ class BotTicks:
 
     # --- the bot side -----------------------------------------------------------------------
 
+    def clear_books(self) -> None:
+        """Forget every book while the subscriptions stay live: each symbol has a book again
+        only at its next quote (a silent connection's books are not known to be current)."""
+        with self._lock:
+            self._books.clear()
+
     def watch(self, symbols: frozenset[str], max_prints: int) -> None:
         """Keep the trades of exactly `symbols` from now on, at most `max_prints` each between
         two `take`s; a symbol no longer watched loses what was kept for it."""
