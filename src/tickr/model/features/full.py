@@ -151,6 +151,7 @@ import shutil
 import tempfile
 import threading
 import weakref
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -414,6 +415,7 @@ def _builder(day: str | None) -> SimpleNamespace:
         modules[stem] = _private_module(stem, text, modules, LIVE_SURFACE[stem])
     labels, feat = modules["l1labels"], modules["l1feat"]
     _extend_calendar(labels)
+    feat.gzip = _FAST_GZIP
     if texts["wm2tk_l1.py"] != _replaced(texts["wm2tk.py"], feat.TKPATCH):
         raise ModelRefused("table_code_replacement", "wm2tk_l1.py is not TKPATCH on wm2tk.py")
     if any(getattr(modules[s], "L", labels) is not labels for s in ("l1feat", "l1bz", "l1fl")):
@@ -434,6 +436,16 @@ def _builder(day: str | None) -> SimpleNamespace:
                            tk2=modules["l1tk2"], ref=modules["wm2ref16"], tk=modules["wm2tk_l1"],
                            w=w, table=SimpleNamespace(**table), settings=settings,
                            groups=ordered, names=names)
+
+
+def _fast_open(*args: Any, **kwargs: Any) -> Any:
+    return gzip.open(*args, **{"compresslevel": zlib.Z_BEST_SPEED, **kwargs})
+
+
+# The gzip the private l1feat writes its per-minute cut of the Benzinga files with: the same
+# records, compressed at the fastest level instead of gzip's default best. Every reader of
+# these files (l1bz.rows) decompresses them; nothing identifies them by their compressed bytes.
+_FAST_GZIP = SimpleNamespace(open=_fast_open)
 
 
 def _extend_calendar(labels: ModuleType) -> None:
@@ -552,6 +564,9 @@ class LiveContext:
         self.market_day = market_day
         self.session_policy = session_policy
         self.held = HeldFiles()
+        self.refs = HeldReference()
+        self.records = HeldRecords(code.bz.rows)
+        code.bz.rows = self.records.rows  # the private l1bz: its loaders and l1feat's cut
 
     @property
     def names(self) -> list[str]:
@@ -622,6 +637,7 @@ class LiveContext:
             raise ModelRefused("table_rows_of_another_minute", f"minute {minute}")
         cols = ["sym", *code.names]
         with base._LOCK:
+            self.records.next_close()
             work = tempfile.mkdtemp(prefix="tickr-l1feat-")
             try:
                 held = _as_received(code, inputs, limit, Path(work) / "received", self.held)
@@ -637,8 +653,9 @@ class LiveContext:
                 with _training_refusals(), contextlib.redirect_stdout(io.StringIO()):
                     out, _ = code.feat.assemble(t, prev, day, cut[0], cut[2], cut[1],
                                                 str(held.fl_facts), code.settings, work,
-                                                code.w, code.ref, code.tk)
+                                                code.w, self.refs.module(code.ref), code.tk)
             finally:
+                self.records.end_close()
                 shutil.rmtree(work, ignore_errors=True)
         return out[cols].reset_index(drop=True)
 
@@ -733,8 +750,8 @@ class HeldFiles:
                                              dir=self._folder)
         os.close(handle)
         copy = Path(copy_name)
-        if compressed:
-            with gzip.open(copy, "wt", encoding="utf-8") as f:
+        if compressed:  # read back only decompressed (l1bz.rows): the fastest level
+            with _fast_open(copy, "wt", encoding="utf-8") as f:
                 f.write(text)
         else:
             copy.write_text(text, "utf-8")
@@ -744,6 +761,100 @@ class HeldFiles:
             old[2].unlink(missing_ok=True)
         self._entries[name] = (stat, last, copy, recorded, source)
         return copy, recorded
+
+
+class HeldReference:
+    """The company reference parsed once per set of files, kept across the closes of one
+    context. The pinned `Ref.__init__` reads two disjoint file sets: the plain files (splits,
+    shares-outstanding and short-interest shards, unchanged during the session) fill
+    `sp`/`so`/`si`, and the news months fill `nw`; `Ref.add` only reads them. Each set is
+    parsed by the pinned `__init__` itself, on a folder holding that set alone, and kept while
+    its files (resolved path, size, modification time) and the sealed window stay the same;
+    the `Ref` given to the training's `assemble` is built from the two parts. A changed set is
+    parsed again (the news month cut at each mark changes every minute, the plain set does
+    not)."""
+
+    PLAIN = ("splits.jsonl", "shares-outstanding-asof*.jsonl", "short-interest*.jsonl")
+    NEWS = ("news-*.jsonl",)
+
+    def __init__(self) -> None:
+        self._parts: dict[tuple[str, ...], tuple[Any, Any]] = {}
+
+    @staticmethod
+    def _files(folder: str, patterns: tuple[str, ...]) -> list[Path]:
+        return sorted(p for pattern in patterns for p in Path(folder).glob(pattern))
+
+    def _part(self, pinned: ModuleType, folder: str, closed: Any,
+              patterns: tuple[str, ...]) -> Any:
+        files = self._files(folder, patterns)
+        key = (tuple(closed), tuple(HeldFiles._key(p) for p in files))
+        held = self._parts.get(patterns)
+        if held is not None and held[0] == key:
+            return held[1]
+        alone = tempfile.mkdtemp(prefix="tickr-ref-part-")
+        try:
+            for p in files:
+                os.symlink(p.resolve(), os.path.join(alone, p.name))
+            part = pinned.Ref(alone, closed)
+        finally:
+            shutil.rmtree(alone, ignore_errors=True)
+        self._parts[patterns] = (key, part)
+        return part
+
+    def module(self, pinned: ModuleType) -> SimpleNamespace:
+        """`pinned` (the pinned wm2ref16) with `Ref` built from the held parts."""
+        def ref(folder: str, closed: Any) -> Any:
+            plain = self._part(pinned, folder, closed, self.PLAIN)
+            news = self._part(pinned, folder, closed, self.NEWS)
+            out = pinned.Ref.__new__(pinned.Ref)
+            out.closed, out.stats = plain.closed, None
+            out.sp, out.so, out.si, out.nw = plain.sp, plain.so, plain.si, news.nw
+            return out
+
+        return SimpleNamespace(**{**vars(pinned), "Ref": ref})
+
+
+class HeldRecords:
+    """The Benzinga records parsed once and reused across the closes of one context. Every
+    close reads most lines again: the growing captured file, the received copies, the
+    training's cut of them, then its news and earnings loaders. `rows` is the pinned
+    `l1bz.rows` (each non-blank line of the gzip file as its JSON object). A file whose name
+    was read before (at this close or an earlier one) has each line parsed only the first time
+    it is met; a line already met yields its parsed object again. A file read for the first
+    time is parsed as it streams and nothing of it is kept: the files held whole after the
+    first close (the archive months) are never read again, so keeping them would only hold
+    memory. The readers (the loaders, the cut, `_held_lines`) never change a record. The lines
+    met at a close are kept for the next one; the rest are dropped when the close ends."""
+
+    def __init__(self, pinned: Any) -> None:
+        self._pinned = pinned
+        self._names: set[str] = set()
+        self._now: dict[str, Any] = {}
+        self._before: dict[str, Any] = {}
+
+    def next_close(self) -> None:
+        self._before, self._now = self._now, {}
+
+    def end_close(self) -> None:
+        self._before = {}
+
+    def rows(self, path: str) -> Any:
+        name = os.path.basename(path)
+        if name not in self._names:
+            self._names.add(name)
+            yield from self._pinned(path)
+            return
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                record = self._now.get(line)
+                if record is None:
+                    record = self._before.get(line)
+                    if record is None:
+                        record = json.loads(line)
+                    self._now[line] = record
+                yield record
 
 
 def _held_lines(lines: Any, limit: int, source: str) -> tuple[list[str], bool, int]:
@@ -805,7 +916,7 @@ def _as_received(code: SimpleNamespace, given: FullInputs, limit: int,
         if whole:
             (bz / path.name).symlink_to(held.put(path, last, "".join(kept), True)[0])
             continue
-        with gzip.open(bz / path.name, "wt", encoding="utf-8") as f:
+        with _fast_open(bz / path.name, "wt", encoding="utf-8") as f:
             f.write("".join(kept))
     ref = root / "ref"
     ref.mkdir()
