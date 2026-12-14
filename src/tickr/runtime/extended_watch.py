@@ -20,10 +20,12 @@ NBBO changes, so a quiet symbol has no book for a while after every re-subscript
 clock still runs from the last usable book above the stop, so the total never passes the
 limit).
 
-Liveness is decided per symbol: a symbol whose own newest such print is at most `[session]
-extended_liveness_seconds` old is proven live, so its unchanged book is a thin book and not a
-dead one. A print that did not arrive is never evidence of anything (a drop, or more than
-`[session] watch_prints_max` trades between two passes, journaled each time).
+A book served is the symbol's current NBBO, whatever its provider time: it is served only while
+the symbol's subscription is acknowledged and not dropped since (an unfollow or a drop removes
+it) and the stream is up and caught up (`MassiveFeed.up`), and Massive sends a quote on every
+NBBO change, so an old one is a book that has not changed. A print that did not arrive is never
+evidence of anything (a drop, or more than `[session] watch_prints_max` trades between two
+passes, journaled each time).
 """
 
 from __future__ import annotations
@@ -109,8 +111,8 @@ class ExtendedWatchFeed:
         """Take the stream's book and new prints for `symbols`. `handed`: the symbols of trades
         handed to the regular session and still watched (their prints are the regular
         session's), each with its hand-over time. `books`: symbols only followed, so their book
-        is on the stream when they are watched later, and is served alone (no prints, not
-        proven alive) for the regular session's stop trail; their prints are not kept."""
+        is on the stream when they are watched later, and is served alone (no prints) for the
+        regular session's stop trail; their prints are not kept."""
         handed = dict(handed or {})
         wanted = frozenset(symbols) | frozenset(handed)
         session = self.config.session
@@ -139,15 +141,13 @@ class ExtendedWatchFeed:
             top = newest(self._newest.get(symbol), given)
             if top is not None:
                 self._newest[symbol] = top
-            alive = top is not None and Decimal(
-                str((now - top[1]).total_seconds())) <= session.extended_liveness_seconds
             book = self.feed.ticks.book(symbol) if up else None
             if book is not None:
                 self._awaiting.discard(symbol)
-            seen[symbol] = WatchQuote(book, alive, prints=tuple(given), newest_print=top,
+            seen[symbol] = WatchQuote(book, prints=tuple(given), newest_print=top,
                                       stream_down=symbol in self._awaiting)
         for symbol in sorted(frozenset(books) - wanted):
-            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None, False,
+            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None,
                                       stream_down=not up)
         self._seen = seen
 

@@ -165,28 +165,43 @@ def test_a_quote_of_the_dropped_connection_is_never_served_after_the_reconnect(
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
 
 
-@pytest.mark.parametrize("age, alive", [(0, True), (LIVE, True), (LIVE + 1, False)])
-def test_the_newest_print_decides_liveness(rig: Rig, age: float, alive: bool) -> None:
+def test_an_unchanged_book_is_served_whatever_its_age(rig: Rig) -> None:
+    """Massive sends a quote only on an NBBO change: with the subscription live and the stream
+    up, the last quote is the current book however long ago it came (a quiet post-market)."""
+    rig.ack("ABC")
+    rig.quote(bid="9.80")
+    rig.now = NOW + timedelta(minutes=47)
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
+    assert seen.quote.provider_time == NOW and not seen.stream_down
+    rig.market.connected = False  # a drop or a lag serves no book at all
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down
+
+
+@pytest.mark.parametrize("age", [0, LIVE, LIVE + 1])
+def test_the_newest_print_is_served(rig: Rig, age: float) -> None:
     rig.ack("ABC")
     rig.feed.refresh(["ABC"])
     rig.trade("9.91", NOW - timedelta(seconds=age))
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.feed_alive is alive
+    assert seen is not None
     assert seen.newest_print == (D("9.91"), NOW - timedelta(seconds=age))
 
 
 def test_no_print_is_no_proof_and_the_newest_stays_across_passes(rig: Rig) -> None:
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
-    assert seen is not None and not seen.feed_alive and seen.newest_print is None
+    assert seen is not None and seen.newest_print is None
     rig.trade("9.91", NOW)
     rig.feed.refresh(["ABC"])
     rig.now = NOW + timedelta(seconds=LIVE + 1)
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
     assert seen is not None and seen.prints == () and seen.newest_print == (D("9.91"), NOW)
-    assert not seen.feed_alive
 
 
 def test_only_prints_of_the_trade_session_that_set_a_price(rig: Rig) -> None:
@@ -298,7 +313,7 @@ def test_a_book_only_symbol_is_followed_and_its_prints_are_not_kept(rig: Rig) ->
     rig.feed.refresh([], books=["REG"])
     seen = rig.feed.quote("REG")  # the book alone, for the regular stop trail
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.90")
-    assert seen.prints == () and seen.newest_print is None and not seen.feed_alive
+    assert seen.prints == () and seen.newest_print is None
     rig.market.connected = False
     rig.feed.refresh([], books=["REG"])
     seen = rig.feed.quote("REG")

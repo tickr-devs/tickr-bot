@@ -145,7 +145,6 @@ class SessionConfig:
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
     watch_prints_max: int
-    extended_alive_book_max_age_seconds: Decimal
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
     extended_exit_max_offset_percent: Decimal
@@ -897,10 +896,6 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
                           "extended_blind_seconds")
-    if session.extended_alive_book_max_age_seconds < max(
-            session.premarket_max_quote_age_seconds, session.postmarket_max_quote_age_seconds):
-        raise ConfigError("[session] extended_alive_book_max_age_seconds must be at least "
-                          "premarket_ and postmarket_max_quote_age_seconds")
     if session.extended_exit_offset_step_percent < 0:
         raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
     if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
