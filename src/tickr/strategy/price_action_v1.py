@@ -333,6 +333,11 @@ class PriceActionV1:
     def session_liquidity(self, session_bars: Sequence[Bar]) -> tuple[Check, ...]:
         return (dollar_volume_check(session_bars, self.settings.min_dollar_volume_usd),)
 
+    def series_liquidity(self, series: SymbolSeries) -> tuple[Check, ...]:
+        """`session_liquidity` of the session a series holds (its sums and latest bars)."""
+        return (session_dollar_volume_check(series.session_dollar_volume,
+                                            self.settings.min_dollar_volume_usd),)
+
     # A decision is built from the checks gathered so far.
     def _decide(
         self, context: SymbolContext, verdict: Verdict, checks: Sequence[Check], **fields: Any

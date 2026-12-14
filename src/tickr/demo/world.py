@@ -438,6 +438,9 @@ class Feed(FakeMarketData):
         self._call("bars", symbols)
         return [b for s in symbols for b in self.world.completed_and_current(s)[-count:]]
 
+    def _today(self, symbol: str) -> Sequence[Bar]:
+        return self.world.completed_and_current(symbol)
+
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         self._call("bars_before", symbols)
         out: list[Bar] = []

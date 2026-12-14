@@ -5,6 +5,7 @@ down."""
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
@@ -23,6 +24,7 @@ from tickr.runtime.extended_watch import (
 )
 from tickr.runtime.massive_feed import IdleFeed
 from tickr.store import Store
+from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -44,6 +46,7 @@ class Feed(IdleFeed):
     def __init__(self) -> None:
         super().__init__()
         self.connected = True
+        self.quiet = False
         self.trades_wanted: dict[str, frozenset[str]] = {}
 
     def want_trades(self, asker: str, symbols: frozenset[str]) -> None:
@@ -51,6 +54,9 @@ class Feed(IdleFeed):
 
     def up(self) -> bool:
         return self.connected
+
+    def silent(self) -> bool:
+        return self.quiet
 
 
 def ns(at: datetime) -> int:
@@ -165,28 +171,59 @@ def test_a_quote_of_the_dropped_connection_is_never_served_after_the_reconnect(
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
 
 
-@pytest.mark.parametrize("age, alive", [(0, True), (LIVE, True), (LIVE + 1, False)])
-def test_the_newest_print_decides_liveness(rig: Rig, age: float, alive: bool) -> None:
+def test_an_unchanged_book_is_served_whatever_its_age(rig: Rig) -> None:
+    """Massive sends a quote only on an NBBO change: with the subscription live and the stream
+    up, the last quote is the current book however long ago it came (a quiet post-market)."""
+    rig.ack("ABC")
+    rig.quote(bid="9.80")
+    rig.now = NOW + timedelta(minutes=47)
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.80")
+    assert seen.quote.provider_time == NOW and not seen.stream_down
+    rig.market.quiet = True  # an open connection that sends nothing counts as a drop
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down
+    rig.market.quiet = False  # the silence ends with another symbol's quote
+    rig.ack("XYZ")
+    rig.quote(symbol="XYZ")
+    assert rig.market.ticks.book("XYZ") is not None
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down  # the old book is gone
+    rig.quote(bid="9.79")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.79")
+    assert not seen.stream_down
+    rig.market.connected = False  # a drop or a lag serves no book at all
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None and seen.stream_down
+
+
+@pytest.mark.parametrize("age", [0, LIVE, LIVE + 1])
+def test_the_newest_print_is_served(rig: Rig, age: float) -> None:
     rig.ack("ABC")
     rig.feed.refresh(["ABC"])
     rig.trade("9.91", NOW - timedelta(seconds=age))
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
-    assert seen is not None and seen.feed_alive is alive
+    assert seen is not None
     assert seen.newest_print == (D("9.91"), NOW - timedelta(seconds=age))
 
 
 def test_no_print_is_no_proof_and_the_newest_stays_across_passes(rig: Rig) -> None:
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
-    assert seen is not None and not seen.feed_alive and seen.newest_print is None
+    assert seen is not None and seen.newest_print is None
     rig.trade("9.91", NOW)
     rig.feed.refresh(["ABC"])
     rig.now = NOW + timedelta(seconds=LIVE + 1)
     rig.feed.refresh(["ABC"])
     seen = rig.feed.quote("ABC")
     assert seen is not None and seen.prints == () and seen.newest_print == (D("9.91"), NOW)
-    assert not seen.feed_alive
 
 
 def test_only_prints_of_the_trade_session_that_set_a_price(rig: Rig) -> None:
@@ -298,7 +335,7 @@ def test_a_book_only_symbol_is_followed_and_its_prints_are_not_kept(rig: Rig) ->
     rig.feed.refresh([], books=["REG"])
     seen = rig.feed.quote("REG")  # the book alone, for the regular stop trail
     assert seen is not None and seen.quote is not None and seen.quote.bid == D("9.90")
-    assert seen.prints == () and seen.newest_print is None and not seen.feed_alive
+    assert seen.prints == () and seen.newest_print is None
     rig.market.connected = False
     rig.feed.refresh([], books=["REG"])
     seen = rig.feed.quote("REG")
@@ -307,3 +344,79 @@ def test_a_book_only_symbol_is_followed_and_its_prints_are_not_kept(rig: Rig) ->
     rig.feed.refresh(["REG"])  # 16:00: now watched, with the book already there
     seen = rig.feed.quote("REG")
     assert seen is not None and seen.quote is not None and seen.prints == ()
+
+
+class RestRig(Rig):
+    """A rig whose feed reads REST last NBBOs from `answers` (a symbol missing raises)."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        super().__init__(tmp_path)
+        self.answers: dict[str, Quote] = {}
+        self.asked: list[str] = []
+        self.feed = ExtendedWatchFeed(CFG, self.market, self.store, "run1", lambda: self.now,
+                                      window_of, last_quote=self.read)
+
+    def read(self, symbol: str) -> Quote:
+        self.asked.append(symbol)
+        return self.answers[symbol]
+
+    def settle(self) -> None:
+        for _ in range(500):
+            with self.feed._rest_lock:
+                if not self.feed._rest_pending:
+                    return
+            threading.Event().wait(0.01)
+        raise AssertionError("REST reads still pending")
+
+
+@pytest.fixture
+def rest_rig(tmp_path: Path):
+    r = RestRig(tmp_path)
+    yield r
+    r.store.close()
+
+
+def test_a_quiet_symbol_without_a_stream_book_gets_the_rest_last_nbbo(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    old = NOW - timedelta(minutes=47)
+    rig.answers["ABC"] = Quote("ABC", D("28.36"), D("28.90"), D(1), D(1), old, NOW)
+    rig.feed.refresh(["ABC"])  # not acknowledged yet: nothing read
+    rig.settle()
+    assert rig.asked == []
+    rig.ack("ABC")
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC"]
+    rig.feed.refresh(["ABC"])  # served from the next pass
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("28.36")
+    assert rig.asked == ["ABC"]  # a book is there: no further read
+    rig.quote(bid="28.40")
+    rig.feed.refresh(["ABC"])
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is not None and seen.quote.bid == D("28.40")
+
+
+def test_a_failed_rest_read_is_sent_again_only_after_the_retry_pause(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    rig.ack("ABC")
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC"]  # failed (no answer), not sent again at once
+    seen = rig.feed.quote("ABC")
+    assert seen is not None and seen.quote is None
+    rig.now = NOW + timedelta(seconds=float(CFG.massive.watch_rest_retry_seconds))
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == ["ABC", "ABC"]
+
+
+def test_no_rest_read_while_the_stream_is_down(rest_rig: RestRig) -> None:
+    rig = rest_rig
+    rig.ack("ABC")
+    rig.market.connected = False
+    rig.feed.refresh(["ABC"])
+    rig.settle()
+    assert rig.asked == []

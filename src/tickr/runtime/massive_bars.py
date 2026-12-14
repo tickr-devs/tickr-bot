@@ -35,10 +35,13 @@ callers' splitting (`read_without_refused`) finds it.
 
 from __future__ import annotations
 
+import bisect
 import collections
 import threading
 import time
+from array import array
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -46,7 +49,7 @@ from typing import Any
 
 from tickr.calendar import CalendarRefused, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketDataError, ScreenerSession, SymbolsRefused
+from tickr.data.base import MarketDataError, ScreenerSession, SessionRead, SymbolsRefused
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import Reference
 from tickr.types import Bar
@@ -92,21 +95,86 @@ def _bar(symbol: str, start_ms: int, row: Mapping[str, Any], keys: tuple[str, ..
                open=o, high=h, low=low, close=c, volume=v)
 
 
+VALUES = 5  # open, high, low, close, volume: numbers per bar on a tape
 AM_KEYS = ("o", "h", "l", "c", "v")  # Massive AM message: open, high, low, close, volume
 AGG_KEYS = ("o", "h", "l", "c", "v")  # Massive REST aggregate: the same letters
 
 
+class _Tape:
+    """One symbol's bars of the day as plain numbers: minute starts (Unix ms) ascending, five
+    values per bar (open, high, low, close, volume, as the message carried them) and which of
+    them were whole numbers, so a bar built from the tape equals the one built from the message
+    (`Decimal(str(value))` of the same number). About 50 bytes a bar instead of a Bar object."""
+
+    __slots__ = ("starts", "values", "whole", "revision")
+
+    def __init__(self) -> None:
+        self.starts = array("q")
+        self.values = array("d")
+        self.whole = array("B")
+        self.revision = 0  # counts the changes that were not appends at the end
+
+    def put(self, start_ms: int, values: Sequence[float], whole: int) -> None:
+        """The bar of `start_ms`: appended, or replacing the one of the same minute (unless it
+        is equal), or put in its place among later ones."""
+        n = len(self.starts)
+        if n and start_ms <= self.starts[-1]:
+            i = bisect.bisect_left(self.starts, start_ms)
+            if i < n and self.starts[i] == start_ms:
+                new = array("d", values)
+                if self.values[i * VALUES:(i + 1) * VALUES] == new and self.whole[i] == whole:
+                    return
+                self.values[i * VALUES:(i + 1) * VALUES] = new
+                self.whole[i] = whole
+                self.revision += 1
+                return
+            self.revision += 1
+            self.starts.insert(i, start_ms)
+            for k, value in enumerate(values):
+                self.values.insert(i * VALUES + k, value)
+            self.whole.insert(i, whole)
+            return
+        self.starts.append(start_ms)
+        self.values.extend(values)
+        self.whole.append(whole)
+
+    def bar(self, symbol: str, i: int) -> Bar:
+        mask = self.whole[i]
+        return Bar(symbol, datetime.fromtimestamp(self.starts[i] / 1000, UTC), *(
+            Decimal(str(int(v)) if mask >> k & 1 else str(v))
+            for k, v in enumerate(self.values[i * VALUES:(i + 1) * VALUES])))
+
+    def span(self, first_ms: int, end_ms: int) -> tuple[int, int]:
+        """Indices [i, j) of the bars starting in [first_ms, end_ms)."""
+        return (bisect.bisect_left(self.starts, first_ms),
+                bisect.bisect_left(self.starts, end_ms))
+
+
+def _numbers(symbol: str, start_ms: int, row: Mapping[str, Any],
+             keys: tuple[str, ...]) -> tuple[list[float], int]:
+    """The five values of an AM message as floats, and a mask of those that were whole
+    numbers; a value that is not a number is unreadable."""
+    values: list[float] = []
+    whole = 0
+    for k, key in enumerate(keys):
+        value = row.get(key)
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise BarsRefused("bars_unreadable", f"{symbol} at {start_ms}")
+        if isinstance(value, int):
+            whole |= 1 << k
+        values.append(float(value))
+    return values, whole
+
+
 class StreamBars:
     """Today's M1 bars from the stream and prior sessions from REST (module text). Thread safe:
-    the stream's bar lane calls `add`, `down` and `gap`; the bot loop the reads.
+    the stream's bar lane calls `add`, `down` and `gap`; the bot loop and discovery the reads.
 
-    Memory: the full market sends some million bars a day, too many to keep on the server. The
-    bars of every symbol are kept only for the last `[massive] bars_recent_minutes` minutes; a
-    symbol's whole day is kept from the first read that asks for it, for at most
-    `bars_kept_symbols` symbols (the least recently read is forgotten). That read takes the day
-    so far from one REST aggregates read up to the latest settled minute (ended
-    `bars_backfill_settle_seconds` ago) and the recent bars for every minute REST lacks, then
-    the stream keeps it."""
+    Memory: every symbol's bars of the day are kept as numbers (`_Tape`, about 50 bytes a bar:
+    some million bars a full-market day). A symbol a read asks for is kept as Bar objects too,
+    for the rest of the day (the reads serve the same objects until a bar is replaced): its day
+    so far is built from its tape, and only the holes are read from REST
+    (`[massive] rest_read_workers` reads at once)."""
 
     def __init__(self, cfg: Config, calendar: SessionCalendar, known: Callable[[str], bool],
                  reference: Reference | None = None,
@@ -118,16 +186,12 @@ class StreamBars:
         self.clock = clock
         self._lock = threading.Lock()
         self._day = self._today()
-        self._recent: dict[int, dict[str, Bar]] = {}  # minute start ms -> symbol -> bar
-        self._kept: dict[str, dict[int, Bar]] = {}  # symbol -> minute start ms -> bar
+        self._tapes: dict[str, _Tape] = {}  # every symbol of the day
         self._latest_ms: int | None = None
         self._arrived_ns: int | None = None  # receipt of the latest bar of any symbol
         # the bot starts mid-day: everything before the first bar it receives is a hole
         self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
-        self._ready: set[str] = set()  # kept symbols whose day so far has been read
-        self._used: dict[str, int] = {}  # kept symbol -> number of the read that last used it
-        self._reads = 0
         self.counts: collections.Counter[str] = collections.Counter()
 
     # --- the stream side (model.stream.GapBarSink) ------------------------------------------
@@ -149,24 +213,22 @@ class StreamBars:
         except (KeyError, TypeError, ValueError) as exc:
             raise ModelRefused("stream_message_unreadable", "an AM message") from exc
         try:
-            bar = _bar(symbol, start_ms, message, AM_KEYS)
+            values, whole = _numbers(symbol, start_ms, message, AM_KEYS)
         except BarsRefused as exc:
             raise ModelRefused("stream_message_unreadable", exc.detail) from exc
-        day = ny_date_of(bar.start)
+        day = ny_date_of(datetime.fromtimestamp(start_ms / 1000, UTC))
         with self._lock:
             self._follow_clock()
             if day != self._day:  # an earlier day, or one ahead of the clock: never served
                 self.counts["bars_not_today"] += 1
                 return
             self._arrived_ns = arrived
-            self._recent.setdefault(start_ms, {})[symbol] = bar
-            if symbol in self._kept:
-                self._kept[symbol][start_ms] = bar
+            tape = self._tapes.get(symbol)
+            if tape is None:
+                tape = self._tapes[symbol] = _Tape()
+            tape.put(start_ms, values, whole)
             if self._latest_ms is None or start_ms > self._latest_ms:
                 self._latest_ms = start_ms
-                oldest = start_ms - (self.m.bars_recent_minutes - 1) * MS_PER_MINUTE
-                for minute in [m for m in self._recent if m < oldest]:
-                    del self._recent[minute]
             for hole in self._holes:
                 if hole.last_ms is None and hole.up_ns is not None and arrived >= hole.up_ns:
                     hole.last_ms = max(start_ms, hole.first_ms)
@@ -186,9 +248,7 @@ class StreamBars:
         day's start."""
         open_hole = next((h for h in self._holes if h.last_ms is None), None)
         self._day, self._latest_ms = day, None
-        self._recent, self._kept, self._repaired, self._holes = {}, {}, {}, []
-        self._ready = set()
-        self._used = {}
+        self._tapes, self._repaired, self._holes = {}, {}, []
         if open_hole is not None:
             self._holes.append(Hole(self._day_start_ms(), open_hole.down_ns, open_hole.cause,
                                     up_ns=open_hole.up_ns))
@@ -243,6 +303,23 @@ class StreamBars:
                 out.append(_bar(symbol, row["t"], row, AGG_KEYS))
         return sorted(out, key=lambda b: b.start)
 
+    def _aggregate_numbers(self, symbol: str, first_ms: int,
+                           last_ms: int) -> list[tuple[int, list[float], int]]:
+        """`_aggregates` as tape numbers: (minute start ms, values, whole-number mask)."""
+        path = AGGS_PATH.format(symbol=symbol, start=first_ms, end=last_ms)
+        try:
+            rows = self.reference.listing(path, {"adjusted": "false", "sort": "asc"})
+        except ModelRefused as exc:
+            raise BarsRefused("bars_backfill_failed", f"{symbol}: {exc.cause}") from exc
+        out = []
+        for row in rows:
+            if not isinstance(row, Mapping) or isinstance(row.get("t"), bool) or not isinstance(
+                    row.get("t"), int):
+                raise BarsRefused("bars_unreadable", f"{symbol}: an aggregate without a time")
+            if first_ms <= row["t"] <= last_ms:
+                out.append((row["t"], *_numbers(symbol, row["t"], row, AGG_KEYS)))
+        return sorted(out, key=lambda r: r[0])
+
     def _settled_ms(self) -> int:
         """The latest minute start whose minute ended `bars_backfill_settle_seconds` ago."""
         now_ms = self.clock() // NS_PER_MS
@@ -250,59 +327,53 @@ class StreamBars:
         return (now_ms - MS_PER_MINUTE - settle_ms) // MS_PER_MINUTE * MS_PER_MINUTE
 
     def _prepare(self, symbols: Sequence[str]) -> date:
-        """Every hole due and every symbol kept with its day so far, or a refusal (class and
-        module text). Returns the day the bars are of."""
+        """Every hole settled and repaired for every symbol of `symbols` (its REST bars put on
+        the symbol's tape), or a refusal (class and module text). Returns the day the bars are
+        of."""
         settled = self._settled_ms()
         with self._lock:
             self._follow_clock()
             day, holes = self._day, list(enumerate(self._holes))
-            first_ms = self._day_start_ms()
         for _, hole in holes:
             if hole.last_ms is None or hole.last_ms > settled:
                 raise BarsRefused("bars_gap", f"{hole.cause} from {hole.first_ms}")
-        for symbol in symbols:
-            with self._lock:
-                if self._day != day:
-                    raise BarsRefused("bars_gap", "the day turned during the read")
-                fresh = symbol not in self._kept
-                if not fresh and symbol not in self._ready:
-                    raise BarsRefused("bars_gap", f"{symbol}: its day is being read")
-                due = [(i, h) for i, h in holes if i not in self._repaired.get(symbol, set())]
-                if fresh:  # the stream keeps it from now, with its recent minutes
-                    self._kept[symbol] = {m: bars[symbol] for m, bars in self._recent.items()
-                                          if symbol in bars}
-            if fresh:  # and the day so far up to `settled` from REST, which wins where it has
-                # the minute; a minute it lacks keeps the stream's bar
-                try:
-                    fetched = self._aggregates(symbol, first_ms, settled)
-                except BarsRefused:
-                    with self._lock:
-                        self._kept.pop(symbol, None)
-                    raise
-                with self._lock:
-                    if self._day != day:
-                        raise BarsRefused("bars_gap", "the day turned during the read")
-                    kept = self._kept.get(symbol)
-                    if kept is None:  # forgotten during the REST read: its recent bars went
-                        raise BarsRefused("bars_gap", f"{symbol}: forgotten while read")
-                    for bar in fetched:
-                        kept[int(bar.start.timestamp() * 1000)] = bar
-                    self._repaired[symbol] = {i for i, _ in holes}
-                    self._ready.add(symbol)
-                continue
-            for index, hole in due:  # a hole after the symbol was kept
-                assert hole.last_ms is not None  # every hole is due here
-                fetched = self._aggregates(symbol, hole.first_ms, hole.last_ms)
-                with self._lock:
-                    if self._day != day:
-                        raise BarsRefused("bars_gap", "the day turned during the read")
-                    kept = self._kept.get(symbol)
-                    if kept is None:  # forgotten during the REST read: the next read is a first
-                        raise BarsRefused("bars_gap", f"{symbol}: forgotten while read")
-                    for bar in fetched:  # a delivered bar REST lacks stays
-                        kept[int(bar.start.timestamp() * 1000)] = bar
-                    self._repaired.setdefault(symbol, set()).add(index)
+        with self._lock:
+            jobs = [(symbol, i, h) for symbol in dict.fromkeys(symbols)
+                    for i, h in holes if i not in self._repaired.get(symbol, set())]
+
+        def repair(job: tuple[str, int, Hole]) -> list[tuple[int, list[float], int]] | BarsRefused:
+            symbol, _, hole = job
+            assert hole.last_ms is not None  # every hole is due here
+            try:
+                return self._aggregate_numbers(symbol, hole.first_ms, hole.last_ms)
+            except BarsRefused as exc:
+                return exc
+
+        results = self._parallel(repair, jobs)
+        failed: BarsRefused | None = None
+        with self._lock:
+            if self._day != day:
+                raise BarsRefused("bars_gap", "the day turned during the read")
+            for (symbol, index, _), got in zip(jobs, results, strict=True):
+                if isinstance(got, BarsRefused):
+                    failed = failed or got
+                    continue
+                tape = self._tapes.get(symbol)
+                if tape is None:
+                    tape = self._tapes[symbol] = _Tape()
+                for start_ms, values, whole in got:  # REST wins where it has the minute; a
+                    tape.put(start_ms, values, whole)  # delivered bar it lacks stays
+                self._repaired.setdefault(symbol, set()).add(index)
+        if failed is not None:
+            raise failed
         return day
+
+    def _parallel(self, read: Callable[[Any], Any], jobs: Sequence[Any]) -> list[Any]:
+        """`read` of every job, `[massive] rest_read_workers` at a time, in the jobs' order."""
+        if len(jobs) <= 1 or self.m.rest_read_workers <= 1:
+            return [read(job) for job in jobs]
+        with ThreadPoolExecutor(min(self.m.rest_read_workers, len(jobs))) as pool:
+            return list(pool.map(read, jobs))
 
     def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
@@ -319,38 +390,46 @@ class StreamBars:
                   ScreenerSession.REGULAR: (market.regular_open, market.regular_close),
                   ScreenerSession.POST: (market.regular_close, market.extended_close)}
         start, end = bounds[session]
+        first_ms, end_ms = (int(start.timestamp() * 1000), int(end.timestamp() * 1000))
         out: list[Bar] = []
         with self._lock:
             for symbol in symbols:
-                own = sorted((b for b in self._kept.get(symbol, {}).values()
-                              if start <= b.start < end), key=lambda b: b.start)
-                out.extend(own[-count:] if count > 0 else [])
-            self._evict(symbols)
+                tape = self._tapes.get(symbol)
+                if tape is None or count <= 0:
+                    continue
+                i, j = tape.span(first_ms, end_ms)
+                out.extend(tape.bar(symbol, k) for k in range(max(i, j - count), j))
         return out
 
-    def _evict(self, symbols: Sequence[str]) -> None:
-        """Under the lock: the symbols just read are the most recently used; beyond
-        `[massive] bars_kept_symbols` the least recently read ones (never those of this read,
-        nor one whose first read is still in its REST call) are forgotten, to be read again
-        from REST when asked."""
-        self._reads += 1
-        for symbol in symbols:
-            self._used[symbol] = self._reads
-        over = len(self._kept) - self.m.bars_kept_symbols
-        if over <= 0:
-            return
-        asked = set(symbols)
-        for symbol in sorted((s for s in self._kept if s not in asked and s in self._ready),
-                             key=lambda s: self._used.get(s, 0))[:over]:
-            del self._kept[symbol]
-            self._ready.discard(symbol)
-            self._repaired.pop(symbol, None)
-            self._used.pop(symbol, None)
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        """Per symbol, its bars that start at or after `start` and whose minute ended by
+        `until`, read from where the caller is: `since[symbol]` = (revision, count) of the
+        caller's last read of the same span start; when the revision is still the tape's, only
+        the bars after those `count` are built, else all of them. Refused like `bars`."""
+        self._check_known(symbols)
+        self._prepare(symbols)
+        first_ms = int(start.timestamp() * 1000)
+        end_ms = int((until - timedelta(minutes=1)).timestamp() * 1000) + 1
+        out: dict[str, SessionRead] = {}
+        with self._lock:
+            for symbol in symbols:
+                tape = self._tapes.get(symbol)
+                if tape is None:
+                    out[symbol] = SessionRead(0, 0, 0, ())
+                    continue
+                i, j = tape.span(first_ms, end_ms)
+                revision, held = since.get(symbol, (-1, 0))
+                first = held if revision == tape.revision and held <= j - i else 0
+                out[symbol] = SessionRead(tape.revision, j - i, first, tuple(
+                    tape.bar(symbol, k) for k in range(i + first, j)))
+        return out
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         """Up to `count` regular-session bars per symbol starting strictly before the aware
         `end`, oldest first per symbol, from REST aggregates over the
-        `[massive] bars_before_lookback_days` calendar days before `end`."""
+        `[massive] bars_before_lookback_days` calendar days before `end`, `[massive]
+        rest_read_workers` symbols read at once."""
         if end.tzinfo is None or end.utcoffset() is None:
             raise ValueError(f"naive end time {end!r}")
         self._check_known(symbols)
@@ -359,9 +438,20 @@ class StreamBars:
                        * 1000)
         days: dict[date, MarketDay | None] = {}
         out: list[Bar] = []
-        for symbol in symbols:
+
+        def read(symbol: str) -> list[Bar] | BarsRefused:
+            try:
+                return self._aggregates(symbol, first_ms, last_ms)
+            except BarsRefused as exc:
+                return exc
+
+        answers = self._parallel(read, list(symbols))  # `rest_read_workers` at once
+        for answer in answers:  # the first refusal in the symbols' order, as one by one
+            if isinstance(answer, BarsRefused):
+                raise answer
+        for fetched in answers:
             own = []
-            for bar in self._aggregates(symbol, first_ms, last_ms):
+            for bar in fetched:
                 day = ny_date_of(bar.start)
                 if day not in days:
                     try:

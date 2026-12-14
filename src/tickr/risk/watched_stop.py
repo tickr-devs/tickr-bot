@@ -4,9 +4,10 @@ post-market (F7), so the bot checks each extended trade's stop price itself on e
 
 `watch` is one check of one trade: pure, no I/O. It answers HOLD (nothing to do), BREACH
 (request the exit) or BLIND (fence entries, alert, exit from the last usable bid). The caller
-owns the state between checks and supplies `feed_alive`: whether the symbol is proven alive on
-the stream (its newest print is recent), so a thin book that has not changed is not mistaken for
-a dead feed.
+owns the state between checks. The book it supplies is the stream's current NBBO: it is served
+only while the symbol's subscription is acknowledged and the stream is up and caught up
+(`runtime.extended_watch`), and Massive sends a quote only when the NBBO changes, so an old
+provider time is an unchanged book, not a dead one. A dropped or lagging stream serves no book.
 """
 
 from __future__ import annotations
@@ -31,14 +32,13 @@ class Watch(StrEnum):
 
 @dataclass(frozen=True)
 class WatchQuote:
-    """What the engine watches one symbol with, all from the L1 stream: its latest book,
-    whether the symbol is proven alive (its newest print is recent, so an unchanged book is a
-    thin one, not a dead one), the prints of the trade's session that arrived since the last
-    pass, each (price, time), and its newest such print (an exit's price when the book is not
-    usable). A print that did not arrive is never evidence of anything."""
+    """What the engine watches one symbol with, all from the L1 stream: its current book (None
+    while its subscription is not live or the stream is down or behind), the prints of the
+    trade's session that arrived since the last pass, each (price, time), and its newest such
+    print (an exit's price when the book is not usable). A print that did not arrive is never
+    evidence of anything."""
 
     quote: Quote | None
-    feed_alive: bool
     prints: tuple[tuple[Decimal, datetime], ...] = ()
     newest_print: tuple[Decimal, datetime] | None = None
     stream_down: bool = False  # the stream itself is down: no book can arrive until it is back
@@ -46,45 +46,42 @@ class WatchQuote:
 
 @dataclass(frozen=True)
 class WatchLimits:
-    max_quote_age_seconds: Decimal
+    # None: no age limit, the book is the stream's current NBBO whatever its provider time.
+    max_quote_age_seconds: Decimal | None
     max_clock_skew_seconds: Decimal
     max_spread_ratio: Decimal
     confirm_checks: int
     max_gap_seconds: Decimal
     blind_seconds: Decimal
     stream_down_blind_seconds: Decimal
-    alive_book_max_age_seconds: Decimal
 
 
 def watch_limits(kind: WindowKind, config: Config) -> WatchLimits:
-    """The watch limits of an extended window; the regular window has a broker stop."""
+    """The watch limits of an extended window; the regular window has a broker stop. No quote
+    age limit: the watched book is the stream's current NBBO (module text)."""
     session = config.session
     if kind is WindowKind.PRE:
-        age, spread = session.premarket_max_quote_age_seconds, session.premarket_max_spread_ratio
+        spread = session.premarket_max_spread_ratio
     elif kind is WindowKind.POST:
-        age, spread = (session.postmarket_max_quote_age_seconds,
-                       session.postmarket_max_spread_ratio)
+        spread = session.postmarket_max_spread_ratio
     else:
         raise ValueError(f"no bot-watched stop in the {kind} window: it has a broker stop")
-    return WatchLimits(age, config.risk.max_clock_skew_seconds, spread,
+    return WatchLimits(None, config.risk.max_clock_skew_seconds, spread,
                        session.extended_stop_confirm_checks,
                        session.extended_watch_max_gap_seconds, session.extended_blind_seconds,
-                       session.extended_stream_down_blind_seconds,
-                       session.extended_alive_book_max_age_seconds)
+                       session.extended_stream_down_blind_seconds)
 
 
 def regular_trail_limits(config: Config) -> WatchLimits:
     """The book limits a regular-session stop trail (`Engine._trail_broker`) reads its bid
-    with: `[risk]` quote age and clock skew, `[session] regular_trail_max_spread_ratio`, and an
-    unchanged book no older than the quote age even while the symbol trades. The watch fields
-    it does not use keep the extended values."""
+    with: `[risk]` quote age and clock skew and `[session] regular_trail_max_spread_ratio`. The
+    watch fields it does not use keep the extended values."""
     session, risk = config.session, config.risk
     return WatchLimits(risk.max_quote_age_seconds, risk.max_clock_skew_seconds,
                        session.regular_trail_max_spread_ratio,
                        session.extended_stop_confirm_checks,
                        session.extended_watch_max_gap_seconds, session.extended_blind_seconds,
-                       session.extended_stream_down_blind_seconds,
-                       risk.max_quote_age_seconds)
+                       session.extended_stream_down_blind_seconds)
 
 
 @dataclass(frozen=True)
@@ -116,12 +113,10 @@ class WatchResult:
     state: WatchState
 
 
-def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
-                 feed_alive: bool) -> str | None:
+def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits) -> str | None:
     """Why `quote` is not a usable book, or None. Usable: both sides present and not crossed,
-    spread within the window's ceiling, and fresh by provider time unless the feed is proven
-    alive (then an old quote is an unchanged book, not a dead one, up to
-    `alive_book_max_age_seconds`)."""
+    spread within the window's ceiling, provider time not ahead of our clock by more than the
+    skew, and no older than `max_quote_age_seconds` when the limits set one."""
     if quote is None:
         return "no quote"
     if quote.bid <= 0 or quote.ask <= 0:
@@ -134,15 +129,13 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits,
     age = Decimal(str((now - quote.provider_time).total_seconds()))
     if -age > lim.max_clock_skew_seconds:
         return f"provider time {-age} s ahead of our clock > {lim.max_clock_skew_seconds} s"
-    if age > lim.max_quote_age_seconds and not feed_alive:
-        return f"quote {age} s old > {lim.max_quote_age_seconds} s and the feed is not alive"
-    if age > lim.alive_book_max_age_seconds:
-        return f"quote {age} s old > {lim.alive_book_max_age_seconds} s though the symbol trades"
+    if lim.max_quote_age_seconds is not None and age > lim.max_quote_age_seconds:
+        return f"quote {age} s old > {lim.max_quote_age_seconds} s"
     return None
 
 
 def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
-          state: WatchState, lim: WatchLimits, *, feed_alive: bool,
+          state: WatchState, lim: WatchLimits, *,
           prints: Sequence[tuple[Decimal, datetime]] = (),
           newest_print: tuple[Decimal, datetime] | None = None,
           stream_down: bool = False) -> WatchResult:
@@ -164,7 +157,7 @@ def watch(stop_price: Decimal, quote: Quote | None, now: datetime, mono: float,
     gap = None if state.last_check is None else mono - state.last_check
     outage = state.after_outage
     state = replace(state, last_check=mono, after_outage=False)
-    refusal = book_refusal(quote, now, lim, feed_alive)
+    refusal = book_refusal(quote, now, lim)
     if refusal is None:
         assert quote is not None
         state = replace(state, last_usable=mono, last_usable_bid=quote.bid,

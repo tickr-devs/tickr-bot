@@ -3,7 +3,6 @@ at start and after a drop repaired from REST aggregates, sessions, refusals."""
 
 from __future__ import annotations
 
-import dataclasses
 import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
@@ -16,7 +15,7 @@ from tickr import config
 from tickr.calendar import SessionCalendar
 from tickr.data.base import ScreenerSession, SymbolsRefused
 from tickr.model.errors import ModelRefused
-from tickr.runtime.massive_bars import BarsRefused, StreamBars
+from tickr.runtime.massive_bars import AM_KEYS, BarsRefused, StreamBars, _bar
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -178,25 +177,56 @@ def test_sessions_split_the_day() -> None:
     assert bars.bars(["AAA"], 5, session=ScreenerSession.POST) == []
 
 
-def test_only_recent_minutes_are_kept_for_symbols_not_asked() -> None:
+def test_a_symbol_not_asked_before_gets_its_whole_day_from_the_stream() -> None:
+    """Every symbol's bars are kept from the stream all day: a first read takes them, and only
+    the start hole (before the first bar received) is read from REST."""
     t0 = PRE_OPEN + timedelta(hours=1)
     bars, rest, clock = make(t0)
+    rest.put("BBB", PRE_OPEN, 0.5)
     for minute in range(10):
         at = t0 + timedelta(minutes=minute)
         bars.add(am("BBB", at, 1.0 + minute), ns(at) + 61 * NS)
     clock.at = t0 + timedelta(minutes=10, seconds=10)
     got = bars.bars(["BBB"], 20, session=ScreenerSession.PRE)
-    # REST (empty here) up to the settled minute 8; the stream's last 5 minutes fill what REST
-    # lacks
-    assert [b.close for b in got] == [D(str(6.0 + m)) for m in range(5)]
-    assert rest.calls == [("BBB", ms(PRE_OPEN), ms(t0 + timedelta(minutes=8)))]
+    assert [b.close for b in got] == [D("0.5"), *(D(str(1.0 + m)) for m in range(10))]
+    assert rest.calls == [("BBB", ms(PRE_OPEN), ms(t0))]
+
+
+def test_a_bar_from_the_tape_equals_the_one_from_the_message() -> None:
+    """Whole numbers stay whole ("5", not "5.0"), a later bar of a minute replaces it, and a
+    minute that arrives late goes in its place."""
+    t0 = PRE_OPEN + timedelta(hours=1)
+    bars, _, clock = make(t0)
+    message = {**am("BBB", t0, 2.5, volume=300), "o": 2, "h": 3, "l": 1.25, "c": 2.5}
+    bars.add(message, ns(t0) + 61 * NS)
+    third = am("BBB", t0 + timedelta(minutes=2), 4.0)
+    bars.add(third, ns(t0) + 181 * NS)
+    second = am("BBB", t0 + timedelta(minutes=1), 3.0)
+    bars.add(am("BBB", t0 + timedelta(minutes=1), 9.0), ns(t0) + 121 * NS)
+    bars.add(second, ns(t0) + 122 * NS)  # replaces 9.0
+    clock.at = t0 + timedelta(minutes=4)
+    got = bars.bars(["BBB"], 10, session=ScreenerSession.PRE)
+    assert got == [_bar("BBB", m["s"], m, AM_KEYS) for m in (message, second, third)]
+    assert str(got[0].open) == "2" and str(got[0].low) == "1.25" and str(got[0].volume) == "300"
+
+
+def test_history_reads_go_out_in_parallel_in_the_symbols_order() -> None:
+    bars, rest, _ = make(PRE_OPEN + timedelta(hours=1), frozenset({"AAA", "BBB", "CCC"}))
+    before = datetime(2026, 12, 4, 14, 30, tzinfo=UTC)  # Friday 09:30 ET
+    for symbol, close in (("AAA", 1.0), ("BBB", 2.0), ("CCC", 3.0)):
+        rest.put(symbol, before, close)
+    got = bars.bars_before(["CCC", "AAA", "BBB"], before + timedelta(minutes=1), 5)
+    assert [(b.symbol, b.close) for b in got] == [("CCC", D("3.0")), ("AAA", D("1.0")),
+                                                   ("BBB", D("2.0"))]
+    assert sorted(c[0] for c in rest.calls) == ["AAA", "BBB", "CCC"]
 
 
 def test_a_new_day_drops_yesterday() -> None:
     t0 = PRE_OPEN + timedelta(hours=1)
     bars, rest, clock = started(t0)
     tomorrow = t0 + timedelta(days=1)
-    both(bars, rest, "AAA", tomorrow, 9.0, ns(tomorrow))
+    clock.at = tomorrow + timedelta(seconds=61)  # the stream sends a minute after it ends
+    both(bars, rest, "AAA", tomorrow, 9.0, ns(clock.at))
     clock.at = tomorrow + timedelta(minutes=2)
     got = bars.bars(["AAA"], 5, session=ScreenerSession.PRE)
     assert [b.close for b in got] == [D("9.0")]
@@ -262,65 +292,33 @@ def test_a_delivered_bar_stays_when_rest_lacks_its_minute() -> None:
     assert [b.close for b in got] == [D("5.0"), D("6.0")]
 
 
-def test_kept_symbols_are_bounded_least_recently_read_out() -> None:
+def test_session_bars_are_read_from_where_the_caller_is() -> None:
+    """Only the bars after the caller's position are built while nothing before it changed; a
+    replaced or late minute changes the revision and the whole span is read again; a minute
+    not ended by `until` is not served."""
     t0 = PRE_OPEN + timedelta(hours=1)
-    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=2))
-    rest, clock = Rest(), Clock(t0)
-    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
-    bars.add(am("AAA", t0, 1.0), ns(t0) + NS)
-    clock.at = t0 + timedelta(minutes=2)
-    for symbol in ("AAA", "BBB", "AAA", "CCC"):
-        bars.bars([symbol], 1, session=ScreenerSession.PRE)
-    assert set(bars._kept) == {"AAA", "CCC"}  # BBB was read least recently
-    calls = len(rest.calls)
-    bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
-    assert len(rest.calls) == calls + 1  # read again from REST
+    bars, _, clock = make(t0)
+    for minute in range(3):
+        at = t0 + timedelta(minutes=minute)
+        bars.add(am("BBB", at, 1.0 + minute), ns(at) + 61 * NS)
+    clock.at = t0 + timedelta(minutes=4)
+    first = bars.session_bars(["BBB"], t0, t0 + timedelta(minutes=2), {})["BBB"]
+    assert (first.count, first.first, [b.close for b in first.bars]) == (2, 0, [D("1.0"),
+                                                                              D("2.0")])
+    since = {"BBB": (first.revision, first.count)}
+    later = bars.session_bars(["BBB"], t0, t0 + timedelta(minutes=3), since)["BBB"]
+    assert (later.revision, later.count, later.first) == (first.revision, 3, 2)
+    assert [b.close for b in later.bars] == [D("3.0")]
+    bars.add(am("BBB", t0 + timedelta(minutes=1), 2.5), ns(t0) + 200 * NS)  # a revised minute
+    again = bars.session_bars(["BBB"], t0, t0 + timedelta(minutes=3),
+                              {"BBB": (later.revision, later.count)})["BBB"]
+    assert again.revision != later.revision and again.first == 0
+    assert [b.close for b in again.bars] == [D("1.0"), D("2.5"), D("3.0")]
+    same = bars.session_bars(["BBB"], t0, t0 + timedelta(minutes=3),
+                             {"BBB": (again.revision, again.count)})["BBB"]
+    assert (same.first, same.bars) == (3, ())
+    assert bars.session_bars(["AAA"], t0, clock_time(clock), {})["AAA"].count == 0
 
 
-def test_a_symbol_in_its_first_read_is_never_evicted() -> None:
-    t0 = PRE_OPEN + timedelta(hours=1)
-    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=1))
-    rest, clock = Rest(), Clock(t0)
-    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
-    bars.add(am("AAA", t0, 1.0), ns(t0) + NS)
-    clock.at = t0 + timedelta(minutes=2)
-    bars.bars(["AAA"], 1, session=ScreenerSession.PRE)
-    listing = rest.listing
-
-    def slow(path: str, query: dict[str, str]) -> list[dict[str, Any]]:
-        if "/XXX/" in path:  # another reader ends while XXX's REST read is out
-            bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
-            assert "XXX" in bars._kept
-        return listing(path, query)
-
-    rest.listing = slow  # type: ignore[method-assign]
-    bars.bars(["XXX"], 1, session=ScreenerSession.PRE)
-    assert "XXX" in bars._ready
-
-
-def test_a_symbol_forgotten_during_its_repair_is_refused_then_read_afresh() -> None:
-    t0 = PRE_OPEN + timedelta(hours=1)
-    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive, bars_kept_symbols=1))
-    rest, clock = Rest(), Clock(t0)
-    bars = StreamBars(cfg, CALENDAR, lambda s: True, reference=rest, clock=clock)
-    both(bars, rest, "AAA", t0, 1.0, ns(t0) + NS)
-    clock.at = t0 + timedelta(minutes=2)
-    bars.bars(["AAA"], 5, session=ScreenerSession.PRE)
-    down = ns(clock.at)
-    bars.down(down, "closed")
-    bars.gap(down, down + NS, "closed")
-    both(bars, rest, "AAA", t0 + timedelta(minutes=3), 2.0, down + 2 * NS)
-    clock.at = t0 + timedelta(minutes=5)
-    listing = rest.listing
-
-    def racing(path: str, query: dict[str, str]) -> list[dict[str, Any]]:
-        if "/AAA/" in path and "BBB" not in bars._kept:  # another read forgets AAA meanwhile
-            bars.bars(["BBB"], 1, session=ScreenerSession.PRE)
-        return listing(path, query)
-
-    rest.listing = racing  # type: ignore[method-assign]
-    with pytest.raises(BarsRefused):
-        bars.bars(["AAA"], 5, session=ScreenerSession.PRE)
-    rest.listing = listing  # type: ignore[method-assign]
-    got = bars.bars(["AAA"], 5, session=ScreenerSession.PRE)  # a fresh first read
-    assert [b.close for b in got] == [D("1.0"), D("2.0")]
+def clock_time(clock: Clock) -> datetime:
+    return clock.at

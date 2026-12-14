@@ -22,9 +22,6 @@ from typing import Any, get_type_hints
 
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
-# Minutes runtime.massive_bars keeps beyond the backfill settle: the settled minute itself, the
-# minute in progress, and the one whose bars may still be arriving (structural, not tunable).
-BARS_RECENT_MARGIN_MINUTES = 3
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -145,7 +142,6 @@ class SessionConfig:
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
     watch_prints_max: int
-    extended_alive_book_max_age_seconds: Decimal
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
     extended_exit_max_offset_percent: Decimal
@@ -414,8 +410,6 @@ class MarketDataConfig:
     discovery_first_book_wait_seconds: Decimal
     discovery_first_book_poll_seconds: Decimal
     symbols_per_pass: int
-    max_candidates_per_minute: int
-    max_bar_symbols_per_pass: int
     bars_per_symbol: int
     history_max_lookback_days: int
     history_sessions: int
@@ -550,9 +544,8 @@ class MassiveConfig:
     stream_release_pause_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
-    bars_recent_minutes: int
     bars_before_lookback_days: int
-    bars_kept_symbols: int
+    rest_read_workers: int
     bars_lane_lag_seconds: Decimal
     bars_stale_seconds: Decimal
     calendar_lookback_days: int
@@ -586,9 +579,15 @@ class MassiveConfig:
     discovery_follow_max_lag_seconds: Decimal
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
+    stream_silent_seconds: Decimal
+    watch_rest_workers: int
+    watch_rest_retry_seconds: Decimal
+    watch_rest_timeout_seconds: int
     unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
+    previous_closes_read_attempts: int
+    previous_closes_resend_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -997,10 +996,6 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if session.extended_stream_down_blind_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] extended_stream_down_blind_seconds must be at least "
                           "extended_blind_seconds")
-    if session.extended_alive_book_max_age_seconds < max(
-            session.premarket_max_quote_age_seconds, session.postmarket_max_quote_age_seconds):
-        raise ConfigError("[session] extended_alive_book_max_age_seconds must be at least "
-                          "premarket_ and postmarket_max_quote_age_seconds")
     if session.extended_exit_offset_step_percent < 0:
         raise ConfigError("[session] extended_exit_offset_step_percent must not be negative")
     if not 0 < session.extended_exit_reprice_seconds <= session.extended_exit_slow_seconds:
@@ -1099,9 +1094,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[market_data] failure_detail_max_chars must be at least 1")
     if md.history_memory_symbols < 1:
         raise ConfigError("[market_data] history_memory_symbols must be at least 1")
-    if not 1 <= md.max_candidates_per_minute <= md.history_memory_symbols:
-        raise ConfigError("[market_data] max_candidates_per_minute must be at least 1 and at "
-                          "most history_memory_symbols")
     if md.history_cache_max_age_days < 1:
         raise ConfigError("[market_data] history_cache_max_age_days must be at least 1 (today's "
                           "cache is in use)")
@@ -1154,15 +1146,17 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
             or massive.bars_backfill_settle_seconds < 0 or massive.bars_before_lookback_days < 1
-            or massive.bars_kept_symbols < 1
+            or massive.rest_read_workers < 1
             or massive.bars_lane_lag_seconds < 0 or massive.bars_stale_seconds <= 0
-            or massive.bars_recent_minutes * SECONDS_PER_MINUTE
-            < massive.bars_backfill_settle_seconds
-            + BARS_RECENT_MARGIN_MINUTES * SECONDS_PER_MINUTE
             or massive.lists_size < 1 or massive.previous_closes_workers < 1
+            or massive.previous_closes_read_attempts < 1
+            or massive.previous_closes_resend_seconds < 0
             or massive.lists_load_retry_seconds <= 0
             or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
+            or massive.stream_silent_seconds <= 0
+            or massive.watch_rest_workers < 1 or massive.watch_rest_retry_seconds <= 0
+            or massive.watch_rest_timeout_seconds < 1
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
@@ -1170,19 +1164,14 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
-                          "and bars_kept_symbols at least 1, bars_lane_lag_seconds not below 0, "
-                          "bars_stale_seconds above 0, bars_recent_minutes covering the "
-                          "settle plus "
-                          f"{BARS_RECENT_MARGIN_MINUTES} minutes, lists_size and "
-                          "previous_closes_workers at least 1, lists_load_retry_seconds, "
+                          "and rest_read_workers at least 1, bars_lane_lag_seconds not below 0, "
+                          "bars_stale_seconds above 0, lists_size and "
+                          "previous_closes_workers and previous_closes_read_attempts at least 1, "
+                          "previous_closes_resend_seconds not below 0, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
-                          "stream_lag_down_seconds and unfollow_after_seconds above 0")
-    if not (md.max_candidates_per_minute <= md.max_bar_symbols_per_pass
-            and md.max_bar_symbols_per_pass + built["risk"].max_open_positions
-            <= massive.bars_kept_symbols):
-        raise ConfigError("[market_data] max_bar_symbols_per_pass must be at least "
-                          "max_candidates_per_minute, and with [risk] max_open_positions at "
-                          "most [massive] bars_kept_symbols (open positions keep their bars)")
+                          "stream_lag_down_seconds, stream_silent_seconds, "
+                          "watch_rest_retry_seconds and unfollow_after_seconds above 0, "
+                          "watch_rest_workers and watch_rest_timeout_seconds at least 1")
     if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
         raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
                           "history_max_lookback_days: one history read covers the whole window")

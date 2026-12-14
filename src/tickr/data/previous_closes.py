@@ -19,8 +19,11 @@ outside the 20): per session, Massive's grouped daily bars
 (unadjusted) name the tickers of the universe (`[massive] stock_types`, active) that traded,
 and one minute-aggregates read per such ticker (`sort=desc`, unadjusted, the regular minutes;
 the whole 04:00-19:59 day only when it had no regular bar) gives its close. About one request
-per traded ticker and session, `[massive] previous_closes_workers` at a time. Any failed read
-refuses the whole update; the file is replaced only by a complete one.
+per traded ticker and session, `[massive] previous_closes_workers` at a time. A read that got no
+answer, or a 429 or 5xx answer, is sent again after `[massive] previous_closes_resend_seconds`,
+up to `[massive] previous_closes_read_attempts` sends in all (reads only: sending one again
+changes nothing at Massive); any read that still fails, or fails otherwise, refuses the whole
+update, and the file is replaced only by a complete one.
 
 A carried file differs from one built from nothing only for a ticker that joined the universe
 (type or active flag changed) between runs and has not traded in the sessions read since: the
@@ -39,8 +42,9 @@ import datetime
 import json
 import math
 import os
+import time
 import zoneinfo
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Protocol
@@ -60,6 +64,8 @@ MS_PER_MINUTE = 60_000  # unit factor
 AGGS_PATH = "/v2/aggs/ticker/{ticker}/range/1/minute/{start}/{end}"  # Massive REST protocol
 UNADJUSTED = {"adjusted": "false"}  # the flat files' prices: splits are applied here
 FORMAT = 2  # version of the file's layout
+HTTP_TOO_MANY_REQUESTS = 429  # HTTP protocol: a read Massive asks to be sent again later
+HTTP_SERVER_ERROR_MIN = 500  # HTTP protocol: 5xx, the server's own failure
 
 
 class PreviousClosesRefused(ModelRefused):
@@ -74,6 +80,45 @@ class Reads(Protocol):
     def splits(self, first: str, last: str) -> dict[str, list[tuple[str, float]]]: ...
 
     def stock_tickers(self) -> set[str]: ...
+
+
+def _transient(refused: ModelRefused) -> bool:
+    """Whether a read failed without a usable answer that a later send can get: no answer at
+    all, or HTTP 429 or 5xx."""
+    if refused.cause == "http_failed":
+        return True
+    code = refused.detail.split(" ", 1)[0] if refused.cause == "http_status" else ""
+    return code.isdigit() and (int(code) == HTTP_TOO_MANY_REQUESTS
+                               or int(code) >= HTTP_SERVER_ERROR_MIN)
+
+
+class Resending:
+    """`reads` whose every call is sent again on a transient failure (module text)."""
+
+    def __init__(self, reads: Reads, attempts: int, pause_seconds: float,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
+        self.reads, self.attempts, self.pause, self.sleep = reads, attempts, pause_seconds, sleep
+        self.resent = 0  # sends after a transient failure, for the job's log
+
+    def _call(self, read: Callable[[], Any]) -> Any:
+        for attempt in range(1, self.attempts + 1):
+            try:
+                return read()
+            except ModelRefused as exc:
+                if attempt == self.attempts or not _transient(exc):
+                    raise
+            self.resent += 1
+            self.sleep(self.pause)
+        raise AssertionError("unreachable: the last attempt returns or raises")
+
+    def listing(self, path: str, query: Mapping[str, str]) -> list[dict[str, Any]]:
+        return self._call(lambda: self.reads.listing(path, query))  # type: ignore[no-any-return]
+
+    def splits(self, first: str, last: str) -> dict[str, list[tuple[str, float]]]:
+        return self._call(lambda: self.reads.splits(first, last))  # type: ignore[no-any-return]
+
+    def stock_tickers(self) -> set[str]:
+        return self._call(self.reads.stock_tickers)  # type: ignore[no-any-return]
 
 
 def path(cfg: Config) -> Path:
@@ -143,13 +188,15 @@ def _load(cfg: Config) -> dict[str, Any] | None:
 
 
 def update(cfg: Config, calendar: SessionCalendar, day: datetime.date,
-           reads: Reads | None = None) -> Path:
+           reads: Reads | None = None, sleep: Callable[[float], None] = time.sleep) -> Path:
     """Bring the file to `day` (module text): from the file's own day when it is one of the 20
     sessions before `day`, else from nothing. A file already for `day` is kept."""
     try:
         sessions = massive.previous_sessions(calendar, day, features.TABLE_DEFAULTS["NDAYS"],
                                              cfg.massive.calendar_lookback_days)
-        reads = reads or massive.Reference(cfg)
+        reads = Resending(reads or massive.Reference(cfg),
+                          cfg.massive.previous_closes_read_attempts,
+                          float(cfg.massive.previous_closes_resend_seconds), sleep)
         try:
             body = _load(cfg)
         except PreviousClosesRefused:  # unusable for `read`, so rebuilt from nothing here

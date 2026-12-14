@@ -14,6 +14,7 @@ from tickr import config
 from tickr.model.errors import ModelRefused
 from tickr.model.ticks import MARKET
 from tickr.runtime.massive_feed import BotTicks, MassiveFeed, Print, price_setting
+from tickr.types import Quote
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -45,6 +46,35 @@ def test_a_market_drop_forgets_every_book() -> None:
     ticks.down([MARKET], 0, "test", 0)
     ticks.subscribe(["A", "B"], 0)
     assert ticks.book("A") is None and ticks.book("B") is None
+
+
+def rest(symbol: str, bid: str) -> Quote:
+    at = datetime(2026, 12, 11, 21, 1, tzinfo=UTC)
+    return Quote(symbol, D(bid), D(bid) + D("0.5"), D(1), D(1), at, at)
+
+
+def test_a_rest_book_is_taken_only_after_the_acknowledgment_and_before_any_stream_quote(
+        ) -> None:
+    ticks = BotTicks()
+    assert not ticks.seed(rest("A", "28.36"), 10)  # not subscribed
+    ticks.subscribe(["A"], 10)
+    assert not ticks.seed(rest("A", "28.36"), 9)  # sent before the acknowledgment
+    assert ticks.seed(rest("A", "28.36"), 10)
+    assert ticks.book("A") == rest("A", "28.36")
+    assert not ticks.seed(rest("A", "1.00"), 11)  # a book is there already
+    ticks.add("quotes", [quote_row("A", 28.40)], 12, "t")
+    book = ticks.book("A")
+    assert book is not None and book.bid == D("28.4")  # a stream quote always wins
+    ticks.add("quotes", [{**quote_row("A", 28.4), "indicators": "4"}], 13, "t")  # withdrawn
+    assert ticks.book("A") is None
+    assert not ticks.seed(rest("A", "28.36"), 12)  # read sent before the stream's newest word
+    assert not ticks.seed(rest("A", "28.36"), 14)  # the stream's newest word is a withdrawal
+    ticks.subscribe(["A"], 15)  # a new subscription starts with no word
+    assert ticks.seed(rest("A", "28.36"), 15)
+    ticks.clear_books(20)
+    assert ticks.book("A") is None and ticks.live("A")
+    assert not ticks.seed(rest("A", "28.36"), 19)  # in flight through the clear
+    assert ticks.seed(rest("A", "28.36"), 20)
 
 
 def test_a_market_acknowledgment_serves_every_symbol_and_its_drop_none() -> None:
@@ -84,6 +114,10 @@ class FakeStream:
         self.open = False
         self.ran = threading.Event()
         self.failed: ModelRefused | None = None
+        self.quiet: float | None = None
+
+    def silent_seconds(self) -> float | None:
+        return self.quiet
 
     def run(self, stop: threading.Event) -> None:
         self.ran.set()
@@ -188,3 +222,29 @@ def test_one_unreadable_row_fails_its_lane_in_the_real_stream(
     assert isinstance(stream, SharedStream) and stream.ticks_failed() is not None
     stream.connected = lambda: True  # type: ignore[method-assign]
     assert not feed.up()
+
+
+def test_an_open_connection_that_sends_nothing_is_silent(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = FakeStream()
+    stream.open = True
+    feed = MassiveFeed(CFG, make_stream=lambda cfg, bars, ticks: stream)  # type: ignore[arg-type,return-value]
+    limit = float(CFG.massive.stream_silent_seconds)
+    assert not feed.silent()  # no connection open: no silence to measure
+    stream.quiet = limit
+    assert not feed.silent()
+    stream.quiet = limit + 1
+    assert feed.silent() and feed.up()  # silence is the watch's own test, not a drop
+    stream.quiet = 0.0
+    assert not feed.silent()
+
+
+def test_the_real_stream_measures_silence_from_its_newest_message(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(CFG.massive.api_key_variable, "x")
+    stream = MassiveFeed(CFG).stream
+    assert stream.silent_seconds() is None  # no connection
+    stream.clock = lambda: 7 * 10**9  # type: ignore[method-assign]
+    stream.last_message_ns = 2 * 10**9
+    assert stream.silent_seconds() == 5.0

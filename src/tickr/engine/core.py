@@ -2275,7 +2275,6 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         result = watched_stop.watch(
             trade.stop_price, None if seen is None else seen.quote, now, mono, state, lim,
-            feed_alive=seen is not None and seen.feed_alive,
             # Prints are trades seen, whatever their age: never gated on liveness.
             prints=() if seen is None else seen.prints,
             newest_print=None if seen is None else seen.newest_print,
@@ -2390,7 +2389,7 @@ class Engine:
             return
         now = datetime.fromtimestamp(self.clock(), UTC)
         lim = watched_stop.regular_trail_limits(self.config)
-        if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is not None:
+        if watched_stop.book_refusal(seen.quote, now, lim) is not None:
             return
         distance = self._trail_distance(trade)
         if distance is None:
@@ -2532,7 +2531,7 @@ class Engine:
         now = datetime.fromtimestamp(self.clock(), UTC)
         if seen is not None:
             lim = watched_stop.watch_limits(trade.trading_window, self.config)
-            if watched_stop.book_refusal(seen.quote, now, lim, seen.feed_alive) is None:
+            if watched_stop.book_refusal(seen.quote, now, lim) is None:
                 assert seen.quote is not None
                 self._last_usable[trade.trade_id] = (seen.quote.bid, seen.quote.provider_time)
                 return seen.quote.bid, "bid", seen.quote.provider_time

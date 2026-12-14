@@ -26,8 +26,8 @@ from tickr.data.discovery import (
     merge,
     pass_record,
 )
+from tickr.data.folds import SessionFolds
 from tickr.data.movers import MoverSettings, measure
-from tickr.data.todaybars import TodayBars
 from tickr.types import Bar
 
 G, L, A = ScreenerKind.GAINERS, ScreenerKind.LOSERS, ScreenerKind.TOP_ACTIVES
@@ -193,20 +193,19 @@ def test_quotes_and_bars_are_read_in_one_call_each():
     assert [len(a) for m, a in md.calls if m == "bars"] == [45]
 
 
-def test_bars_are_read_for_at_most_the_capped_symbols_best_first():
+def test_bars_are_read_for_every_symbol_whose_quote_passed_best_first():
     md = FakeMarketData()
     symbols = [f"S{i:02d}" for i in range(12)]
     md.set_screener(G, [row(G, i, s) for i, s in enumerate(symbols, 1)])
     for s in symbols:
         liquid(md, s)
-    checks = CheckedSymbols()  # the tail was decided least recently: still the best are read
+    checks = CheckedSymbols()
     checks.start(OPEN)
     checks.mark(symbols[:4], NOW - timedelta(minutes=1))
-    result = discover(md, settings(max_bar_symbols=4), Screen(), OPEN, lambda: NOW,
-                      checked_symbols=checks)
-    assert [list(a) for m, a in md.calls if m == "bars"] == [symbols[:4]]
-    assert [c.instrument.symbol for c in result.candidates] == symbols[:4]
-    assert result.not_reached == tuple(symbols[4:])
+    result = discover(md, settings(), Screen(), OPEN, lambda: NOW, checked_symbols=checks)
+    assert [list(a) for m, a in md.calls if m == "bars"] == [symbols]
+    assert [c.instrument.symbol for c in result.candidates] == symbols
+    assert result.not_reached == ()
 
 
 def test_a_failed_quote_read_fails_the_pass():
@@ -295,8 +294,8 @@ class Unknown(FakeMarketData):
             raise SymbolsRefused("SNAPSHOT", 417, "INVALID_SYMBOL")
         return quotes
 
-    def bars(self, symbols, count, *, session=None):
-        got = super().bars(symbols, count)
+    def session_bars(self, symbols, start, until, since):
+        got = super().session_bars(symbols, start, until, since)
         if self.unknown["bars"] & set(symbols):
             raise SymbolsRefused("BARS", 417, "INVALID_SYMBOL")
         return got
@@ -379,27 +378,6 @@ def test_symbols_isolated_before_a_failed_read_are_kept_so_the_next_pass_progres
     second = discover(md, settings(), Screen(), OPEN, lambda: NOW, None, memory)
     assert second.stopped is None
     assert [c.instrument.symbol for c in second.candidates] == ["S00", "S04"]
-
-
-def test_every_bars_read_is_kept_with_the_time_it_was_sent():
-    md = Unknown(bars={"S04"})
-    five(md)
-    times = iter(NOW + timedelta(seconds=i) for i in range(100))
-    kept = TodayBars()
-    discover(md, settings(), Screen(), OPEN, lambda: next(times), None, None, kept)
-    # A split read sends several requests: each symbol's bars are kept with its own one's
-    # send time (complete up to that time, not after it).
-    def sent(symbol):
-        reached = [k for k in range(100)
-                   if kept.complete(OPEN, symbol, NOW + timedelta(seconds=k)) is not None]
-        return max(reached) if reached else None
-
-    assert sent("S00") == sent("S01") < sent("S02") < sent("S03")  # [S00 S01], [S02], [S03]
-    for symbol in ("S00", "S01", "S02", "S03"):
-        assert len(kept.complete(OPEN, symbol, NOW) or ()) == 30
-    assert sent("S04") is None  # refused: nothing kept
-    minute_end = NOW
-    assert kept.complete(OPEN + timedelta(days=1), "S00", minute_end) is None  # next session
 
 
 # ---------------------------------------------------------------- outcomes and fast movers
@@ -548,8 +526,8 @@ class SlowFor(FakeMarketData):
         super().__init__()
         self.clock, self.slow, self.delay = clock, slow, delay
 
-    def bars(self, symbols, count, *, session=None):
-        got = super().bars(symbols, count)
+    def session_bars(self, symbols, start, until, since):
+        got = super().session_bars(symbols, start, until, since)
         if self.slow & set(symbols):
             self.clock.at += self.delay
         return got
@@ -559,7 +537,7 @@ def test_a_late_answer_never_turns_the_minute_in_progress_into_a_closed_one():
     """4.8 M USD in closed minutes and 0.4 M in the minute in progress, threshold 5 M. The one
     bars read is sent a second before the minute ends and answered two seconds later. A bar
     counts as closed relative to the read's send time, and the same time goes to selection,
-    capture and the cache."""
+    capture and the folds."""
     progress = OPEN + timedelta(minutes=24)  # the minute in progress when the read is sent
     boundary = progress + BAR_LENGTH
     clock = Clock(boundary - timedelta(seconds=1))
@@ -569,16 +547,19 @@ def test_a_late_answer_never_turns_the_minute_in_progress_into_a_closed_one():
         md.set_quote(quote(symbol, at=clock.at))
         md.add_bars(bars(symbol, 24, volume="20000"))  # 24 closed minutes: 4.8 M USD
         md.add_bars(bars(symbol, 1, volume="40000", start=progress))  # 0.4 M USD
-    sink, kept = Sink(), TodayBars()
-    result = discover(md, settings(), Screen(), OPEN, clock, sink, None, kept)
+    sink, folds = Sink(), SessionFolds()
+    result = discover(md, settings(), Screen(), OPEN, clock, sink, None, folds)
     assert result.candidates == ()
     for refused in result.rejections:
         assert refused.cause is Cause.STRATEGY_LIQUIDITY
         assert refused.check is not None and refused.check.measured == Decimal(4_800_000)
     assert {r.symbol for r in result.rejections} == {"AAA", "BBB"}
     assert all(b.start != progress for b in sink.bars_seen)
-    for symbol in ("AAA", "BBB"):  # sent before the minute was over
-        assert kept.complete(OPEN, symbol, boundary) is None
+    clock.at = boundary + timedelta(seconds=1)  # the next pass folds in only that minute
+    again = discover(md, settings(), Screen(), OPEN, clock, sink, None, folds)
+    assert again.rejections == ()  # 5.2 M USD now: both pass, the closed minute included
+    assert {c.session_bars[-1].start for c in again.candidates} == {progress}
+    assert [b.start for b in sink.bars_seen].count(progress) == 2  # AAA and BBB, once each
 
 
 def test_check_times_are_kept_in_the_record_and_seed_a_restart():
@@ -604,20 +585,20 @@ def test_an_extended_pass_ranks_and_reads_bars_of_its_own_session():
     md = FakeMarketData()
     md.set_screener(G, [row(G, 1, "AAA")])
     liquid(md, "AAA")
-    sessions = []
-    read = md.bars
+    starts = []
+    read = md.session_bars
 
-    def bars_of(symbols, count, *, session=ScreenerSession.REGULAR):
-        sessions.append(session)
-        return read(symbols, count, session=session)
+    def bars_of(symbols, start, until, since):
+        starts.append(start)
+        return read(symbols, start, until, since)
 
-    md.bars = bars_of
+    md.session_bars = bars_of
     result = discover(md, settings(), Screen(), OPEN, lambda: NOW, None,
                       trading_session=ScreenerSession.POST)
     assert [c.instrument.symbol for c in result.candidates] == ["AAA"]
     asked = [args for name, args in md.calls if name == "screener"]
     assert [a[1] for a in asked if a[0] != A.value] == ["POST", "POST"]
-    assert sessions == [ScreenerSession.POST]
+    assert starts == [OPEN]  # the bars of the session the pass runs in, from its start
     capture = Sink()
     discover(md, settings(), Screen(), OPEN, lambda: NOW, capture,
              trading_session=ScreenerSession.POST)

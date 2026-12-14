@@ -20,24 +20,42 @@ NBBO changes, so a quiet symbol has no book for a while after every re-subscript
 clock still runs from the last usable book above the stop, so the total never passes the
 limit).
 
-Liveness is decided per symbol: a symbol whose own newest such print is at most `[session]
-extended_liveness_seconds` old is proven live, so its unchanged book is a thin book and not a
-dead one. A print that did not arrive is never evidence of anything (a drop, or more than
-`[session] watch_prints_max` trades between two passes, journaled each time).
+A book served is the symbol's current NBBO, whatever its provider time: it is served only while
+the symbol's subscription is acknowledged and not dropped since (an unfollow or a drop removes
+it), the stream is up and caught up (`MassiveFeed.up`) and its connection is not silent
+(`MassiveFeed.silent`: no message of any kind for `[massive] stream_silent_seconds` counts as a
+drop here, and every book is forgotten, so after the silence a symbol has a book again only at
+its own next quote), and Massive sends a quote on every NBBO change, so an old one is a book
+that has not changed. A watched symbol whose live subscription has no book yet (just
+acknowledged, after a reconnect or a silence) has Massive REST's last NBBO read for it on a
+worker thread (`[massive] watch_rest_workers`, again after `watch_rest_retry_seconds` while it
+still has none); the answer becomes its book only if the read was sent after the acknowledgment
+and no stream quote came after it (`BotTicks.seed`), so it is served from a later pass. A print
+that did not arrive is never
+evidence of anything (a drop, or more than `[session] watch_prints_max` trades between two
+passes, journaled each time).
 """
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 
 from tickr.calendar import CalendarRefused
 from tickr.config import Config
+from tickr.data.base import MarketDataError
 from tickr.risk.timers import WindowKind
 from tickr.risk.watched_stop import WatchQuote
 from tickr.runtime.massive_feed import MassiveFeed, Print, price_setting
 from tickr.store import Store
+from tickr.types import Quote
+
+log = logging.getLogger(__name__)
+NS_PER_SECOND = 1_000_000_000  # unit factor
 
 EXTENDED = frozenset({WindowKind.PRE, WindowKind.POST})
 REGULAR = frozenset({WindowKind.REGULAR})
@@ -90,7 +108,10 @@ class ExtendedWatchFeed:
     """Serves the engine's watch from the Massive feed: `refresh` once per pass, then `quote`."""
 
     def __init__(self, config: Config, feed: MassiveFeed, store: Store, run_id: str,
-                 now: Callable[[], datetime], window_of: WindowOf) -> None:
+                 now: Callable[[], datetime], window_of: WindowOf,
+                 last_quote: Callable[[str], Quote] | None = None) -> None:
+        """`last_quote`: one REST read of a symbol's last NBBO (`data.massive_quote`), None
+        for no reads (the demo and tests that do not need them)."""
         self.config = config
         self.feed = feed
         self.store = store
@@ -102,6 +123,13 @@ class ExtendedWatchFeed:
         self._ahead: set[str] = set()  # symbols whose last pass left a print out (journaled)
         self._down = False
         self._awaiting: set[str] = set()  # watched through a drop, no book since
+        self.last_quote = last_quote
+        self._rest_lock = threading.Lock()
+        self._rest_pending: set[str] = set()
+        self._rest_sent: dict[str, datetime] = {}  # symbol -> when its last REST read was sent
+        self._rest_pool = (ThreadPoolExecutor(config.massive.watch_rest_workers,
+                                              thread_name_prefix="watch-rest")
+                           if last_quote is not None else None)
 
     def refresh(self, symbols: Sequence[str],
                 handed: Mapping[str, datetime] | None = None,
@@ -109,8 +137,8 @@ class ExtendedWatchFeed:
         """Take the stream's book and new prints for `symbols`. `handed`: the symbols of trades
         handed to the regular session and still watched (their prints are the regular
         session's), each with its hand-over time. `books`: symbols only followed, so their book
-        is on the stream when they are watched later, and is served alone (no prints, not
-        proven alive) for the regular session's stop trail; their prints are not kept."""
+        is on the stream when they are watched later, and is served alone (no prints) for the
+        regular session's stop trail; their prints are not kept."""
         handed = dict(handed or {})
         wanted = frozenset(symbols) | frozenset(handed)
         session = self.config.session
@@ -120,7 +148,10 @@ class ExtendedWatchFeed:
         for gone in set(self._newest) - wanted:
             del self._newest[gone]
         self._ahead &= wanted
-        up = self.feed.up()
+        silent = self.feed.silent()
+        if silent:  # nothing said whether Massive held back changes: no book until a new quote
+            self.feed.ticks.clear_books(int(self.now().timestamp() * NS_PER_SECOND))
+        up = self.feed.up() and not silent
         self._transport(up, wanted)
         self._awaiting &= wanted
         if not up:
@@ -139,17 +170,53 @@ class ExtendedWatchFeed:
             top = newest(self._newest.get(symbol), given)
             if top is not None:
                 self._newest[symbol] = top
-            alive = top is not None and Decimal(
-                str((now - top[1]).total_seconds())) <= session.extended_liveness_seconds
             book = self.feed.ticks.book(symbol) if up else None
             if book is not None:
                 self._awaiting.discard(symbol)
-            seen[symbol] = WatchQuote(book, alive, prints=tuple(given), newest_print=top,
+            elif up:
+                self._ask_rest(symbol, now)
+            seen[symbol] = WatchQuote(book, prints=tuple(given), newest_print=top,
                                       stream_down=symbol in self._awaiting)
         for symbol in sorted(frozenset(books) - wanted):
-            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None, False,
+            seen[symbol] = WatchQuote(self.feed.ticks.book(symbol) if up else None,
                                       stream_down=not up)
         self._seen = seen
+
+    def _ask_rest(self, symbol: str, now: datetime) -> None:
+        """Send one REST read of `symbol`'s last NBBO on a worker thread, unless one is in
+        flight or the last was sent less than `watch_rest_retry_seconds` ago."""
+        if self._rest_pool is None or not self.feed.ticks.live(symbol):
+            return
+        retry = float(self.config.massive.watch_rest_retry_seconds)
+        with self._rest_lock:
+            last = self._rest_sent.get(symbol)
+            if symbol in self._rest_pending or (
+                    last is not None and (now - last).total_seconds() < retry):
+                return
+            self._rest_pending.add(symbol)
+            self._rest_sent[symbol] = now
+        self._rest_pool.submit(self._read_rest, symbol)
+
+    def _read_rest(self, symbol: str) -> None:
+        assert self.last_quote is not None
+        try:
+            sent_ns = int(self.now().timestamp() * NS_PER_SECOND)
+            quote = self.last_quote(symbol)
+            taken = self.feed.ticks.seed(quote, sent_ns)
+            log.info("watch: REST last NBBO of %s %s/%s at %s %s", symbol, quote.bid, quote.ask,
+                     quote.provider_time.isoformat(), "taken" if taken else "not taken")
+        except MarketDataError as exc:  # an answer that is no firm two-sided book
+            log.info("watch: REST last NBBO of %s not usable: %s", symbol, exc)
+        except Exception as exc:  # noqa: BLE001 - a failed read leaves the symbol without a book
+            log.warning("watch: REST last NBBO of %s failed: %s", symbol, type(exc).__name__)
+        finally:
+            with self._rest_lock:
+                self._rest_pending.discard(symbol)
+
+    def close(self) -> None:
+        """Drop the REST reads not started yet; one in flight ends at its own timeout."""
+        if self._rest_pool is not None:
+            self._rest_pool.shutdown(wait=False, cancel_futures=True)
 
     def _transport(self, up: bool, wanted: frozenset[str]) -> None:
         if not wanted:

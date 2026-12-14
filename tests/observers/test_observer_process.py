@@ -15,6 +15,9 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import pytest
+from feeds import Feeder
+
 from tickr.observers.loader import load_strategy, parse_modules
 from tickr.observers.log import DecisionLog
 from tickr.observers.runner import ObserverSet, ProcessSpec
@@ -22,6 +25,14 @@ from tickr.strategy.base import SymbolContext
 from tickr.types import Bar
 
 ROOT = Path(__file__).resolve().parents[2]
+feed = Feeder()  # the evaluation's side: the bars each symbol was fed
+
+
+@pytest.fixture(autouse=True)
+def _fresh_feeds():
+    feed.read.clear()
+
+
 M1 = timedelta(minutes=1)
 START = datetime.combine(date(2026, 11, 10), dtime(10, 0), ZoneInfo("America/New_York")
                          ).astimezone(UTC)
@@ -82,7 +93,7 @@ def test_the_child_runs_without_the_credential_variables(tmp_path, monkeypatch):
     monkeypatch.setenv(SECRET, "x")
     observers = _set(tmp_path, spec, modules)
     try:
-        assert observers.on_evaluation(SymbolContext("ABC", _bars(3)), START + 3 * M1) == ()
+        assert observers.on_evaluation(feed(SymbolContext("ABC", _bars(3))), START + 3 * M1) == ()
         assert observers.wait_idle(30)
         assert observers.take_failures() == ()
         assert observers.close(30)
@@ -95,7 +106,7 @@ def test_a_dead_child_never_blocks_the_caller(tmp_path):
     observers = _set(tmp_path, spec, modules)
     try:
         for n in range(3, 8):
-            observers.on_evaluation(SymbolContext("ABC", _bars(n)), START + n * M1)
+            observers.on_evaluation(feed(SymbolContext("ABC", _bars(n))), START + n * M1)
         observers._process.kill()
         observers._process.join(10)
         started = time.monotonic()
@@ -125,7 +136,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from tickr.observers.loader import load_strategy, parse_modules
 from tickr.observers.log import DecisionLog
-from tickr.observers.runner import ObserverSet, ProcessSpec
+from tickr.observers.runner import ObserverFeed, ObserverSet, ProcessSpec
 from tickr.strategy.base import SymbolContext
 from tickr.types import Bar
 root = Path.cwd()
@@ -137,6 +148,9 @@ START = datetime.combine(date(2026, 11, 10), dtime(10, 0), NY).astimezone(UTC)
 def bars(n, symbol):
     p = Decimal(10)
     return tuple(Bar(symbol, START + i * M1, p, p, p, p, Decimal(100)) for i in range(n))
+def feed(context):
+    bars = context.bars
+    return ObserverFeed(context, 0, len(bars), bars, 1, lambda: (bars, (), len(bars)))
 '''
 
 
@@ -148,7 +162,8 @@ if __name__ == "__main__":
                             Decimal(1), process=spec)
     # big first messages: whole histories of many symbols, more than the pipe holds
     for i in range(40):
-        observers.on_evaluation(SymbolContext(f"S{i}", bars(2000, f"S{i}")), START + 2000 * M1)
+        observers.on_evaluation(feed(SymbolContext(f"S{i}", bars(2000, f"S{i}"))),
+                                START + 2000 * M1)
     print("closed", observers.close(0.5), flush=True)
 '''
     done = _run(script, tmp_path, timeout=60)
@@ -162,7 +177,7 @@ def test_the_child_ends_when_the_bot_is_gone(tmp_path):
 if __name__ == "__main__":
     observers = ObserverSet(loaded, DecisionLog(spec.decisions), Decimal(5), 4, Decimal(5),
                             Decimal(1), process=spec)
-    observers.on_evaluation(SymbolContext("ABC", bars(3, "ABC")), START + 3 * M1)
+    observers.on_evaluation(feed(SymbolContext("ABC", bars(3, "ABC"))), START + 3 * M1)
     observers.wait_idle(30)
     print(observers._process.pid, flush=True)
     os._exit(0)  # killed: no shutdown code runs

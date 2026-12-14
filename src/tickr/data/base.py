@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Protocol
@@ -197,6 +197,19 @@ class QuoteSource(Protocol):
     def snapshot(self, symbols: Sequence[str]) -> list[Quote]: ...
 
 
+@dataclass(frozen=True)
+class SessionRead:
+    """One symbol's bars of a span (`MarketData.session_bars`), read from a position:
+    `revision` names the state of the span's bars (equal revisions: the bars before the
+    caller's position are the same as at its earlier read), `count` is how many bars the span
+    holds, and `bars` the ones from position `first` on."""
+
+    revision: int
+    count: int
+    first: int
+    bars: tuple[Bar, ...]
+
+
 class MarketData(Protocol):
     @property
     def provider(self) -> str:
@@ -218,6 +231,15 @@ class MarketData(Protocol):
         May include the bar of the minute in progress; callers keep completed bars only.
         `session`: the session whose bars are returned (the regular session's by default).
         """
+        ...
+
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        """Per symbol, today's M1 bars that start at or after `start` and whose minute ended by
+        `until`, oldest first, read from where the caller is: `since[symbol]` is the
+        (revision, count) of its last read of the same `start`; while the revision holds, only
+        the bars after those are returned. So a caller that keeps running state per symbol
+        builds each bar once."""
         ...
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
@@ -256,6 +278,15 @@ class MarketData(Protocol):
         """Called by the loop every pass: a source that learns of transport changes by asking
         tells the listener here (runtime.massive_market); a pushing source does nothing."""
         ...
+
+
+BAR_MINUTE = timedelta(minutes=1)
+
+
+def _identity(bars: Sequence[Bar]) -> int:
+    """A revision for the fake: the same objects in the same order give the same number, and
+    every prefix of a span has its own."""
+    return hash(tuple(id(b) for b in bars))
 
 
 class FakeMarketData:
@@ -341,6 +372,27 @@ class FakeMarketData:
         if self._bars_delay is not None:
             raise DelayedData(symbols, self._bars_delay)
         return [bar for symbol in symbols for bar in self._bars.get(symbol, [])[-count:]]
+
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        """The revision of a span is the identity of its bar objects, so a bar replaced in
+        the fake's list (a test's repair) changes it."""
+        self._call("bars", symbols)
+        if self._bars_delay is not None:
+            raise DelayedData(symbols, self._bars_delay)
+        out: dict[str, SessionRead] = {}
+        for symbol in symbols:
+            span = sorted((b for b in self._today(symbol)
+                           if start <= b.start and b.start + BAR_MINUTE <= until),
+                          key=lambda b: b.start)
+            revision, held = since.get(symbol, (-1, 0))
+            first = held if held <= len(span) and revision == _identity(span[:held]) else 0
+            out[symbol] = SessionRead(_identity(span), len(span), first, tuple(span[first:]))
+        return out
+
+    def _today(self, symbol: str) -> Sequence[Bar]:
+        """The bars `session_bars` reads `symbol`'s session from."""
+        return self._bars.get(symbol, [])
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         self._call("bars_before", symbols)
