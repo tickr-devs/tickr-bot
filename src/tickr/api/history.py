@@ -462,6 +462,11 @@ class HistoryPaths:
                    config.orders.reconcile_max_gap_seconds)
 
 
+# Fences on one of a closing trade's orders that stop the close from going on by itself.
+_STALLED_CLOSE_FENCES = (Fence.CANCEL_UNKNOWN, Fence.CANCEL_FAILED, Fence.CANCEL_NOT_SENT,
+                         Fence.DETAIL_UNREADABLE)
+
+
 def close_of(trade: TradeRow, orders: Sequence[OrderRow],
              fences: dict[str, str]) -> api.PositionCloseV1 | None:
     """Where the close of `trade` is: a stuck close first (its fence says why and since when),
@@ -478,6 +483,14 @@ def close_of(trade: TradeRow, orders: Sequence[OrderRow],
             return api.PositionCloseV1(trade.symbol, step, sold, datetime.fromisoformat(set_at))
     if any(o.live for o in exits):
         return api.PositionCloseV1(trade.symbol, api.CloseStep.SELLING, sold, None)
+    # A cancel of one of the trade's orders that the broker never confirmed, or an order whose
+    # Detail cannot be read: the close cannot go on by itself, so it is stuck from that fence on
+    # instead of lingering at its first step.
+    stalled = [set_at for o in orders for fence in _STALLED_CLOSE_FENCES
+               if (set_at := fences.get(f"{fence}:{o.client_order_id}")) is not None]
+    if trade.exit_requested is not None and stalled:
+        return api.PositionCloseV1(trade.symbol, api.CloseStep.NOT_FILLED, sold,
+                                   datetime.fromisoformat(min(stalled)))
     if trade.exit_requested is not None:
         return api.PositionCloseV1(trade.symbol, api.CloseStep.CANCELLING_STOP, sold, None)
     return None

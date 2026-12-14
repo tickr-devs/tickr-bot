@@ -228,7 +228,8 @@ class CloseStep(StrEnum):
     # the operator (fence exit-refused).
     REFUSED = "refused"
     # The closing order did not fill in time: no other close is sent until the operator has
-    # looked (fence exit-not-filled).
+    # looked (fence exit-not-filled). Also a close stalled by a cancel the broker never
+    # confirmed or an unreadable order Detail (fences cancel-*, detail-unreadable).
     NOT_FILLED = "not_filled"
     # Asked outside the regular session: no closing order goes now and the stop stays
     # (fence market-closed).

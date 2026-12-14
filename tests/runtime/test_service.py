@@ -1849,3 +1849,16 @@ def test_a_refused_close_is_served_with_when_it_was_refused(tmp_path):
     assert (close.step, close.sold_quantity) == (api.CloseStep.REFUSED, D(0))
     (fence,) = [f for f in bot.service.status().fences if f.kind == f"{Fence.EXIT_REFUSED}:{t}"]
     assert close.since == fence.since
+
+
+def test_a_close_whose_stop_cancel_never_confirmed_is_stuck(tmp_path):
+    bot = Bot(tmp_path)
+    t = opened(bot)
+    bot.service.state = api.BotState.RUNNING
+    bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    (stop,) = [o for o in bot.engine.orders(t) if o.leg is Leg.STOP]
+    bot.engine._set_fence(Fence.CANCEL_UNKNOWN, stop.client_order_id, "cancel not confirmed")
+    (close,) = closes_now(bot)
+    assert close.step is api.CloseStep.NOT_FILLED
+    assert close.since is not None
