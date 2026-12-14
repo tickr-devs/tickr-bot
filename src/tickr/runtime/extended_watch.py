@@ -47,6 +47,7 @@ from decimal import Decimal
 
 from tickr.calendar import CalendarRefused
 from tickr.config import Config
+from tickr.data.base import MarketDataError
 from tickr.risk.timers import WindowKind
 from tickr.risk.watched_stop import WatchQuote
 from tickr.runtime.massive_feed import MassiveFeed, Print, price_setting
@@ -149,7 +150,7 @@ class ExtendedWatchFeed:
         self._ahead &= wanted
         silent = self.feed.silent()
         if silent:  # nothing said whether Massive held back changes: no book until a new quote
-            self.feed.ticks.clear_books()
+            self.feed.ticks.clear_books(int(self.now().timestamp() * NS_PER_SECOND))
         up = self.feed.up() and not silent
         self._transport(up, wanted)
         self._awaiting &= wanted
@@ -204,11 +205,18 @@ class ExtendedWatchFeed:
             taken = self.feed.ticks.seed(quote, sent_ns)
             log.info("watch: REST last NBBO of %s %s/%s at %s %s", symbol, quote.bid, quote.ask,
                      quote.provider_time.isoformat(), "taken" if taken else "not taken")
+        except MarketDataError as exc:  # an answer that is no firm two-sided book
+            log.info("watch: REST last NBBO of %s not usable: %s", symbol, exc)
         except Exception as exc:  # noqa: BLE001 - a failed read leaves the symbol without a book
             log.warning("watch: REST last NBBO of %s failed: %s", symbol, type(exc).__name__)
         finally:
             with self._rest_lock:
                 self._rest_pending.discard(symbol)
+
+    def close(self) -> None:
+        """Drop the REST reads not started yet; one in flight ends at its own timeout."""
+        if self._rest_pool is not None:
+            self._rest_pool.shutdown(wait=False, cancel_futures=True)
 
     def _transport(self, up: bool, wanted: frozenset[str]) -> None:
         if not wanted:

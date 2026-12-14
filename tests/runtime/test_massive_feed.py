@@ -68,9 +68,13 @@ def test_a_rest_book_is_taken_only_after_the_acknowledgment_and_before_any_strea
     ticks.add("quotes", [{**quote_row("A", 28.4), "indicators": "4"}], 13, "t")  # withdrawn
     assert ticks.book("A") is None
     assert not ticks.seed(rest("A", "28.36"), 12)  # read sent before the stream's newest word
-    assert ticks.seed(rest("A", "28.36"), 13)
-    ticks.clear_books()
+    assert not ticks.seed(rest("A", "28.36"), 14)  # the stream's newest word is a withdrawal
+    ticks.subscribe(["A"], 15)  # a new subscription starts with no word
+    assert ticks.seed(rest("A", "28.36"), 15)
+    ticks.clear_books(20)
     assert ticks.book("A") is None and ticks.live("A")
+    assert not ticks.seed(rest("A", "28.36"), 19)  # in flight through the clear
+    assert ticks.seed(rest("A", "28.36"), 20)
 
 
 def test_a_market_acknowledgment_serves_every_symbol_and_its_drop_none() -> None:

@@ -35,6 +35,7 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from tickr.config import Config
+from tickr.data import massive_quote
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import credential
 from tickr.model.stream import BARS, GapBarSink, SharedStream
@@ -50,9 +51,9 @@ NO_PRICE = frozenset({15, 16, 38})
 NO_HIGH_LOW = frozenset({2, 7, 13, 20, 21, 37, 52, 53})
 FORM_T = 12
 # A quote that is not a firm regular book: indicators 2, 4, 8 and condition 20 (the converter's
-# usable-quote rule).
-QUOTE_BAD_INDICATORS = frozenset({2, 4, 8})
-QUOTE_BAD_CONDITION = 20
+# usable-quote rule), one definition for the stream and the REST last NBBO.
+QUOTE_BAD_INDICATORS, QUOTE_BAD_CONDITION = massive_quote.QUOTE_BAD_INDICATORS, (
+    massive_quote.QUOTE_BAD_CONDITION)
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ class BotTicks:
         self._lock = threading.Lock()
         self._books: dict[str, Quote] = {}
         self._touched: dict[str, int] = {}  # symbol -> receipt (ns) of its newest live stream quote
+        self._withdrawn: set[str] = set()  # symbols whose newest live stream quote was not firm
+        self._cleared_ns = 0  # wall time (ns) of the latest clear_books
         self._acked: dict[str, int] = {}  # key -> receipt time (ns) of its latest acknowledgment
         self._down: set[str] = set()  # keys whose stream dropped and is not acknowledged again
         self._watched: frozenset[str] = frozenset()
@@ -163,7 +166,9 @@ class BotTicks:
                 or QUOTE_BAD_CONDITION in _codes(row.get("conditions"))):
             self.counts["quotes_not_firm"] += 1
             self._books.pop(symbol, None)
+            self._withdrawn.add(symbol)
             return str(symbol)
+        self._withdrawn.discard(symbol)
         bid, ask = row.get("bid_price"), row.get("ask_price")
         quote = Quote(
             symbol=symbol, bid=_price(bid or 0), ask=_price(ask or 0),
@@ -188,6 +193,7 @@ class BotTicks:
             for key in keys:
                 self._acked[key] = at_ns
             self._down.difference_update(keys)
+            self._withdrawn.difference_update(keys)  # a new subscription starts with no word
 
     def down(self, keys: list[str], down_ns: int, cause: str, mono_ns: int) -> None:
         with self._lock:
@@ -206,21 +212,27 @@ class BotTicks:
     def seed(self, quote: Quote, sent_ns: int) -> bool:
         """Take `quote`, a REST read of the symbol's last NBBO sent at `sent_ns` (wall clock),
         as its book when its subscription is live, was acknowledged at or before `sent_ns` (no
-        change can fall between the read and the stream), it has no book and no stream quote
-        (taken or withdrawn) arrived after `sent_ns`; whether it was taken."""
+        change can fall between the read and the stream), it has no book, no stream quote
+        (taken or withdrawn) arrived after `sent_ns`, the stream's newest word since the
+        acknowledgment is not a withdrawal (a book the stream called not firm stays gone until
+        its next firm quote), and the read was sent after the latest `clear_books` (a read in
+        flight through a silence may hold a book from inside it); whether it was taken."""
         with self._lock:
             acked = self._acked_ns(quote.symbol)
             if (acked is None or sent_ns < acked or quote.symbol in self._books
-                    or self._touched.get(quote.symbol, sent_ns) > sent_ns):
+                    or self._touched.get(quote.symbol, sent_ns) > sent_ns
+                    or quote.symbol in self._withdrawn or sent_ns < self._cleared_ns):
                 return False
             self._books[quote.symbol] = quote
             return True
 
-    def clear_books(self) -> None:
+    def clear_books(self, at_ns: int) -> None:
         """Forget every book while the subscriptions stay live: each symbol has a book again
-        only at its next quote (a silent connection's books are not known to be current)."""
+        only at its next quote (a silent connection's books are not known to be current), and a
+        REST read sent before `at_ns` (wall clock) is never taken (`seed`)."""
         with self._lock:
             self._books.clear()
+            self._cleared_ns = max(self._cleared_ns, at_ns)
 
     def watch(self, symbols: frozenset[str], max_prints: int) -> None:
         """Keep the trades of exactly `symbols` from now on, at most `max_prints` each between

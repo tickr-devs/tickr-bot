@@ -25,6 +25,11 @@ from tickr.model import massive
 from tickr.model.errors import ModelRefused
 from tickr.types import Quote
 
+# A quote that is not a firm regular book, on the stream (runtime.massive_feed) and here:
+# indicators 2, 4, 8 and condition 20 (the converter's usable-quote rule).
+QUOTE_BAD_INDICATORS = frozenset({2, 4, 8})
+QUOTE_BAD_CONDITION = 20
+
 PROVIDER = "massive"
 NANOSECONDS_PER_SECOND = 1_000_000_000
 
@@ -33,10 +38,14 @@ class MassiveLastQuote:
     """`snapshot(symbols)`: the last NBBO quote of each symbol, in their order."""
 
     def __init__(self, cfg: Config, opener: massive.Opener | None = None,
-                 now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> None:
+                 now: Callable[[], datetime] = lambda: datetime.now(UTC),
+                 timeout_seconds: int | None = None) -> None:
+        """`timeout_seconds`: of one read, `[massive] http_timeout_seconds` when None."""
         self._m = cfg.massive
         self._opener = opener or massive._open
         self._now = now
+        self._timeout = cfg.massive.http_timeout_seconds if timeout_seconds is None else (
+            timeout_seconds)
 
     @property
     def provider(self) -> str:
@@ -51,7 +60,7 @@ class MassiveLastQuote:
                f"{urllib.parse.quote(symbol, safe='')}")
         headers = {"Authorization": "Bearer " + massive.credential(m.api_key_variable)}
         try:
-            body = massive._get(self._opener, url, headers, m.http_timeout_seconds)
+            body = massive._get(self._opener, url, headers, self._timeout)
         except ModelRefused as exc:
             raise MarketDataError(f"last quote of {symbol}: {exc.cause}") from exc
         received = self._now()
@@ -66,7 +75,12 @@ class MassiveLastQuote:
 
 
 def quote_of(symbol: str, row: Mapping[str, Any], received: datetime) -> Quote:
-    """The `Quote` of one last-NBBO row (`p`/`P` bid/ask, `s`/`S` sizes, `t` SIP time in ns)."""
+    """The `Quote` of one last-NBBO row (`p`/`P` bid/ask, `s`/`S` sizes, `t` SIP time in ns,
+    `i` indicators and `c` conditions); a row the stream's rule calls not firm (indicators 2, 4,
+    8, condition 20) is refused like a one-sided one."""
+    indicators, conditions = _codes(symbol, row, "i"), _codes(symbol, row, "c")
+    if indicators & QUOTE_BAD_INDICATORS or QUOTE_BAD_CONDITION in conditions:
+        raise MarketDataError(f"last quote of {symbol}: not a firm book")
     bid, ask = _number(symbol, row, "p"), _number(symbol, row, "P")
     if bid <= 0 or ask <= 0:
         raise MarketDataError(f"last quote of {symbol}: no two-sided book")
@@ -91,3 +105,14 @@ def _number(symbol: str, row: Mapping[str, Any], key: str) -> Decimal:
     if not number.is_finite() or number < 0:
         raise MarketDataError(f"last quote of {symbol}: {key} not a number")
     return number
+
+
+def _codes(symbol: str, row: Mapping[str, Any], key: str) -> frozenset[int]:
+    """The integer codes of `row[key]`: a list of ints, absent for none; anything else refuses."""
+    value = row.get(key)
+    if value is None:
+        return frozenset()
+    if not isinstance(value, list) or not all(
+            isinstance(code, int) and not isinstance(code, bool) for code in value):
+        raise MarketDataError(f"last quote of {symbol}: unreadable {key}")
+    return frozenset(value)

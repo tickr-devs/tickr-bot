@@ -1032,6 +1032,7 @@ def _run(path: Path) -> int:
         market: MarketRuntime | None = None
         quote_file: QuoteFile | None = None
         feed: MassiveFeed | None = None
+        watch_feed: ExtendedWatchFeed | None = None
         try:
             alerter = Alerter(cfg.alerts, f"{ALERT_TITLE} {cfg.environment_name}",
                               NOTIFIER(cfg), clock=NOW,
@@ -1054,7 +1055,8 @@ def _run(path: Path) -> int:
             else:
                 raise RuntimeError("run adapters give no market data")
             from tickr.data.massive_quote import MassiveLastQuote
-            last_nbbo = MassiveLastQuote(cfg)  # a watched symbol's book until its stream quote
+            last_nbbo = MassiveLastQuote(  # a watched symbol's book until its stream quote
+                cfg, timeout_seconds=cfg.massive.watch_rest_timeout_seconds)
             watch_feed = ExtendedWatchFeed(
                 cfg, feed, store, run_id, NOW,
                 window_of=lambda at: current_window(calendar, cfg.session, at),
@@ -1139,6 +1141,7 @@ def _run(path: Path) -> int:
             discovery_stop = float(cfg.runtime.discovery_stop_seconds)
             for step in ((adapters.stop_stream if adapters is not None else None),
                          ((lambda: feed.stop(0)) if feed is not None else None),
+                         ((lambda: watch_feed.close()) if watch_feed is not None else None),
                          ((lambda: account_reads.stop(0)) if account_reads is not None
                           else None),
                          ((lambda: quote_file.stop(0)) if quote_file is not None else None),
