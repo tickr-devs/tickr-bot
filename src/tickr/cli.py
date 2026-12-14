@@ -58,7 +58,6 @@ from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
-    from tickr.data.todaybars import TodayBars
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
     from tickr.runtime.evaluation import Evaluator
@@ -885,7 +884,7 @@ def _resolve_order(args: argparse.Namespace) -> int:
 
 
 def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
-               inbox: StreamInbox, calendar: SessionCalendar | None, today_bars: TodayBars,
+               inbox: StreamInbox, calendar: SessionCalendar | None,
                last_broker_read_at: Callable[[], datetime | None],
                observers_refused: Callable[[str], None]
                ) -> tuple[Evaluator, ObserverSet] | None:
@@ -918,7 +917,7 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, today_bars=today_bars, now=NOW)
+                          inbox=inbox, calendar=calendar, now=NOW)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:
@@ -980,7 +979,6 @@ def _run(path: Path) -> int:
     from tickr.api.settingsapply import promote_at_start
     from tickr.data.capture import BOT_START, BOT_STOP, CaptureError, CaptureWriter
     from tickr.data.health import StreamHealth
-    from tickr.data.todaybars import TodayBars
     from tickr.observers import ignition as ignition_module
     from tickr.observers.errors import ObserverError
     from tickr.runtime import service
@@ -1077,7 +1075,6 @@ def _run(path: Path) -> int:
             except CaptureError as exc:
                 journal_capture_failed(store, run_id, BOT_START, exc,
                                        cfg.market_data.failure_detail_max_chars)
-            today_bars = TodayBars()  # one bars read shared by discovery and evaluation
             try:
                 ignition = ignition_module.from_config(cfg)
             except ignition_module.IgnitionError as exc:  # trading goes on without it
@@ -1086,7 +1083,7 @@ def _run(path: Path) -> int:
                     store.append(IGNITION_NOT_LOADED, {"cause": str(exc)}, run_id=run_id)
             market = MarketRuntime(engine, cfg, source,
                                    health=StreamHealth.from_config(cfg), inbox=inbox,
-                                   capture=capture, calendar=calendar, today_bars=today_bars,
+                                   capture=capture, calendar=calendar,
                                    now=NOW, monotonic=MONOTONIC, spawn=DISCOVERY_SPAWN,
                                    ignition=ignition)
             watch = Watch(engine, cfg, alerter, NOW)
@@ -1099,7 +1096,7 @@ def _run(path: Path) -> int:
             entries_off = None
             evaluator, observers = None, None
             try:
-                wired = _evaluator(cfg, engine, source, inbox, calendar, today_bars,
+                wired = _evaluator(cfg, engine, source, inbox, calendar,
                                    lambda: bot.last_broker_read_at, observers_refused)
             except ObserverError as exc:  # the bot still protects and exits; no entries
                 wired, entries_off = None, _entries_off(store, watch, run_id, exc)

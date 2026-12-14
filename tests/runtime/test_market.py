@@ -25,7 +25,6 @@ from tickr.data.discovery import NoStrategy
 from tickr.data.health import StreamHealth
 from tickr.data.massive_lists import ListsRefused
 from tickr.data.massive_profiles import ProfilesUnavailable
-from tickr.data.todaybars import TodayBars
 from tickr.engine.core import Engine
 from tickr.observers.loader import load_active
 from tickr.runtime.market import (
@@ -76,7 +75,7 @@ class Rig:
         self.market = MarketRuntime(self.engine, cfg, self.source,
                                     health=StreamHealth.from_config(cfg), inbox=self.inbox,
                                     capture=capture, calendar=CALENDAR,
-                                    today_bars=TodayBars(), now=lambda: self.now,
+                                    now=lambda: self.now,
                                     monotonic=lambda: self.clock, spawn=spawn,
                                     ignition=ignition)
         self.market.screen = load_active(cfg).strategy  # set by the caller once loaded

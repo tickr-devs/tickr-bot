@@ -54,6 +54,7 @@ from tickr.data.base import (
     ScreenerRow,
     ScreenerSession,
     SessionBar,
+    SessionRead,
     SourceRefused,
     StreamTrade,
     SymbolsRefused,
@@ -92,6 +93,9 @@ class Profiles(Protocol):
 class Bars(Protocol):
     def bars(self, symbols: Sequence[str], count: int, *,
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]: ...
+
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]: ...
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]: ...
 
@@ -303,6 +307,11 @@ class MassiveMarket:
              session: ScreenerSession = ScreenerSession.REGULAR) -> list[Bar]:
         self._bars_readable()
         return self.bar_source.bars(symbols, count, session=session)
+
+    def session_bars(self, symbols: Sequence[str], start: datetime, until: datetime,
+                     since: Mapping[str, tuple[int, int]]) -> dict[str, SessionRead]:
+        self._bars_readable()
+        return self.bar_source.session_bars(symbols, start, until, since)
 
     def bars_before(self, symbols: Sequence[str], end: datetime, count: int) -> list[Bar]:
         # earlier sessions only, from REST aggregates: no stream state to vouch for

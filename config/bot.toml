@@ -964,8 +964,8 @@ readiness_clean_days = 5
 
 [market_data]
 # Seconds between discovery passes in the regular session, counted from the start of the minute the pass began, so with
-# 60 every pass starts in the first loop pass of a minute and its bars reads (kept in data.todaybars) serve the strategy's
-# evaluation of the minute just completed; read by runtime.market (discovery scheduler).
+# 60 every pass starts in the first loop pass of a minute and folds that minute's new bars of every listed symbol
+# (data.folds); read by runtime.market (discovery scheduler).
 discovery_interval_seconds = 60
 # Listing exchanges allowed in discovery, as the Massive list rows name them (MIC: Nasdaq XNAS, NYSE XNYS, NYSE
 # American XASE, NYSE Arca ARCX, Cboe BZX BATS). ETFs and warrants are excluded by security type below, never by
@@ -989,22 +989,6 @@ discovery_first_book_poll_seconds = 0.05
 # for at most this many symbols' reads instead of the whole minute's; count; read by runtime.evaluation and
 # runtime.preload. A chosen setting, not a provider limit.
 symbols_per_pass = 20
-# Most discovery candidates the strategy evaluates in one minute, best first (discovery's order); the rest of that
-# minute's candidates are not evaluated and the minute is journaled as candidates-capped with the count. Each candidate
-# costs a today's-bars read and a prior-session history (about 2 MB in memory), and the whole minute runs inside one
-# loop pass. Measured 2026-12-08 on the server: minutes with up to 60 candidates finished inside the evaluation budget
-# once histories were cached, while 175-419 candidates took 20-78 s per minute, missed every later minute and grew the
-# bot's memory until the kernel killed it; count, at most history_memory_symbols (config check); read by
-# runtime.evaluation.
-max_candidates_per_minute = 50
-# Most symbols a discovery pass reads today's M1 bars for, best first (screener order) among those whose quote passed;
-# the rest are not reached that pass (pass record not_reached). The bar source keeps the whole day of every symbol
-# a read asks for and evicts only symbols outside the read, so with the Massive lists (about 1,400 symbols past the
-# quote check) one unbounded read kept every followed symbol's whole day: measured 2026-12-08 the bot grew about
-# 6 MB/min all regular session to 1.1 GB and discovery passes slowed from 26 to 48 s. Plus [risk] max_open_positions
-# at most [massive] bars_kept_symbols, so that eviction holds and open positions outside the read keep their day, and
-# at least max_candidates_per_minute (config check); count; read by data.discovery.
-max_bar_symbols_per_pass = 200
 # M1 bars requested per symbol in discovery (one regular session = 390 minutes); read by data.discovery.
 bars_per_symbol = 390
 # Most calendar days walked back to find the requested prior sessions (weekends and holidays are skipped); read by
@@ -1014,12 +998,12 @@ history_max_lookback_days = 14
 # cached), count; must be at least the active strategy's relative_volume_sessions or it refuses for missing history;
 # read by runtime.evaluation.
 history_sessions = 5
-# Most symbols' prior-session histories the bot keeps in memory, the most recently asked; the others are read again
-# from their cache file under history_dir, with no request (one 5-session history is about 2-3 MB, so 100 hold about
-# 250 MB of the 2 GB server, where 150 took the bot from 570 to 770 MB in the regular session and still grew; two
-# minutes of max_candidates_per_minute plus positions and WATCH symbols; the pre-open preload reads several hundred,
-# which wait on disk); a minute that reads histories back from disk is journaled as history-reloaded (raise this when
-# those rows appear every minute and memory allows); count; read by data.history.
+# Most symbols' prior-session histories the history reader keeps in memory, the most recently asked; the others are
+# read again from their cache file under history_dir, with no request (one 5-session history is about 1.5 MB). The
+# active strategy's evaluation reads a symbol's history once a session, to build its running series (about 12 KB,
+# kept instead), and the pre-open preload reads several hundred, which wait on disk; so this bounds memory and does not
+# limit which symbols are evaluated. A minute that reads histories back from disk is journaled as history-reloaded;
+# count; read by data.history.
 history_memory_symbols = 100
 # Prior-session bar cache folder relative to [run] data_dir; files go to <history_dir>/<environment>/<NY date asked
 # on>/<symbol>-<sessions>.jsonl (replay bar format); read by data.history.
@@ -1282,19 +1266,15 @@ stream_ack_timeout_seconds = 0
 # reports can still change a just-ended minute; compare REST aggregates read at several delays with the next day's
 # flat file to set it; read by tickr.runtime.massive_bars.
 bars_backfill_settle_seconds = 15
-# Minutes of every symbol's stream bars the bot keeps (runtime.massive_bars); a symbol's whole day is kept only from the
-# first read that asks for it, which takes the minutes after the settled one from here. Must cover
-# bars_backfill_settle_seconds plus 3 minutes (config check); read by tickr.runtime.massive_bars.
-bars_recent_minutes = 5
 # Calendar days before the end of a prior-session history read that one REST aggregates read of a symbol covers
 # (runtime.massive_bars bars_before); data.history reads its whole window in one call, so this is at least
 # [market_data] history_max_lookback_days (config check); read by tickr.runtime.massive_bars.
 bars_before_lookback_days = 14
-# Most symbols whose whole day of stream bars the bot keeps (runtime.massive_bars); beyond it the least recently read
-# symbol is forgotten and read again from REST when asked. A kept bar costs about 800 bytes in the bot's process, so a
-# full day (04:00-20:00, 960 minutes) of 250 symbols is about 190 MB on the 2 GB server; at least [market_data]
-# max_bar_symbols_per_pass plus [risk] max_open_positions (config check); read by tickr.runtime.massive_bars.
-bars_kept_symbols = 250
+# Massive REST aggregates reads the bot's bars make at once (runtime.massive_bars): a symbol's stream holes when a read
+# first asks for it, and the prior-session histories of the symbols a read has not seen yet. Every listed symbol is
+# read, so these go out in parallel instead of one after another; a pace on Massive's unmetered REST plan, the same as
+# previous_closes_workers, not a measured limit; count, at least 1; read by tickr.runtime.massive_bars.
+rest_read_workers = 16
 # Seconds of the stream bar lane's own lag a bars read allows: the bot's bar reads (runtime.massive_market) ask the
 # stream whether every bar received up to this long ago was handed, acknowledged and without an open hole. A short
 # allowance for a message in flight, not a measured value; read by tickr.runtime.massive_market.

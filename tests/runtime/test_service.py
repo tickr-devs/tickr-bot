@@ -1171,7 +1171,6 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
     from tickr.data.base import ScreenerKind, ScreenerSession
     from tickr.data.health import StreamHealth
     from tickr.data.history import HistoryReader, HistorySettings
-    from tickr.data.todaybars import TodayBars
     from tickr.observers.log import DecisionLog
     from tickr.runtime.entries import EntryDesk
     from tickr.runtime.evaluation import Evaluator
@@ -1201,7 +1200,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
             return ()
 
     bot = Bot(tmp_path)
-    source, inbox, today_bars = Source(), StreamInbox(), TodayBars()
+    source, inbox = Source(), StreamInbox()
     one = D(10)
     for day in (9, 10, 11, 12, 13):
         start = datetime(2026, 11, day, 9, 30, tzinfo=NEW_YORK)
@@ -1209,7 +1208,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
                          for i in range(390)])
     source.add_bars([Bar("WAT", MONDAY_11 - timedelta(minutes=2), one, one, one, one, one)])
     market = MarketRuntime(bot.engine, CFG, source, health=StreamHealth.from_config(CFG),
-                           inbox=inbox, capture=None, calendar=CALENDAR, today_bars=today_bars,
+                           inbox=inbox, capture=None, calendar=CALENDAR,
                            now=lambda: bot.now, monotonic=lambda: bot.clock[0],
                            spawn=lambda run: run())  # the pass in place: one loop pass
     strategy = Watching()
@@ -1219,7 +1218,7 @@ def test_positions_and_watch_are_evaluated_before_discovery_starts(tmp_path):
     evaluator = Evaluator(bot.engine, CFG, source, strategy=strategy, desk=desk,
                           history=HistoryReader(source, CALENDAR,
                                                 HistorySettings.from_config(CFG), None),
-                          inbox=inbox, calendar=CALENDAR, today_bars=today_bars,
+                          inbox=inbox, calendar=CALENDAR,
                           now=lambda: bot.now)
     evaluator.watch = {"WAT"}
     bot.service.market, bot.service.evaluator = market, evaluator
