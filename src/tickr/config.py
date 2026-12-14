@@ -577,6 +577,9 @@ class MassiveConfig:
     stream_stats_log_seconds: Decimal
     stream_lag_down_seconds: Decimal
     stream_silent_seconds: Decimal
+    watch_rest_workers: int
+    watch_rest_retry_seconds: Decimal
+    watch_rest_timeout_seconds: int
     unfollow_after_seconds: Decimal
     grouped_daily_path: str
     previous_closes_workers: int
@@ -1107,6 +1110,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.discovery_follow_max_lag_seconds <= 0
             or massive.stream_stats_log_seconds <= 0 or massive.stream_lag_down_seconds <= 0
             or massive.stream_silent_seconds <= 0
+            or massive.watch_rest_workers < 1 or massive.watch_rest_retry_seconds <= 0
+            or massive.watch_rest_timeout_seconds < 1
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
@@ -1119,8 +1124,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "previous_closes_workers and previous_closes_read_attempts at least 1, "
                           "previous_closes_resend_seconds not below 0, lists_load_retry_seconds, "
                           "discovery_follow_max_lag_seconds, stream_stats_log_seconds, "
-                          "stream_lag_down_seconds, stream_silent_seconds and "
-                          "unfollow_after_seconds above 0")
+                          "stream_lag_down_seconds, stream_silent_seconds, "
+                          "watch_rest_retry_seconds and unfollow_after_seconds above 0, "
+                          "watch_rest_workers and watch_rest_timeout_seconds at least 1")
     if massive.bars_before_lookback_days < built["market_data"].history_max_lookback_days:
         raise ConfigError("[massive] bars_before_lookback_days must be at least [market_data] "
                           "history_max_lookback_days: one history read covers the whole window")
