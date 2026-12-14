@@ -889,9 +889,9 @@ def build_brokers(raw: Any) -> tuple[dict[str, BrokerProfileConfig], WebullProbe
         if profile.stop_listing_polls < 0:
             raise ConfigError(f"[brokers.{name}] stop_listing_polls must not be negative")
         step = profile.row_price_step.normalize()
-        if step <= 0 or step != Decimal(1).scaleb(step.as_tuple().exponent):
+        if not 0 < step <= 1 or step != Decimal(1).scaleb(step.as_tuple().exponent):
             raise ConfigError(f"[brokers.{name}] row_price_step must be a power of ten above 0 "
-                              "(0.01: cents)")
+                              "and at most 1 (0.01: cents)")
         profiles[name] = profile
     # Webull is the one broker with an adapter, so it is always here.
     return profiles, probes["webull"]

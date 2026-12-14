@@ -385,7 +385,7 @@ def test_the_engine_history_reads_must_follow_detail_and_fit_the_route(tmp_path,
         config.load(_copy(tmp_path, text))
 
 
-@pytest.mark.parametrize("value", ["0", "-0.01", "0.05", "0.25"])
+@pytest.mark.parametrize("value", ["0", "-0.01", "0.05", "0.25", "10"])
 def test_the_row_price_step_is_a_power_of_ten(tmp_path, value):
     text = re.sub(r"(?m)^row_price_step = \S+", f"row_price_step = {value}",
                   BOT.read_text("utf-8"))
