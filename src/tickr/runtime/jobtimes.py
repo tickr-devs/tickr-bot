@@ -162,7 +162,7 @@ def check_timings(config: Config) -> None:
             f"[orders] reconcile_interval_seconds ({config.orders.reconcile_interval_seconds})")
     runtime = config.runtime
     stale = runtime.watchdog_status_stale_seconds
-    token_wait = max(e.token_check_duration_seconds for e in config.environments.values())
+    token_wait = max(e.token_check_duration_seconds for e in config.webull_connections.values())
     if not runtime.watchdog_start_grace_seconds > max(stale, token_wait):
         raise ConfigError(
             f"[runtime] watchdog_start_grace_seconds ({runtime.watchdog_start_grace_seconds}) "
@@ -276,7 +276,7 @@ def nightly_credential_variables(config: Config) -> tuple[str, ...]:
     name = config.massive.api_key_variable
     if not _SHELL_NAME.match(name):
         raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got {name!r}")
-    brokers = {n for env in config.environments.values()
+    brokers = {n for env in config.webull_connections.values()
                for n in (env.app_key_variable, env.app_secret_variable, env.account_variable)}
     if name in brokers:
         raise ConfigError("[massive] api_key_variable must not name a broker credential")

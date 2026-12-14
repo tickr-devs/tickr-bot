@@ -250,7 +250,7 @@ def run_open_orders(config: Config, broker: Broker, market: QuoteSource, symbol:
                     state = "absent" if absent or row is None else row.raw_status
                     raise ManualRefused(f"{name} {cid} is {state}, not working: stopped")
                 sleep(interval)
-            pages = shapes(config.environment.open_orders_max_pages,
+            pages = shapes(config.connection.open_orders_max_pages,
                            config.orders.probe_client_order_id_prefix)
             probe._log("open-orders-pages", pages=pages)
             summary["pages"] = pages

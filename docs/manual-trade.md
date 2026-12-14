@@ -7,7 +7,7 @@
 > and run `tickr` commands in the release image (`docker compose run --rm bot tickr ...`).
 
 Run on the owner's Mac, in market hours, in Sandbox (`[run] environment` in `config/bot.toml`).
-Credentials are read from the environment variables named in the active `[environments.*]` table.
+Credentials are read from the environment variables named in the active environment's `[brokers.webull.<environment>]` table.
 For the Monday 2026-11-16 probe day, follow "Probe day" below from top to bottom.
 
 ## One-time setup (fresh clone)
@@ -16,11 +16,11 @@ For the Monday 2026-11-16 probe day, follow "Probe day" below from top to bottom
 gh repo clone valentyn-dymaretskyi/Tickr ~/Development/Tickr && cd ~/Development/Tickr
 python3.12 -m venv .venv && source .venv/bin/activate     # Python 3.12 or newer
 pip install -e ".[webull,dev]"
-mkdir -p data/webull-token-sandbox                         # [run] data_dir / [environments.sandbox] token_dir
+mkdir -p data/webull-token-sandbox                         # [run] data_dir / [brokers.webull.sandbox] token_dir
 ```
 
 The Sandbox variables (`WEBULL_SANDBOX_APP_KEY`, `WEBULL_SANDBOX_APP_SECRET`,
-`WEBULL_SANDBOX_ACCOUNT_ID`, names from `[environments.sandbox]`) live in
+`WEBULL_SANDBOX_ACCOUNT_ID`, names from `[brokers.webull.sandbox]`) live in
 `~/.config/tickr/env`, the same file the launchd jobs load (docs/operations.md, one-time
 setup step 2). Never type the values on the command line or put them in the repo.
 
@@ -371,7 +371,7 @@ chat at the end; an agent then writes webull-facts.md and the fixtures from them
    `trade`, `exit` and `resume` print every fence still set when they end.)
 3. Save the read script (once). It only reads and sends no orders. It prints raw bodies with
    the account id replaced by `<account>`, and takes its own request budget from the active
-   `[environments.*]` route limits (docs/webull-facts.md, Rate limits). That budget does not
+   `[brokers.webull.*]` route limits (docs/webull-facts.md, Rate limits). That budget does not
    see the trade command's reads, so the steps below keep the script to a few reads while a
    trade runs. A refused or throttled read prints `not read (...)` and is never retried.
    Output goes to the screen and, through `tee -i`, to a file (`-i`: a Ctrl-C reaches only
@@ -390,7 +390,7 @@ from tickr.broker.webull import (INSTRUMENT_CATEGORY, Route, SdkTransport, budge
 
 cfg = config.load("config/bot.toml")
 transport = SdkTransport(settings_from_config(cfg))
-budget = budget_from_config(cfg)  # this process's own [environments.*] route limits
+budget = budget_from_config(cfg)  # this process's own [brokers.webull.*] route limits
 category = INSTRUMENT_CATEGORY
 # Not an Tickr route, so the transport adds account_id to its query (output is scrubbed).
 TRADE_INSTRUMENT = namedtuple("R", "name method path mutating")(

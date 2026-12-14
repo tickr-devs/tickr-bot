@@ -47,9 +47,9 @@ def test_the_shipped_slots_fit_one_open_orders_page_and_the_read_budget():
     held = (cfg.risk.max_open_positions * cfg.orders.max_stops_per_trade
             + cfg.risk.max_working_entries)
     assert held <= cfg.broker.open_orders_per_read
-    assert cfg.environment.open_orders_max_pages >= 1
+    assert cfg.connection.open_orders_max_pages >= 1
     passes = Decimal(config.SECONDS_PER_MINUTE) / cfg.orders.detail_poll_seconds
-    for env in cfg.environments.values():
+    for env in cfg.webull_connections.values():
         for route, per_pass in ((Route.POSITIONS, 1),
                                 (Route.ORDER_DETAIL, cfg.orders.detail_reads_per_step)):
             count, window = env.route_limits.get(
@@ -127,9 +127,12 @@ def test_hash_inside_string_is_not_a_comment():
 
 
 def test_environments_have_identical_keys():
-    envs = tomllib.loads(BOT.read_text("utf-8"))["environments"]
+    data = tomllib.loads(BOT.read_text("utf-8"))
+    envs = data["environments"]
     key_sets = {name: set(table) for name, table in envs.items()}
     assert len({frozenset(k) for k in key_sets.values()}) == 1, key_sets
+    connections = {name: set(data["brokers"]["webull"][name]) for name in envs}
+    assert len({frozenset(k) for k in connections.values()}) == 1, connections
 
 
 # Every setting has one source of truth (backlog T7). A key name that sits in two
@@ -142,8 +145,8 @@ SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
-    "history_max_pages": "different routes: [brokers.webull.probe] probe H2, [environments.*] "
-                         "display read",
+    "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
+                         "[brokers.webull.<environment>] display read",
     "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
@@ -169,7 +172,11 @@ def _key_homes(table: dict, source: str, path: tuple[str, ...] = ()) -> list[tup
     found: list[tuple[str, Home]] = []
     for key, value in table.items():
         if isinstance(value, dict):
-            name = "*" if path[-1:] == ("environments",) else key
+            # One environment's table: [environments.<name>] or a broker's connection table
+            # [brokers.<broker>.<name>] (every table under a broker but its probe settings).
+            per_environment = (path[-1:] == ("environments",)
+                               or (len(path) == 2 and path[0] == "brokers" and key != "probe"))
+            name = "*" if per_environment else key
             found += _key_homes(value, source, (*path, name))
         elif isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             for item in value:
@@ -609,7 +616,8 @@ def test_cli_status_with_run(tmp_path, capsys):
 
 def test_route_limits_parsed():
     cfg = config.load(BOT)
-    gated = next(e for e in cfg.environments.values() if e.requires_owner_authorization)
+    gated = next(cfg.webull_connections[n] for n, e in cfg.environments.items()
+                 if e.requires_owner_authorization)
     assert gated.route_limits["/trading/orders/get"] == (2, config.Decimal(2))
 
 

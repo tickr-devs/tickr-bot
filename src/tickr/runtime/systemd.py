@@ -104,13 +104,13 @@ def _token_dirs(config: Config) -> dict[str, str]:
                           "of the api service and its variable here")
     dirs = {}
     for variable, env in zip(TOKEN_DIR_VARIABLES, names, strict=True):
-        name = config.environments[env].token_dir
+        name = config.webull_connections[env].token_dir
         if not PLAIN_FOLDER.match(name):
-            raise ConfigError(f"[environments.{env}] token_dir must be one plain folder name "
+            raise ConfigError(f"[brokers.webull.{env}] token_dir must be one plain folder name "
                               f"under [run] data_dir to be hidden from the API, not {name!r}")
         dirs[variable] = name
     if len(set(dirs.values())) != len(dirs):
-        raise ConfigError("[environments.*] token_dir must differ between environments: each "
+        raise ConfigError("[brokers.webull.*] token_dir must differ between environments: each "
                           "environment's token folder is hidden from the API on its own")
     return dirs
 

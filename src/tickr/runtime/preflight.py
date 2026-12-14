@@ -301,7 +301,7 @@ ENV_FILE_HINT = ("add each missing name to the server's secrets, which tickr-sec
 
 
 def _check_credentials(cfg: config_module.Config, environ: Mapping[str, str]) -> Check:
-    env = cfg.environment
+    env = cfg.connection
     # The bot's market data comes from Massive (runtime.massive_feed): its key is needed too.
     names = (env.app_key_variable, env.app_secret_variable, env.account_variable,
              cfg.massive.api_key_variable)
@@ -370,7 +370,7 @@ def _check_alert_channel(cfg: config_module.Config, environ: Mapping[str, str]) 
 
 
 def _check_token_dir(cfg: config_module.Config) -> Check:
-    token_dir = cfg.root / cfg.run.data_dir / cfg.environment.token_dir
+    token_dir = cfg.root / cfg.run.data_dir / cfg.connection.token_dir
     try:
         info = token_dir.stat()
     except OSError as exc:

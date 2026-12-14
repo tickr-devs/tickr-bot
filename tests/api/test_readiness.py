@@ -168,7 +168,7 @@ def test_an_unreadable_record_shows_nothing_from_it(cfg):
 
 @pytest.mark.parametrize(("set_", "state"), [(3, PASS), (1, FAIL), (0, UNKNOWN)])
 def test_keys_are_checked_by_name_for_presence_only(cfg, set_, state):
-    target = cfg.environments[_target(cfg)]
+    target = cfg.webull_connections[_target(cfg)]
     names = (target.app_key_variable, target.app_secret_variable, target.account_variable)
     environ = {name: "x" for name in names[:set_]}
     check = _check(_doc(cfg, environ=environ), ReadinessCode.KEYS)

@@ -102,8 +102,8 @@ def _set_line(text: str, key: str, value: str) -> str:
     return pattern.sub(lambda _: f"{key} = {value}", text)
 
 
-def _environment_table(text: str, name: str) -> str:
-    header = f"[environments.{name}]"
+def _table(text: str, header: str) -> str:
+    """The body of `header`'s table in `text` (up to the next table), header line included."""
     start = text.find(header)
     if start < 0:
         raise DemoRefused(f"bot.toml has no {header}")
@@ -165,7 +165,10 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
         shutil.copytree(repo / part, root / part)
     path = root / "config" / "bot.toml"
     text = path.read_text("utf-8")
-    table = _environment_table(text, _open_environment(base))
+    source = _open_environment(base)
+    broker = base.environments[source].broker
+    table = _table(text, f"[environments.{source}]")
+    connection = _table(text, f"[brokers.{broker}.{source}]")
     text = _set_line(text, "environment", f'"{scenario.environment}"')
     text = _set_line(text, "port", str(base.api.demo_port))
     text = _set_line(text, "demo_port", "0")  # the demo's own API forwards nowhere
@@ -181,8 +184,10 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     # the regular session alone and flattens it before 16:00.
     text = _set_line(text, "premarket_enabled", "false")
     text = _set_line(text, "postmarket_enabled", "false")
-    renamed = table.split("\n", 1)
-    text += f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n{renamed[1]}"
+    text += (f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n"
+             f"{table.split(chr(10), 1)[1]}"
+             f"\n# Copy for `tickr demo`.\n[brokers.{broker}.{scenario.environment}]\n"
+             f"{connection.split(chr(10), 1)[1]}")
     path.write_text(_unreachable(text), "utf-8")
     cfg = config_module.load(path)  # refuse here, not half way through a day
     if not (cfg.root / cfg.run.data_dir).resolve().is_relative_to(root):

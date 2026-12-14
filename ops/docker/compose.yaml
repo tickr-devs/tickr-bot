@@ -103,7 +103,7 @@ x-with-env: &with-env
 
 services:
   # The API is internet-facing: it gets no env file and no credential, and every environment's
-  # Webull token folder ([environments.*] token_dir under the data folder: TICKR_TOKEN_DIR, the
+  # Webull token folder ([brokers.webull.*] token_dir under the data folder: TICKR_TOKEN_DIR, the
   # active one, and TICKR_OTHER_TOKEN_DIR in limits.env) is hidden from it under an empty
   # read-only tmpfs. deploy-server.sh creates both folders first (Docker would make a missing
   # mount target itself, owned by root). Its chart

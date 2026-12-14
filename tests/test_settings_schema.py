@@ -290,8 +290,8 @@ def test_only_the_exact_spelling_of_a_record_is_owner(key):
 
 
 def test_a_file_key_with_slashes_under_a_closed_table_is_closed():
-    keys = [k for k in BOT_KEYS if k.startswith("environments.") and "/" in k]
-    assert keys, "bot.toml has route_limits keys with slashes under [environments.*]"
+    keys = [k for k in BOT_KEYS if k.startswith("brokers.webull.") and "/" in k]
+    assert keys, "bot.toml has route_limits keys with slashes under [brokers.webull.*]"
     assert all(schema.classify(CLASSES, schema.PLATFORM, k) is schema.SettingClass.CLOSED
                for k in keys)
 

@@ -139,7 +139,7 @@ def test_the_replay_child_never_gets_a_credential_variable(cfg, spawner, monkeyp
     # Whatever credential the API might hold, the replay child runs strategy code and gets
     # none of them.
     names = config.credential_variables(cfg)
-    env = cfg.environment
+    env = cfg.connection
     assert {env.app_key_variable, env.app_secret_variable, env.account_variable} <= names
     for name in names:
         monkeypatch.setenv(name, "dummy-not-a-secret")

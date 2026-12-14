@@ -36,7 +36,7 @@ def load_env(tmp_path: Path, name: str) -> config.Config:
 @pytest.mark.parametrize("name", ENVIRONMENTS)
 def test_settings_come_from_the_environment(tmp_path, name):
     cfg = load_env(tmp_path, name)
-    env = cfg.environment
+    env = cfg.connection
     s = settings_from_config(cfg)
     assert s.trading_host == env.http_host and s.trading_host in s.allowed_hosts
     assert s.allowed_hosts == env.hosts
@@ -49,7 +49,7 @@ def test_settings_come_from_the_environment(tmp_path, name):
 @pytest.mark.parametrize("name", ENVIRONMENTS)
 def test_budget_uses_default_and_route_limits(tmp_path, name):
     cfg = load_env(tmp_path, name)
-    env = cfg.environment
+    env = cfg.connection
     budget = budget_from_config(cfg, clock=lambda: 0.0)
     for route in Route:
         limit = budget.limit_for(route.path)  # the whole limit: no other process reads Webull

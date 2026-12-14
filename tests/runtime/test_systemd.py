@@ -145,12 +145,13 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,
                                                                      tmp_path):
     cfg = _pinned(config_path)
-    env = cfg.environment
+    env = cfg.connection
     values = systemd.compose_values(cfg, "/srv/tickr/data", IMAGE)
     assert cfg.chart.massive_enabled
     assert values["TICKR_CHART_FEED_ENV_VARIABLES"] == cfg.massive.api_key_variable
     assert values["TICKR_TOKEN_DIR"] == env.token_dir
-    others = [e.token_dir for n, e in cfg.environments.items() if n != cfg.run.environment]
+    others = [e.token_dir for n, e in cfg.webull_connections.items()
+              if n != cfg.run.environment]
     assert [values["TICKR_OTHER_TOKEN_DIR"]] == others
     text = config_path.read_text("utf-8")
     text, count = re.subn(r"(?m)^massive_enabled = true", "massive_enabled = false", text)
@@ -165,8 +166,8 @@ def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path
 def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, token_dir, active):
     cfg = _pinned(config_path)
     text = config_path.read_text("utf-8")
-    env = cfg.environment if active else next(
-        e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    env = cfg.connection if active else next(
+        e for n, e in cfg.webull_connections.items() if n != cfg.run.environment)
     old = f'token_dir = "{env.token_dir}"'
     assert old in text
     config_path.write_text(text.replace(old, f'token_dir = "{token_dir}"'), "utf-8")
@@ -176,11 +177,11 @@ def test_a_token_folder_the_mask_cannot_cover_exactly_is_refused(config_path, to
 
 def test_token_folders_shared_between_environments_are_refused(config_path):
     cfg = _pinned(config_path)
-    other = next(e for n, e in cfg.environments.items() if n != cfg.run.environment)
+    other = next(e for n, e in cfg.webull_connections.items() if n != cfg.run.environment)
     text = config_path.read_text("utf-8")
     old = f'token_dir = "{other.token_dir}"'
     assert old in text
-    config_path.write_text(text.replace(old, f'token_dir = "{cfg.environment.token_dir}"'),
+    config_path.write_text(text.replace(old, f'token_dir = "{cfg.connection.token_dir}"'),
                            "utf-8")
     with pytest.raises(config_module.ConfigError, match="must differ"):
         systemd.compose_values(config_module.load(config_path), "/srv/tickr/data", IMAGE)
@@ -852,7 +853,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
     assert rendered == (f"TICKR_BOT_EXIT_TIMEOUT={cfg.runtime.bot_exit_timeout_seconds}\n"
                         f"TICKR_API_MEMORY_LIMIT_MB={cfg.runtime.api_memory_limit_mb}\n"
                         f"TICKR_CHART_FEED_ENV_VARIABLES={cfg.massive.api_key_variable}\n"
-                        f"TICKR_TOKEN_DIR={cfg.environment.token_dir}\n"
+                        f"TICKR_TOKEN_DIR={cfg.connection.token_dir}\n"
                         "TICKR_OTHER_TOKEN_DIR=webull-token-production\n"
                         f"TICKR_NIGHTLY_OUT={cfg.runtime.nightly_fetch_out}\n"
                         f"TICKR_NIGHTLY_SEED={cfg.runtime.nightly_fetch_seed}\n"

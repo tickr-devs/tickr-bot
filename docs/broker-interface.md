@@ -37,6 +37,15 @@ outside the regular session (outside it the bot-watched stop protects, which nee
 the broker but a marketable LIMIT), and a replace may answer with the same order or a new one
 (both are handled).
 
+How the adapter connects in one environment (hosts, credential variable names, token folder,
+request limits, pages) lives under the broker too, one table per environment that trades with
+it: `[brokers.webull.sandbox]`, `[brokers.webull.production]` (`Config.webull_connections`,
+the active one `Config.connection`). `[environments.<name>]` keeps only what any broker shares:
+`broker`, the trading gate (`trading_enabled`, `requires_owner_authorization`,
+`authorization_file`) and the broker keys entered on the site (`credential_state_file`,
+`generation_variable`). A missing connection table, or one for no environment trading with the
+broker, is refused at load.
+
 The probe settings of a broker live under its profile, `[brokers.<name>.probe]`. `[probe]` keeps
 what is not a broker's: the evidence folder and the Massive overnight probe (`prev_day_*`).
 
