@@ -35,6 +35,7 @@ from tickr.engine.manual import (
 )
 from tickr.lock import (
     LOCK_FILE,
+    MAINTAIN_LOCK_FILE,
     AlreadyRunning,
     SingleInstanceLock,
     recorded_holder,
@@ -821,9 +822,9 @@ def _explain(args: argparse.Namespace) -> int:
 
 def _maintain(args: argparse.Namespace) -> int:
     """Archive finished days' capture and decision files, prune caches and old archives,
-    checkpoint the database (see
-    `tickr.maintain`). Holds the bot's lock: refused while the bot runs. Dry run unless
-    --apply. Exit 0 done, 1 an archive or delete failed, 3 refused."""
+    checkpoint the database (see `tickr.maintain`). Runs beside a running bot under its own
+    lock (a second run is refused); holds the bot's lock too when it is free, so no bot starts
+    meanwhile. Dry run unless --apply. Exit 0 done, 1 an archive or delete failed, 3 refused."""
     from tickr import maintain
 
     cfg = config_module.load(args.config)
@@ -832,12 +833,20 @@ def _maintain(args: argparse.Namespace) -> int:
         calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
     except CalendarRefused as exc:
         raise ManualRefused(f"calendar unreadable: {exc}") from exc
-    with SingleInstanceLock(lock_path):
+    with SingleInstanceLock(lock_path.with_name(MAINTAIN_LOCK_FILE)):
+        bot_lock = SingleInstanceLock(lock_path)
+        try:
+            bot_lock.acquire()
+        except AlreadyRunning:
+            bot_lock = None
         try:
             return maintain.run(cfg, calendar, database, ny_date_of(NOW()), apply=args.apply,
-                                out=print)
+                                out=print, bot_running=bot_lock is None)
         except maintain.MaintainRefused as exc:
             raise ManualRefused(str(exc)) from exc
+        finally:
+            if bot_lock is not None:
+                bot_lock.release()
 
 
 def _clear_stop(path: Path) -> int:
@@ -1268,9 +1277,9 @@ def main(argv: list[str] | None = None) -> int:
     diag.add_argument("--out", type=Path, required=True, help="the zip to write (must not exist)")
     diag.add_argument("--days", type=int, default=None,
                       help="days of logs and alerts; default [run] diagnostics_days")
-    maint = sub.add_parser("maintain", help="with the bot stopped: gzip finished days' capture "
-                           "and decision files, prune caches and old archives, checkpoint the "
-                           "database (dry run by default)")
+    maint = sub.add_parser("maintain", help="gzip finished days' capture and decision files, "
+                           "prune caches and old archives, checkpoint the database (also beside "
+                           "a running bot; dry run by default)")
     maint.add_argument("--apply", action="store_true", help="act; without it only print")
     fence = sub.add_parser("clear-fence", help="clear an operator fence after looking at it")
     fence.add_argument("name")

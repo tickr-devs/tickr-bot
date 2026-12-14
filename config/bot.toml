@@ -18,8 +18,10 @@ backups_dir = "backups"
 # lock error must not cost the day's backup; review 2026-11-24 section 8); read by runtime.watch.
 backup_retry_seconds = 300
 # Closed sessions whose capture and decision folders `tickr maintain` leaves uncompressed (today is never touched);
-# older finished days are gzipped in place; read by maintain.
-maintain_keep_sessions = 20
+# older finished days are gzipped in place. Sized to the server's 30 GB data disk: a day's capture is about 2 GB plain
+# since the bot follows every Massive list symbol (measured 2026-12-08 to 12-11: 1.6-2.0 GB), so 3 plain days stay
+# near 6 GB; read by maintain (run nightly by the server's tickr-nightly-fetch unit).
+maintain_keep_sessions = 3
 # Days, counted back from today's New York date, an archived (all *.jsonl.gz) finished capture or decision day folder is
 # kept; `tickr maintain --apply` deletes older ones. 0 = never delete (keep
 # everything, docs/decisions.md); read by maintain.

@@ -20,6 +20,7 @@ from tickr.types import Bar, Quote
 if TYPE_CHECKING:
     from tickr.config import RiskConfig
     from tickr.data.movers import Mover
+    from tickr.strategy.series import SymbolSeries
 
 
 class Verdict(StrEnum):
@@ -138,6 +139,10 @@ class SymbolContext:
     extended: bool = False
     """True in the pre-market or post-market: today's bars in `bars` are that session's only
     (its own open to now), while `prior_sessions` and the history stay regular sessions."""
+    series: SymbolSeries | None = None
+    """The platform's running indicator state of exactly `bars` and `prior_sessions`
+    (`tickr.strategy.series`), kept between minutes so a strategy need not walk the history
+    again; None = not given, and a strategy that reads a series builds it from `bars`."""
 
 
 class Liquidity(Protocol):

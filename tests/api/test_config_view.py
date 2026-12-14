@@ -76,7 +76,7 @@ def test_shows_every_key_of_the_shipped_file_with_its_comment(served):
 
 def test_an_edited_file_that_no_longer_loads_is_shown_with_its_error(served):
     server, path = served
-    text = path.read_text("utf-8").replace("maintain_keep_sessions = 20",
+    text = path.read_text("utf-8").replace("maintain_keep_sessions = 3",
                                            "maintain_keep_sessions = 0")
     path.write_text(text, "utf-8")
     body = doc(request(server, "GET", "/config")[1])

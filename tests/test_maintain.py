@@ -10,12 +10,12 @@ from pathlib import Path
 
 import pytest
 
-from tickr import cli, config
+from tickr import cli, config, maintain
 from tickr.api.history import History, HistoryPaths
 from tickr.archive import compress, existing, open_text
 from tickr.cli import data_paths, main
 from tickr.data.capture import BARS_FILE, CaptureWriter, read_captured_bars
-from tickr.lock import SingleInstanceLock
+from tickr.lock import MAINTAIN_LOCK_FILE, AlreadyRunning, SingleInstanceLock
 from tickr.observers.log import FILE_NAME, DecisionLog
 from tickr.research.records import Admission, DecisionRecord, load_records
 from tickr.runtime.dayend import DAY_END
@@ -54,7 +54,7 @@ def setup(tmp_path, monkeypatch):
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
     text = (ROOT / "config" / "bot.toml").read_text("utf-8")
     path = tmp_path / "config" / "bot.toml"
-    path.write_text(text.replace("maintain_keep_sessions = 20", "maintain_keep_sessions = 2"))
+    path.write_text(text.replace("maintain_keep_sessions = 3", "maintain_keep_sessions = 2"))
     cfg = config.load(path)
     monkeypatch.setattr(cli, "NOW", lambda: NOW)
     capture, log = CaptureWriter.from_config(cfg, "massive"), DecisionLog.from_config(cfg)
@@ -122,9 +122,38 @@ def test_open_trade_keeps_its_day_and_later(setup, capsys):
     assert _archived(cfg, OLD) and not _archived(cfg, RECENT)
 
 
-def test_refused_while_the_bot_holds_the_lock(setup, capsys):
+def test_runs_beside_a_running_bot_with_a_passive_checkpoint(setup, capsys):
+    # The server's nightly unit runs it while the bot process holds its lock: finished days are
+    # archived all the same, and the checkpoint never waits on the bot's writes.
     path, cfg, _, _ = setup
     with SingleInstanceLock(data_paths(cfg)[1]):
+        assert main(["--config", str(path), "maintain", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "database checkpoint" in out and "passive (the bot runs)" in out
+    assert _archived(cfg, OLD) and _archived(cfg, RECENT)
+    assert not any(_archived(cfg, d) for d in (NO_DAY_END, *KEPT))
+
+
+def test_holds_the_bot_lock_while_it_is_free(setup, monkeypatch):
+    # With no bot running the run holds the bot's lock too, so no bot starts in the middle.
+    path, cfg, _, _ = setup
+    seen = []
+
+    def run(*args, **kwargs):
+        with pytest.raises(AlreadyRunning):
+            SingleInstanceLock(data_paths(cfg)[1]).acquire()
+        seen.append(kwargs["bot_running"])
+        return 0
+
+    monkeypatch.setattr(maintain, "run", run)
+    assert main(["--config", str(path), "maintain", "--apply"]) == 0
+    assert seen == [False]
+    SingleInstanceLock(data_paths(cfg)[1]).acquire()  # released afterwards
+
+
+def test_refused_while_another_maintain_runs(setup, capsys):
+    path, cfg, _, _ = setup
+    with SingleInstanceLock(data_paths(cfg)[1].with_name(MAINTAIN_LOCK_FILE)):
         assert main(["--config", str(path), "maintain", "--apply"]) == 3
     assert "holds the lock" in capsys.readouterr().err
     assert not _archived(cfg, OLD)
@@ -212,7 +241,7 @@ def test_keep_sessions_below_one_refused(tmp_path):
     (tmp_path / "config").mkdir()
     text = (ROOT / "config" / "bot.toml").read_text("utf-8")
     path = tmp_path / "config" / "bot.toml"
-    path.write_text(text.replace("maintain_keep_sessions = 20", "maintain_keep_sessions = 0"))
+    path.write_text(text.replace("maintain_keep_sessions = 3", "maintain_keep_sessions = 0"))
     with pytest.raises(config.ConfigError, match="maintain_keep_sessions"):
         config.load(path)
 
