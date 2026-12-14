@@ -1037,3 +1037,29 @@ def test_a_kept_series_does_not_keep_its_history_alive(tmp_path):
     rig.evaluator.tick(Market(["ABC"]))
     assert rig.strategy.seen[-1].series is not first  # rebuilt from the history read again
     assert isinstance(rig.evaluator._kept["ABC"].history, weakref.ref)
+
+
+def test_a_series_of_a_history_dropped_and_then_refused_is_built_with_no_history(tmp_path):
+    """A history the reader dropped is not "no history": when the next read refuses it, the
+    series is the one of no history, never the kept one of the dropped history."""
+    import gc
+
+    from tickr.strategy.series import SeriesNeeds
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+    rig = Rig(tmp_path)
+    rig.strategy.series_needs = needs
+    rig.evaluator._needs = needs
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    assert rig.strategy.seen[-1].series.prior_count == 5
+    rig.strategy.seen.clear()
+    rig.evaluator.contexts = []
+    rig.evaluator.history._memory.clear()
+    gc.collect()
+    assert rig.evaluator._kept["ABC"].history() is None
+    rig.evaluator._history = lambda read, symbol, today: (None, None)  # refused this minute
+    rig.now = NOW + timedelta(minutes=1)
+    rig.evaluator.tick(Market(["ABC"]))
+    series = rig.strategy.seen[-1].series
+    assert (series.prior_count, series.count, series.relative_volume(5)) == (0, 6, None)

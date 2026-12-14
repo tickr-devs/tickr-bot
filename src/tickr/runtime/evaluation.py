@@ -482,8 +482,11 @@ class Evaluator:
         session_open = self._session_open
         assert session_open is not None  # set with the session before any read
         kept = self._kept.get(symbol)
-        if kept is None or kept.session_open != session_open or (
-                (None if kept.history is None else kept.history()) is not history):
+        # "Built with no history" and "built from a history no longer held" stay distinct: a
+        # dead reference never matches, so a history refused after it was dropped rebuilds too.
+        same = (history is None if kept is None or kept.history is None
+                else history is not None and kept.history() is history)
+        if kept is None or kept.session_open != session_open or not same:
             base = SymbolSeries.of(symbol, () if history is None else history.bars, prior,
                                    self._needs)
             kept = _Kept(None if history is None else weakref.ref(history), session_open, base,
