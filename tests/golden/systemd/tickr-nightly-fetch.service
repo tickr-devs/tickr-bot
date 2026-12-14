@@ -15,7 +15,9 @@ User=tickr
 EnvironmentFile=/srv/tickr/etc/limits.env
 Environment=TICKR_CONFIG_HOST=/srv/tickr/etc/bot.toml
 Environment=TICKR_ENV_FILE_HOST=/run/tickr/env
-# The lists' previous-closes file for the coming session (the evening run);
-# a failure alerts itself and does not stop this job (the leading -).
+# The lists' previous-closes file for the coming session (the evening run), then the disk
+# upkeep (tickr maintain: gzip finished days, prune caches); a failure of either is in this
+# unit's log and does not stop this job (the leading -).
 ExecStartPre=-/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs run --rm previous-closes
+ExecStartPre=-/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs run --rm maintain
 ExecStart=/usr/bin/docker compose -f /srv/tickr/etc/compose.yaml --profile jobs run --rm nightly-fetch

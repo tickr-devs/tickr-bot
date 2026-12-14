@@ -215,10 +215,14 @@ grows slowly and is never pruned: the journal is the audit trail. `history/` is 
 prior-session bars, the backup folder keeps one file, `watchdog.jsonl` gets a few lines a day;
 the containers' logs are rotated by Docker (compose.yaml `logging`).
 
-Never run it during the trading session, not even as a dry run: it takes the bot's
-single-instance lock and writes its own pid into the lock file, so a bot job starting meanwhile
-is refused and the watchdog and `status` see a pid that is not the bot. Run it with the bot
-stopped, after the close or on a non-trading day:
+On the server it runs every weekday evening by itself: the `tickr-nightly-fetch` unit starts the
+compose job `maintain` (`maintain --apply`) after the previous-closes job and before the fetch;
+its output is in that unit's journal (`journalctl -u tickr-nightly-fetch`). It runs beside the
+bot process: it touches only finished days and caches the bot no longer reads, under its own lock
+(`maintain.lock`, so two runs never overlap). While the bot runs, the database checkpoint is
+passive (never waits on the bot's writes); when the bot's lock is free, the run holds it too, so a
+bot job starting meanwhile is refused until it ends, and the checkpoint truncates the WAL. By
+hand:
 
 ```sh
 .venv/bin/python -m tickr.cli maintain          # dry run: prints what it would archive and why it keeps the rest
