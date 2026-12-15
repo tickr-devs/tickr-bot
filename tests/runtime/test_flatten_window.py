@@ -3,7 +3,8 @@ after the close refuses the session flatten, keeps the broker stop and alerts th
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
@@ -13,13 +14,16 @@ from baseline import load_baseline
 from tickr.api import contract as api
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
-from tickr.config import GateResult
+from tickr.config import Config, GateResult
 from tickr.engine.core import Engine, Fence, TradeState
 from tickr.engine.manual import close_refusal
+from tickr.risk.timers import WindowKind
+from tickr.risk.watched_stop import WatchQuote
 from tickr.runtime import service
 from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.runtime.watch import ALERT, Watch
 from tickr.store import Store
+from tickr.types import Quote, Side
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = load_baseline()
@@ -52,7 +56,8 @@ class Shown:
 class Bot:
     """One bot process on a database and broker that outlive it."""
 
-    def __init__(self, tmp_path: Path, now: datetime) -> None:
+    def __init__(self, tmp_path: Path, now: datetime, cfg: Config = CFG) -> None:
+        self.cfg = cfg
         self.tmp_path = tmp_path
         self.broker = Market()
         self.now = now
@@ -62,7 +67,7 @@ class Bot:
         self.start()
 
     def start(self) -> None:
-        self.engine = Engine(self.store, self.broker, CFG, "win00001",
+        self.engine = Engine(self.store, self.broker, self.cfg, "win00001",
                              lambda: GateResult(True, "t"), clock=lambda: self.clock[0],
                              close_refusal=lambda: close_refusal(CFG, CALENDAR, self.now))
         watch = Watch(self.engine, CFG, Alerter(CFG.alerts, "t", Shown(), lambda: self.now),
@@ -73,8 +78,8 @@ class Bot:
                                        strategy=service.strategy_id(CFG), paths=self.paths,
                                        watch=watch)
 
-    def open(self) -> str:
-        t = self.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    def open(self, symbol: str = "ABC") -> str:
+        t = self.engine.open_trade(symbol, D(2), D(10), D("9.80"), D(1))
         self.broker.fill(self.engine.orders(t)[0].client_order_id, D(2), D(10))
         for _ in range(3):
             self.engine.step()
@@ -106,8 +111,9 @@ class Bot:
         return [r.body for r in self.store.journal(ALERT)
                 if r.body["kind"] == AlertKind.FLATTEN_AFTER_CLOSE]
 
-    def command(self, kind: api.CommandKind) -> api.CommandV1:
-        cmd = api.new_command(kind, self.now, "test")
+    def command(self, kind: api.CommandKind,
+                mode: api.StopMode | None = None) -> api.CommandV1:
+        cmd = api.new_command(kind, self.now, "test", mode=mode)
         api.write_command(self.paths.inbox, cmd)
         return cmd
 
@@ -201,6 +207,96 @@ def test_operator_flatten_after_the_close_is_refused_and_sends_nothing(tmp_path)
     assert rec.body["cause"].startswith(f"no closing order is sent now: {LATE}")
     assert not bot.engine.trade(t).exit_requested
     assert bot.markets() == [] and len(bot.stops()) == 1
+
+
+def post_market(bot: Bot, *symbols: str) -> tuple[list[WindowKind | None], list[str]]:
+    """Trades opened in the regular session and handed to the post-market by the engine (a
+    window clock the test moves, a usable book of 10.00 x 10.01 for every symbol)."""
+    box: list[WindowKind | None] = [WindowKind.REGULAR]
+    bot.engine.window_now = lambda: box[0]
+
+    def book(symbol: str) -> WatchQuote:
+        at = datetime.fromtimestamp(bot.clock[0], UTC)
+        return WatchQuote(Quote(symbol, D("10.00"), D("10.01"), D(100), D(100), at, at))
+
+    bot.engine.watch_quote = book
+    trades = [bot.open(symbol) for symbol in symbols]
+    box[0] = WindowKind.POST
+    for _ in range(4):
+        bot.engine.step()
+    assert all(bot.engine.trade(t).trading_window is WindowKind.POST for t in trades)
+    assert not bot.stops()
+    return box, trades
+
+
+def outcome(bot: Bot, cmd: api.CommandV1) -> dict:
+    (rec,) = bot.store.journal(service.COMMAND, cmd.command_id)
+    return rec.body
+
+
+def test_operator_flatten_of_a_post_market_trade_after_the_close_sells_it_by_limit(tmp_path):
+    """A trade handed to the post-market closes by LIMIT in its window: the regular session's
+    hours do not refuse its close."""
+    bot = Bot(tmp_path, MONDAY)
+    _, (t,) = post_market(bot, "ABC")
+    bot.now = MONDAY_CLOSE + timedelta(minutes=1)
+    cmd = bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    assert outcome(bot, cmd)["outcome"] == api.CommandOutcome.DONE
+    assert bot.engine.trade(t).exit_requested
+    for _ in range(3):
+        bot.engine.step()
+    sells = [o for o in bot.broker.orders.values() if o.side is Side.SELL
+             and o.order_type == "LIMIT"]
+    assert len(sells) == 1 and bot.markets() == []
+
+
+def test_operator_flatten_of_a_post_market_trade_after_its_window_is_refused(tmp_path):
+    bot = Bot(tmp_path, MONDAY)
+    box, (t,) = post_market(bot, "ABC")
+    box[0] = None  # 20:30 ET: no window open
+    cmd = bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    body = outcome(bot, cmd)
+    assert body["outcome"] == api.CommandOutcome.REFUSED
+    assert body["cause"].startswith(f"no closing order is sent now for {t} outside their")
+    assert not bot.engine.trade(t).exit_requested
+
+
+def test_close_all_with_a_regular_and_a_post_market_trade_after_the_close_is_refused(tmp_path):
+    two = replace(CFG, risk=replace(CFG.risk, max_open_positions=2))
+    bot = Bot(tmp_path, MONDAY, two)
+    _, (post, regular) = post_market(bot, "ABC", "XYZ")
+    with bot.store.transaction():  # still a regular trade, as one that missed its hand-over
+        bot.store.execute("UPDATE trades SET trading_window = ? WHERE trade_id = ?",
+                          (WindowKind.REGULAR, regular))
+    bot.now = MONDAY_CLOSE + timedelta(minutes=1)
+    cmd = bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    body = outcome(bot, cmd)
+    assert body["outcome"] == api.CommandOutcome.REFUSED
+    assert body["cause"].startswith(f"no closing order is sent now: {LATE}")
+    assert not bot.engine.trade(post).exit_requested
+    assert not bot.engine.trade(regular).exit_requested
+
+
+def test_emergency_after_the_close_exits_a_post_market_trade(tmp_path):
+    bot = Bot(tmp_path, MONDAY)
+    _, (t,) = post_market(bot, "ABC")
+    bot.now = MONDAY_CLOSE + timedelta(minutes=1)
+    cmd = bot.command(api.CommandKind.EMERGENCY)
+    bot.service.process_commands()
+    assert outcome(bot, cmd)["outcome"] == api.CommandOutcome.DONE
+    assert bot.engine.trade(t).exit_requested
+
+
+def test_close_and_stop_after_the_close_exits_a_post_market_trade(tmp_path):
+    bot = Bot(tmp_path, MONDAY)
+    _, (t,) = post_market(bot, "ABC")
+    bot.now = MONDAY_CLOSE + timedelta(minutes=1)
+    bot.command(api.CommandKind.STOP_BOT, mode=api.StopMode.CLOSE_AND_STOP)
+    bot.service.process_commands()
+    assert bot.engine.trade(t).exit_requested
 
 
 def test_emergency_after_the_close_stops_entries_but_refuses_the_flatten(tmp_path):

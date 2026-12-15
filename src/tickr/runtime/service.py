@@ -432,7 +432,9 @@ class Service:
         """FLATTEN inside the caller's transaction: exit requests through the normal exit path
         for every open trade, or only those of `symbol`. Refused when `symbol` has no open
         trade, while a close of a chosen trade waits for the operator, and outside the
-        regular session (no closing MARKET order is sent then; the stops stay)."""
+        regular session when a regular trade is among them (no closing MARKET order is sent
+        then; the stops stay). Extended-hours trades close by LIMIT in their window, and are
+        refused while that window is not the one open now."""
         engine = self.engine
         trades = [t for t in engine.trades() if symbol is None or t.symbol == symbol]
         if symbol is not None and not trades:
@@ -449,7 +451,16 @@ class Service:
                 f"a close of {', '.join(held)} was due outside the regular session and was not "
                 f"sent (fence market-closed); the stop stays: close it in the {engine.broker_name} "
                 "app, or clear the fence in the regular session")
-        closed = engine.close_refusal() if trades else None
+        # Only a regular trade closes by MARKET; an extended-hours trade closes by LIMIT in its
+        # own window (risk.extended_exit), so it is refused only while that window is not the
+        # one open now (nothing would be sent, and the request would carry into a later one).
+        outside = [t.trade_id for t in trades if engine.window_refusal(t) is not None]
+        if outside:
+            return api.CommandOutcome.REFUSED, (
+                f"no closing order is sent now for {', '.join(outside)} outside their trading "
+                f"window. Close the position in the {engine.broker_name} app")
+        regular = [t for t in trades if t.trading_window is WindowKind.REGULAR]
+        closed = engine.close_refusal() if regular else None
         if closed is not None:
             return api.CommandOutcome.REFUSED, (
                 f"no closing order is sent now: {closed}; the stops stay. Close the position "

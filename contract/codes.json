@@ -818,6 +818,12 @@
     "session"
    ]
   ],
+  "close_outside_window": [
+   [
+    "broker",
+    "trades"
+   ]
+  ],
   "close_refused_before": [
    [
     "broker",

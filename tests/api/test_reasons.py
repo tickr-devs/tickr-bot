@@ -539,6 +539,10 @@ FIELD_SAMPLES = {
         "regular session",
         "no closing order is sent now: before the regular open 09:30 ET; the stops stay. Close "
         "the position in the Webull app",
+        "no closing order is sent now for t1, t2 outside their trading window. Close the "
+        "position in the Webull app",
+        "flatten: no closing order is sent now for t1 outside their trading window. Close the "
+        "position in the Webull app",
         "nothing open",
         "entry-stop-on: done; cancel-own-orders: 2 entry cancel(s) requested; flatten: nothing "
         "open",

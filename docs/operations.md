@@ -582,8 +582,10 @@ the next open with nobody deciding. So the bot sends no closing order: the trade
 `exiting`, its broker stop stays resting (never cancelled for this), entries are blocked, and
 the operator fence `market-closed:<trade>` carries the one cause. The usual way here is a bot
 that started late, after the close (a manual start, or a restart by a supervisor), with a trade
-still open. An operator `flatten` or `emergency` in that time is refused the same way (the
-command record says "no closing order is sent now"); `tickr exit` and `tickr resume`
+still open. An operator `flatten` or `emergency` in that time is refused the same way when a
+regular trade is among those to close (the command record says "no closing order is sent
+now"); a pre-market or post-market trade closes by LIMIT in its own window and is refused only
+while that window is not open; `tickr exit` and `tickr resume`
 stop with exit 4 and print the fence.
 
 1. Open the Webull app: the position and its stop. The stop is a DAY order and expires at the

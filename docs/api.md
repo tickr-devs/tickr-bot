@@ -643,6 +643,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {trades}, `stop_close_failed` {trades, fences}, `stop_close_kept`, `stop_new_trade` {trades},
   `stop_interrupted`, `no_open_position` {symbol}, `close_refused_before` {trades},
   `close_held_outside_session` {trades}, `close_not_sent_now` (with the close refusal's values),
+  `close_outside_window` {trades, broker},
   `nothing_open`, `entry_cancels_requested` {count}, `step_done`, `steps_done` {steps},
   `steps_not_run` {steps}, `every_step_ran`, a refused command file's
   `command_file_unreadable` {detail}, `command_file_misnamed`, `command_from_future`
@@ -2385,11 +2386,15 @@ preconditions to every command.
   XYZ"), while a closing order of a chosen trade was refused before (fence
   `exit-refused:<trade>`: look in the Webull app first), while a chosen trade holds the fence
   `market-closed:<trade>` ("a close of <trade> was due outside the regular session and was not
-  sent ..."), and with a
-  trade to close outside the regular session ("no closing order is sent now: at or after
-  15:59:00 ET, ...": no MARKET order is sent from `[session] close_order_cutoff_seconds`
-  before the regular close until the next open; the stops stay; close in the Webull app).
-  The emergency's flatten step is refused the same way. `{"symbol": null}`, a lower-case ticker
+  sent ..."), with a
+  regular trade to close outside the regular session ("no closing order is sent now: at or
+  after 15:59:00 ET, ...": no MARKET order is sent from `[session] close_order_cutoff_seconds`
+  before the regular close until the next open; the stops stay; close in the Webull app), and
+  with a pre-market or post-market trade whose window is not the one open now ("no closing
+  order is sent now for <trades> outside their trading window"). A pre-market or post-market trade in its open
+  window gets its exit request and closes by LIMIT (risk.extended_exit), also after the regular
+  close. The emergency's flatten step and a `close_and_stop` are refused or carried out the
+  same way. `{"symbol": null}`, a lower-case ticker
   or any other key is `400`: a client bug never widens a one-symbol flatten to everything.
 - **sold-by-hand**: the holder sold the bot's position in `symbol` in the broker's own app.
   Nothing is sent. The bot closes the symbol's one open trade (exit cause `sold-by-hand`) from

@@ -1214,7 +1214,7 @@ class Engine:
     def _send(self, cid: str) -> None:
         row = self.order(cid)
         trade = self.trade(row.trade_id)
-        outside = self._window_refusal(trade)
+        outside = self.window_refusal(trade)
         if outside is not None:
             # The last line behind `_outside_window`: nothing reaches Webull for an extended
             # trade outside its own window. Not a broker rejection; it counts nothing.
@@ -1522,7 +1522,7 @@ class Engine:
         if trade.state is TradeState.EXITING:
             return False
         if trade.trading_window is not WindowKind.REGULAR:
-            return self._window_refusal(trade) is None
+            return self.window_refusal(trade) is None
         return trade.trade_id in self._watched_until_stop
 
     def _apply_detail(self, row: OrderRow, detail: OrderDetail, *, resurrected: bool) -> None:
@@ -2356,7 +2356,7 @@ class Engine:
         came_from = self.store.journal(WINDOW_HANDED_OVER, tid)[-1].body["from"]
         self._watch_stop(trade, expected, window=WindowKind(came_from))
 
-    def _window_refusal(self, trade: TradeRow) -> str | None:
+    def window_refusal(self, trade: TradeRow) -> str | None:
         """Why nothing may be sent for an extended trade now, or None. Only PRE and POST
         trades are guarded: a regular trade's stop and close are never held back here."""
         if self.window_now is None or trade.trading_window is WindowKind.REGULAR:
@@ -2378,7 +2378,7 @@ class Engine:
         one open now. Journaled once per trade and cause; with shares held and no window
         open at all, the `held-outside-sessions` fence is set (cleared once a window is)."""
         tid = trade.trade_id
-        cause = self._window_refusal(trade)
+        cause = self.window_refusal(trade)
         if cause is None:
             self._outside_noted.pop(tid, None)
             if self._has_fence(Fence.HELD_OUTSIDE_SESSIONS, tid):  # also one set before a start
