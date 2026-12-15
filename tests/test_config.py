@@ -737,6 +737,13 @@ def test_chart_cache_must_outlive_the_session_lookback(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
+def test_chart_daily_reach_slack_must_not_be_negative(tmp_path):
+    text = BOT.read_text("utf-8").replace("daily_reach_slack_days = 7",
+                                          "daily_reach_slack_days = -1", 1)
+    with pytest.raises(config.ConfigError, match="daily_reach_slack_days"):
+        config.load(_copy(tmp_path, text))
+
+
 def test_old_check_places_key_loads_with_a_warning(tmp_path):
     """An old local bot.toml with the pre-#248 key name keeps loading, warns, keeps its value."""
     text = re.sub(r"(?m)^check_decimal_places = \d+", "watching_check_decimal_places = 3",

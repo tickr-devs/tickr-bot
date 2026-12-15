@@ -38,6 +38,8 @@
     }
   ],
   "previous_after_candles": null,
+  "before": null,
+  "next_before": null,
   "api_version": 1,
   "cause_codes": []
 }

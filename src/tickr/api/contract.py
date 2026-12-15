@@ -1257,16 +1257,19 @@ class ChartInterval(StrEnum):
     D1 = "1d"
     W1 = "1w"
     MO1 = "1mo"
+    Q1 = "3mo"  # quarterly: calendar quarters from January
 
 
 class ChartRange(StrEnum):
-    """Span of GET /chart: the latest 1 or 5 sessions, or the last 1, 3 or 12 months."""
+    """Span of GET /chart: the latest 1 or 5 sessions, or the last 1, 3, 12 or 60 months (each
+    before `before` when the query names it)."""
 
     D1 = "1d"
     D5 = "5d"
     M1 = "1m"
     M3 = "3m"
     Y1 = "1y"
+    Y5 = "5y"
 
 
 class ChartSession(StrEnum):
@@ -1279,11 +1282,11 @@ class ChartSession(StrEnum):
 
 @dataclass(frozen=True)
 class ChartBarV1:
-    """One candle. `start` is the candle's first instant: for 1d/1w/1mo, 00:00 New York time
+    """One candle. `start` is the candle's first instant: for 1d/1w/1mo/3mo, 00:00 New York time
     of its first calendar day (the date, the Monday, the 1st). `extended` is true for a pre- or
-    post-market candle, decided by the session calendar; always false for 1d/1w/1mo.
+    post-market candle, decided by the session calendar; always false for 1d/1w/1mo/3mo.
     `session` names that part of the day (pre, regular, after) for 1m/5m/30m/1h candles, so a
-    chart can tell the pre-market from the after-hours without a clock; null for 1d/1w/1mo."""
+    chart can tell the pre-market from the after-hours without a clock; null for 1d/1w/1mo/3mo."""
 
     start: datetime
     open: Decimal
@@ -1303,7 +1306,13 @@ class ChartV1:
     (null when it is not).
     `previous_after_candles`: on a 1d range while its session runs, how many after-hours candles
     the session before it had in this interval, so the apps reserve as many slots for today's
-    after-hours (mockup v113); null otherwise (added after version 1 shipped)."""
+    after-hours (mockup v113); null otherwise (added after version 1 shipped).
+    `before`: the query's `before` (the answer holds only candles of days before it), null for
+    the latest; `next_before`: the `before` of the page just older than this one, so the apps
+    scroll back without date math of their own; null when nothing older can be served: a page
+    with no candles, an intraday page whose oldest session is the calendar's first, or a daily
+    page whose data starts more than [chart] daily_reach_slack_days after its first day. Both
+    added after version 1."""
 
     symbol: str
     interval: ChartInterval
@@ -1313,6 +1322,8 @@ class ChartV1:
     cause: str | None
     bars: tuple[ChartBarV1, ...]
     previous_after_candles: int | None = _added_later(None)
+    before: date | None = _added_later(None)
+    next_before: date | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")

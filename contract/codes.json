@@ -675,6 +675,22 @@
     "symbol"
    ]
   ],
+  "chart_before_future": [
+   [
+    "day"
+   ]
+  ],
+  "chart_before_invalid": [
+   [
+    "text"
+   ]
+  ],
+  "chart_before_too_old": [
+   [
+    "day",
+    "oldest"
+   ]
+  ],
   "chart_client_failed": [
    [
     "detail",
@@ -688,6 +704,12 @@
    [
     "day",
     "symbol"
+   ]
+  ],
+  "chart_daily_too_many_bars": [
+   [
+    "count",
+    "years"
    ]
   ],
   "chart_data_delayed": [
@@ -769,11 +791,6 @@
     "count",
     "day",
     "days"
-   ]
-  ],
-  "chart_year_too_many_bars": [
-   [
-    "count"
    ]
   ],
   "check_contradicts_record": [

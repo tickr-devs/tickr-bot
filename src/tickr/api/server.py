@@ -72,7 +72,7 @@ from tickr.api.after import AfterSettings, SkippedAfter
 from tickr.api.alerts import AlertsSettings, alerts_document, push_token_document
 from tickr.api.botstart import StartRefused, StartSettings, run_command, start_bot
 from tickr.api.causes import safe_cause
-from tickr.api.chart import Chart, ChartRefused, ChartSettings, parse_query
+from tickr.api.chart import Chart, ChartRefused, ChartSettings, parse_before, parse_query
 from tickr.api.chart_live import LiveCharts, LiveChartSettings
 from tickr.api.configview import config_document
 from tickr.api.contract import (
@@ -2925,12 +2925,17 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, result)
 
     def _chart(self) -> None:
-        """GET /chart?symbol=&interval=&range=: candles from market data (api/chart.py). Every
-        refusal's cause is logged next to its status line: a 503 alone does not say why."""
+        """GET /chart?symbol=&interval=&range=[&before=]: candles from market data
+        (api/chart.py). Every refusal's cause is logged next to its status line: a 503 alone does
+        not say why."""
         try:
-            params = _query(urlsplit(self.path).query, frozenset({"symbol", "interval", "range"}))
+            params = _query(urlsplit(self.path).query,
+                            frozenset({"symbol", "interval", "range", "before"}),
+                            optional=frozenset({"before"}))
             symbol, interval, span = parse_query(params)
-            document = self.server.chart.answer(symbol, interval, span, self.server.clock())
+            now = self.server.clock()
+            document = self.server.chart.answer(symbol, interval, span, now,
+                                                parse_before(params, now))
         except BadQuery as exc:
             self.log_message("GET /chart refused: bad_request: %s", exc)
             self._error("bad_request", safe_cause(exc))

@@ -632,8 +632,12 @@ _PROSE = _shapes(
                                 r"start of (?P<day>" + _DAY + r") \(\[chart\] bars_per_request\)"),
     ("chart_daily_out_of_order", r"(?P<symbol>\S+) daily bars: two bars or a step back at "
                                  r"(?P<day>" + _DAY + ")"),
-    ("chart_year_too_many_bars", r"a year of daily bars needs up to (?P<count>[0-9]+) bars, more "
-                                 r"than \[chart\] bars_per_request"),
+    ("chart_daily_too_many_bars", r"(?P<years>[0-9]+) years of daily bars need up to "
+                                  r"(?P<count>[0-9]+) bars, more than \[chart\] bars_per_request"),
+    ("chart_before_invalid", r"before '(?P<text>[^']*)' is not a YYYY-MM-DD date"),
+    ("chart_before_future", r"before (?P<day>" + _DAY + r") is after tomorrow in New York"),
+    ("chart_before_too_old", r"before (?P<day>" + _DAY + r") is before (?P<oldest>"
+                             + _DAY + ")"),
     ("chart_live_full", r"(?P<count>[0-9]+) symbols are charted live at once; this one is "
                         r"served when one of them lapses"),
     ("chart_live_wants_unwritten", r"the charted symbols could not be written \((?P<detail>.*)\)"),

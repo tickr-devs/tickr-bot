@@ -440,6 +440,7 @@ class ChartConfig:
     feed_dir: str
     feed_poll_seconds: Decimal
     feed_answer_timeout_seconds: Decimal
+    daily_reach_slack_days: int
     live_dir: str
     live_write_seconds: Decimal
     live_want_seconds: Decimal
@@ -1315,6 +1316,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.feed_answer_timeout_seconds <= chart.read_timeout_seconds + chart.feed_poll_seconds:
         raise ConfigError("[chart] feed_answer_timeout_seconds must be above one Massive read "
                           "(read_timeout_seconds + feed_poll_seconds)")
+    if chart.daily_reach_slack_days < 0:
+        raise ConfigError("[chart] daily_reach_slack_days must not be negative")
     if not PLAIN_FOLDER.match(chart.live_dir) or chart.live_dir in (chart.cache_dir,
                                                                       chart.feed_dir):
         raise ConfigError("[chart] live_dir must be one plain folder name under [run] data_dir, "
