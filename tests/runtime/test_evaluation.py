@@ -1227,6 +1227,8 @@ def test_a_base_that_cannot_be_built_costs_only_that_symbol(tmp_path):
                         "error": "ValueError"}
     assert rig.evaluator.preload.take_base("AAA", MONDAY) is None
     assert rig.evaluator.preload.take_base("BBB", MONDAY) is not None
+    retry = timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    assert rig.evaluator.preload._paused_until == rig.now + retry  # the base's error pauses
 
 
 def test_a_batch_finishing_after_the_open_writes_no_row_and_serves_its_bases(tmp_path):
@@ -1238,7 +1240,9 @@ def test_a_batch_finishing_after_the_open_writes_no_row_and_serves_its_bases(tmp
     rig.source.add_bars(bars("AAA", OPEN, 6))
     reads = len(bars_calls(rig, "bars_before"))
     rig.evaluator.tick(Market(["AAA"]))
-    assert len(bars_calls(rig, "bars_before")) == reads  # the batch's base, no history read
+    assert len(bars_calls(rig, "bars_before")) == reads
+    assert rig.evaluator._kept["AAA"].base is not None  # the batch's base, taken
+    assert rig.evaluator.preload._bases == {}
     assert rig.store.journal(PRELOAD) == []
     tuesday = CALENDAR.day(date(2026, 11, 17))
     rig.evaluator.preload.tick(tuesday, tuesday.regular_open - timedelta(minutes=10), None)
@@ -1253,3 +1257,13 @@ def test_a_base_of_another_trading_day_is_not_served(tmp_path):
     preload = rig.evaluator.preload
     assert preload.take_base("AAA", date(2026, 11, 17)) is None  # a later day: dropped
     assert preload.take_base("AAA", MONDAY) is None
+
+
+def test_the_next_days_first_preload_pass_drops_the_earlier_days_bases(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    jobs.pop()()
+    tuesday = CALENDAR.day(date(2026, 11, 17))
+    rig.evaluator.preload.tick(tuesday, tuesday.regular_open - timedelta(minutes=10), None)
+    assert rig.evaluator.preload.take_base("AAA", MONDAY) is None

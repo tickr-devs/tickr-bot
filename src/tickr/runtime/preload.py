@@ -16,9 +16,10 @@ which the evaluation takes (`take_base`) instead of reading and folding that his
 
 Only reads: nothing here decides, places or asks anything. A finished batch that settled symbols
 writes one `history-preload` journal row on the loop thread (counts, requests, symbols still
-queued); a failed history read writes one row with the error (a screener kind not read is the
-recorder's `screener-skipped` capture event). After a history error the preload pauses
-`history_preload_retry_seconds`. Symbols refused by history are not retried this day (the reader
+queued). Its `error` is the failed history read's or, when the read answered, the first base that
+could not be built (the other symbols keep theirs); either one pauses the preload
+`history_preload_retry_seconds` (a screener kind not read is the recorder's `screener-skipped`
+capture event). Symbols refused by history are not retried this day (the reader
 remembers the refusal); symbols the open reached first are loaded by the evaluation. A batch that
 finishes after the open writes no row, but its bases are still taken. An earlier day's bases are
 dropped at the next day's first preload pass or the first base asked for a later day.
