@@ -5,18 +5,23 @@ from __future__ import annotations
 import logging
 import os
 import sys
-from collections.abc import Callable, Mapping
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from tickr.broker.webull.wire import (
+    ACCOUNT_DENIED_CODE,
     ACCOUNT_FREE_ROUTES,
     LOGGING_OFF,
     ORDER_INSTRUMENT_TYPE,
     ORDER_MARKET,
     SDK_API_VERSION,
     SDK_LOGGER_PREFIX,
+    TRADED_ACCOUNT_CLASS,
     AdapterConfigError,
+    MalformedResponse,
     Route,
     TransportFailure,
     WireResponse,
@@ -48,6 +53,7 @@ class WebullSettings:
     app_key_env: str
     app_secret_env: str
     account_id_env: str
+    account_relist_seconds: int
 
 
 def silence_sdk_loggers() -> None:
@@ -111,6 +117,34 @@ def _no_token_hook() -> None:
     return None
 
 
+def listed_accounts(body: Any) -> list[tuple[str, str]]:
+    """(account id, account class) of every row of an account-list body. A row without an id
+    is malformed; a row without a class keeps an empty class (never chosen by class)."""
+    rows = body if isinstance(body, list) else (
+        body.get("data") if isinstance(body, Mapping) else None)
+    if not isinstance(rows, list):
+        raise MalformedResponse("accounts: expected a list or an object with list 'data'")
+    listed = []
+    for row in rows:
+        if not isinstance(row, Mapping) or not row.get("account_id"):
+            raise MalformedResponse("accounts: a row without account_id")
+        listed.append((str(row["account_id"]), str(row.get("account_class") or "")))
+    return listed
+
+
+def choose_account(listed: Sequence[tuple[str, str]], preferred: Sequence[str]) -> str | None:
+    """The account this App Key trades: the first of `preferred` (the account in use, then the
+    configured one) that the broker lists, else the one listed account of the traded class.
+    None when neither exists, or when several accounts of that class are listed: refused,
+    never guessed. A paper account's reset gives it a new id, which this follows."""
+    ids = [account_id for account_id, _ in listed]
+    for account_id in preferred:
+        if account_id in ids:
+            return account_id
+    of_class = [account_id for account_id, kind in listed if kind == TRADED_ACCOUNT_CLASS]
+    return of_class[0] if len(of_class) == 1 else None
+
+
 class SdkTransport:
     """`Transport` over webull-openapi-python-sdk 3.0.3. `on_token_pending` runs at most once,
     during construction, when the token waits for the owner's confirmation in the Webull app.
@@ -134,7 +168,12 @@ class SdkTransport:
         self._allowed = settings.allowed_hosts
         app_key = _read_credential(settings.app_key_env)
         app_secret = _read_credential(settings.app_secret_env)
-        self._account_id = _read_credential(settings.account_id_env)
+        self._configured_account = _read_credential(settings.account_id_env)
+        self._account_id = self._configured_account
+        self._known_accounts = [self._configured_account]  # every id ever used, for scrubbing
+        self._relist_seconds = float(settings.account_relist_seconds)
+        self._relist_lock = threading.Lock()
+        self._relist_at: float | None = None  # None: no re-list until resolve_account ran
 
         silence_sdk_loggers()  # SDK modules attach handlers at import time
         from webull.core.client import ApiClient
@@ -190,9 +229,84 @@ class SdkTransport:
     def _scrub(self, text: str) -> str:
         if not text:
             return text
-        return text.replace(self._account_id, "<account>")
+        for account_id in self._known_accounts:
+            text = text.replace(account_id, "<account>")
+        return text
+
+    @property
+    def account_id(self) -> str:
+        """The account every account-scoped request names now. Never logged or stored."""
+        return self._account_id
+
+    def resolve_account(self) -> None:
+        """Read the App Key's account list once and trade the account `choose_account` picks;
+        afterwards a request refused as ACCOUNT_DENIED_CODE re-reads the list at most once per
+        `account_relist_seconds`. A list that cannot be read keeps the account in use. A list
+        that names no account to trade is refused (AdapterConfigError)."""
+        self._relist_at = time.monotonic() + self._relist_seconds
+        try:
+            chosen = self._relist()
+        except TransportFailure as failure:
+            log.warning("account list read failed (%s); keeping the account in use", failure)
+            return
+        if chosen is False:
+            raise AdapterConfigError(
+                "no account to trade: the configured account is not listed for this App Key "
+                f"and it lists not exactly one {TRADED_ACCOUNT_CLASS} account")
+
+    def _relist(self) -> bool | None:
+        """Read the account list and switch to the chosen account. True: an account is
+        chosen; False: the list names none to trade (the account in use is kept); None: the
+        list could not be read (kept too)."""
+        response = self._send(Route.ACCOUNTS, {})
+        if not response.ok:
+            log.warning("account list read failed: http %s %s; keeping the account in use",
+                        response.status, response.error_code or "")
+            return None
+        try:
+            listed = listed_accounts(response.body)
+        except MalformedResponse as exc:
+            log.warning("account list unreadable (%s); keeping the account in use", exc)
+            return None
+        chosen = choose_account(listed, [self._account_id, self._configured_account])
+        if chosen is None:
+            log.warning("account list names %d accounts and none to trade; keeping the "
+                        "account in use", len(listed))
+            return False
+        if chosen != self._account_id:
+            if chosen not in self._known_accounts:
+                self._known_accounts.append(chosen)
+            self._account_id = chosen
+            log.warning("the account in use is not listed for this App Key; trading its one "
+                        "%s account instead", TRADED_ACCOUNT_CLASS)
+        return True
+
+    def _relist_if_due(self) -> None:
+        """After a request refused as ACCOUNT_DENIED_CODE: re-read the account list unless
+        one was read within `account_relist_seconds` or another thread is reading it."""
+        if self._relist_at is None or time.monotonic() < self._relist_at:
+            return
+        if not self._relist_lock.acquire(blocking=False):
+            return
+        try:
+            self._relist_at = time.monotonic() + self._relist_seconds
+            try:
+                self._relist()
+            except TransportFailure as failure:
+                log.warning("account list read failed (%s); keeping the account in use",
+                            failure)
+        finally:
+            self._relist_lock.release()
 
     def send(self, route: Route, params: Mapping[str, Any]) -> WireResponse:
+        response = self._send(route, params)
+        if (response.error_code == ACCOUNT_DENIED_CODE and route not in ACCOUNT_FREE_ROUTES
+                and not route.mutating):
+            # The next read names the account chosen here; this one is never resent.
+            self._relist_if_due()
+        return response
+
+    def _send(self, route: Route, params: Mapping[str, Any]) -> WireResponse:
         from webull.core.exception.exceptions import ClientException, ServerException
         from webull.core.request import ApiRequest
 

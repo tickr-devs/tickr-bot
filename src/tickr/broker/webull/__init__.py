@@ -150,6 +150,7 @@ def settings_from_config(config: Config) -> WebullSettings:
         app_key_env=env.app_key_variable,
         app_secret_env=env.app_secret_variable,
         account_id_env=env.account_variable,
+        account_relist_seconds=env.account_relist_seconds,
     )
 
 
@@ -204,6 +205,7 @@ def probe_broker(config: Config, on_token_pending: Callable[[], None] = _no_toke
                  ) -> WebullBroker:
     """The broker for the manual probe commands (their quotes come from Massive)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
+    transport.resolve_account()
     return broker_from_config(config, transport, budget_from_config(config))
 
 
@@ -213,4 +215,5 @@ def bot_adapters(
     """The broker for `tickr run`. The run reads no Webull market data: lists, profiles, bars
     and quotes come from Massive (runtime.massive_market)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
+    transport.resolve_account()
     return broker_from_config(config, transport, budget_from_config(config))

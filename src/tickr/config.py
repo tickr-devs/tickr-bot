@@ -732,6 +732,7 @@ class WebullConnectionConfig:
     http_read_timeout_seconds: int
     token_check_duration_seconds: int
     token_check_interval_seconds: int
+    account_relist_seconds: int
     open_orders_max_pages: int
     history_max_pages: int
     cash_activities_max_pages: int
@@ -918,6 +919,9 @@ def build_brokers(raw: Any, environments: dict[str, EnvironmentConfig],
                                   f"[environments.{env_name}] trades with {name}")
             connections[env_name] = build_section(f"brokers.{name}.{env_name}",
                                                   rest.pop(env_name), WebullConnectionConfig)
+            if connections[env_name].account_relist_seconds < 1:
+                raise ConfigError(f"[brokers.{name}.{env_name}] account_relist_seconds must "
+                                  "be at least 1")
         if stray := sorted(k for k in rest if isinstance(rest[k], dict)):
             raise ConfigError(f"[brokers.{name}] has tables for no environment trading with "
                               f"it: {', '.join(stray)}")

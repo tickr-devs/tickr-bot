@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from tickr.broker.webull.sdk import (
+    SdkTransport,
     _read_credential,
     silence_sdk_loggers,
 )
@@ -77,13 +78,16 @@ class SdkTradeEventsSource:
     removed, and whether the SDK would subscribe again. It never subscribes again itself:
     its caller decides. It sends no order and reads nothing else."""
 
-    def __init__(self, settings: TradeEventsSettings) -> None:
+    def __init__(self, settings: TradeEventsSettings, account_id: str | None = None) -> None:
+        """`account_id`: the account the HTTP transport chose (`SdkTransport.account_id`);
+        None reads the configured one."""
         if settings.events_host not in settings.allowed_hosts:
             raise AdapterConfigError("events_host is not on the host allowlist")
         self._target = f"{settings.events_host}:{settings.events_port}"
         self._app_key = _read_credential(settings.app_key_env)
         self._app_secret = _read_credential(settings.app_secret_env)
-        self._account_id = _read_credential(settings.account_id_env)
+        self._account_id = (_read_credential(settings.account_id_env) if account_id is None
+                            else account_id)
         silence_sdk_loggers()
         import webull.trade.events.events_pb2 as pb
 
@@ -145,8 +149,16 @@ class SdkTradeEventsSource:
 
 
 def trade_events_source_from_config(config: Config) -> SdkTradeEventsSource:
+    """The events source of the account the HTTP transport trades: the App Key's account list
+    is read once here (`SdkTransport.resolve_account`), so a paper account's new id after a
+    reset is followed at each start. A switch during a run reaches the events on the next
+    start; until then they are wake-ups only, and polling reads every order."""
+    from tickr.broker.webull import settings_from_config
+
     env = config.connection
+    transport = SdkTransport(settings_from_config(config))
+    transport.resolve_account()
     return SdkTradeEventsSource(TradeEventsSettings(
         events_host=env.events_host, events_port=env.events_port, allowed_hosts=env.hosts,
         app_key_env=env.app_key_variable, app_secret_env=env.app_secret_variable,
-        account_id_env=env.account_variable))
+        account_id_env=env.account_variable), transport.account_id)

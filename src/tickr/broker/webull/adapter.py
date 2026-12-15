@@ -197,6 +197,9 @@ class WebullBroker:
     def _read(self, route: Route, params: Mapping[str, Any]) -> Any:
         response = self._send(route, params)
         if not response.ok:
+            # The broker's own code names the cause (the fence names only the error type).
+            log.warning("%s read failed: http %s %s", route.name, response.status,
+                        response.error_code or "")
             raise BrokerReadFailed(route.name, response.status, response.error_code)
         return response.body
 

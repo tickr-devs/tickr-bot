@@ -111,6 +111,14 @@ class Route(Enum):
         return self.value[2]
 
 
+# The account class the bot trades (account-list `account_class`): when the configured account
+# is not listed (a paper account's reset gives it a new id), the one listed account of this
+# class is traded instead.
+TRADED_ACCOUNT_CLASS = "INDIVIDUAL_MARGIN"
+# The error code of a request naming an account the App Key cannot use (HTTP 403): the
+# transport then re-reads the account list.
+ACCOUNT_DENIED_CODE = "ACCOUNT_ACCESS_DENIED"
+
 # Routes that are not account-scoped: the transport never adds the account id to them.
 ACCOUNT_FREE_ROUTES = frozenset({Route.ACCOUNTS, Route.PROFILES, Route.TRADE_INSTRUMENT})
 
