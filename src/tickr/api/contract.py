@@ -61,6 +61,7 @@ STATUS_SCHEMA_VERSION = 1
 COMMAND_SCHEMA_VERSION = 1
 ACCOUNT_SCHEMA_VERSION = 1
 QUOTES_SCHEMA_VERSION = 1
+CHART_LIVE_SCHEMA_VERSION = 1
 RUN_FACTS_SCHEMA_VERSION = 1
 
 INBOX = "inbox"
@@ -1315,6 +1316,79 @@ class ChartV1:
     api_version: int = _const(API_VERSION)
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class ChartWant:
+    """One symbol the apps chart and when GET /chart/live last asked for it."""
+
+    symbol: str
+    asked_at: datetime
+
+
+@dataclass(frozen=True)
+class ChartWantsV1:
+    """The symbols the apps chart now (api/chart_live.py, runtime/chart_live.py): written by the
+    API when a symbol joins and at most every `[chart] live_write_seconds` while it is asked for,
+    read by the bot, which follows the trades of every symbol asked for within `[chart]
+    live_want_seconds`. Never written by the bot."""
+
+    written_at: datetime
+    wants: tuple[ChartWant, ...]  # by symbol
+    schema_version: int = _const(CHART_LIVE_SCHEMA_VERSION)
+
+
+@dataclass(frozen=True)
+class LiveMinute:
+    """One minute of a charted symbol from the bot's stream. `final`: the stream's own minute
+    bar (AM) arrived for it; false = folded by the bot from the minute's price-setting trades,
+    so it may still change."""
+
+    start: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal
+    final: bool
+
+
+@dataclass(frozen=True)
+class LiveSymbolMinutes:
+    """The newest minutes of one charted symbol, oldest first: at most `[chart]
+    live_closed_minutes` closed ones and the minute in progress when it has a trade."""
+
+    symbol: str
+    minutes: tuple[LiveMinute, ...]
+
+
+@dataclass(frozen=True)
+class ChartLiveV1:
+    """The bot's live minutes file (runtime/chart_live.py), rewritten every `[chart]
+    live_write_seconds` while a symbol is charted. Written by the bot, never by the API."""
+
+    written_at: datetime
+    symbols: tuple[LiveSymbolMinutes, ...]  # by symbol
+    schema_version: int = _const(CHART_LIVE_SCHEMA_VERSION)
+
+
+@dataclass(frozen=True)
+class ChartLiveResponseV1:
+    """GET /chart/live?symbol=: the newest minutes of one symbol from the bot's stream, to lay
+    over GET /chart's 1m candles (which come from Massive's REST, a minute or two behind).
+    `closed`: the minutes before `forming`, oldest first, a candle the same start in /chart
+    replaced by it. `forming`: the minute in progress (null before its first trade);
+    `forming_ends_at`: when it closes, so the apps count down without a clock of their own.
+    Candles are placed in their session as /chart's are. A symbol is followed from its first
+    read for `[chart] live_want_seconds` after its last."""
+
+    served_at: datetime
+    symbol: str
+    written_at: datetime
+    closed: tuple[ChartBarV1, ...]
+    forming: ChartBarV1 | None
+    forming_ends_at: datetime
+    api_version: int = _const(API_VERSION)
 
 # ---------------------------------------------------------------- settings (read-only)
 
@@ -3803,6 +3877,9 @@ SCHEMA_TYPES: dict[str, type] = {
     "day-v1": DayV1,
     "bars-v1": BarsV1,
     "chart-v1": ChartV1,
+    "chart-live-response-v1": ChartLiveResponseV1,
+    "chart-live-v1": ChartLiveV1,
+    "chart-wants-v1": ChartWantsV1,
     "settings-v1": SettingsV1,
     "config-v1": ConfigV1,
     "settings-schema-v1": SettingsSchemaV1,
@@ -4180,6 +4257,26 @@ def write_quotes(path: Path | str, quotes: QuotesV1) -> None:
 def read_quotes(path: Path | str) -> QuotesV1:
     """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
     return loads(QuotesV1, Path(path).read_bytes())
+
+
+def write_chart_live(path: Path | str, minutes: ChartLiveV1) -> None:
+    """Called by the bot's chart minutes thread."""
+    write_atomic(Path(path), stored(minutes))
+
+
+def read_chart_live(path: Path | str) -> ChartLiveV1:
+    """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
+    return loads(ChartLiveV1, Path(path).read_bytes())
+
+
+def write_chart_wants(path: Path | str, wants: ChartWantsV1) -> None:
+    """Called by the API when the charted symbols change."""
+    write_atomic(Path(path), stored(wants))
+
+
+def read_chart_wants(path: Path | str) -> ChartWantsV1:
+    """Raises FileNotFoundError when the API has not written one yet, else ContractError."""
+    return loads(ChartWantsV1, Path(path).read_bytes())
 
 
 LIVE_ACTIVITY_STATE_VERSION = 1  # layout of the watchdog's Live Activity state file

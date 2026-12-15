@@ -1,0 +1,39 @@
+{
+  "served_at": "2026-11-16T14:31:40.000Z",
+  "symbol": "ABCD",
+  "written_at": "2026-11-16T14:31:39.600Z",
+  "closed": [
+    {
+      "start": "2026-11-16T14:29:00.000Z",
+      "open": "12.40",
+      "high": "12.44",
+      "low": "12.38",
+      "close": "12.43",
+      "volume": "8120",
+      "extended": true,
+      "session": "pre"
+    },
+    {
+      "start": "2026-11-16T14:30:00.000Z",
+      "open": "12.43",
+      "high": "12.58",
+      "low": "12.41",
+      "close": "12.55",
+      "volume": "61200",
+      "extended": false,
+      "session": "regular"
+    }
+  ],
+  "forming": {
+    "start": "2026-11-16T14:31:00.000Z",
+    "open": "12.55",
+    "high": "12.61",
+    "low": "12.52",
+    "close": "12.60",
+    "volume": "20450",
+    "extended": false,
+    "session": "regular"
+  },
+  "forming_ends_at": "2026-11-16T14:32:00.000Z",
+  "api_version": 1
+}

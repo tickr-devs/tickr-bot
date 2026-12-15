@@ -72,6 +72,7 @@ from tickr.store import SettingsVersionConflict
 
 if TYPE_CHECKING:
     from tickr.observers.runner import ObserverSet
+    from tickr.runtime.chart_live import ChartLiveFile
     from tickr.runtime.evaluation import Evaluator
     from tickr.runtime.market import MarketRuntime
     from tickr.runtime.quotes import QuoteFile
@@ -235,6 +236,7 @@ class Service:
                  watch: Watch | None = None,
                  account_reads: AccountReads | None = None,
                  quote_file: QuoteFile | None = None,
+                 chart_file: ChartLiveFile | None = None,
                  disk_free: DiskFree = disk_free,
                  protection: LiveProtection | None = None,
                  trade_events: TradeEventWakes | None = None) -> None:
@@ -285,6 +287,8 @@ class Service:
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
+        # The chart's live minutes file, likewise (runtime.chart_live).
+        self.chart_file = chart_file
         # The records disagreed with the broker on the last successful reconciliation
         # (record_reconcile: a disagreement is recorded once two passes in a row show it).
         self._disagreed = False
@@ -1270,6 +1274,8 @@ class Service:
             self.write_run_facts()
         if self.quote_file is not None:
             self.quote_file.journal_failures(self.engine)
+        if self.chart_file is not None:
+            self.chart_file.journal_failures(self.engine)
 
     def run_facts(self) -> api.RunFactsV1:
         week_loss, streak = self._loss_locks_written = self._loss_locks()
