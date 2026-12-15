@@ -631,6 +631,7 @@ class RuntimeConfig:
     server_restart_request_file: str
     server_start_request_file: str
     evaluation_budget_seconds: Decimal
+    evaluation_slice_seconds: Decimal
     discovery_stop_seconds: Decimal
     stop_marker_file: str
     preflight_result_file: str
@@ -1244,6 +1245,14 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if risk.max_working_entries < 1:
         raise ConfigError("[risk] max_working_entries must be at least 1")
     check_extended_sessions(built["session"])
+    run, session = built["runtime"], built["session"]
+    if not 0 < run.evaluation_slice_seconds:
+        raise ConfigError("[runtime] evaluation_slice_seconds must be above 0")
+    if (run.evaluation_slice_seconds + built["orders"].detail_poll_seconds
+            >= session.extended_watch_max_gap_seconds):
+        raise ConfigError("[runtime] evaluation_slice_seconds plus [orders] detail_poll_seconds "
+                          "must be below [session] extended_watch_max_gap_seconds (a watched "
+                          "trade is checked once per loop pass)")
     if risk.max_entry_rest_bars < 1:
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
     if risk.entry_snapshot_interval_seconds <= 0:

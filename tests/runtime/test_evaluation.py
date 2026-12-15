@@ -541,6 +541,69 @@ def test_history_for_new_symbols_goes_twenty_per_request(tmp_path):
     assert len(bars_calls(rig, "bars_before")) == 4  # the next minute: history from memory
 
 
+class Ticking(Scripted):
+    """Each evaluation takes `cost` seconds of the rig's monotonic clock."""
+
+    def __init__(self, clock: list[float], cost: float) -> None:
+        super().__init__()
+        self.clock, self.cost = clock, cost
+
+    def evaluate(self, context: SymbolContext) -> Decision:
+        self.clock[0] += self.cost
+        return super().evaluate(context)
+
+
+def sliced(rig: Rig, cost: float) -> list[float]:
+    """The rig's evaluator timed by a clock each evaluation moves by `cost` seconds."""
+    clock = [0.0]
+    rig.strategy = Ticking(clock, cost)
+    rig.evaluator.strategy = rig.strategy
+    rig.evaluator.monotonic = lambda: clock[0]
+    return clock
+
+
+def test_candidates_go_in_slices_over_the_passes_of_their_minute(tmp_path):
+    rig = Rig(tmp_path)
+    symbols = [f"S{i:02d}" for i in range(45)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    # One group (symbols_per_pass, 20) fills the 2 s slice: each pass starts one group.
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    rig.evaluator.watch = {"S44"}
+    market = Market(symbols)
+    rig.evaluator.tick(market)
+    assert [c.symbol for c in rig.strategy.seen] == ["S44", *symbols[:20]]
+    rig.now += timedelta(seconds=3)  # the next pass, same minute
+    rig.evaluator.tick(market)
+    assert len(rig.strategy.seen) == 41
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(market)
+    # Every candidate once, in order; the WATCH symbol only in its own phase.
+    assert [c.symbol for c in rig.strategy.seen] == ["S44", *symbols[:44]]
+    assert rig.store.journal(EVALUATION_STOPPED) == []
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(market)  # nothing left this minute
+    assert len(rig.strategy.seen) == 45
+
+
+def test_candidates_a_minute_has_no_time_for_are_late_never_on_the_next_bar(tmp_path):
+    rig = Rig(tmp_path)
+    symbols = [f"S{i:02d}" for i in range(45)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    market = Market(symbols)
+    rig.evaluator.tick(market)
+    assert len(rig.strategy.seen) == 20
+    rig.now += timedelta(minutes=1)  # the next bar: its own list from the start
+    rig.evaluator.tick(market)
+    (late,) = rig.store.journal(EVALUATION_STOPPED)
+    assert late.body["stage"] == "candidates-late" and late.body["left"] == 25
+    assert [c.symbol for c in rig.strategy.seen[20:]] == symbols[:20]
+    assert {c.bars[-1].start.minute for c in rig.strategy.seen[:20]} == {34}
+    assert {c.bars[-1].start.minute for c in rig.strategy.seen[20:]} == {35}
+
+
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
     rig = Rig(tmp_path)
     symbols = [f"S{i:02d}" for i in range(25)]

@@ -9,9 +9,12 @@ decision never waits behind discovery or the candidates; then, unless a decision
 loop, discovery starts on its own thread (`MarketRuntime.discover`, when due) and the loop goes on
 with its broker work. The latest discovery candidates are evaluated on the first
 loop pass of that same minute where no discovery pass is in flight (at once when none was started),
-from the candidate list the loop last collected, every one of them, best first; a minute that
-ends before that gets no candidate evaluation (journaled `evaluation-stopped`, stage
-`candidates-late`): the next minute is evaluated on its own bar, never the old one.
+from the candidate list the loop last collected, every one of them, best first, in slices: a pass
+starts groups only for `[runtime] evaluation_slice_seconds`, and the next passes of the same minute
+go on from where it stopped, so the loop's broker work and the bot-watched stops' checks never wait
+behind the whole list. A minute that ends before its candidates do gets no evaluation of those left
+(journaled `evaluation-stopped`, stage `candidates-late`): the next minute is evaluated on its own
+bar, never the old one.
 
 Each symbol is kept between minutes (`_Kept`): today's completed M1 bars of that session (from its
 window's open) come from `MarketData.session_bars`, read from where the symbol's state is, so each
@@ -164,9 +167,11 @@ class Evaluator:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  strategy: Strategy, desk: EntryDesk, history: HistoryReader,
                  inbox: StreamInbox, calendar: SessionCalendar,
-                 now: Callable[[], datetime], spawn: Spawn = run_in_place) -> None:
+                 now: Callable[[], datetime], spawn: Spawn = run_in_place,
+                 monotonic: Callable[[], float] | None = None) -> None:
         """`spawn` runs the pre-open history preload's batches (runtime/preload.py): a daemon
-        thread in `tickr run`, in place on a fake clock."""
+        thread in `tickr run`, in place on a fake clock. `monotonic` times the candidates'
+        slices (`[runtime] evaluation_slice_seconds`); None evaluates them in one pass."""
         self.engine = engine
         self.config = config
         self.source = source
@@ -178,6 +183,7 @@ class Evaluator:
         self.inbox = inbox
         self.calendar = calendar
         self.now = now
+        self.monotonic = monotonic
         self.watch: set[str] = set()
         self.contexts: list[ObserverFeed] = []  # of the latest pass, for observers
         self.evaluated_at: datetime | None = None  # decision time of `contexts`
@@ -185,6 +191,8 @@ class Evaluator:
         # The bar whose candidates wait for discovery, and the symbols its positions' phase
         # already decided (never twice in a minute).
         self._waiting: tuple[datetime, list[str]] | None = None
+        # The bar whose candidates a slice left, and those candidates, in order.
+        self._sliced: tuple[datetime, list[str]] | None = None
         self._history_refused: set[tuple[str, date]] = set()
         # The minute being evaluated and how many histories it read back from their files.
         self._reloads: tuple[datetime, int] | None = None
@@ -269,6 +277,8 @@ class Evaluator:
         self._session, session_open = deciding
         self._session_open = session_open
         bar_start = now.replace(second=0, microsecond=0) - M1
+        if self._sliced is not None and self._sliced[0] != bar_start:
+            self._late()  # the minute ended before its candidates did
         if bar_start >= session_open and bar_start != self._last_bar:
             self._late()
             self._forget_series(bar_start)
@@ -283,6 +293,11 @@ class Evaluator:
                 return
             self._waiting = (bar_start, first)
         market.discover()
+        if self._sliced is not None:
+            left = self._sliced[1]
+            self._sliced = None
+            self._candidates(left, bar_start, session_open)
+            return
         if self._waiting is None:
             return
         if self._waiting[0] != bar_start:
@@ -294,11 +309,30 @@ class Evaluator:
         first = self._waiting[1]
         self._waiting = None
         later = [s for s in market.candidates() if s not in first]
-        self._run(later, bar_start, session_open, self._positions(), late=None)
+        self._candidates(later, bar_start, session_open)
+
+    def _candidates(self, symbols: list[str], bar_start: datetime,
+                    session_open: datetime) -> None:
+        """The minute's candidates, as many groups as one slice starts: the rest wait for the
+        next pass of the same minute (the loop's broker work and the watched stops' checks come
+        first)."""
+        deadline = (None if self.monotonic is None else self.monotonic()
+                    + float(self.config.runtime.evaluation_slice_seconds))
+        left: list[str] = []
+        stopped = self._run(symbols, bar_start, session_open, self._positions(), late=None,
+                            deadline=deadline, left=left)
+        if left and not stopped:
+            self._sliced = (bar_start, left)
 
     def _late(self) -> None:
-        """The candidates of the waiting minute were never evaluated: its minute is over
-        (discovery still in flight, or protection held the loop until then)."""
+        """The candidates of the waiting minute were never evaluated, or a slice left some:
+        its minute is over (discovery still in flight, protection held the loop, or the
+        slices did not reach the end of the list in time)."""
+        if self._sliced is not None:
+            bar_start, left = self._sliced
+            self._sliced = None
+            self._journal(EVALUATION_STOPPED, {"bar_start": bar_start.isoformat(),
+                                               "stage": CANDIDATES_LATE, "left": len(left)})
         if self._waiting is None:
             return
         bar_start, _ = self._waiting
@@ -332,26 +366,33 @@ class Evaluator:
 
     def _run(self, ordered: list[str], bar_start: datetime, session_open: datetime,
              positions: dict[str, PositionView], late: dict[str, Quote | None] | None,
-             rest: Callable[[], list[str]] = list) -> bool:
+             rest: Callable[[], list[str]] = list, deadline: float | None = None,
+             left: list[str] | None = None) -> bool:
         """Evaluate `ordered` on the bar starting at `bar_start`, `symbols_per_pass` at a time
         (their session bars since the last read, then the prior sessions in one history call of
         the symbols whose series is not built yet, or of all of them for a strategy that reads
         no series). `late`: a remainder, for the record only, with the quotes saved when it was
         put aside. `rest()`: symbols after `ordered` that a stop or a put-aside also concerns.
-        True when the minute stopped (a failed read, or a decision that needs the loop)."""
+        True when the minute stopped (a failed read, or a decision that needs the loop).
+        `deadline` (monotonic): no group starts after it; the symbols not started go to
+        `left`."""
         today = bar_start.astimezone(NEW_YORK).date()
         md = self.config.market_data
         self._reloaded(bar_start, 0)
         stage = "remainder-" if late is not None else ""
         size = md.symbols_per_pass
         for n, chunk in enumerate(_chunks(ordered, size)):
-            left = list(ordered[n * size:])
+            if (n and deadline is not None and left is not None and self.monotonic is not None
+                    and self.monotonic() >= deadline):
+                left.extend(ordered[n * size:])
+                return False
+            remaining = list(ordered[n * size:])
             now = self.now()
             read = self._read(list(chunk), bar_start, session_open)
             if isinstance(read, Exception):  # DelayedData, a failed read
                 self._stopped(late, {"bar_start": bar_start.isoformat(),
                                      "stage": stage + "bars", "error": type(read).__name__},
-                              left + rest())
+                              remaining + rest())
                 return True
             owns = [s for s in chunk if read[s].count > 0]
             if late is not None:
@@ -370,7 +411,7 @@ class Evaluator:
                 if symbol in wanted:
                     error, history = self._history(histories, symbol, today)
                     if error is not None:
-                        after = left[left.index(symbol):]
+                        after = remaining[remaining.index(symbol):]
                         self._stopped(late, {"bar_start": bar_start.isoformat(),
                                              "stage": stage + "history", "symbol": symbol,
                                              "error": error}, after + rest())
@@ -385,7 +426,7 @@ class Evaluator:
                 self._evaluate(symbol, kept, history, positions.get(symbol), now, session_open)
                 cause = busy(self.engine)
                 if cause is not None:  # an entry or exit just went out: protect it first
-                    after = left[left.index(symbol) + 1:]
+                    after = remaining[remaining.index(symbol) + 1:]
                     self._put_aside(bar_start, symbol, cause, after + rest())
                     return True
         return False
