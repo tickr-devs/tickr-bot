@@ -274,6 +274,14 @@ class Connection:
         except OSError:
             pass
 
+    def _authorize(self) -> Closing | None:
+        """The device checked again (None: still allowed). A check that ran while the server
+        ended the socket's token (a refresh, a sign-out) sees that change only as a token that
+        is no longer the device's; the close the server asked for names the actual cause, so
+        it wins."""
+        refused = self.peer.authorize()
+        return None if refused is None else (self._closing or refused)
+
     def _close(self, closing: Closing) -> None:
         self._end(f"bot closed {closing.code}: {closing.reason}")
         with self._write_lock:
@@ -316,7 +324,7 @@ class Connection:
                     break
                 if now >= next_check:
                     next_check = now + float(self.settings.auth_recheck_seconds)
-                    refused = self.peer.authorize()
+                    refused = self._authorize()
                     if refused is not None:
                         self._close(refused)
                         break
@@ -443,7 +451,7 @@ class Connection:
             self._reply(request.id, Answer(404, _error(
                 "not_found", f"{request.method.value} {route} is not served on the live socket")))
             return None
-        refused = self.peer.authorize()  # every command is checked at the moment it arrives
+        refused = self._authorize()  # every command is checked at the moment it arrives
         if refused is not None:
             return refused
         self._reply(request.id, self.peer.call(request.method.value, request.path, request.key,
