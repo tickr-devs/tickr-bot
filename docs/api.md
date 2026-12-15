@@ -426,6 +426,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/flatten` | Body `{}` (everything) or `{"symbol": "<TICKER>"}` (only that position). `202` `command-accepted-v1`. |
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
 | POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
+| POST | `/commands/sold-by-hand` | Body `{"symbol": "<TICKER>"}` (required). The position was sold by hand in the broker's app: the bot closes its trade from the broker's fills (see sold-by-hand below). `202` `command-accepted-v1`. |
 | POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
 
 Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_codes": [...]}`
@@ -2318,7 +2319,8 @@ The server never relies on anything the client checked (Face ID on the phone is 
 only): the remote port needs the paired token for every request, and the bot applies its own
 preconditions to every command.
 
-`command.symbol` is the ticker of a flatten of one position, otherwise `null`. `command.mode`
+`command.symbol` is the ticker of a flatten of one position or of a sold-by-hand, otherwise
+`null`. `command.mode`
 (added after version 1 shipped) is a stop-bot's mode, `close_and_stop` or `leave_open`, otherwise
 `null`; a reader takes a command without the key as `null`.
 
@@ -2341,6 +2343,23 @@ preconditions to every command.
   before the regular close until the next open; the stops stay; close in the Webull app).
   The emergency's flatten step is refused the same way. `{"symbol": null}`, a lower-case ticker
   or any other key is `400`: a client bug never widens a one-symbol flatten to everything.
+- **sold-by-hand**: the holder sold the bot's position in `symbol` in the broker's own app.
+  Nothing is sent. The bot closes the symbol's one open trade (exit cause `sold-by-hand`) from
+  the broker's own fills, in one journal write with the command's record: each SELL fill of
+  the symbol in today's broker history that is not one of ours, filled after the entry's own
+  fill (both times the broker's), is adopted as the trade's exit order (filled, with the
+  broker's price and fees; journal `sold-by-hand`, key the broker's order id), so the result
+  and the daily loss count the sale. Refused, with nothing changed, when: the symbol has no
+  open trade or more than one; the trade holds no `quantity-mismatch:<trade>` fence (the
+  broker agrees with our records); one of the trade's own orders can still act (a working
+  stop or close: cancel it in the broker's app or wait); a broker read fails; the broker
+  holds any of the symbol (a short is not none) or lists an open order in it; the entry's
+  fill is not in today's history (a sale on an earlier day is not read); the hand sales do
+  not add up to exactly what the trade holds by our records (its own exit fills deducted; an
+  extra sale of the holder's own shares makes it ambiguous); or a hand sale has no order id,
+  time, price, fees or an order type the bot knows. A partial hand sale (the broker still
+  holds some) is refused too. The apps ask it on a position whose
+  `quantity-mismatch:<trade>` fence says the broker holds 0.
 - **stop-bot**: a graceful stop, obeyed only when the bot is flat. The bot writes its stop
   marker (`<data_dir>/<[runtime] stop_marker_file>`), journals the command `done`, ends its
   loop at once (no strategy pass after it) and drains as on SIGTERM, status `stopped`, exit 0

@@ -390,6 +390,9 @@ class Service:
         if kind is api.CommandKind.EMERGENCY:
             self._emergency(command)
             return
+        if kind is api.CommandKind.SOLD_BY_HAND:
+            self._sold_by_hand(command)
+            return
         if kind is not api.CommandKind.FLATTEN:
             with store.transaction():
                 self._record(command, api.CommandOutcome.REFUSED, NOT_FOR_BOT.format(kind=kind))
@@ -397,6 +400,28 @@ class Service:
         with store.transaction():  # the record and the exit requests are one write
             outcome, cause = self._flatten_rows(command.symbol, "operator-flatten")
             self._record(command, outcome, cause)
+
+    def _sold_by_hand(self, command: api.CommandV1) -> None:
+        """SOLD_BY_HAND: close the one open trade in the command's symbol from the broker's
+        fills of today (`Engine.hand_sale`); the record and the close are one write. Refused
+        with the cause when the symbol has no open trade or more than one (the fills could not
+        say whose sale it was), or when the engine refuses."""
+        engine, store = self.engine, self.engine.store
+        trades = [t for t in engine.trades() if t.symbol == command.symbol]
+        if len(trades) != 1:
+            cause = (f"no open position in {command.symbol}" if not trades else
+                     f"{len(trades)} open trades in {command.symbol}: the fills cannot say "
+                     "whose sale it was")
+            with store.transaction():
+                self._record(command, api.CommandOutcome.REFUSED, cause)
+            return
+        found = engine.hand_sale(trades[0].trade_id, ny_date_of(self.now()))
+        with store.transaction():
+            if isinstance(found, str):
+                self._record(command, api.CommandOutcome.REFUSED, found)
+                return
+            engine.close_sold_by_hand_row(trades[0].trade_id, found)
+            self._record(command, api.CommandOutcome.DONE, None)
 
     def _flatten_rows(self, symbol: str | None,
                       reason: str) -> tuple[api.CommandOutcome, str | None]:

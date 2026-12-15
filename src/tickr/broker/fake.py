@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from tickr.broker.base import (
@@ -87,6 +87,8 @@ class FakeBroker:
     cent_rows: bool = False
     tradability_budget: bool = True  # what can_read_tradability() answers
     capabilities: BrokerCapabilities = WEBULL_CAPABILITIES
+    # When fills_today() shows each order filled, by client order id (absent: no time).
+    fill_times: dict[str, datetime] = field(default_factory=dict)
 
     def script(self, *outcomes: str) -> None:
         self.outcomes.extend(outcomes)
@@ -96,7 +98,8 @@ class FakeBroker:
 
     def fills_today(self, day: date) -> list[BrokerFill]:  # noqa: ARG002 - one fake day
         return [BrokerFill(o.client_order_id, o.symbol, str(o.side), str(o.order_type),
-                           o.filled_quantity, o.average_fill_price, None, o.fees)
+                           o.filled_quantity, o.average_fill_price,
+                           self.fill_times.get(o.client_order_id), o.fees)
                 for o in self.orders.values() if o.filled_quantity > 0]
 
     def cash_trades(self, day: date) -> list[CashTrade]:  # noqa: ARG002 - one fake day
@@ -273,6 +276,17 @@ class FakeBroker:
                                                fees=self.fill_fees)
         signed = quantity if order.side is Side.BUY else -quantity
         self._apply(order.symbol, signed, price)
+
+    def sell_by_hand(self, client_order_id: str, symbol: str, quantity: Decimal, price: Decimal,
+                     at: datetime) -> None:
+        """A MARKET sell the account holder placed in the broker's own app, filled at once."""
+        self.orders[client_order_id] = OrderDetail(
+            client_order_id=client_order_id, symbol=symbol, side=Side.SELL,
+            order_type=OrderType.MARKET, quantity=quantity, filled_quantity=quantity,
+            average_fill_price=price, state=OrderState.FILLED, raw_status="FILLED",
+            fees=self.fill_fees)
+        self.fill_times[client_order_id] = at
+        self._apply(symbol, -quantity, price)
 
     def add_foreign_position(self, symbol: str, quantity: Decimal, cost: Decimal) -> None:
         """A position the bot did not open (for example a manual trade)."""

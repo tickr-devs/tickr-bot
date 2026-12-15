@@ -1864,3 +1864,137 @@ def test_a_close_whose_stop_cancel_never_confirmed_is_stuck(tmp_path):
     (close,) = closes_now(bot)
     assert close.step is api.CloseStep.NOT_FILLED
     assert close.since is not None
+
+
+# ---------------------------------------------------------------- sold by hand
+
+
+def sold_by_hand(bot: Bot, cid: str = "HAND1", quantity: D = D(2), price: D = D("10.50"),
+                 refuse_stops: bool = True) -> str:
+    """An open, filled ABC trade whose holder cancelled its stop and sold it in the broker's
+    app; the bot's new stops are refused (a SELL without shares), so none of ours can act."""
+    t = opened(bot)
+    entry = bot.engine.orders(t)[0].client_order_id
+    bot.broker.fill_times[entry] = bot.now
+    stop = next(o for o in bot.engine.orders(t) if o.leg is Leg.STOP)
+    bot.broker.cancel(stop.client_order_id)
+    bot.broker.sell_by_hand(cid, "ABC", quantity, price, bot.now + timedelta(minutes=5))
+    if refuse_stops:
+        bot.broker.script(*["refuse"] * 10)
+    for _ in range(6):
+        bot.sleep(5)
+        bot.engine.step()
+    return t
+
+
+def ask_sold_by_hand(bot: Bot, symbol: str = "ABC") -> api.CommandRecord:
+    bot.now += timedelta(minutes=10)
+    cmd = api.new_command(api.CommandKind.SOLD_BY_HAND, bot.now, "test", symbol=symbol)
+    api.write_command(bot.paths.inbox, cmd)
+    bot.service.process_commands()
+    return next(r for r in bot.service.status().recent_commands
+                if r.command_id == cmd.command_id)
+
+
+def test_sold_by_hand_closes_the_trade_from_the_broker_fills(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    assert f"{Fence.QUANTITY_MISMATCH}:{t}" in bot.engine.fences()
+    rec = ask_sold_by_hand(bot)
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.DONE, None)
+    trade = bot.engine.trade(t)
+    assert trade.state is TradeState.CLOSED
+    assert not [name for name in bot.engine.fences() if name.endswith(f":{t}")]
+    (done,) = bot.service.status().trades_today
+    assert (done.exit_reason, done.exit_price, done.result_gross_usd) == (
+        "sold-by-hand", D("10.50"), D("1.00"))
+    adopted = bot.engine.order("HAND1")
+    assert (adopted.leg, adopted.live, adopted.fees_usd) == (Leg.EXIT, False, D(0))
+    # A restart right after: the adopted row is settled history, nothing is read or sent.
+    sent = len(bot.broker.sent)
+    again = Engine(bot.store, bot.broker, CFG, "svc00002", lambda: GateResult(True, "t"),
+                   clock=lambda: bot.clock[0])
+    again.recover()
+    again.step()
+    assert len(bot.broker.sent) == sent
+    assert again.trade(t).state is TradeState.CLOSED and not again.order("HAND1").live
+
+
+def test_sold_by_hand_is_refused_while_an_order_of_ours_can_still_act(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot, refuse_stops=False)  # the broker took the bot's new stop
+    rec = ask_sold_by_hand(bot)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert rec.cause is not None and "can still act" in rec.cause
+    assert bot.engine.trade(t).state is not TradeState.CLOSED
+
+
+def test_sold_by_hand_is_refused_when_the_broker_agrees_with_our_records(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = opened(bot)
+    rec = ask_sold_by_hand(bot)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert rec.cause == ("ABC: the broker's quantity agrees with our records, nothing was "
+                         "sold by hand")
+    assert bot.engine.trade(t).state is TradeState.OPEN
+
+
+def test_sold_by_hand_never_guesses_when_other_shares_were_sold_too(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    bot.broker.add_foreign_position("ABC", D(3), D(9))  # the holder's own shares
+    t = sold_by_hand(bot, quantity=D(5))  # all five sold in one order
+    rec = ask_sold_by_hand(bot)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert rec.cause == ("ABC: the Webull history shows 5 sold by hand since the entry "
+                         "filled, our records hold 2")
+    assert bot.engine.trade(t).state is not TradeState.CLOSED
+
+
+def test_sold_by_hand_is_refused_without_the_entry_fill_in_today_s_history(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    bot.broker.fill_times.pop(bot.engine.orders(t)[0].client_order_id)
+    rec = ask_sold_by_hand(bot)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert rec.cause is not None and "the entry's fill is not in the Webull history" in rec.cause
+
+
+def test_a_fill_adopted_once_is_never_adopted_again(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    first = sold_by_hand(bot)
+    assert ask_sold_by_hand(bot).outcome is api.CommandOutcome.DONE
+    bot.broker.outcomes.clear()
+    second = sold_by_hand(bot, cid="HAND2", price=D(11))
+    assert second != first
+    rec = ask_sold_by_hand(bot)
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.DONE, None)
+    sold = [o.client_order_id for o in bot.engine.orders(second) if o.leg is Leg.EXIT]
+    assert sold == ["HAND2"]
+
+
+def test_sold_by_hand_of_a_symbol_without_a_position_is_refused(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    rec = ask_sold_by_hand(bot, "ZZZ")
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.REFUSED, "no open position in ZZZ")
+
+
+def test_a_close_partly_filled_and_the_rest_sold_by_hand_counts_both(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = opened(bot)
+    bot.broker.fill_times[bot.engine.orders(t)[0].client_order_id] = bot.now
+    bot.engine.request_exit(t, "operator-flatten")
+    for _ in range(4):
+        bot.sleep(1)
+        bot.engine.step()
+    close = next(o for o in bot.engine.orders(t) if o.leg is Leg.EXIT)
+    bot.broker.fill(close.client_order_id, D(1), D(11))
+    bot.broker.fill_times[close.client_order_id] = bot.now
+    bot.broker.cancel(close.client_order_id)  # the holder cancels the rest of the close...
+    bot.broker.sell_by_hand("HAND1", "ABC", D(1), D(12), bot.now + timedelta(minutes=1))
+    bot.broker.script(*["refuse"] * 10)  # ...and the bot's new stop for 1 is refused
+    for _ in range(6):
+        bot.sleep(5)
+        bot.engine.step()
+    assert ask_sold_by_hand(bot).outcome is api.CommandOutcome.DONE
+    (done,) = bot.service.status().trades_today
+    assert (done.exit_reason, done.result_gross_usd) == ("sold-by-hand", D(3))
