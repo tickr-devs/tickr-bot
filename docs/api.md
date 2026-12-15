@@ -2348,7 +2348,7 @@ preconditions to every command.
   the broker's own fills, in one journal write with the command's record: each SELL fill of
   the symbol in today's broker history that is not one of ours, filled after the entry's own
   fill (both times the broker's), is adopted as the trade's exit order (filled, with the
-  broker's price and fees; journal `sold-by-hand`, key the broker's order id), so the result
+  broker's price and fees; journal `sold-by-hand`, key the fill's client order id), so the result
   and the daily loss count the sale. Refused, with nothing changed, when: the symbol has no
   open trade or more than one; the trade holds no `quantity-mismatch:<trade>` fence (the
   broker agrees with our records); one of the trade's own orders can still act (a working
@@ -2357,7 +2357,10 @@ preconditions to every command.
   fill is not in today's history (a sale on an earlier day is not read); the hand sales do
   not add up to exactly what the trade holds by our records (its own exit fills deducted; an
   extra sale of the holder's own shares makes it ambiguous); or a hand sale has no order id,
-  time, price, fees or an order type the bot knows. A partial hand sale (the broker still
+  time, price, fees or an order type the bot knows, or one listed twice, or with a price
+  of zero or below or negative fees. A `stop-rejected:<trade>` fence is cleared with the close
+  only when it was set after the mismatch (stops refused for shares already sold); one set
+  before stays for the operator. A partial hand sale (the broker still
   holds some) is refused too. The apps ask it on a position whose
   `quantity-mismatch:<trade>` fence says the broker holds 0.
 - **stop-bot**: a graceful stop, obeyed only when the bot is flat. The bot writes its stop

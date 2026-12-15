@@ -26,6 +26,7 @@ from tickr.engine.core import Engine, Fence, Leg, TradeState
 from tickr.runtime import service, stopmarker
 from tickr.runtime.watchdog import BYTES_PER_MB
 from tickr.store import Store
+from tickr.types import OrderState
 
 ROOT = Path(__file__).resolve().parents[2]
 # status-v1 as the reader before derived `decider` keys shipped accepts it (tests/api).
@@ -1998,3 +1999,172 @@ def test_a_close_partly_filled_and_the_rest_sold_by_hand_counts_both(tmp_path):
     assert ask_sold_by_hand(bot).outcome is api.CommandOutcome.DONE
     (done,) = bot.service.status().trades_today
     assert (done.exit_reason, done.result_gross_usd) == ("sold-by-hand", D(3))
+
+
+def unchanged(bot: Bot, t: str) -> tuple[object, ...]:
+    return bot.engine.trade(t), bot.engine.orders(t), bot.engine.fences()
+
+
+def refused_unchanged(bot: Bot, t: str) -> str:
+    before = unchanged(bot, t)
+    rec = ask_sold_by_hand(bot)
+    assert rec.outcome is api.CommandOutcome.REFUSED and rec.cause is not None
+    assert unchanged(bot, t) == before
+    return rec.cause
+
+
+def history_shows(bot: Bot, change) -> None:
+    """The broker history read returns its fills changed by `change` (a list to a list)."""
+    real = bot.broker.fills_today
+    bot.broker.fills_today = lambda day: change(real(day))  # type: ignore[method-assign]
+
+
+def hand_fill(fills: list) -> object:
+    return next(f for f in fills if f.client_order_id == "HAND1")
+
+
+@pytest.mark.parametrize("read", ["positions", "open_orders", "fills_today"])
+def test_sold_by_hand_is_refused_when_a_broker_read_fails(tmp_path, read):
+    from tickr.broker.base import BrokerError
+
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+
+    def fail(*_args: object) -> None:
+        raise BrokerError("read failed")
+
+    setattr(bot.broker, read, fail)
+    assert refused_unchanged(bot, t) == "broker read failed (BrokerError)"
+
+
+def test_sold_by_hand_is_refused_while_the_broker_still_holds_shares(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot, quantity=D(1))  # a partial hand sale
+    assert refused_unchanged(bot, t) == "the broker still holds 1 ABC"
+
+
+def test_sold_by_hand_is_refused_while_an_order_is_listed_in_the_symbol(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    bot.broker.orders["APPBUY"] = replace(bot.broker.orders["HAND1"], client_order_id="APPBUY",
+                                          filled_quantity=D(0), state=OrderState.ACCEPTED)
+    assert refused_unchanged(bot, t) == ("open orders in ABC at the broker (APPBUY): cancel "
+                                         "them in the Webull app first")
+
+
+@pytest.mark.parametrize("change, cause", [
+    ({"client_order_id": None}, "ABC: a sale in the Webull history has no order id or no fill "
+                                "time"),
+    ({"filled_price": None}, "ABC: a hand sale's price or fees is unreadable in the Webull "
+                             "history"),
+    ({"fees": None}, "ABC: a hand sale's price or fees is unreadable in the Webull history"),
+    ({"filled_price": D(0)}, "ABC: a hand sale shows a price of zero or below or negative fees "
+                             "in the Webull history"),
+    ({"fees": D("-0.01")}, "ABC: a hand sale shows a price of zero or below or negative fees "
+                           "in the Webull history"),
+    ({"order_type": "ODD_LOT"}, "ABC: a hand sale of an order type not known here (ODD_LOT)"),
+])
+def test_sold_by_hand_refuses_a_fill_it_cannot_read(tmp_path, change, cause):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    history_shows(bot, lambda fills: [replace(f, **change) if f.client_order_id == "HAND1"
+                                      else f for f in fills])
+    assert refused_unchanged(bot, t) == cause
+
+
+def test_sold_by_hand_refuses_an_order_the_history_lists_twice(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    history_shows(bot, lambda fills: [
+        *(f for f in fills if f.client_order_id != "HAND1"),
+        *[replace(hand_fill(fills), filled_quantity=D(1))] * 2])
+    assert refused_unchanged(bot, t) == ("ABC: the Webull history lists a hand sale's order "
+                                         "more than once")
+
+
+def test_sold_by_hand_is_refused_with_two_open_trades_in_the_symbol(tmp_path):
+    # The engine opens one trade per symbol; the command still never picks one of two.
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    trade = bot.engine.trade(t)
+    bot.engine.trades = lambda **_: [trade, replace(trade, trade_id="t9")]  # type: ignore[method-assign]
+    rec = ask_sold_by_hand(bot)
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.REFUSED, (
+        "2 open trades in ABC: the fills cannot say whose sale it was"))
+    assert bot.engine.trade(t).state is not TradeState.CLOSED
+
+
+def test_a_stop_refused_before_the_sale_keeps_its_fence(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = opened(bot)
+    bot.engine._set_fence(Fence.STOP_REJECTED, t, "protective stop refused after retries; "
+                          "exiting")  # the broker refused our stops while the shares were held
+    bot.sleep(1)
+    bot.broker.fill_times[bot.engine.orders(t)[0].client_order_id] = bot.now
+    stop = next(o for o in bot.engine.orders(t) if o.leg is Leg.STOP and o.live)
+    bot.broker.cancel(stop.client_order_id)
+    bot.broker.sell_by_hand("HAND1", "ABC", D(2), D("10.50"), bot.now + timedelta(minutes=5))
+    bot.broker.script(*["refuse"] * 10)
+    for _ in range(6):
+        bot.sleep(5)
+        bot.engine.step()
+    assert ask_sold_by_hand(bot).outcome is api.CommandOutcome.DONE
+    assert f"{Fence.STOP_REJECTED}:{t}" in bot.engine.fences()
+
+
+def test_stops_refused_after_the_sale_lose_their_fence_with_the_close(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    assert f"{Fence.STOP_REJECTED}:{t}" in bot.engine.fences()
+    assert ask_sold_by_hand(bot).outcome is api.CommandOutcome.DONE
+    assert f"{Fence.STOP_REJECTED}:{t}" not in bot.engine.fences()
+
+
+# The recorded Webull history (our filled entry and its stop) as the hand sale is read.
+HISTORY = ROOT / "tests" / "fixtures" / "webull" / "historical_orders_fill_and_stop.json"
+
+
+def recorded_history(entry_id: str, hand_id: str | None) -> dict:
+    """The recorded history page with its entry row renamed to ours (ABC, 2 shares) and a
+    SELL row like it, filled later: an order placed in the app (no recording of one exists
+    yet; its fields are our own rows' fields). `hand_id` None: the row has no client id."""
+    body = json.loads(HISTORY.read_text())["body"]
+    combos = []
+    for combo in body["data"]:
+        (row,) = combo["orders"]
+        if row["side"] != "BUY":
+            continue
+        entry = {**row, "client_order_id": entry_id, "symbol": "ABC", "filled_quantity": "2",
+                 "total_quantity": "2", "filled_price": "10"}
+        sell = {**entry, "side": "SELL", "order_type": "MARKET", "filled_price": "10.50",
+                "filled_time_at": "2026-11-16T15:30:00.000Z", "order_id": "APPORDER1",
+                "fees": [{"actual_value": "0.02", "receivable_value": "0.02", "type": "SEC_FEE"}]}
+        sell.pop("limit_price", None)
+        if hand_id is None:
+            sell.pop("client_order_id")
+        else:
+            sell["client_order_id"] = hand_id
+        combos += [{**combo, "client_order_id": entry_id, "orders": [entry]},
+                   {**combo, "client_order_id": hand_id, "combo_order_id": "APPORDER1",
+                    "orders": [sell]}]
+    return {**body, "data": combos}
+
+
+@pytest.mark.parametrize("hand_id", ["APP1", None])
+def test_sold_by_hand_on_fills_parsed_from_a_webull_history_row(tmp_path, hand_id):
+    from tickr.broker.webull.wire import read_fills
+
+    bot = Bot(tmp_path, broker=FakeBroker())
+    t = sold_by_hand(bot)
+    entry = bot.engine.orders(t)[0].client_order_id
+    body = recorded_history(entry, hand_id)
+    bot.broker.fills_today = (  # type: ignore[method-assign]
+        lambda day: read_fills(body, lambda _account: True, day))
+    if hand_id is None:
+        assert refused_unchanged(bot, t) == ("ABC: a sale in the Webull history has no order "
+                                             "id or no fill time")
+        return
+    rec = ask_sold_by_hand(bot)
+    assert (rec.outcome, rec.cause) == (api.CommandOutcome.DONE, None)
+    adopted = bot.engine.order("APP1")
+    assert (adopted.fill_price, adopted.fees_usd) == (D("10.50"), D("0.02"))

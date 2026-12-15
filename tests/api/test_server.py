@@ -260,6 +260,7 @@ def test_invalid_status_file_is_reported_not_guessed(api, settings):
     ("/commands/stop-bot", {"mode": "close_and_stop"}, CommandKind.STOP_BOT),
     ("/commands/stop-bot", {"mode": "leave_open"}, CommandKind.STOP_BOT),
     ("/commands/emergency", {}, CommandKind.EMERGENCY),
+    ("/commands/sold-by-hand", {"symbol": "ABCD"}, CommandKind.SOLD_BY_HAND),
 ])
 def test_command_is_queued_for_the_bot(api, settings, path, body, kind):
     server, clock = api
@@ -315,6 +316,11 @@ def test_command_warns_when_bot_looks_down(api, settings):
     ("/commands/cancel-own-orders", {"symbol": None}),  # never read as "everything"
     ("/commands/cancel-own-orders", {"symbol": "abcd"}),
     ("/commands/cancel-own-orders", {"symbol": "ABCD", "mode": "leave_open"}),
+    ("/commands/sold-by-hand", {}),  # the symbol is required: never "every position"
+    ("/commands/sold-by-hand", {"symbol": None}),
+    ("/commands/sold-by-hand", {"symbol": "abcd"}),
+    ("/commands/sold-by-hand", {"symbol": 5}),
+    ("/commands/sold-by-hand", {"symbol": "ABCD", "x": 1}),
 ])
 def test_bad_command_body_refused(api, settings, path, body):
     server, _ = api

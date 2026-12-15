@@ -254,8 +254,9 @@ LISTED_KEY = "/listed"
 # An order no broker read can settle, resolved by the operator (`Engine.resolve_order`): the
 # journal row (key: the order; body: the evidence) and the close cause of its trade.
 ORDER_RESOLVED = "order-resolved-by-operator"
-# Shares of a trade sold by hand at the broker (`Engine.sold_by_hand`): the journal row of each
-# adopted broker fill (key: its order) and the close cause of the trade.
+# Shares of a trade sold by hand at the broker (`Engine.hand_sale`, `close_sold_by_hand_row`):
+# the journal row of each adopted broker fill (key: its client order id) and the trade's close
+# cause.
 SOLD_BY_HAND = "sold-by-hand"
 # The fences of one order that only a broker read could clear, cleared when it is resolved.
 _RESOLVED_FENCES = (Fence.ORDER_MISSING, Fence.STATUS_UNKNOWN, Fence.DETAIL_UNREADABLE,
@@ -812,9 +813,17 @@ class Engine:
         if sold != expected:
             return (f"{trade.symbol}: the {self.broker_name} history shows {sold} sold by hand "
                     f"since the entry filled, our records hold {expected}")
+        ids = [f.client_order_id for f in hand]
+        if len(set(ids)) != len(ids):  # one order listed twice: not one fill per row
+            return (f"{trade.symbol}: the {self.broker_name} history lists a hand sale's order "
+                    "more than once")
         if any(f.filled_price is None or f.fees is None for f in hand):
             return (f"{trade.symbol}: a hand sale's price or fees is unreadable in the "
                     f"{self.broker_name} history")
+        if any((f.filled_price is not None and f.filled_price <= 0)
+               or (f.fees is not None and f.fees < 0) for f in hand):
+            return (f"{trade.symbol}: a hand sale shows a price of zero or below or negative "
+                    f"fees in the {self.broker_name} history")
         kinds = {str(t) for t in OrderType}
         odd = sorted({f.order_type for f in hand if f.order_type not in kinds})
         if odd:  # its row could not be read back as one of ours
@@ -842,9 +851,17 @@ class Engine:
                 "filled_at": None if fill.filled_at is None else fill.filled_at.isoformat(),
                 "broker_client_order_id": fill.client_order_id},
                 key=cid, run_id=self.run_id)
+        # Stops refused only after the shares were gone are explained by the sale: cleared.
+        # One set before the broker showed the sale stays for the operator (`clear-fence`):
+        # the next trade could meet the same refusal.
+        since = {r["name"]: r["set_at_epoch"] for r in self.store.query(
+            "SELECT name, set_at_epoch FROM fences WHERE name IN (?, ?)",
+            (f"{Fence.QUANTITY_MISMATCH}:{trade_id}", f"{Fence.STOP_REJECTED}:{trade_id}"))}
+        mismatch = since.get(f"{Fence.QUANTITY_MISMATCH}:{trade_id}")
+        rejected = since.get(f"{Fence.STOP_REJECTED}:{trade_id}")
         self._close_row(trade, SOLD_BY_HAND)
-        # Stops refused for shares no longer held are explained by the sale: nothing to protect.
-        self._unfence_row(Fence.STOP_REJECTED, trade_id)
+        if rejected is not None and mismatch is not None and rejected >= mismatch:
+            self._unfence_row(Fence.STOP_REJECTED, trade_id)
 
     def _unsettled_by_detail(self, row: OrderRow) -> tuple[OrderDetail | None, str | None]:
         """A fresh Detail read of this order (None: not found) and why it still cannot settle
