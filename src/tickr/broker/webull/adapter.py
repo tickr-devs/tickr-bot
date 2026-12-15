@@ -291,7 +291,9 @@ class WebullBroker:
     def fills_today(self, day: date) -> list[BrokerFill]:
         """The history of `day` (`_history_window`, sent with every page), every page by
         `pagination_key` (SDK `list_order_history`) up to `history_max_pages`, kept to the
-        fills of `day`; a partial list refuses. Display only, called off the loop thread."""
+        fills of `day`; a partial list refuses. Called off the loop thread for the account
+        view, and on it by the operator's sold-by-hand command (`Engine.hand_sale`), once per
+        command."""
         fills: list[BrokerFill] = []
         window = self._history_window(day)
         params: dict[str, Any] = dict(window)

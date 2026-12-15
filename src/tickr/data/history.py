@@ -152,8 +152,11 @@ class HistoryRead:
 
 
 class HistoryReader:
-    """Thread safe. One lock: a call holds it across its read, so calls wait for each other
-    (the bot loop is the only caller: pre-open preload and the strategy's evaluation).
+    """Thread safe: called from the bot loop (the strategy's evaluation) and from the pre-open
+    preload's thread. One lock guards memory, refusals, the shared bar starts and the disk cache
+    (loads and writes); the provider request runs outside it, so a call that waits on the
+    provider never holds another call back. Two calls missing one symbol at once both read it
+    and settle the same history.
 
     A refusal is remembered in memory for the (symbol, day, sessions) and answered again without
     reads; DelayedData and a failed read are not refusals and are not kept.
@@ -236,12 +239,28 @@ class HistoryReader:
                         reloads += 1
                     self._remember(key, history)
                     found[symbol] = history
-            if missing:
-                assert days is not None  # the same days for every symbol of one call
-                try:
-                    self._fetch(missing, days, before, sessions, found, refused, counter)
-                except (MarketDataError, BrokerError) as exc:  # DelayedData, a failed read
-                    error = exc
+        if missing:
+            # The provider is read without the lock, so a reader on another thread (the
+            # pre-open preload) never holds the trading thread's history reads behind its
+            # request; a symbol both ask for at once is read twice and settled the same way.
+            assert days is not None  # the same days for every symbol of one call
+            unknown: list[str] = []
+            answer: list[Bar] = []
+            try:
+                answer = self._read(missing, days, unknown, counter)
+            except (MarketDataError, BrokerError) as exc:  # DelayedData, a failed read
+                error = exc
+            with self._lock:
+                for symbol in unknown:
+                    self._refuse(refused, before, sessions, HistoryUnavailable(
+                        symbol, HistoryCause.SYMBOL_REFUSED,
+                        "the bars route refused the symbol as unknown"))
+                if error is None:
+                    try:
+                        self._settle(missing, days, before, sessions, answer, set(unknown),
+                                     found, refused)
+                    except MarketDataError as exc:  # bars of a symbol not asked for
+                        error = exc
         return HistoryRead(found, refused, error, counter[0], reloads)
 
     def _remember(self, key: tuple[str, date, int], history: SessionHistory) -> None:
@@ -285,26 +304,25 @@ class HistoryReader:
             f"before {before.isoformat()}")
 
     # -- provider
-    def _fetch(self, batch: list[str], days: list[MarketDay], before: date, sessions: int,
-               found: dict[str, SessionHistory],
-               refused: dict[str, HistoryUnavailable], counter: list[int]) -> None:
-        """Read the whole window of every symbol of `batch` in one call and settle each one
-        (memory, disk, `found` or `refused`)."""
+    def _read(self, batch: list[str], days: list[MarketDay], unknown: list[str],
+              counter: list[int]) -> list[Bar]:
+        """The whole window of every symbol of `batch` in one call (split around a symbol the
+        route refuses as unknown, which goes to `unknown` at once). Touches no state."""
         end = days[-1].regular_close
         count = sum(int((d.regular_close - d.regular_open) / MINUTE) for d in days)
-        unknown: set[str] = set()
 
         def read(symbols: Sequence[str]) -> list[Bar]:
             counter[0] += 1  # answered, also when refused whole for an unknown symbol
             return self._source.bars_before(symbols, end, count)
 
-        def refuse_unknown(symbol: str) -> None:
-            unknown.add(symbol)
-            self._refuse(refused, before, sessions, HistoryUnavailable(
-                symbol, HistoryCause.SYMBOL_REFUSED,
-                "the bars route refused the symbol as unknown"))
+        return read_without_refused(read, batch, unknown.append)
 
-        answer = read_without_refused(read, batch, refuse_unknown)
+    def _settle(self, batch: list[str], days: list[MarketDay], before: date, sessions: int,
+                answer: list[Bar], unknown: set[str], found: dict[str, SessionHistory],
+                refused: dict[str, HistoryUnavailable]) -> None:
+        """Settle each symbol of `batch` from the answer (memory, disk, `found` or
+        `refused`). Under the lock."""
+        end = days[-1].regular_close
         stray = sorted({b.symbol for b in answer} - set(batch))
         if stray:
             raise MarketDataError(f"history read: bars of {', '.join(stray)} not requested")
@@ -418,7 +436,7 @@ class HistoryReader:
                        for b in history.bars)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            partial = path.with_suffix(".partial")
+            partial = path.with_suffix(".partial")  # written under the lock: one writer
             partial.write_text(text, encoding="utf-8")
             os.replace(partial, path)
         except OSError as exc:

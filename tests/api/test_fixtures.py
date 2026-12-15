@@ -33,6 +33,7 @@ from tickr.api.contract import (
     BotState,
     ChartBarV1,
     ChartInterval,
+    ChartLiveResponseV1,
     ChartRange,
     ChartSession,
     ChartV1,
@@ -266,6 +267,15 @@ def _closing(step: contract.CloseStep, sold: str,
         (contract.PositionCloseV1(POSITION.symbol, step, Decimal(sold), since),)))
 
 
+def _sold_by_hand() -> contract.StatusResponseV1:
+    fence = contract.Fence("quantity-mismatch:t1", T0, "broker holds 0, Detail says 10",
+                           "quantity_mismatch", {"held": "0", "expected": "10"})
+    st = status(fences=(fence,))
+    return replace(_response(st, Decimal("2.000"), False), status=contract.served_status(
+        st, run_facts(st.run_id or "", st.written_at), (),
+        (contract.PositionMismatchV1(POSITION.symbol, POSITION.quantity, Decimal("0")),)))
+
+
 def documents() -> dict[str, object]:
     minimal = status(entry_block=None, fences=(), position=None, trades_today=(),
                      recent_commands=(), run_id=None, result_today_gross_usd=Decimal("0"),
@@ -303,6 +313,9 @@ def documents() -> dict[str, object]:
         "status-response-v1.close-selling": _closing(contract.CloseStep.SELLING, "4", None),
         # The broker refused the closing order: the stop is placed again, the close waits.
         "status-response-v1.close-refused": _closing(contract.CloseStep.REFUSED, "0", T0),
+        # The position was sold by hand in the broker's app: the broker holds none of it, the
+        # trade's quantity-mismatch fence is on, and the apps ask whether it was sold by hand.
+        "status-response-v1.sold-by-hand": _sold_by_hand(),
         # Stopped with a position left open (mode leave_open): the last status the bot wrote,
         # stale now, still lists the position as of the last broker read.
         "status-response-v1.stopped-left-open": _response(status(
@@ -851,6 +864,21 @@ def documents() -> dict[str, object]:
                 ("12.10", "12.18", "12.05", "12.16", "3120"),
                 ("12.16", "12.31", "12.15", "12.30", "5410"),
                 ("12.30", "12.52", "12.28", "12.47", "182300"))))),
+        # ABCD at 09:31:40 New York: 09:29 (pre-market) and 09:30 closed (09:29 from the
+        # stream's own bar, 09:30 still folded from trades), 09:31 in progress.
+        "chart-live-response-v1": ChartLiveResponseV1(
+            datetime(2026, 11, 16, 14, 31, 40, tzinfo=UTC), "ABCD",
+            datetime(2026, 11, 16, 14, 31, 39, 600000, tzinfo=UTC), (
+                ChartBarV1(datetime(2026, 11, 16, 14, 29, tzinfo=UTC), Decimal("12.40"),
+                           Decimal("12.44"), Decimal("12.38"), Decimal("12.43"),
+                           Decimal("8120"), True, ChartSession.PRE),
+                ChartBarV1(datetime(2026, 11, 16, 14, 30, tzinfo=UTC), Decimal("12.43"),
+                           Decimal("12.58"), Decimal("12.41"), Decimal("12.55"),
+                           Decimal("61200"), False, ChartSession.REGULAR)),
+            ChartBarV1(datetime(2026, 11, 16, 14, 31, tzinfo=UTC), Decimal("12.55"),
+                       Decimal("12.61"), Decimal("12.52"), Decimal("12.60"), Decimal("20450"),
+                       False, ChartSession.REGULAR),
+            datetime(2026, 11, 16, 14, 32, tzinfo=UTC)),
         "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "massive",
                                   datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC),
                                   "no 1d bars from massive for ABCD in range 1y", ()),

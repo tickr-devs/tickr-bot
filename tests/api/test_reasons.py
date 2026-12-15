@@ -388,6 +388,11 @@ FIELD_SAMPLES = {
     # api/server.py, its source in tickr.chartfeed)
     "chart error cause": (
         "chart market data is off ([chart] massive_enabled = false)",
+        "20 symbols are charted live at once; this one is served when one of them lapses",
+        "the charted symbols could not be written (OSError: no space left)",
+        "the bot has not written its chart minutes",
+        "chart minutes file is invalid (ContractError: missing field written_at)",
+        "the bot's chart minutes are not current (it is not running or cannot write them)",
         "chart market data is starting: its client is still being built",
         "chart market data unavailable: client build failed (RuntimeError)",
         "chart market data unavailable: HistoryUnavailable: credential_missing: ABCD M1 bars",
@@ -398,10 +403,13 @@ FIELD_SAMPLES = {
         "market data read failed: BrokerError: timeout",
         "calendar: OUT_OF_COVERAGE: 2031-01-02 is not covered by any file",
         "symbol 'abc' is not an upper-case US ticker",
-        "interval must be one of: 1m, 5m, 30m, 1h, 1d, 1w, 1mo",
-        "range must be one of: 1d, 5d, 1m, 3m, 1y",
-        "interval 1m is not served for range 1y: 1m/5m/30m/1h take 1d or 5d, 1d/1w/1mo take 1m, "
-        "3m or 1y",
+        "interval must be one of: 1m, 5m, 30m, 1h, 1d, 1w, 1mo, 3mo",
+        "range must be one of: 1d, 5d, 1m, 3m, 1y, 5y",
+        "interval 1m is not served for range 1y: 1m/5m/30m/1h take 1d or 5d, 1d/1w/1mo/3mo take "
+        "1m, 3m, 1y or 5y",
+        "before '2026-1-5' is not a YYYY-MM-DD date",
+        "before 2031-01-02 is after tomorrow in New York",
+        "before 0001-01-01 is before 0007-01-01",
         "ABCD bar at 2026-11-16T01:00:00.000Z is outside the calendar's sessions of 2026-11-16",
         "ABCD bar at 2026-11-16T14:30:00.000Z: the provider says PRE, the calendar says RTH",
         "ABCD bars are not in strictly increasing time order",
@@ -409,7 +417,7 @@ FIELD_SAMPLES = {
         "one request of 1000 M1 bars did not reach the start of 2026-11-16 ([chart] "
         "bars_per_request)",
         "ABCD daily bars: two bars or a step back at 2026-11-13",
-        "a year of daily bars needs up to 400 bars, more than [chart] bars_per_request",
+        "5 years of daily bars need up to 1918 bars, more than [chart] bars_per_request",
         "malformed query string: bad query field: 'x'",
         "unknown query parameter 'x'",
         "query parameter 'symbol' given twice",
@@ -594,6 +602,9 @@ CAUSE_WRITERS = (
     ("api/chart.py", "OFF_CAUSE", ()),
     ("api/chart.py", "answer", ("=cause", "ChartRefused")),
     ("api/chart.py", "parse_query", ("ChartRefused",)),
+    ("api/chart.py", "parse_before", ("ChartRefused",)),
+    ("api/chart_live.py", "_ask", ("ChartRefused",)),
+    ("api/chart_live.py", "answer", ("ChartRefused",)),
     ("api/chart.py", "place", ("ChartRefused",)),
     ("api/chart.py", "aggregate_intraday", ("ChartRefused",)),
     ("api/chart.py", "_sessions", ("ChartRefused",)),

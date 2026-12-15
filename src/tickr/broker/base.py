@@ -97,8 +97,10 @@ class AccountBalance:
 
 @dataclass(frozen=True)
 class BrokerFill:
-    """One of today's orders with a fill, from the broker's order history. Display only.
-    `fees` sums the broker's actual fee values; None when a fee is unreadable."""
+    """One of today's orders with a fill, from the broker's order history. Shown in the
+    account view; the sold-by-hand command (`Engine.hand_sale`) also decides on it, refusing
+    any fill whose id, time, price or fees is None. `fees` sums the broker's actual fee
+    values; None when a fee is unreadable."""
 
     client_order_id: str | None
     symbol: str

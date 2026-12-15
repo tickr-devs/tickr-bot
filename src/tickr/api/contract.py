@@ -61,6 +61,7 @@ STATUS_SCHEMA_VERSION = 1
 COMMAND_SCHEMA_VERSION = 1
 ACCOUNT_SCHEMA_VERSION = 1
 QUOTES_SCHEMA_VERSION = 1
+CHART_LIVE_SCHEMA_VERSION = 1
 RUN_FACTS_SCHEMA_VERSION = 1
 
 INBOX = "inbox"
@@ -193,6 +194,9 @@ class CommandKind(StrEnum):
     # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
     LIVE_ON = "live-on"
     LIVE_OFF = "live-off"  # turn it off again; no step-up, always queued
+    # The open position in `symbol` was sold by hand at the broker: the bot closes its trade
+    # from the broker's own fills (`Engine.hand_sale`), or refuses and says why. Sends nothing.
+    SOLD_BY_HAND = "sold-by-hand"
 
 
 class CommandOutcome(StrEnum):
@@ -569,6 +573,18 @@ class PositionCloseV1:
 
 
 @dataclass(frozen=True)
+class PositionMismatchV1:
+    """An open position whose quantity at the broker disagrees with the bot's records
+    (`ServedStatusV1.mismatches`): its trade's quantity-mismatch fence is on."""
+
+    symbol: str
+    quantity: Decimal  # shares the bot's records hold (the fence's `expected`)
+    # Shares the broker holds (the fence's `held`); 0 means none: the apps then ask whether the
+    # position was sold by hand (command `sold-by-hand`).
+    broker_quantity: Decimal
+
+
+@dataclass(frozen=True)
 class ServedStatusV1(StatusV1):
     """The bot's status as GET /status serves it: status.json with the facts of the same run
     from the run facts file."""
@@ -593,6 +609,10 @@ class ServedStatusV1(StatusV1):
     # bot's database when the status is served (status.json keeps the shape an older reader
     # accepts); empty while none is, and when the database cannot be read.
     closes: tuple[PositionCloseV1, ...] = _added_later(())
+    # Added after v1 shipped: every open position whose broker quantity disagrees with the
+    # bot's records, read from the bot's database like `closes`; empty while none does, and
+    # when the database cannot be read.
+    mismatches: tuple[PositionMismatchV1, ...] = _added_later(())
 
 
 def _init_values(document: Any, cls: type) -> dict[str, Any]:
@@ -607,9 +627,10 @@ def _served_trade(trade: Trade, versions: Mapping[str, str]) -> ServedTradeV1:
 
 
 def served_status(status: StatusV1, facts: RunFactsV1 | None,
-                  closes: tuple[PositionCloseV1, ...] = ()) -> ServedStatusV1:
-    """`status` with the facts of its own run (none when `facts` is missing or of another run)
-    and the closes under way."""
+                  closes: tuple[PositionCloseV1, ...] = (),
+                  mismatches: tuple[PositionMismatchV1, ...] = ()) -> ServedStatusV1:
+    """`status` with the facts of its own run (none when `facts` is missing or of another run),
+    the closes under way and the positions the broker disagrees on."""
     if facts is None or status.run_id is None or facts.run_id != status.run_id:
         facts = None
     versions = ({} if facts is None else
@@ -624,7 +645,7 @@ def served_status(status: StatusV1, facts: RunFactsV1 | None,
         "realized_loss_week_usd": None if facts is None else facts.realized_loss_week_usd,
         "stop_out_streak": None if facts is None else facts.stop_out_streak,
         "broker_name": None if facts is None else facts.broker_name,
-        "closes": closes})
+        "closes": closes, "mismatches": mismatches})
 
 
 # ---------------------------------------------------------------- account written by the bot
@@ -719,7 +740,8 @@ class CommandV1:
     requested_at: datetime
     source: str
     # flatten: close just this symbol; cancel-own-orders: cancel just this symbol's working
-    # entries (added 2026-11-26); null = everything; null for every other kind.
+    # entries (added 2026-11-26); null = everything; sold-by-hand: the symbol sold by hand,
+    # always named; null for every other kind.
     symbol: str | None = None
     # stop-bot only (added after version 1 shipped, backlog V4): what to do with open
     # positions; null = the old rule (refused while any trade is open).
@@ -1235,16 +1257,19 @@ class ChartInterval(StrEnum):
     D1 = "1d"
     W1 = "1w"
     MO1 = "1mo"
+    Q1 = "3mo"  # quarterly: calendar quarters from January
 
 
 class ChartRange(StrEnum):
-    """Span of GET /chart: the latest 1 or 5 sessions, or the last 1, 3 or 12 months."""
+    """Span of GET /chart: the latest 1 or 5 sessions, or the last 1, 3, 12 or 60 months (each
+    before `before` when the query names it)."""
 
     D1 = "1d"
     D5 = "5d"
     M1 = "1m"
     M3 = "3m"
     Y1 = "1y"
+    Y5 = "5y"
 
 
 class ChartSession(StrEnum):
@@ -1257,11 +1282,11 @@ class ChartSession(StrEnum):
 
 @dataclass(frozen=True)
 class ChartBarV1:
-    """One candle. `start` is the candle's first instant: for 1d/1w/1mo, 00:00 New York time
+    """One candle. `start` is the candle's first instant: for 1d/1w/1mo/3mo, 00:00 New York time
     of its first calendar day (the date, the Monday, the 1st). `extended` is true for a pre- or
-    post-market candle, decided by the session calendar; always false for 1d/1w/1mo.
+    post-market candle, decided by the session calendar; always false for 1d/1w/1mo/3mo.
     `session` names that part of the day (pre, regular, after) for 1m/5m/30m/1h candles, so a
-    chart can tell the pre-market from the after-hours without a clock; null for 1d/1w/1mo."""
+    chart can tell the pre-market from the after-hours without a clock; null for 1d/1w/1mo/3mo."""
 
     start: datetime
     open: Decimal
@@ -1281,7 +1306,13 @@ class ChartV1:
     (null when it is not).
     `previous_after_candles`: on a 1d range while its session runs, how many after-hours candles
     the session before it had in this interval, so the apps reserve as many slots for today's
-    after-hours (mockup v113); null otherwise (added after version 1 shipped)."""
+    after-hours (mockup v113); null otherwise (added after version 1 shipped).
+    `before`: the query's `before` (the answer holds only candles of days before it), null for
+    the latest; `next_before`: the `before` of the page just older than this one, so the apps
+    scroll back without date math of their own; null when nothing older can be served: a page
+    with no candles, an intraday page whose oldest session is the calendar's first, or a daily
+    page whose data starts more than [chart] daily_reach_slack_days after its first day. Both
+    added after version 1."""
 
     symbol: str
     interval: ChartInterval
@@ -1291,9 +1322,85 @@ class ChartV1:
     cause: str | None
     bars: tuple[ChartBarV1, ...]
     previous_after_candles: int | None = _added_later(None)
+    before: date | None = _added_later(None)
+    next_before: date | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
+
+
+@dataclass(frozen=True)
+class ChartWant:
+    """One symbol the apps chart and when GET /chart/live last asked for it."""
+
+    symbol: str
+    asked_at: datetime
+
+
+@dataclass(frozen=True)
+class ChartWantsV1:
+    """The symbols the apps chart now (api/chart_live.py, runtime/chart_live.py): written by the
+    API when a symbol joins and at most every `[chart] live_write_seconds` while it is asked for,
+    read by the bot, which follows the trades of every symbol asked for within `[chart]
+    live_want_seconds`. Never written by the bot."""
+
+    written_at: datetime
+    wants: tuple[ChartWant, ...]  # by symbol
+    schema_version: int = _const(CHART_LIVE_SCHEMA_VERSION)
+
+
+@dataclass(frozen=True)
+class LiveMinute:
+    """One minute of a charted symbol from the bot's stream. `final`: the stream's own minute
+    bar (AM) arrived for it; false = folded by the bot from the minute's price-setting trades,
+    so it may still change."""
+
+    start: datetime
+    open: Decimal
+    high: Decimal
+    low: Decimal
+    close: Decimal
+    volume: Decimal
+    final: bool
+
+
+@dataclass(frozen=True)
+class LiveSymbolMinutes:
+    """The newest minutes of one charted symbol, oldest first: at most `[chart]
+    live_closed_minutes` closed ones and the minute in progress when it has a trade."""
+
+    symbol: str
+    minutes: tuple[LiveMinute, ...]
+
+
+@dataclass(frozen=True)
+class ChartLiveV1:
+    """The bot's live minutes file (runtime/chart_live.py), rewritten every `[chart]
+    live_write_seconds`, empty while nothing is charted (its `written_at` tells the thread runs).
+    Written by the bot, never by the API."""
+
+    written_at: datetime
+    symbols: tuple[LiveSymbolMinutes, ...]  # by symbol
+    schema_version: int = _const(CHART_LIVE_SCHEMA_VERSION)
+
+
+@dataclass(frozen=True)
+class ChartLiveResponseV1:
+    """GET /chart/live?symbol=: the newest minutes of one symbol from the bot's stream, to lay
+    over GET /chart's 1m candles (which come from Massive's REST, a minute or two behind).
+    `closed`: the minutes before `forming`, oldest first, a candle the same start in /chart
+    replaced by it. `forming`: the minute in progress (null before its first trade);
+    `forming_ends_at`: when it closes, so the apps count down without a clock of their own.
+    Candles are placed in their session as /chart's are. A symbol is followed from its first
+    read for `[chart] live_want_seconds` after its last."""
+
+    served_at: datetime
+    symbol: str
+    written_at: datetime
+    closed: tuple[ChartBarV1, ...]
+    forming: ChartBarV1 | None
+    forming_ends_at: datetime
+    api_version: int = _const(API_VERSION)
 
 # ---------------------------------------------------------------- settings (read-only)
 
@@ -3782,6 +3889,9 @@ SCHEMA_TYPES: dict[str, type] = {
     "day-v1": DayV1,
     "bars-v1": BarsV1,
     "chart-v1": ChartV1,
+    "chart-live-response-v1": ChartLiveResponseV1,
+    "chart-live-v1": ChartLiveV1,
+    "chart-wants-v1": ChartWantsV1,
     "settings-v1": SettingsV1,
     "config-v1": ConfigV1,
     "settings-schema-v1": SettingsSchemaV1,
@@ -4159,6 +4269,26 @@ def write_quotes(path: Path | str, quotes: QuotesV1) -> None:
 def read_quotes(path: Path | str) -> QuotesV1:
     """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
     return loads(QuotesV1, Path(path).read_bytes())
+
+
+def write_chart_live(path: Path | str, minutes: ChartLiveV1) -> None:
+    """Called by the bot's chart minutes thread."""
+    write_atomic(Path(path), stored(minutes))
+
+
+def read_chart_live(path: Path | str) -> ChartLiveV1:
+    """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
+    return loads(ChartLiveV1, Path(path).read_bytes())
+
+
+def write_chart_wants(path: Path | str, wants: ChartWantsV1) -> None:
+    """Called by the API when the charted symbols change."""
+    write_atomic(Path(path), stored(wants))
+
+
+def read_chart_wants(path: Path | str) -> ChartWantsV1:
+    """Raises FileNotFoundError when the API has not written one yet, else ContractError."""
+    return loads(ChartWantsV1, Path(path).read_bytes())
 
 
 LIVE_ACTIVITY_STATE_VERSION = 1  # layout of the watchdog's Live Activity state file

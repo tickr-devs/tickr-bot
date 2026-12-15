@@ -675,6 +675,22 @@
     "symbol"
    ]
   ],
+  "chart_before_future": [
+   [
+    "day"
+   ]
+  ],
+  "chart_before_invalid": [
+   [
+    "text"
+   ]
+  ],
+  "chart_before_too_old": [
+   [
+    "day",
+    "oldest"
+   ]
+  ],
   "chart_client_failed": [
    [
     "detail",
@@ -690,6 +706,12 @@
     "symbol"
    ]
   ],
+  "chart_daily_too_many_bars": [
+   [
+    "count",
+    "years"
+   ]
+  ],
   "chart_data_delayed": [
    [
     "detail"
@@ -702,6 +724,27 @@
   "chart_interval_invalid": [
    [
     "allowed"
+   ]
+  ],
+  "chart_live_full": [
+   [
+    "count"
+   ]
+  ],
+  "chart_live_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "chart_live_none": [
+   []
+  ],
+  "chart_live_stale": [
+   []
+  ],
+  "chart_live_wants_unwritten": [
+   [
+    "detail"
    ]
   ],
   "chart_off": [
@@ -748,11 +791,6 @@
     "count",
     "day",
     "days"
-   ]
-  ],
-  "chart_year_too_many_bars": [
-   [
-    "count"
    ]
   ],
   "check_contradicts_record": [

@@ -7,6 +7,8 @@
   "cause": "no 1d bars from massive for ABCD in range 1y",
   "bars": [],
   "previous_after_candles": null,
+  "before": null,
+  "next_before": null,
   "api_version": 1,
   "cause_codes": [
     {

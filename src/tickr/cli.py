@@ -268,8 +268,9 @@ def run_in_place(run: Callable[[], None]) -> None:
     run()
 
 
-# How `tickr run` runs a discovery pass (runtime.market.Spawn): its own daemon thread; replaced
-# with `run_in_place` (with SLEEP, NOW and MONOTONIC) wherever the run lives on a fake clock.
+# How `tickr run` runs a discovery pass (runtime.market.Spawn) and a pre-open history preload batch
+# (runtime.preload): its own daemon thread; replaced with `run_in_place` (with SLEEP, NOW and
+# MONOTONIC) wherever the run lives on a fake clock.
 DISCOVERY_SPAWN: Callable[[Callable[[], None]], Any] = _discovery_thread
 
 
@@ -912,7 +913,8 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, now=NOW)
+                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN,
+                          monotonic=MONOTONIC)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:
@@ -980,6 +982,7 @@ def _run(path: Path) -> int:
     from tickr.runtime.account import AccountReads
     from tickr.runtime.alert_routing import routing_path, skipped_by
     from tickr.runtime.alerts import ALERT_TITLE, Alerter, AlertKind, token_pending_text
+    from tickr.runtime.chart_live import ChartBars, ChartLiveFile, ChartMinutes, regular_in
     from tickr.runtime.liveprotection import LiveProtection
     from tickr.runtime.market import (
         IGNITION_NOT_LOADED,
@@ -1024,6 +1027,7 @@ def _run(path: Path) -> int:
         account_reads: AccountReads | None = None
         market: MarketRuntime | None = None
         quote_file: QuoteFile | None = None
+        chart_file: ChartLiveFile | None = None
         feed: MassiveFeed | None = None
         watch_feed: ExtendedWatchFeed | None = None
         try:
@@ -1038,8 +1042,11 @@ def _run(path: Path) -> int:
 
             adapters = RUN_ADAPTERS(cfg, inbox.on_error, token_pending)
             calendar = service.load_calendar(cfg)
+            # The chart's live minutes (display only) beside the run's bars and trades.
+            chart_minutes = ChartMinutes(cfg.chart.live_closed_minutes, regular_in(calendar))
             feed = MARKET_FEED(cfg, None if adapters.stream_bars is None
-                               else adapters.stream_bars(calendar))
+                               else ChartBars(adapters.stream_bars(calendar), chart_minutes))
+            feed.ticks.chart = chart_minutes
             if adapters.on_feed is not None:
                 source = adapters.on_feed(feed)
             elif adapters.market is not None:
@@ -1107,11 +1114,13 @@ def _run(path: Path) -> int:
             # The stream's quotes for the apps, on their own thread (display only).
             quote_file = QuoteFile(inbox, cfg.root / cfg.run.data_dir / cfg.api.quotes_file,
                                    float(cfg.api.quotes_write_seconds), NOW)
+            chart_file = ChartLiveFile(cfg, chart_minutes, feed, NOW)
             bot = service.Service(engine, now=NOW, calendar=calendar, strategy=strategy,
                                   paths=service.ServicePaths.from_config(cfg), market=market,
                                   evaluator=evaluator, entries_off=entries_off,
                                   observers=observers, watch=watch,
                                   account_reads=account_reads, quote_file=quote_file,
+                                  chart_file=chart_file,
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)),
                                   trade_events=_trade_event_wakes(cfg, engine))
@@ -1119,6 +1128,7 @@ def _run(path: Path) -> int:
             feed.start()
             adapters.start_stream()
             quote_file.start()
+            chart_file.start()
             if account_reads is not None:
                 account_reads.start()
             clean = bot.run(should_stop=lambda: stop.requested, sleep=SLEEP,
@@ -1136,6 +1146,7 @@ def _run(path: Path) -> int:
                          ((lambda: account_reads.stop(0)) if account_reads is not None
                           else None),
                          ((lambda: quote_file.stop(0)) if quote_file is not None else None),
+                         ((lambda: chart_file.stop(0)) if chart_file is not None else None),
                          ((lambda: market.close(discovery_stop)) if market is not None
                           else None),
                          # Trades received after the last loop pass (the stream is stopped).

@@ -224,8 +224,11 @@ def test_record_runs_the_real_bot_and_writes_what_the_apps_read(tmp_path):
     # Every command the apps can send was acted on by the real bot, its outcome kept.
     commands = {k: v for k, v in index["posts"].items() if not k.startswith(
         "/commands/start-bot") and k.startswith("/commands/")}
-    # entry stop on/off, cancel, flatten all, stop, emergency, flatten AAA and BBB
-    assert len(commands) == 6 + 2
+    # entry stop on/off, cancel, flatten all, stop, emergency, flatten AAA and BBB, and the
+    # sold-by-hand of a symbol never held (refused)
+    assert len(commands) == 6 + 2 + 1
+    sold = [k for k in commands if k.startswith("/commands/sold-by-hand ")]
+    assert len(sold) == 1 and commands[sold[0]][0] == 202
     for key, (status, answer_piece, outcome) in commands.items():
         accepted = json.loads(pieces[answer_piece])["command"]
         assert status == 202 and outcome != rec.NONE, key

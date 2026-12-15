@@ -400,3 +400,81 @@ def test_equal_values_are_kept_once_fetched_and_loaded(tmp_path):
         assert len({id(x.symbol) for x in a.bars}) == 1
         assert a.bars[1].open is not a.bars[0].open and str(a.bars[1].open) == "10.0"
         assert all(x.start is y.start for x, y in zip(a.bars, b.bars, strict=True))
+
+
+def test_a_read_waiting_on_the_provider_holds_no_other_reader_back(tmp_path):
+    """The provider is asked without the reader's lock: while one thread's request is in
+    flight, another thread's read of a symbol held in memory answers at once."""
+    import threading
+
+    md = week_source("AAA")
+    for day in [date(2026, 11, 6), *WEEK, MONDAY]:
+        md.add_bars(session_bars("BBB", day))
+    rd = reader(md, tmp_path)
+    one(rd, "AAA", MONDAY, 5)  # AAA in memory
+    asked, release = threading.Event(), threading.Event()
+    plain = md.bars_before
+
+    def slow(symbols, end, count):
+        asked.set()
+        release.wait(10)
+        return plain(symbols, end, count)
+
+    md.bars_before = slow
+    other = threading.Thread(target=lambda: one(rd, "BBB", MONDAY, 5))
+    other.start()
+    assert asked.wait(5)
+    answered = threading.Event()
+    reading = threading.Thread(target=lambda: (one(rd, "AAA", MONDAY, 5), answered.set()))
+    reading.start()
+    assert answered.wait(5)  # while BBB's request still waits on the provider
+    release.set()
+    other.join(5)
+    reading.join(5)
+    md.bars_before = plain
+    assert one(rd, "BBB", MONDAY, 5).sessions == tuple(WEEK)
+    assert [p.name for p in tmp_path.rglob("*.partial")] == []
+
+
+def test_two_threads_missing_one_symbol_both_read_it_and_settle_the_same(tmp_path):
+    import threading
+
+    md = week_source("AAA")
+    rd = reader(md, tmp_path)
+    both, plain = threading.Barrier(2, timeout=5), md.bars_before
+
+    def together(symbols, end, count):
+        both.wait()  # both requests in flight at once
+        return plain(symbols, end, count)
+
+    md.bars_before = together
+    answers: list[SessionHistory] = []
+    threads = [threading.Thread(target=lambda: answers.append(one(rd, "AAA", MONDAY, 5)))
+               for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+    md.bars_before = plain
+    assert len(answers) == 2 and answers[0].bars == answers[1].bars
+    assert [n for n, _ in md.calls] == ["bars_before", "bars_before"]
+    assert [p.name for p in tmp_path.rglob("*") if p.is_file()] == ["AAA-5.jsonl"]
+    assert rd.prior_sessions(["AAA"], MONDAY, 5).requests == 0  # from memory now
+
+
+def test_an_unknown_symbol_stays_refused_when_the_rest_of_the_read_fails():
+    class RefusesThenFails(UnknownSymbol):
+        def bars_before(self, symbols, end, count):
+            if "BAD" not in symbols:
+                raise MarketDataError("route down")
+            return super().bars_before(symbols, end, count)
+
+    md2 = RefusesThenFails()
+    rd2 = reader(md2, None)
+    split = rd2.prior_sessions(["BAD", "AAA"], MONDAY, 5)  # BAD isolated, then AAA fails
+    assert isinstance(split.error, MarketDataError)
+    assert split.refused["BAD"].cause is HistoryCause.SYMBOL_REFUSED
+    calls = len(md2.calls)
+    assert rd2.prior_sessions(["BAD"], MONDAY, 5).refused["BAD"].cause is (
+        HistoryCause.SYMBOL_REFUSED)
+    assert len(md2.calls) == calls  # remembered although the call failed

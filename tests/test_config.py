@@ -341,6 +341,19 @@ def test_api_memory_limit_must_be_positive(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("value", "cause"), [
+    ("0", "evaluation_slice_seconds must be above 0"),
+    ("7", "must be below \\[session\\] extended_watch_max_gap_seconds"),
+])
+def test_evaluation_slice_leaves_room_for_the_watched_stop(tmp_path, value, cause):
+    # A pass sleeps detail_poll_seconds (3) and evaluates up to the slice: with 7 the watched
+    # stop's checks could be 10 s apart, its blind limit.
+    text = re.sub(r"(?m)^evaluation_slice_seconds = \S+", f"evaluation_slice_seconds = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=cause):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_stop_held_proof_interval_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^stop_held_proof_seconds = \S+", f"stop_held_proof_seconds = {value}",
@@ -737,6 +750,13 @@ def test_chart_cache_must_outlive_the_session_lookback(tmp_path):
         config.load(_copy(tmp_path, text))
 
 
+def test_chart_daily_reach_slack_must_not_be_negative(tmp_path):
+    text = BOT.read_text("utf-8").replace("daily_reach_slack_days = 7",
+                                          "daily_reach_slack_days = -1", 1)
+    with pytest.raises(config.ConfigError, match="daily_reach_slack_days"):
+        config.load(_copy(tmp_path, text))
+
+
 def test_old_check_places_key_loads_with_a_warning(tmp_path):
     """An old local bot.toml with the pre-#248 key name keeps loading, warns, keeps its value."""
     text = re.sub(r"(?m)^check_decimal_places = \d+", "watching_check_decimal_places = 3",
@@ -771,6 +791,7 @@ def test_current_bot_toml_uses_no_old_key_names():
     ("premarket_max_spread_ratio", "1", "premarket_max_spread_ratio"),
     ("extended_stop_confirm_checks", "0", "extended_stop_confirm_checks"),
     ("extended_watch_max_gap_seconds", "0", "extended_watch_max_gap_seconds"),
+    ("handover_max_unwatched_seconds", "0", "handover_max_unwatched_seconds"),
     ("extended_blind_seconds", "10", "extended_blind_seconds"),
 ])
 def test_extended_sessions_refused_at_load(tmp_path, key, value, match):
@@ -969,3 +990,21 @@ def test_a_pending_change_closes_even_an_authorized_live_gate(live):
     _authorize_key(live)
     _write(live, pending="replace")
     assert _code(live) == "credentials_changing"
+
+
+@pytest.mark.parametrize(("old", "new", "match"), [
+    ('live_dir = "chart-live"', 'live_dir = "../x"', "live_dir must be one plain folder"),
+    ('live_dir = "chart-live"', 'live_dir = "chart-feed"', "other than cache_dir and feed_dir"),
+    ("live_write_seconds = 1", "live_write_seconds = 0", "live_write_seconds must be above 0"),
+    ("live_max_symbols = 20", "live_max_symbols = 0", "live_max_symbols and"),
+    ("live_closed_minutes = 5", "live_closed_minutes = 0", "live_closed_minutes at least 1"),
+    ("live_want_seconds = 30", "live_want_seconds = 1", "live_want_seconds must be above"),
+    ("live_stale_seconds = 10", "live_stale_seconds = 1", "live_stale_seconds must be above"),
+    ("live_max_lag_seconds = 2", "live_max_lag_seconds = 5", "live_max_lag_seconds must be"),
+    ("live_max_lag_seconds = 2", "live_max_lag_seconds = 0", "live_max_lag_seconds must be"),
+])
+def test_the_chart_live_settings_are_checked(tmp_path, old, new, match):
+    text = BOT.read_text("utf-8")
+    assert old in text
+    with pytest.raises(config.ConfigError, match=match):
+        config.load(_copy_in(tmp_path, "live", text.replace(old, new, 1)))

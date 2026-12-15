@@ -20,7 +20,8 @@
             "stop-bot",
             "emergency",
             "live-on",
-            "live-off"
+            "live-off",
+            "sold-by-hand"
           ]
         },
         "requested_at": {

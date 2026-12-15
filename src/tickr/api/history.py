@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from tickr.api import contract as api
+from tickr.api import reasons
 from tickr.api.after import AfterSettings, Closes, trade_after
 from tickr.api.causes import safe_cause
 from tickr.api.cleanday import JournalFold, clean_days
@@ -555,6 +556,33 @@ class History:
                 close = close_of(trade, orders, fences)
                 if close is not None:
                     found.append(close)
+            return tuple(found)
+        finally:
+            store.close()
+
+    def position_mismatches(self) -> tuple[api.PositionMismatchV1, ...]:
+        """Every open trade whose quantity-mismatch fence is on, with the quantities its cause
+        names, oldest first; a cause in another shape is left out (the fence itself still
+        shows). None while the database does not exist."""
+        store = self._open()
+        if store is None:
+            return ()
+        try:
+            causes = {r["name"]: r["cause"] for r in store.query(
+                "SELECT name, cause FROM fences WHERE name LIKE ?",
+                (f"{Fence.QUANTITY_MISMATCH}:%",))}
+            found = []
+            for row in store.query(
+                    f"SELECT trade_id, symbol FROM trades WHERE state IN "
+                    f"({marks(OPEN_TRADE_STATES)}) ORDER BY opened_at, trade_id",
+                    OPEN_TRADE_STATES):
+                name = f"{Fence.QUANTITY_MISMATCH}:{row['trade_id']}"
+                if name not in causes:
+                    continue
+                params = reasons.fence_reason(name, causes[name]).params
+                if "held" in params and "expected" in params:
+                    found.append(api.PositionMismatchV1(
+                        row["symbol"], Decimal(params["expected"]), Decimal(params["held"])))
             return tuple(found)
         finally:
             store.close()

@@ -388,7 +388,8 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
-| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data; `400`, `503` `unavailable`. |
+| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo\|3mo>&range=<1d\|5d\|1m\|3m\|1y\|5y>[&before=<YYYY-MM-DD>]` | `200` `chart-v1`: candles of any US stock from market data, the page before `before` when given; `400`, `503` `unavailable`. |
+| GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
@@ -426,6 +427,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/flatten` | Body `{}` (everything) or `{"symbol": "<TICKER>"}` (only that position). `202` `command-accepted-v1`. |
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
 | POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
+| POST | `/commands/sold-by-hand` | Body `{"symbol": "<TICKER>"}` (required). The position was sold by hand in the broker's app: the bot closes its trade from the broker's fills (see sold-by-hand below). `202` `command-accepted-v1`. |
 | POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
 
 Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_codes": [...]}`
@@ -623,7 +625,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {names}; the bars' `chart_bar_outside_sessions` {symbol, time, day},
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
-  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count};
+  `chart_daily_out_of_order` {symbol, day}, `chart_daily_too_many_bars` {years, count}, `chart_before_invalid` {text}, `chart_before_future` {day}, `chart_before_too_old` {day, oldest}, `chart_live_full` {count}, `chart_live_wants_unwritten` {detail}, `chart_live_none`, `chart_live_invalid` {detail}, `chart_live_stale`;
 - the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
   `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
   `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
@@ -777,6 +779,14 @@ closing orders filled so far; `since` is when the stuck step's fence was set, `n
 `cancelling_stop` and `selling`. While the close works the position's `stop` may read `missing`:
 the close released it on purpose. A close that filled completely removes the position; its trade
 is then in `trades_today`.
+
+GET /status also serves `mismatches` (added after version 1 shipped; GET /status only, read from
+the bot's database like `closes`; empty while none is, and when the database cannot be read):
+`[{symbol, quantity, broker_quantity}]`, one per open position whose trade has a
+`quantity-mismatch` fence on: `quantity` is what the bot's records hold (the fence's `expected`),
+`broker_quantity` what the broker holds (its `held`). A fence cause in another shape is left out;
+the fence itself still shows in `fences`. `broker_quantity` `"0"` means the broker holds none:
+the apps ask whether the position was sold by hand and send `sold-by-hand` on a yes.
 
 ### GET /quotes
 
@@ -1792,11 +1802,21 @@ Candles of any US stock for the apps' chart, read from market data by the API pr
 from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in bot.toml.
 
 - Query: exactly `symbol` (upper-case ticker, letters and digits with one optional `.` or `-`
-  class suffix, e.g. `BRK.B`), `interval` and `range`. Served pairs: `1m`, `5m`, `30m`, `1h` with
-  `1d` (the latest session) or `5d` (the latest five); `1d`, `1w`, `1mo` with `1m`, `3m`, `1y`
-  (calendar months back from today). Anything else is `400 bad_request`.
+  class suffix, e.g. `BRK.B`), `interval` and `range`, and optionally `before`. Served pairs: `1m`,
+  `5m`, `30m`, `1h` with `1d` (the latest session) or `5d` (the latest five); `1d`, `1w`, `1mo`,
+  `3mo` (calendar quarters from January) with `1m`, `3m`, `1y`, `5y` (calendar months back from
+  today). Anything else is `400 bad_request`.
+- Paging back: `before=YYYY-MM-DD` (a New York date from 0007-01-01, at most tomorrow there)
+  serves the same range ending on the days before it: the sessions before it for `1d`/`5d`
+  (fewer at the session calendar's first days), the months up to the day before it for the daily
+  ranges. `before` echoes it (null for the latest page) and `next_before` is the `before` of the
+  page just older (both added after version 1 shipped): the oldest session's date while the
+  calendar holds the day before it, or the page's first day while the daily data starts within
+  `[chart] daily_reach_slack_days` of it; null once a page has no candles, the calendar ends or
+  the daily data starts inside the page, so the apps stop asking.
+  `previous_after_candles` is served on the latest `1d` page only.
 - `chart-v1`: `{symbol, interval, range, source, cached_at, cause, bars[], pending, previous_after_candles,
-  api_version}`;
+  before, next_before, api_version}`;
   each bar `{start, open, high, low, close, volume, extended, session}`, oldest first; `session`
   (added after version 1 shipped) is the part of the day by the calendar, `pre`, `regular` or
   `after`, for 1m/5m/30m/1h candles and null for daily ones. `source` names the
@@ -1818,10 +1838,11 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   answer (`503`). 5m/30m/1h candles are merged from M1, anchored at the start of each part of the
   day (04:00, the regular open, the regular close), so no candle spans a session edge; the last
   candle of a part can be shorter, and minutes without trades simply have no bar.
-- Daily candles: one D bar per New York date; `1w` (from Monday) and `1mo` (from the 1st) are
-  merged from them; their `start` is 00:00 New York time of the candle's first calendar day and
-  `extended` is false. The range start is moved back to the start of its week or month, so the
-  first candle is whole. Daily bars are split-adjusted, minute bars are not.
+- Daily candles: one D bar per New York date; `1w` (from Monday), `1mo` (from the 1st) and `3mo`
+  (from January, April, July, October 1st) are merged from them; their `start` is 00:00 New York
+  time of the candle's first calendar day and `extended` is false. The range start is moved back to
+  the start of its week, month or quarter, so the first candle is whole. One read of five years
+  serves every daily range of a page. Daily bars are split-adjusted, minute bars are not.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact decimals.
 - Cache: a session's M1 bars are kept on disk under `<data_dir>/<[chart] cache_dir>/
@@ -1843,6 +1864,34 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
 - Delayed data (`delay_minutes` not 0), a failed read or a calendar refusal is `503 unavailable`
   with the cause.
+
+### GET /chart/live (read-only, the bot's stream)
+
+The newest minutes of one symbol, for the chart's last candles: GET /chart reads Massive's REST
+aggregates, which trail the market by a minute or two, and Massive allows one stocks WebSocket
+per account, which the bot holds. Code: `src/tickr/api/chart_live.py` (API) and
+`src/tickr/runtime/chart_live.py` (bot); settings: `[chart] live_*`.
+
+- Each answer records that the symbol is asked for now. The API writes
+  `<data_dir>/<live_dir>/wants.json` (`chart-wants-v1`: each symbol with the time of its last ask)
+  when a symbol is new there and at most every `live_write_seconds` otherwise. A new symbol while
+  `live_max_symbols` others were asked for within `live_want_seconds` is `503`.
+- A thread of the bot, every `live_write_seconds`, follows the symbols asked for within
+  `live_want_seconds` on its stream with their trades, and writes `<live_dir>/minutes.json`
+  (`chart-live-v1`) every pass (empty while nothing is charted, so `written_at` says it runs): each symbol's minute in progress, folded from its trades
+  (a trade that sets no high or low counts its size only, the watched stop's rule), and its last
+  `live_closed_minutes` closed minutes. A minute becomes the stream's own minute bar (`AM`) when
+  that arrives (`final`). A wants file that is unreadable or names more than `live_max_symbols`
+  symbols is no wants (journaled `chart-live-failed`). While the stream's trades and quotes lag
+  more than `live_max_lag_seconds` (below `[massive] discovery_follow_max_lag_seconds`), the chart
+  follows nothing and drops its trades until they catch up (journaled `chart-live-lagging` once
+  per stretch): the stops read the same stream. Nothing in it reaches a decision.
+- The answer: `closed` (oldest first; a /chart 1m candle with the same `start` is replaced by
+  it), `forming` (null before the minute's first trade) and `forming_ends_at`, placed in their
+  sessions as /chart's candles. The apps watch it on the live socket (`[api]
+  live_fast_watch_paths`), so a trade reaches the candle within about `live_write_seconds` +
+  `live_fast_watch_seconds`. Coarser intervals are built by the apps from these minutes over the
+  candle /chart gave.
 
 ### GET /performance (read-only)
 
@@ -2318,7 +2367,8 @@ The server never relies on anything the client checked (Face ID on the phone is 
 only): the remote port needs the paired token for every request, and the bot applies its own
 preconditions to every command.
 
-`command.symbol` is the ticker of a flatten of one position, otherwise `null`. `command.mode`
+`command.symbol` is the ticker of a flatten of one position or of a sold-by-hand, otherwise
+`null`. `command.mode`
 (added after version 1 shipped) is a stop-bot's mode, `close_and_stop` or `leave_open`, otherwise
 `null`; a reader takes a command without the key as `null`.
 
@@ -2341,6 +2391,26 @@ preconditions to every command.
   before the regular close until the next open; the stops stay; close in the Webull app).
   The emergency's flatten step is refused the same way. `{"symbol": null}`, a lower-case ticker
   or any other key is `400`: a client bug never widens a one-symbol flatten to everything.
+- **sold-by-hand**: the holder sold the bot's position in `symbol` in the broker's own app.
+  Nothing is sent. The bot closes the symbol's one open trade (exit cause `sold-by-hand`) from
+  the broker's own fills, in one journal write with the command's record: each SELL fill of
+  the symbol in today's broker history that is not one of ours, filled after the entry's own
+  fill (both times the broker's), is adopted as the trade's exit order (filled, with the
+  broker's price and fees; journal `sold-by-hand`, key the fill's client order id), so the result
+  and the daily loss count the sale. Refused, with nothing changed, when: the symbol has no
+  open trade or more than one; the trade holds no `quantity-mismatch:<trade>` fence (the
+  broker agrees with our records); one of the trade's own orders can still act (a working
+  stop or close: cancel it in the broker's app or wait); a broker read fails; the broker
+  holds any of the symbol (a short is not none) or lists an open order in it; the entry's
+  fill is not in today's history (a sale on an earlier day is not read); the hand sales do
+  not add up to exactly what the trade holds by our records (its own exit fills deducted; an
+  extra sale of the holder's own shares makes it ambiguous); or a hand sale has no order id,
+  time, price, fees or an order type the bot knows, or one listed twice, or with a price
+  of zero or below or negative fees. A `stop-rejected:<trade>` fence is cleared with the close
+  only when it was set after the mismatch (stops refused for shares already sold); one set
+  before stays for the operator. A partial hand sale (the broker still
+  holds some) is refused too. The apps ask it on a position whose
+  `quantity-mismatch:<trade>` fence says the broker holds 0.
 - **stop-bot**: a graceful stop, obeyed only when the bot is flat. The bot writes its stop
   marker (`<data_dir>/<[runtime] stop_marker_file>`), journals the command `done`, ends its
   loop at once (no strategy pass after it) and drains as on SIGTERM, status `stopped`, exit 0

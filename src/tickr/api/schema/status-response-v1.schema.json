@@ -726,7 +726,8 @@
                       "stop-bot",
                       "emergency",
                       "live-on",
-                      "live-off"
+                      "live-off",
+                      "sold-by-hand"
                     ]
                   },
                   "requested_at": {
@@ -1441,6 +1442,31 @@
                   "step",
                   "sold_quantity",
                   "since"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "mismatches": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "symbol": {
+                    "type": "string"
+                  },
+                  "quantity": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  },
+                  "broker_quantity": {
+                    "type": "string",
+                    "pattern": "^-?[0-9]+(\\.[0-9]+)?$"
+                  }
+                },
+                "required": [
+                  "symbol",
+                  "quantity",
+                  "broker_quantity"
                 ],
                 "additionalProperties": false
               }

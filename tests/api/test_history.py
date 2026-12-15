@@ -25,6 +25,7 @@ from tickr.calendar import SessionCalendar
 from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE
 from tickr.store import Store
 
+from .samples import status
 from .schema_check import errors
 from .test_server import api, doc, request, schema, settings  # noqa: F401 - pytest fixtures
 
@@ -785,3 +786,65 @@ def test_position_closes_name_the_step_of_every_close_under_way_or_stuck(paths):
 
 def test_no_database_serves_no_closes(paths):
     assert History(paths).position_closes() == ()
+
+
+def test_position_mismatches_name_both_quantities_of_every_fenced_open_trade(paths):
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        for trade, cause in (("sold", "broker holds 0, Detail says 10"),
+                             ("odd", "a cause in another shape")):
+            _trade_rows(store, run, trade, None, "12.34", None, "11.90", "10")
+            store.execute(
+                "INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                (f"quantity-mismatch:{trade}", cause, OPEN.isoformat(), OPEN.timestamp()))
+        _trade_rows(store, run, "quiet", None, "12.34", None, "11.90", "10")
+    _trade(store, run, "closed", OPEN + timedelta(minutes=5))
+    with store.transaction():  # a fence left over from a trade closed since names nothing
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      ("quantity-mismatch:closed", "broker holds 0, Detail says 10",
+                       OPEN.isoformat(), OPEN.timestamp()))
+    assert History(paths).position_mismatches() == (
+        contract.PositionMismatchV1("ABCD", Decimal("10"), Decimal("0")),)
+
+
+def test_no_database_serves_no_mismatches(paths):
+    assert History(paths).position_mismatches() == ()
+
+
+def test_status_serves_the_closes_and_mismatches_read_from_the_database(served, settings):  # noqa: F811
+    server, paths = served
+    contract.write_status(settings.status_path, status(written_at=OPEN + timedelta(hours=1)))
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        _trade_rows(store, run, "t1", None, "12.34", None, "11.90", "10")
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      ("quantity-mismatch:t1", "broker holds 0, Detail says 10", OPEN.isoformat(),
+                       OPEN.timestamp()))
+        _trade_rows(store, run, "t2", None, "12.34", None, "11.90", "10")
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      ("exit-refused:t2", "closing order refused", OPEN.isoformat(),
+                       OPEN.timestamp()))
+    store.close()
+    body = doc(request(server, "GET", "/status")[1])
+    assert body["status"]["mismatches"] == [
+        {"symbol": "ABCD", "quantity": "10", "broker_quantity": "0"}]
+    assert [c["step"] for c in body["status"]["closes"]] == ["refused"]
+    assert errors(schema("status-response-v1"), body) == []
+
+
+def test_an_unreadable_database_serves_no_closes_or_mismatches(served, settings, monkeypatch):  # noqa: F811
+    server, paths = served
+    contract.write_status(settings.status_path, status(written_at=OPEN + timedelta(hours=1)))
+    _store(paths).close()
+
+    def open_readonly(path):
+        raise sqlite3.OperationalError("unable to open database file")
+
+    monkeypatch.setattr("tickr.api.history.Store.open_readonly", open_readonly)
+    resp, payload = request(server, "GET", "/status")
+    body = doc(payload)
+    assert resp.status == 200
+    assert (body["status"]["closes"], body["status"]["mismatches"]) == ([], [])
+    assert body["status"]["run_id"] == "run-1"

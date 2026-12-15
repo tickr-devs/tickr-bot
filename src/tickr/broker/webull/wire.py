@@ -270,7 +270,8 @@ def _optional_decimal(obj: Mapping[str, Any], key: str, where: str) -> Decimal |
 
 
 def _display_decimal(obj: Mapping[str, Any], key: str, where: str) -> Decimal | None:
-    """A number shown and never decided on: None when absent or unreadable."""
+    """A number read leniently: None when absent or unreadable. A reader that decides on it
+    (the sold-by-hand command on a fill's price) refuses on None."""
     try:
         return _optional_decimal(obj, key, where)
     except MalformedResponse:
@@ -427,7 +428,8 @@ def read_positions(body: Any, is_own: IsOwnAccount) -> list[Position]:
 
 
 def _display_time(row: Mapping[str, Any], key: str) -> datetime | None:
-    """An ISO time shown and never decided on (`filled_time_at`): None when unreadable."""
+    """An ISO time read leniently (`filled_time_at`): None when unreadable. A reader that
+    decides on it (the sold-by-hand command) refuses on None."""
     value = _optional(row, key)
     if not isinstance(value, str):
         return None
