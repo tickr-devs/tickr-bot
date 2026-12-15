@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -16,6 +17,7 @@ from tickr.broker.base import (
     AccountSnapshot,
     Acknowledgement,
     BrokerCapabilities,
+    BrokerError,
     BrokerFill,
     CashTrade,
     OrderNotFound,
@@ -26,7 +28,10 @@ from tickr.broker.base import (
 )
 from tickr.broker.budget import RequestBudget
 from tickr.broker.webull.wire import (
+    ACCOUNT_DENIED_CODE,
+    ACCOUNT_FREE_ROUTES,
     BALANCE_CURRENCY,
+    CHOSE_CONFIGURED,
     CODE_PARAM_ERROR,
     GATE_CLOSED,
     HISTORY_END_PARAM,
@@ -35,6 +40,8 @@ from tickr.broker.webull.wire import (
     INSTRUMENT_CATEGORY,
     MESSAGE_ORDER_NOT_PRESENT,
     PLACE_REFUSAL_CODES,
+    TRADED_ACCOUNT_CLASS,
+    AccountTransport,
     AdapterConfigError,
     BrokerReadFailed,
     ForeignOrdersUnreadable,
@@ -50,6 +57,8 @@ from tickr.broker.webull.wire import (
     _unwrap_list,
     build_order_body,
     build_replace_stop_body,
+    choose_account,
+    listed_accounts,
     read_accounts,
     read_acknowledgement,
     read_balance,
@@ -132,6 +141,8 @@ class WebullBroker:
         history_fill_max_pages: int,
         cash_activities_max_pages: int,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+        follow_account_class: bool = False,
+        account_relist_seconds: float | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -155,6 +166,12 @@ class WebullBroker:
         self._client_order_id_max_length = capabilities.client_order_id_max_length
         self._clock = clock
         self._wall = wall
+        if account_relist_seconds is not None and account_relist_seconds <= 0:
+            raise AdapterConfigError("account_relist_seconds must be above 0")
+        self._follow_class = follow_account_class
+        self._relist_seconds = account_relist_seconds
+        self._relist_lock = threading.Lock()
+        self._relist_at: float | None = None  # None: no re-read until resolve_account ran
 
     @property
     def capabilities(self) -> BrokerCapabilities:
@@ -200,8 +217,76 @@ class WebullBroker:
             # The broker's own code names the cause (the fence names only the error type).
             log.warning("%s read failed: http %s %s", route.name, response.status,
                         response.error_code or "")
+            if response.error_code == ACCOUNT_DENIED_CODE and route not in ACCOUNT_FREE_ROUTES:
+                self._relist_if_due()  # the next read names the account chosen there
             raise BrokerReadFailed(route.name, response.status, response.error_code)
         return response.body
+
+    # -- the traded account ---------------------------------------------------------------
+
+    def traded_account(self) -> str | None:
+        """The account the requests name now, for the trade-events subscription; None when
+        the transport cannot say (a recorded one). Never logged or stored."""
+        return (self._transport.account_id
+                if isinstance(self._transport, AccountTransport) else None)
+
+    def resolve_account(self) -> None:
+        """Read the App Key's account list (budgeted) and name the account `choose_account`
+        picks in every request. A list naming none to trade refuses the start
+        (AdapterConfigError); a list that cannot be read keeps the configured account. With
+        `follow_account_class` a denied read re-reads it during the run, at most once per
+        `account_relist_seconds`."""
+        if not isinstance(self._transport, AccountTransport) or self._relist_seconds is None:
+            raise AdapterConfigError("this transport has no account to choose")
+        with self._relist_lock:
+            self._relist_at = self._clock() + self._relist_seconds
+            chosen = self._relist(self._transport)
+        if chosen is False:
+            raise AdapterConfigError(
+                "no account to trade: the configured account is not listed for this App Key"
+                + (f" and it lists not exactly one {TRADED_ACCOUNT_CLASS} account"
+                   if self._follow_class else ""))
+
+    def _relist(self, transport: AccountTransport) -> bool | None:
+        """Read the account list and name the chosen account. True: chosen; False: the list
+        names none to trade (the account in use is kept); None: unreadable (kept too)."""
+        try:
+            listed = listed_accounts(self._read(Route.ACCOUNTS, {}))
+        except BrokerError as exc:  # failed, throttled, budget full, malformed
+            log.warning("account list not read (%s); keeping the account in use",
+                        type(exc).__name__)
+            return None
+        choice = choose_account(listed, transport.account_id, transport.configured_account,
+                                self._follow_class)
+        if choice is None:
+            log.warning("account list names %d accounts and none to trade; keeping the "
+                        "account in use", len(listed))
+            return False
+        account_id, how = choice
+        if account_id != transport.account_id:
+            transport.use_account(account_id)
+            log.warning("account in use is not listed for this App Key; now trading %s",
+                        "the configured account, listed again" if how == CHOSE_CONFIGURED
+                        else f"its one {TRADED_ACCOUNT_CLASS} account")
+        return True
+
+    def _relist_if_due(self) -> None:
+        """After a read refused as ACCOUNT_DENIED_CODE: re-read the account list unless
+        following is off, the last read was within `account_relist_seconds`, or another
+        thread is reading it (it never waits)."""
+        transport = self._transport
+        if (not self._follow_class or self._relist_seconds is None
+                or not isinstance(transport, AccountTransport)):
+            return
+        if not self._relist_lock.acquire(blocking=False):
+            return
+        try:
+            if self._relist_at is None or self._clock() < self._relist_at:
+                return
+            self._relist_at = self._clock() + self._relist_seconds
+            self._relist(transport)
+        finally:
+            self._relist_lock.release()
 
     # -- tradability (backlog T8, read only) ----------------------------------------------
 

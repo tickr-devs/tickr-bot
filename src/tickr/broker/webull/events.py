@@ -10,7 +10,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from tickr.broker.webull.sdk import (
-    SdkTransport,
     _read_credential,
     silence_sdk_loggers,
 )
@@ -78,16 +77,20 @@ class SdkTradeEventsSource:
     removed, and whether the SDK would subscribe again. It never subscribes again itself:
     its caller decides. It sends no order and reads nothing else."""
 
-    def __init__(self, settings: TradeEventsSettings, account_id: str | None = None) -> None:
-        """`account_id`: the account the HTTP transport chose (`SdkTransport.account_id`);
-        None reads the configured one."""
+    def __init__(self, settings: TradeEventsSettings,
+                 account: Callable[[], str | None] | None = None) -> None:
+        """`account`: the account the run's adapter names now (read at each `connect`, so a
+        switch reaches the next subscription); None or a None answer: the configured one."""
         if settings.events_host not in settings.allowed_hosts:
             raise AdapterConfigError("events_host is not on the host allowlist")
         self._target = f"{settings.events_host}:{settings.events_port}"
         self._app_key = _read_credential(settings.app_key_env)
         self._app_secret = _read_credential(settings.app_secret_env)
-        self._account_id = (_read_credential(settings.account_id_env) if account_id is None
-                            else account_id)
+        self._configured_account = _read_credential(settings.account_id_env)
+        self._account = account
+        # Every id subscribed, for scrubbing; replaced whole so another thread never sees it
+        # half-built.
+        self._known_accounts: tuple[str, ...] = (self._configured_account,)
         silence_sdk_loggers()
         import webull.trade.events.events_pb2 as pb
 
@@ -98,7 +101,18 @@ class SdkTradeEventsSource:
         self._closed = False
 
     def _scrub(self, text: str) -> str:
-        return text.replace(self._account_id, ACCOUNT_MARK) if text else text
+        if not text:
+            return text
+        for account_id in self._known_accounts:
+            text = text.replace(account_id, ACCOUNT_MARK)
+        return text
+
+    def _subscribed_account(self) -> str:
+        chosen = self._account() if self._account is not None else None
+        account_id = chosen or self._configured_account
+        if account_id not in self._known_accounts:
+            self._known_accounts = (*self._known_accounts, account_id)
+        return account_id
 
     def _ended(self, code: str | None, detail: str) -> dict[str, Any]:
         return {"kind": "ended", "code": code, "detail": self._scrub(detail),
@@ -115,7 +129,7 @@ class SdkTradeEventsSource:
         silence_sdk_loggers()
         request = pb.SubscribeRequest(subscribeType=TRADE_EVENTS_SUBSCRIBE_TYPE,
                                       timestamp=int(time.time() * MILLISECONDS_PER_SECOND),
-                                      accounts=[self._account_id])
+                                      accounts=[self._subscribed_account()])
         _signature, metadata = calc_signature(self._app_key, self._app_secret, request,
                                               sha_hmac256_new)
         try:
@@ -148,17 +162,15 @@ class SdkTradeEventsSource:
                 self._call.cancel()
 
 
-def trade_events_source_from_config(config: Config) -> SdkTradeEventsSource:
-    """The events source of the account the HTTP transport trades: the App Key's account list
-    is read once here (`SdkTransport.resolve_account`), so a paper account's new id after a
-    reset is followed at each start. A switch during a run reaches the events on the next
-    start; until then they are wake-ups only, and polling reads every order."""
-    from tickr.broker.webull import settings_from_config
+def trade_events_source_from_config(config: Config, broker: Any = None) -> SdkTradeEventsSource:
+    """The events of the account `broker` (the run's Webull adapter) names in its requests,
+    read at each subscription, so the bot and its events name the same account; without one
+    (the events probe), the configured account."""
+    from tickr.broker.webull.adapter import WebullBroker
 
     env = config.connection
-    transport = SdkTransport(settings_from_config(config))
-    transport.resolve_account()
     return SdkTradeEventsSource(TradeEventsSettings(
         events_host=env.events_host, events_port=env.events_port, allowed_hosts=env.hosts,
         app_key_env=env.app_key_variable, app_secret_env=env.app_secret_variable,
-        account_id_env=env.account_variable), transport.account_id)
+        account_id_env=env.account_variable),
+        broker.traded_account if isinstance(broker, WebullBroker) else None)

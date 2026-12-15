@@ -18,13 +18,11 @@ import requests  # noqa: E402  (installed with the SDK)
 
 from tickr.broker.webull import (  # noqa: E402
     AdapterConfigError,
-    MalformedResponse,
     Route,
     SdkTransport,
     TransportFailure,
     WebullSettings,
 )
-from tickr.broker.webull.sdk import choose_account, listed_accounts  # noqa: E402
 
 HOST = "api.sandbox.webull.com"
 ACCOUNT = "CANARY-ACCOUNT-7731"
@@ -46,7 +44,6 @@ def settings(tmp_path, host=HOST, allowed=frozenset({HOST})) -> WebullSettings:
         app_key_env="T_APP_KEY",
         app_secret_env="T_APP_SECRET",
         account_id_env="T_ACCOUNT",
-        account_relist_seconds=60,
     )
 
 
@@ -277,113 +274,51 @@ def test_a_failing_hook_never_stops_token_creation(env, monkeypatch, sdk_clock, 
     assert "token-pending alert failed (OSError)" in capsys.readouterr().err
 
 
-# --- The traded account (a paper account's reset gives it a new id) ---------------------------
+
+# --- The traded account (chosen by the adapter) ---------------------------------------------
 
 NEW = "CANARY-NEW-4410"
-DENIED = (403, {"error_code": "ACCOUNT_ACCESS_DENIED",
-                "message": "Invalid account or insufficient permissions."})
 
 
-def account_list(*rows):
-    return (200, [{"account_id": a, "account_class": c} for a, c in rows])
-
-
-AFTER_RESET = account_list(("CANARY-CASH-1", "INDIVIDUAL_CASH"), ("CANARY-FUT-2", "FUTURES"),
-                           (NEW, "INDIVIDUAL_MARGIN"), ("CANARY-CRYPTO-3", "CRYPTO"))
-
-
-def named_account(call):
-    return parse_qs(urlsplit(call.url).query).get("account_id")
-
-
-def test_choose_prefers_the_account_in_use_then_the_configured_then_the_one_of_its_class():
-    listed = [("A", "INDIVIDUAL_CASH"), ("B", "INDIVIDUAL_MARGIN"), ("C", "FUTURES")]
-    assert choose_account(listed, ["C", "A"]) == "C"
-    assert choose_account(listed, ["X", "A"]) == "A"
-    assert choose_account(listed, ["X", "Y"]) == "B"
-    assert choose_account([("A", "INDIVIDUAL_CASH")], ["X"]) is None
-    assert choose_account([("B", "INDIVIDUAL_MARGIN"), ("D", "INDIVIDUAL_MARGIN")], ["X"]) is None
-
-
-def test_an_account_row_without_an_id_is_malformed():
-    assert listed_accounts({"data": [{"account_id": "A"}]}) == [("A", "")]
-    with pytest.raises(MalformedResponse):
-        listed_accounts([{"account_class": "INDIVIDUAL_MARGIN"}])
-
-
-def test_a_listed_configured_account_stays(env, monkeypatch):
-    wire = install(monkeypatch, {
-        "/trading/accounts/list": [account_list((ACCOUNT, "INDIVIDUAL_MARGIN"),
-                                                (NEW, "INDIVIDUAL_MARGIN"))],
-        "/trading/assets/positions/list": [(200, [])]})
+def test_a_used_account_is_named_and_every_id_ever_used_stays_scrubbed(env, monkeypatch):
+    wire = install(monkeypatch, {"/trading/assets/positions/list": [
+        (400, {"error_code": "X", "message": f"old {ACCOUNT} new {NEW}"})] * 2})
     transport = SdkTransport(settings(env))
-    transport.resolve_account()
-    transport.send(Route.POSITIONS, {})
-    assert named_account(wire.calls[-1]) == [ACCOUNT]
-    assert transport.is_own_account(ACCOUNT) and not transport.is_own_account(NEW)
-
-
-def test_after_a_reset_the_one_margin_account_is_traded_and_never_printed(env, monkeypatch,
-                                                                          caplog):
-    caplog.set_level(logging.DEBUG)
-    wire = install(monkeypatch, {
-        "/trading/accounts/list": [AFTER_RESET],
-        "/trading/assets/positions/list": [(400, {"error_code": "X", "message": f"bad {NEW}"})]})
-    transport = SdkTransport(settings(env))
-    transport.resolve_account()
+    assert transport.account_id == transport.configured_account == ACCOUNT
+    transport.use_account(NEW)
     answer = transport.send(Route.POSITIONS, {})
-    assert named_account(wire.calls[-1]) == [NEW]
-    assert transport.account_id == NEW and transport.is_own_account(NEW)
-    assert NEW not in answer.body["message"]
-    assert NEW not in caplog.text and ACCOUNT not in caplog.text
-    assert "INDIVIDUAL_MARGIN" in caplog.text
+    assert parse_qs(urlsplit(wire.calls[-1].url).query)["account_id"] == [NEW]
+    assert answer.body["message"] == "old <account> new <account>"
+    assert transport.is_own_account(NEW) and not transport.is_own_account(ACCOUNT)
+    assert transport.configured_account == ACCOUNT
 
 
-def test_no_single_margin_account_refuses_the_start(env, monkeypatch):
-    install(monkeypatch, {"/trading/accounts/list": [account_list(
-        (NEW, "INDIVIDUAL_MARGIN"), ("CANARY-OTHER-5", "INDIVIDUAL_MARGIN"))]})
-    with pytest.raises(AdapterConfigError, match="no account to trade"):
-        SdkTransport(settings(env)).resolve_account()
+def test_the_events_subscribe_the_account_the_adapter_names_now(env):
+    from types import SimpleNamespace
 
+    from tickr.broker.webull.adapter import WebullBroker
+    from tickr.broker.webull.events import (
+        SdkTradeEventsSource,
+        TradeEventsSettings,
+        trade_events_source_from_config,
+    )
 
-@pytest.mark.parametrize("answer", [(500, {"error_code": "INTERNAL_ERROR"}),
-                                    (200, {"data": "nothing"})])
-def test_an_unreadable_list_keeps_the_configured_account(env, monkeypatch, answer):
-    wire = install(monkeypatch, {"/trading/accounts/list": [answer],
-                                 "/trading/assets/positions/list": [(200, [])]})
-    transport = SdkTransport(settings(env))
-    transport.resolve_account()
-    transport.send(Route.POSITIONS, {})
-    assert named_account(wire.calls[-1]) == [ACCOUNT]
+    events = TradeEventsSettings("events.example", 443, frozenset({"events.example"}),
+                                 "T_APP_KEY", "T_APP_SECRET", "T_ACCOUNT")
+    chosen: list[str | None] = [None]
+    source = SdkTradeEventsSource(events, lambda: chosen[0])
+    assert source._subscribed_account() == ACCOUNT  # no answer: the configured account
+    chosen[0] = NEW
+    assert source._subscribed_account() == NEW
+    assert source._scrub(f"{ACCOUNT} and {NEW}") == "<account> and <account>"
+    assert SdkTradeEventsSource(events)._subscribed_account() == ACCOUNT
 
-
-def test_a_denied_read_during_the_run_re_reads_the_list_at_most_once_per_bound(env, monkeypatch):
-    clock = [1000.0]
-    monkeypatch.setattr("tickr.broker.webull.sdk.time.monotonic", lambda: clock[0])
-    wire = install(monkeypatch, {
-        "/trading/accounts/list": [account_list((ACCOUNT, "INDIVIDUAL_MARGIN")), AFTER_RESET,
-                                   AFTER_RESET],
-        "/trading/assets/positions/list": [DENIED, DENIED, (200, []), DENIED, DENIED],
-        "/trading/orders/place": [DENIED]})
-    transport = SdkTransport(settings(env))
-    transport.resolve_account()
-    lists = lambda: sum(urlsplit(c.url).path == "/trading/accounts/list" for c in wire.calls)  # noqa: E731
-    assert transport.send(Route.POSITIONS, {}).status == 403  # within the bound: no re-read
-    assert lists() == 1 and transport.account_id == ACCOUNT
-    clock[0] += 60
-    assert transport.send(Route.POSITIONS, {}).status == 403  # never resent
-    assert lists() == 2 and transport.account_id == NEW
-    transport.send(Route.POSITIONS, {})
-    assert named_account(wire.calls[-1]) == [NEW]
-    clock[0] += 60
-    transport.send(Route.PLACE, {"new_orders": []})  # a trading request never re-reads
-    assert lists() == 2
-    transport.send(Route.POSITIONS, {})
-    assert lists() == 3 and transport.account_id == NEW  # listed, in use: kept
-
-
-def test_a_denied_read_before_the_account_was_resolved_reads_no_list(env, monkeypatch):
-    wire = install(monkeypatch, {"/trading/assets/positions/list": [DENIED]})
-    transport = SdkTransport(settings(env))
-    transport.send(Route.POSITIONS, {})
-    assert [urlsplit(c.url).path for c in wire.calls][-1] == "/trading/assets/positions/list"
+    connection = SimpleNamespace(events_host="events.example", events_port=443,
+                                 hosts=frozenset({"events.example"}),
+                                 app_key_variable="T_APP_KEY",
+                                 app_secret_variable="T_APP_SECRET", account_variable="T_ACCOUNT")
+    run_broker = WebullBroker.__new__(WebullBroker)
+    run_broker.traded_account = lambda: NEW  # type: ignore[method-assign]
+    config = SimpleNamespace(connection=connection)
+    assert trade_events_source_from_config(config, run_broker)._subscribed_account() == NEW
+    assert trade_events_source_from_config(config)._subscribed_account() == ACCOUNT

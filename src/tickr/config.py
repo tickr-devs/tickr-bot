@@ -732,6 +732,7 @@ class WebullConnectionConfig:
     http_read_timeout_seconds: int
     token_check_duration_seconds: int
     token_check_interval_seconds: int
+    follow_account_class: bool
     account_relist_seconds: int
     open_orders_max_pages: int
     history_max_pages: int

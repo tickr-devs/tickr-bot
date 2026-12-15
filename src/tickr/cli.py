@@ -591,12 +591,13 @@ def _probe_tradability(args: argparse.Namespace) -> int:
     return code
 
 
-def _configured_trade_events_source(cfg: config_module.Config) -> Any:
-    return registry.adapter(cfg).trade_events_source_from_config(cfg)
+def _configured_trade_events_source(cfg: config_module.Config, broker: Any = None) -> Any:
+    return registry.adapter(cfg).trade_events_source_from_config(cfg, broker)
 
 
-# Replaced in tests with a fake event source.
-TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _configured_trade_events_source
+# Replaced in tests with a fake event source. The run passes its broker (whose account the
+# events then name); the events probe passes none.
+TRADE_EVENTS_SOURCE: Callable[..., Any] = _configured_trade_events_source
 
 
 def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventWakes | None:
@@ -605,7 +606,7 @@ def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventW
     credential leaves the bot to polling alone."""
     if not cfg.orders.trade_event_wakes:
         return None
-    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg), engine.wake_detail,
+    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg, engine.broker), engine.wake_detail,
                            connect_seconds=float(cfg.orders.event_wake_connect_seconds),
                            reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds))
 
