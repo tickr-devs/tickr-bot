@@ -341,6 +341,19 @@ def test_api_memory_limit_must_be_positive(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("value", "cause"), [
+    ("0", "evaluation_slice_seconds must be above 0"),
+    ("7", "must be below \\[session\\] extended_watch_max_gap_seconds"),
+])
+def test_evaluation_slice_leaves_room_for_the_watched_stop(tmp_path, value, cause):
+    # A pass sleeps detail_poll_seconds (3) and evaluates up to the slice: with 7 the watched
+    # stop's checks could be 10 s apart, its blind limit.
+    text = re.sub(r"(?m)^evaluation_slice_seconds = \S+", f"evaluation_slice_seconds = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=cause):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_stop_held_proof_interval_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^stop_held_proof_seconds = \S+", f"stop_held_proof_seconds = {value}",

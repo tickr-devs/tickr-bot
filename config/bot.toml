@@ -1595,6 +1595,13 @@ server_start_request_file = "control/start-request"
 # Detail read waits for it; keep it near [orders] detail_poll_seconds). Discovery runs on its own thread and is not part
 # of it: its duration is the `seconds` of each discovery journal row; read by runtime.service.
 evaluation_budget_seconds = 3
+# Seconds of strategy evaluation one loop pass starts groups of symbols in ([market_data] symbols_per_pass each): past it,
+# the candidates left wait for the next passes of the same minute, and the rest of a protect-first remainder (record only)
+# for the next passes, so the loop's broker work and the bot-watched stop's checks come between them. A group already
+# started finishes, so a pass can run over by one group. Plus [orders]
+# detail_poll_seconds it must stay below [session] extended_watch_max_gap_seconds (start-time check). A chosen bound,
+# not measured; read by runtime.evaluation.
+evaluation_slice_seconds = 2
 # At the end of a run, seconds to wait for a discovery pass in flight, which stops before its next request (one market
 # data request takes about 0.3 s); after that it is abandoned (a daemon thread) and the capture files close; read by
 # cli (run) through runtime.market.

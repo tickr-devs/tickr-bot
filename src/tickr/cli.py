@@ -913,7 +913,8 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN)
+                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN,
+                          monotonic=MONOTONIC)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:

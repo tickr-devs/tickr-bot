@@ -429,9 +429,13 @@ The row splits the pass into `market_seconds` (upkeep), `evaluation_seconds` (th
 Discovery runs on its own thread, one pass at a time, so a slow pass never delays Detail
 polling, stops or commands. Each `discovery` row has the pass's duration in `seconds`; a pass
 that takes longer than a minute skips the next minute's start. The candidates of a minute are
-evaluated once its pass is collected (or at once when none started that minute); when the
-minute ends first, an `evaluation-stopped` row with stage `candidates-late` and the minute's
-`bar_start` says its candidates were not evaluated. On stop, a pass in flight ends before its
+evaluated once its pass is collected (or at once when none started that minute), in slices: a
+loop pass starts groups of `[market_data] symbols_per_pass` only for `[runtime]
+evaluation_slice_seconds` (a group already started finishes), and the next passes of the same
+minute go on from there, so a bot-watched stop is checked between slices. When the minute ends
+first, an `evaluation-stopped` row with stage `candidates-late` and the minute's `bar_start`
+says its candidates were not evaluated; with `left`, the slices evaluated some and `left` of
+them were not reached. On stop, a pass in flight ends before its
 next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
@@ -481,7 +485,14 @@ When a decision sends an entry (or asks an exit) in the middle of a minute, the 
 that minute are put aside (`evaluation-stopped`, stage `protect-first`, with `remaining` and
 their quotes at that moment). On the first pass the strategy may run again they are evaluated
 on that same bar and those quotes, for the record only: their ENTERs are recorded
-`not_evaluated` and nothing is sent. An `evaluation-remainder` row marks that this was done
+`not_evaluated` and nothing is sent, in slices like the candidates: what a slice does not
+reach is put aside again (`evaluation-stopped`, stage `remainder-sliced`, keyed
+`<bar_start>/<count left>`, with `remaining`, the saved quotes and budget) and evaluated on the
+next passes. A newly completed minute's positions and WATCH symbols are decided before the
+remainder's next slice; that minute's candidates follow once the remainder ends (or are
+`candidates-late`). A remainder that a newer put-aside replaces while still in slices is
+journaled `remainder-superseded` with the symbols left without a record. An
+`evaluation-remainder` row, keyed like the put-aside row it answers, marks that this was done
 (once, also across a restart). If their bars or history cannot be read, an
 `evaluation-stopped` row with stage `remainder-...` names the symbols left without a record.
 
