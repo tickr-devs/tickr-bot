@@ -20,8 +20,8 @@ queued); a failed history read writes one row with the error (a screener kind no
 recorder's `screener-skipped` capture event). After a history error the preload pauses
 `history_preload_retry_seconds`. Symbols refused by history are not retried this day (the reader
 remembers the refusal); symbols the open reached first are loaded by the evaluation. A batch that
-finishes after the open writes no row, but its bases are still taken. Bases are kept for their
-trading day only.
+finishes after the open writes no row, but its bases are still taken. An earlier day's bases are
+dropped at the next day's first preload pass or the first base asked for a later day.
 """
 
 from __future__ import annotations
@@ -89,9 +89,11 @@ class HistoryPreload:
 
     def take_base(self, symbol: str, day: date) -> SymbolSeries | None:
         """The base the preload built for `symbol` on trading day `day`, once; None when none
-        is held (another day's are dropped)."""
+        is held. Asking for a later day drops every base of an earlier one."""
         with self._lock:
             if self._bases_day != day:
+                if self._bases_day is not None and self._bases_day < day:
+                    self._bases, self._bases_day = {}, None
                 return None
             return self._bases.pop(symbol, None)
 
@@ -104,6 +106,11 @@ class HistoryPreload:
         if self._day != day.ny_date:
             self._day, self._queue, self._seen = day.ny_date, [], set()
             self._paused_until = None
+            with self._lock:  # the bases and a finished batch of an earlier day
+                if self._bases_day is not None and self._bases_day < day.ny_date:
+                    self._bases, self._bases_day = {}, None
+                if self._done is not None and self._done.day != day.ny_date:
+                    self._done = None
         self._collect(now)
         if screened is not None:
             self._screen(screened)
@@ -119,7 +126,12 @@ class HistoryPreload:
             self._running = True
         batch = tuple(self._queue[:md.symbols_per_pass])
         today = day.ny_date
-        self._spawn(lambda: self._run(batch, today))
+        try:
+            self._spawn(lambda: self._run(batch, today))
+        except BaseException:  # the thread never started: the next pass may try again
+            with self._lock:
+                self._running = False
+            raise
         self._collect(now)  # run in place: settled in this pass, as before the thread
 
     def _run(self, batch: tuple[str, ...], day: date) -> None:
@@ -129,13 +141,17 @@ class HistoryPreload:
         done = _Batch(day, batch, None)  # nothing settled unless the read answers
         try:
             read = self.history.prior_sessions(list(batch), day, md.history_sessions)
-            if self.needs is not None:
-                for symbol, history in read.found.items():
-                    prior = tuple(history.bars_of(d) for d in history.sessions)
-                    bases[symbol] = SymbolSeries.of(symbol, history.bars, prior, self.needs)
-            done = _Batch(day, batch, read)
         except Exception as exc:  # noqa: BLE001 - journaled by the loop, the preload pauses
             done = _Batch(day, batch, None, exc)
+        else:
+            failed: Exception | None = None
+            for symbol, history in read.found.items() if self.needs is not None else ():
+                try:  # one symbol's failure costs no other symbol its base
+                    prior = tuple(history.bars_of(d) for d in history.sessions)
+                    bases[symbol] = SymbolSeries.of(symbol, history.bars, prior, self.needs)
+                except Exception as exc:  # noqa: BLE001 - journaled with the batch's counts
+                    failed = failed or exc
+            done = _Batch(day, batch, read, failed)
         finally:
             with self._lock:
                 if self._bases_day != day:
@@ -153,7 +169,7 @@ class HistoryPreload:
         read = done.read
         settled = set() if read is None else set(read.found) | set(read.refused)
         self._queue = [s for s in self._queue if s not in settled]
-        error = done.failed if read is None else read.error
+        error = (read.error if read is not None else None) or done.failed
         if settled or error is not None:
             body: dict[str, object] = {
                 "symbols": len(done.symbols),

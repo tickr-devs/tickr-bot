@@ -152,8 +152,11 @@ class HistoryRead:
 
 
 class HistoryReader:
-    """Thread safe. One lock: a call holds it across its read, so calls wait for each other
-    (the bot loop is the only caller: pre-open preload and the strategy's evaluation).
+    """Thread safe: called from the bot loop (the strategy's evaluation) and from the pre-open
+    preload's thread. One lock guards memory, refusals, the shared bar starts and the disk cache
+    (loads and writes); the provider request runs outside it, so a call that waits on the
+    provider never holds another call back. Two calls missing one symbol at once both read it
+    and settle the same history.
 
     A refusal is remembered in memory for the (symbol, day, sessions) and answered again without
     reads; DelayedData and a failed read are not refusals and are not kept.
@@ -433,8 +436,7 @@ class HistoryReader:
                        for b in history.bars)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            # one partial file per thread: two readers of one symbol never share it
-            partial = path.with_suffix(f".{threading.get_ident()}.partial")
+            partial = path.with_suffix(".partial")  # written under the lock: one writer
             partial.write_text(text, encoding="utf-8")
             os.replace(partial, path)
         except OSError as exc:
