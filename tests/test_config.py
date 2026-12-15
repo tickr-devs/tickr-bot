@@ -778,6 +778,7 @@ def test_current_bot_toml_uses_no_old_key_names():
     ("premarket_max_spread_ratio", "1", "premarket_max_spread_ratio"),
     ("extended_stop_confirm_checks", "0", "extended_stop_confirm_checks"),
     ("extended_watch_max_gap_seconds", "0", "extended_watch_max_gap_seconds"),
+    ("handover_max_unwatched_seconds", "0", "handover_max_unwatched_seconds"),
     ("extended_blind_seconds", "10", "extended_blind_seconds"),
 ])
 def test_extended_sessions_refused_at_load(tmp_path, key, value, match):
