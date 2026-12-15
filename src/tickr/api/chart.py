@@ -18,10 +18,12 @@ How an answer is built:
   its New York date; weeks (from Monday), months and quarters (from January) are merged from
   them. The range starts that many months before its last day, moved back to the start of its
   week, month or quarter so the first candle is whole.
-- Paging back (`before`, a New York date): the same range ending on the days before it, the
-  sessions before it for 1d/5d. Each answer names the `before` of the page older than it
-  (`next_before`): its oldest session, or its first day while the daily data reaches back that
-  far; none once a page is empty or the data starts inside it.
+- Paging back (`before`, a New York date from the year `OLDEST_BEFORE_YEAR`): the same range
+  ending on the days before it, the sessions before it for 1d/5d (fewer at the calendar's first
+  days). Each answer names the `before` of the page older than it (`next_before`): its oldest
+  session while the calendar holds the day before it, or its first day while the daily data
+  starts within `[chart] daily_reach_slack_days` of it; none once a page is empty, the calendar
+  ends or the data starts inside it.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact Decimal.
 - Cache: a session's M1 bars are written to disk once `[chart] closed_day_settle_seconds` have
@@ -93,9 +95,9 @@ RANGE_MONTHS = {ChartRange.M1: 1, ChartRange.M3: 3, ChartRange.Y1: MONTHS_PER_YE
                 ChartRange.Y5: MONTHS_PER_YEAR * YEARS_BACK}
 DAILY_INTERVALS = (ChartInterval.D1, ChartInterval.W1, ChartInterval.MO1, ChartInterval.Q1)
 MONTHS_PER_QUARTER = 3
-# Daily data that starts within this many days of a page's first day reaches its start: a
-# week or month candle's first day can be a holiday or a weekend.
-REACH_SLACK = timedelta(days=7)
+# The earliest year a `before` may name: a daily page and its five-year read must stay within
+# the dates Python can hold (year 1 and later).
+OLDEST_BEFORE_YEAR = YEARS_BACK + 2
 # Provider session labels of M1 bars (probe M4).
 PRE, REGULAR, POST = "PRE", "RTH", "ATH"
 CHART_SESSIONS = {PRE: ChartSession.PRE, REGULAR: ChartSession.REGULAR, POST: ChartSession.AFTER}
@@ -122,6 +124,9 @@ class ChartSettings:
     cache_dir: Path  # <data_dir>/<cache_dir>/<environment>
     calendar_dir: Path
     session_lookback_days: int
+    # Daily data starting within this of a page's first day reaches it ([chart]
+    # daily_reach_slack_days): an older page is offered.
+    reach_slack: timedelta = timedelta(days=7)
 
     @classmethod
     def from_config(cls, cfg: Config) -> ChartSettings:
@@ -134,6 +139,7 @@ class ChartSettings:
             cache_dir=cfg.root / cfg.run.data_dir / chart.cache_dir / cfg.environment_name,
             calendar_dir=(cfg.root / cfg.session.calendar_file).parent,
             session_lookback_days=chart.session_lookback_days,
+            reach_slack=timedelta(days=chart.daily_reach_slack_days),
         )
 
 
@@ -168,13 +174,14 @@ def parse_before(params: Mapping[str, str], now: datetime) -> date | None:
     if text is None:
         return None
     try:
-        before = date.fromisoformat(text) if len(text) == len("YYYY-MM-DD") else None
-    except ValueError:
-        before = None
-    if before is None:
-        raise ChartRefused("bad_request", f"before {text!r} is not a YYYY-MM-DD date")
+        before = contract.parse_date(text)
+    except contract.ContractError:
+        raise ChartRefused("bad_request", f"before {text!r} is not a YYYY-MM-DD date") from None
     if before > ny_date_of(now) + ONE_DAY:
         raise ChartRefused("bad_request", f"before {text} is after tomorrow in New York")
+    if before.year < OLDEST_BEFORE_YEAR:
+        raise ChartRefused("bad_request", f"before {text} is before "
+                           f"{date(OLDEST_BEFORE_YEAR, 1, 1).isoformat()}")
     return before
 
 
@@ -249,7 +256,7 @@ def bucket_day(day: date, interval: ChartInterval) -> date:
 
 
 def aggregate_daily(days: Sequence[tuple[date, Bar]], interval: ChartInterval) -> list[ChartBarV1]:
-    """1d/1w/1mo candles from (New York date, D bar) in date order. A candle starts at 00:00 New
+    """1d/1w/1mo/3mo candles from (New York date, D bar) in date order. A candle starts at 00:00 New
     York time of its first calendar day."""
     buckets: dict[date, list[Bar]] = {}
     for day, bar in days:
@@ -361,6 +368,9 @@ class Chart:
             try:
                 market_day = self._calendar_().day(day)
             except CalendarRefused as exc:
+                if exc.cause is CalendarCause.OUT_OF_COVERAGE and before is not None:
+                    # past the calendar's first day: a shorter page, or an empty one
+                    return list(reversed(found))
                 if exc.cause not in SKIPPED_DAYS:
                     raise
             else:
@@ -380,11 +390,17 @@ class Chart:
         session's date (the next page's `before`); a failed read of any session fails the answer
         (no chart with a gap)."""
         days = self._sessions(now, sessions, before)
+        if not days:  # a page before the calendar's first session
+            return now, [], None
         read = [(day, *self._minutes(source, symbol, day, now)) for day in days]
         placed = [place(day, row) for day, _, rows in read for row in rows]
         oldest = min((read_at for _, read_at, _ in read), default=now)
         return (oldest, aggregate_intraday(placed, INTRADAY_MINUTES[interval]),
-                days[0].ny_date)
+                days[0].ny_date if self._covers(days[0].ny_date - ONE_DAY) else None)
+
+    def _covers(self, day: date) -> bool:
+        """Whether the calendar holds `day`, so a page ending before it can be served."""
+        return any(start <= day <= end for start, end in self._calendar_().coverage)
 
     def _previous_after(self, source: MarketData, symbol: str, interval: ChartInterval,
                         now: datetime) -> int | None:
@@ -454,7 +470,7 @@ class Chart:
                 raise ChartRefused("unavailable", f"{symbol} daily bars: two bars or a step back "
                                    f"at {day.isoformat()}")
             days.append((day, row.bar))
-        reaches = bool(days) and days[0][0] <= first + REACH_SLACK
+        reaches = bool(days) and days[0][0] <= first + self.settings.reach_slack
         return (read_at, aggregate_daily([(d, b) for d, b in days if first <= d <= last],
                                          interval), first if reaches else None)
 

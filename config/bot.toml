@@ -1776,7 +1776,7 @@ massive_enabled = true
 # (feed_answer_timeout_seconds); read by the chart feed (tickr.data.massive_history).
 read_timeout_seconds = 15
 # Most bars asked per chart bars request, count (one day with pre- and post-market is at most 960 minutes, so one
-# request covers a day; the daily series of every daily range is five years from the start of a quarter, at most 1,918
+# request covers a day; the daily series of every daily range is five years from the start of a quarter, at most 1,919
 # calendar days); read by the api server and the chart feed.
 bars_per_request = 2000
 # Seconds the M1 bars of a day still in progress, and the daily series while a session day is not over, are served from
@@ -1814,6 +1814,11 @@ feed_poll_seconds = 0.25
 # asked as its page size) plus feed_poll_seconds, checked when the config is loaded; read by the api server and the
 # chart feed.
 feed_answer_timeout_seconds = 20
+# Days after a daily page's first day within which the symbol's daily data may start and still count as reaching it:
+# GET /chart then names an older page (next_before); a later start means the symbol's history begins inside this page.
+# A week or quarter can open on a holiday, a weekend or a halted day; a chosen bound, not measured; read by the api
+# server.
+daily_reach_slack_days = 7
 
 [parity]
 # The replay parity harness (python -m tickr.model.parity) runs on the owner's Mac beside the live bot; these keys keep

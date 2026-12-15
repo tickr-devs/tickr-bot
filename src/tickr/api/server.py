@@ -2921,7 +2921,8 @@ class Handler(BaseHTTPRequestHandler):
         (api/chart.py). Every refusal's cause is logged next to its status line: a 503 alone does
         not say why."""
         try:
-            params = _query(urlsplit(self.path).query, frozenset({"symbol", "interval", "range"}),
+            params = _query(urlsplit(self.path).query,
+                            frozenset({"symbol", "interval", "range", "before"}),
                             optional=frozenset({"before"}))
             symbol, interval, span = parse_query(params)
             now = self.server.clock()

@@ -404,6 +404,7 @@ FIELD_SAMPLES = {
         "1m, 3m, 1y or 5y",
         "before '2026-1-5' is not a YYYY-MM-DD date",
         "before 2031-01-02 is after tomorrow in New York",
+        "before 0001-01-01 is before 0007-01-01",
         "ABCD bar at 2026-11-16T01:00:00.000Z is outside the calendar's sessions of 2026-11-16",
         "ABCD bar at 2026-11-16T14:30:00.000Z: the provider says PRE, the calendar says RTH",
         "ABCD bars are not in strictly increasing time order",

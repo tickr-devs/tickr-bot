@@ -440,6 +440,7 @@ class ChartConfig:
     feed_dir: str
     feed_poll_seconds: Decimal
     feed_answer_timeout_seconds: Decimal
+    daily_reach_slack_days: int
 
 
 @dataclass(frozen=True)
@@ -1308,6 +1309,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.feed_answer_timeout_seconds <= chart.read_timeout_seconds + chart.feed_poll_seconds:
         raise ConfigError("[chart] feed_answer_timeout_seconds must be above one Massive read "
                           "(read_timeout_seconds + feed_poll_seconds)")
+    if chart.daily_reach_slack_days < 0:
+        raise ConfigError("[chart] daily_reach_slack_days must not be negative")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")

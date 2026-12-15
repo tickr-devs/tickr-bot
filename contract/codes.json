@@ -685,6 +685,12 @@
     "text"
    ]
   ],
+  "chart_before_too_old": [
+   [
+    "day",
+    "oldest"
+   ]
+  ],
   "chart_client_failed": [
    [
     "detail",

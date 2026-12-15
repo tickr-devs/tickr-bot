@@ -636,6 +636,8 @@ _PROSE = _shapes(
                                   r"(?P<count>[0-9]+) bars, more than \[chart\] bars_per_request"),
     ("chart_before_invalid", r"before '(?P<text>[^']*)' is not a YYYY-MM-DD date"),
     ("chart_before_future", r"before (?P<day>" + _DAY + r") is after tomorrow in New York"),
+    ("chart_before_too_old", r"before (?P<day>" + _DAY + r") is before (?P<oldest>"
+                             + _DAY + ")"),
     ("query_malformed", r"malformed query string: (?P<detail>.*)"),
     ("query_unknown_parameter", r"unknown query parameter '(?P<name>[^']*)'"),
     ("query_parameter_twice", r"query parameter '(?P<name>[^']*)' given twice"),

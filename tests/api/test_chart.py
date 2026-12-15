@@ -464,7 +464,9 @@ def test_http_chart_is_off_by_default(served):
 @pytest.mark.parametrize("query", [
     "", "?symbol=AAPL&interval=1m", "?symbol=AAPL&interval=1m&range=1d&x=1",
     "?symbol=AAPL&interval=1m&range=1d&range=5d", "?symbol=aapl&interval=1m&range=1d",
-    "?symbol=AAPL&interval=1h&range=1y"])
+    "?symbol=AAPL&interval=1h&range=1y", "?symbol=AAPL&interval=1m&range=1d&before=soon",
+    "?symbol=AAPL&interval=1m&range=1d&before=2026-11-18",
+    "?symbol=AAPL&interval=1m&range=1d&before=2026-11-13&before=2026-11-12"])
 def test_http_bad_queries_are_400(served, query):
     served.chart.use(FakeMarketData("fake"))
     resp, payload = request(served, "GET", "/chart" + query)
@@ -662,7 +664,52 @@ def test_a_bad_or_future_before_is_refused():
     assert parse_before({}, now) is None
     assert parse_before({"before": "2026-11-17"}, now) == date(2026, 11, 17)
     for text, match in (("2026-1-5", "not a YYYY-MM-DD"), ("soon", "not a YYYY-MM-DD"),
-                        ("2026-11-18", "after tomorrow")):
+                        ("2026-W47-2", "not a YYYY-MM-DD"), ("20261117", "not a YYYY-MM-DD"),
+                        ("2026-11-18", "after tomorrow"),
+                        ("0001-01-01", "is before 0007-01-01")):
         with pytest.raises(ChartRefused, match=match) as refused:
             parse_before({"before": text}, now)
         assert refused.value.error == "bad_request"
+
+
+def test_daily_data_reaches_a_page_within_the_reach_slack(tmp_path):
+    """The month page of Monday starts Friday 2026-10-16: data from up to 7 days later
+    ([chart] daily_reach_slack_days) still offers an older page, data from 8 days later not."""
+    now = ny(MONDAY, "12:00")
+    for start, older in ((date(2026, 10, 23), date(2026, 10, 16)), (date(2026, 10, 24), None)):
+        fake = FakeMarketData("fake")
+        fake.add_history_bars(BarSpan.D, [daily(start, "1", "1", "1", "1"),
+                                          daily(FRIDAY, "2", "2", "2", "2")])
+        month = Chart(settings(tmp_path / start.isoformat()), fake).answer("ABCD", IV.D1, R.M1,
+                                                                           now)
+        assert month.next_before == older
+
+
+def test_paging_stops_at_the_calendar_first_days(tmp_path):
+    """The calendar starts 2026-01-01 (a holiday): a page there is shorter, then empty."""
+    fake = FakeMarketData("fake")
+    days = [date(2026, 1, d) for d in (2, 5, 6)]
+    fake.add_history_bars(BarSpan.M1, [m1(d, "10:00", "RTH") for d in days])
+    chart = Chart(settings(tmp_path), fake)
+    now = ny(MONDAY, "12:00")
+    first = chart.answer("ABCD", IV.M1, R.D1, now, date(2026, 1, 5))
+    assert [c.start for c in first.bars] == [ny(date(2026, 1, 2), "10:00")]
+    assert first.next_before == date(2026, 1, 2)  # the calendar holds the day before it
+    none = chart.answer("ABCD", IV.M1, R.D1, now, first.next_before)
+    assert (none.bars, none.next_before) == ((), None)
+    short = chart.answer("ABCD", IV.M1, R.D5, now, date(2026, 1, 7))
+    assert [c.start.date() for c in short.bars] == days  # three sessions, not five
+    assert short.next_before == date(2026, 1, 2)
+
+
+def test_http_paged_chart_matches_the_schema(served):
+    fake = FakeMarketData("fake")
+    fake.add_history_bars(BarSpan.M1, [m1(d, "10:00", "RTH") for d in (FRIDAY, MONDAY)])
+    served.chart.use(fake)
+    resp, payload = request(served, "GET",
+                            "/chart?symbol=ABCD&interval=1m&range=1d&before=2026-11-16")
+    assert resp.status == 200
+    body = doc(payload)
+    assert errors(schema("chart-v1"), body) == []
+    assert (body["before"], body["next_before"]) == ("2026-11-16", "2026-11-13")
+    assert [b["start"] for b in body["bars"]] == ["2026-11-13T15:00:00.000Z"]

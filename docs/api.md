@@ -624,7 +624,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {names}; the bars' `chart_bar_outside_sessions` {symbol, time, day},
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
-  `chart_daily_out_of_order` {symbol, day}, `chart_daily_too_many_bars` {years, count}, `chart_before_invalid` {text}, `chart_before_future` {day};
+  `chart_daily_out_of_order` {symbol, day}, `chart_daily_too_many_bars` {years, count}, `chart_before_invalid` {text}, `chart_before_future` {day}, `chart_before_too_old` {day, oldest};
 - the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
   `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
   `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
@@ -1805,12 +1805,14 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   `5m`, `30m`, `1h` with `1d` (the latest session) or `5d` (the latest five); `1d`, `1w`, `1mo`,
   `3mo` (calendar quarters from January) with `1m`, `3m`, `1y`, `5y` (calendar months back from
   today). Anything else is `400 bad_request`.
-- Paging back: `before=YYYY-MM-DD` (a New York date, at most tomorrow there) serves the same range
-  ending on the days before it: the sessions before it for `1d`/`5d`, the months up to the day
-  before it for the daily ranges. `before` echoes it (null for the latest page) and
-  `next_before` is the `before` of the page just older (both added after version 1 shipped): the
-  oldest session's date, or the page's first day while the daily data reaches back that far;
-  null once a page has no candles or the daily data starts inside it, so the apps stop asking.
+- Paging back: `before=YYYY-MM-DD` (a New York date from 0007-01-01, at most tomorrow there)
+  serves the same range ending on the days before it: the sessions before it for `1d`/`5d`
+  (fewer at the session calendar's first days), the months up to the day before it for the daily
+  ranges. `before` echoes it (null for the latest page) and `next_before` is the `before` of the
+  page just older (both added after version 1 shipped): the oldest session's date while the
+  calendar holds the day before it, or the page's first day while the daily data starts within
+  `[chart] daily_reach_slack_days` of it; null once a page has no candles, the calendar ends or
+  the daily data starts inside the page, so the apps stop asking.
   `previous_after_candles` is served on the latest `1d` page only.
 - `chart-v1`: `{symbol, interval, range, source, cached_at, cause, bars[], pending, previous_after_candles,
   before, next_before, api_version}`;
