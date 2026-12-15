@@ -88,23 +88,25 @@ variable "jobs" {
       disk_mbps      = 500
       instance_types = ["r7a.16xlarge", "r6a.16xlarge", "r6i.16xlarge", "r7i.16xlarge", "r5.16xlarge"]
     }
-    # Label tables. The label build peaks near 25 GB with 4 days at a time x 16 processes
-    # (measured on the full build), so the 256 GB m-types of 64 vCPU fit. Only m-types: on the
-    # full build the r-types labelled 1.5 to 2.4 times fewer rows per spot dollar (rows per
-    # machine-second / spot $ per hour: m6a 6,156 / 0.99, m7i 5,141 / 0.79, r5 4,824 / 1.16,
-    # r5a 3,517 / 1.37), and capacity-optimized picks a pool by spare capacity, not price.
-    # The tick content check (one process per core, about 6 GB each, about 384 GB) does not fit
-    # an m-type: before that check runs in this group again, this list goes back to the r-types
-    # only, since a job script refusing a smaller machine would make its start depend on the pool
-    # AWS picks. 4 x 64 vCPU = the 256 vCPU spot quota, so it runs only while tickr-download and
-    # tickr-train are at 0; the job script shares the days between the machines (create-only
-    # claims in the bucket).
+    # Label tables, both passes of a build. The first pass (feature days side by side) is
+    # memory-bound: about 9.9 GB a day measured on an m7i.16xlarge, so 256 GB holds about 23 days
+    # on 64 vCPU and most cores idle; 512 GB holds about twice as many. The second pass is
+    # CPU-bound (near 25 GB measured on the v14 build). r6a and r6i .16xlarge (64 vCPU, 512 GB):
+    # at the 7-day highest spot price in us-east-1 read 2026-12-15 they cost less per hour than
+    # every 256 GB m-type of 64 vCPU (r6a 1.10, r6i 1.43; m6a 1.62, m6i 1.85, m7a 1.95, m7i 2.43
+    # $/h), and r6a has the CPU of m6a (the best m-type rate on the v14 build, 6,156 rows per
+    # machine-second). The older r5/r5a and the r7 types are left out: per spot dollar they were
+    # slower on the v14 build or cost more than m6a in that read. capacity-optimized picks a pool
+    # by spare capacity, not price, so only types that are cheap enough go on the list.
+    # 4 x 64 vCPU = the 256 vCPU spot quota, so it runs only while tickr-download and tickr-train
+    # are at 0; the job script shares the days between the machines (create-only claims in the
+    # bucket).
     labels = {
       script         = "scripts/labelboot.sh"
       disk_gb        = 500
       disk_mbps      = 500
       machines       = 4
-      instance_types = ["m6a.16xlarge", "m7i.16xlarge", "m7a.16xlarge", "m6i.16xlarge"]
+      instance_types = ["r6a.16xlarge", "r6i.16xlarge"]
     }
   }
 
