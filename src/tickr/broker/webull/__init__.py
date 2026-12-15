@@ -35,6 +35,7 @@ from tickr.broker.base import (
     BrokerCapabilities,
 )
 from tickr.broker.budget import RequestBudget, RouteLimit
+from tickr.broker.choice import ChoiceUnreadable, read_choice
 from tickr.broker.webull.adapter import (
     BLOCKED_PROFILE_STATUSES,
     ENTRY_PROFILE_STATUSES,
@@ -202,12 +203,21 @@ def broker_from_config(config: Config, transport: Transport | None = None,
     )
 
 
+def chosen_account(config: Config) -> str | None:
+    """The handle of the account the operator chose (broker/choice.py), or None. A choice
+    file that cannot be used refuses the start: never read as "no choice"."""
+    try:
+        return read_choice(config)
+    except ChoiceUnreadable as exc:
+        raise AdapterConfigError(str(exc)) from None
+
+
 def probe_broker(config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
                  ) -> WebullBroker:
     """The broker for the manual probe commands (their quotes come from Massive)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
     broker = broker_from_config(config, transport, budget_from_config(config))
-    broker.resolve_account()
+    broker.resolve_account(chosen_account(config))
     return broker
 
 
@@ -218,5 +228,5 @@ def bot_adapters(
     and quotes come from Massive (runtime.massive_market)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
     broker = broker_from_config(config, transport, budget_from_config(config))
-    broker.resolve_account()
+    broker.resolve_account(chosen_account(config))
     return broker

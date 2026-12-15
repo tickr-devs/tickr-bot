@@ -428,6 +428,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
 | POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
 | POST | `/commands/sold-by-hand` | Body `{"symbol": "<TICKER>"}` (required). The position was sold by hand in the broker's app: the bot closes its trade from the broker's fills (see sold-by-hand below). `202` `command-accepted-v1`. |
+| POST | `/commands/choose-account` | Body `{"account": "<handle>"}` (required, a handle from `GET /broker-accounts`). Trade that broker account from the bot's next start (see "Broker account"). `202` `command-accepted-v1`. |
 | POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
 
 Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_codes": [...]}`
@@ -813,6 +814,43 @@ quote's `quoted_at`) is at most `settings.live_quote_max_age_seconds` old on the
 otherwise, or without a quote, nothing is shown as live (an open position then shows its captured one-minute bars, dated). From the stream
 to the screen this takes at most about `quotes_write_seconds` + `quotes_poll_seconds` plus the
 request.
+
+### Broker account: GET /broker-accounts and choose-account
+
+The broker key may reach several accounts (Webull lists cash, margin, futures, crypto and
+event accounts for one key). The bot reads the list with the display reads (every `[orders]
+balance_read_seconds`, journal `accounts-read-failed` once per stretch of failures) and writes
+`broker-accounts-v1` to `[api] broker_accounts_file` after each read and whenever the answer to
+"may the account change now" does (journal `broker-accounts-write-failed` once per stretch).
+`GET /broker-accounts` serves it; a missing or invalid file is `503 unavailable`.
+
+Each account carries a `handle`: a keyed digest of the broker's account id (HMAC-SHA256 under
+the key's secret), never the id. Only the label, the last four characters of the number and
+`tradable` (the kind the bot trades: Webull's `INDIVIDUAL_MARGIN`) are shown with it. `in_use` is
+the account the bot's requests name now, `chosen` the one the choice file names.
+
+`switch_blocked` (with `switch_blocked_cause`) says why a choose-account would be refused now:
+`authorized_environment` (the environment needs the owner's authorization, which is bound to its
+key and account), `stopping` (a stop-bot or close-and-stop, or a choice waiting for its
+restart), `list_not_read`, `trades_open` (the bot has an open trade: a position or a working
+order of its own). Null: a choice is accepted.
+
+**choose-account** is refused with that cause, or when the handle is not in the latest list, or
+its account is not `tradable`. Otherwise the bot writes the choice file (`[environments.<name>]
+account_choice_file`, the handle only, mode 0600). When the account is already in use nothing
+more happens. Else the bot sets the fence `account-changing` (no new entry on the old account)
+and writes its own restart request (`runtime/restartrequest.py`, cause `account-chosen`); the
+next start reads the list and names the chosen account in every request, so nothing read or
+decided on the old account carries over. A restart request that cannot be written puts the old
+choice back and refuses the command. Journal `account-chosen`. Every accepted choose-account
+raises a `risk-command-used` alert.
+
+At each start with a choice file the adapter reads the list: the chosen account is traded; a
+list that cannot be read refuses the start (the chosen account is not confirmed); a list
+without it (a reset paper account gets a new id) keeps the configured account and the fence
+`broker-account` blocks new entries until another account is chosen (`chosen_missing` true,
+alert `broker-reads-failing`). The bot never moves to another account by itself while a choice
+exists. Without a choice file the account is the one the connection's `account_variable` names.
 
 ### GET /account
 
@@ -2369,6 +2407,7 @@ only): the remote port needs the paired token for every request, and the bot app
 preconditions to every command.
 
 `command.symbol` is the ticker of a flatten of one position or of a sold-by-hand, otherwise
+`null`. `command.account` (added after version 1 shipped) is a choose-account's handle, otherwise
 `null`. `command.mode`
 (added after version 1 shipped) is a stop-bot's mode, `close_and_stop` or `leave_open`, otherwise
 `null`; a reader takes a command without the key as `null`.

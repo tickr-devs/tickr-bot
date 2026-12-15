@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
 import sys
@@ -22,6 +24,9 @@ from tickr.broker.webull.wire import (
     WireResponse,
     parse_json,
 )
+
+# Prefix of the bytes the account-handle key is derived from (one purpose per derived key).
+HANDLE_KEY_PURPOSE = b"tickr-account-handle\n"
 
 log = logging.getLogger(__name__)
 
@@ -134,6 +139,9 @@ class SdkTransport:
         self._allowed = settings.allowed_hosts
         app_key = _read_credential(settings.app_key_env)
         app_secret = _read_credential(settings.app_secret_env)
+        # Keys the account handles the operator chooses by (account_handle): derived from the
+        # App Secret, so a handle names an account only under this key. Never logged.
+        self._handle_key = hashlib.sha256(HANDLE_KEY_PURPOSE + app_secret.encode()).digest()
         self._configured_account = _read_credential(settings.account_id_env)
         self._account_id = self._configured_account
         # Every id ever used, for scrubbing; replaced whole (never mutated) so a reader on
@@ -207,6 +215,11 @@ class SdkTransport:
     def configured_account(self) -> str:
         """The account named by the configured credential variable."""
         return self._configured_account
+
+    def account_handle(self, account_id: str) -> str:
+        """A keyed digest of `account_id` (HMAC-SHA256 under the App Secret, hex): what the
+        operator chooses an account by and the choice file keeps. Never the id."""
+        return hmac.new(self._handle_key, account_id.encode(), hashlib.sha256).hexdigest()
 
     def use_account(self, account_id: str) -> None:
         """Name `account_id` in every account-scoped request from now on (chosen by the

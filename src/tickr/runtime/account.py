@@ -22,6 +22,8 @@ from typing import Any, Protocol
 from tickr.api import contract as api
 from tickr.broker.base import (
     AccountBalance,
+    AccountChoice,
+    AccountChooser,
     AccountSnapshot,
     BrokerCapabilities,
     BrokerError,
@@ -39,6 +41,8 @@ BALANCE_READ_FAILED = "balance-read-failed"
 FILLS_READ_FAILED = "fills-read-failed"
 # The same for the read of today's trade cash activities (exact amounts).
 CASH_READ_FAILED = "cash-read-failed"
+# The same for the read of the broker key's account list (the accounts the operator may choose).
+ACCOUNTS_READ_FAILED = "accounts-read-failed"
 # The same for an unexpected error in the display reads' own thread (it keeps running).
 ACCOUNT_READS_FAILED = "account-reads-failed"
 THREAD_NAME = "tickr-account-reads"
@@ -66,10 +70,15 @@ class Balances:
     fills: tuple[BrokerFill, ...] = ()
     fills_read_at: datetime | None = None
     cash: tuple[CashTrade, ...] = ()
+    # The broker key's accounts (the latest successful list read, at `accounts_read_at`); None
+    # until one succeeds or when the broker lists none to choose from.
+    accounts: tuple[AccountChoice, ...] | None = None
+    accounts_read_at: datetime | None = None
 
 
 class AccountReads:
-    """The display reads (balance, the account's kind once, today's fills), made on their own
+    """The display reads (the key's account list, balance, the account's kind once, today's
+    fills), made on their own
     daemon thread every `[orders] balance_read_seconds`, so a slow or paging broker route never
     delays the trading loop: the loop only takes the latest snapshot and journals the failures
     collected since its last look. Nothing decides on these numbers. The thread touches no
@@ -120,6 +129,14 @@ class AccountReads:
             else:
                 self._label_read = True
                 self._update(label=label)
+        if isinstance(self._broker, AccountChooser):
+            try:
+                accounts = self._broker.account_choices()
+            except BrokerError as exc:
+                self._report(ACCOUNTS_READ_FAILED, exc)
+            else:
+                self._recovered(ACCOUNTS_READ_FAILED)
+                self._update(accounts=tuple(accounts), accounts_read_at=now)
         try:
             balance = self._broker.balance()
         except BrokerError as exc:

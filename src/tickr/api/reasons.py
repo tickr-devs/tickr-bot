@@ -203,6 +203,12 @@ _FENCE = {
          r"there is room"),
         ("disk_unknown", r"free space on the data disk unreadable \((?P<error>\w+)\): no new "
          r"entry until it reads")),
+    "broker-account": _shapes(
+        ("account_chosen_missing", r"the chosen (?P<broker>.+?) account is not listed for this "
+         r"key: no new entry until an account is chosen in the app")),
+    "account-changing": _shapes(
+        ("account_change_pending", r"the (?P<broker>.+?) account changes at the restart its "
+         r"choice asked for: no new entry until then")),
     "market-closed": _shapes(
         ("close_not_sent", r"(?P<quantity>" + _NUM + r") of (?P<expected>" + _NUM + r") "
          r"(?P<symbol>\S+) not sent: " + _CLOSE_REFUSAL + r"; the stop stays\. Close the "

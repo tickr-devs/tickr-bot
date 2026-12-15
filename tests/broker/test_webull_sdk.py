@@ -5,6 +5,7 @@ Skipped when the optional `webull` dependency group is not installed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from decimal import Decimal
@@ -322,3 +323,17 @@ def test_the_events_subscribe_the_account_the_adapter_names_now(env):
     config = SimpleNamespace(connection=connection)
     assert trade_events_source_from_config(config, run_broker)._subscribed_account() == NEW
     assert trade_events_source_from_config(config)._subscribed_account() == ACCOUNT
+
+
+def test_account_handles_are_keyed_by_the_app_secret_and_never_the_id(env, monkeypatch):
+    def transport() -> SdkTransport:
+        install(monkeypatch, {})  # each start reads the token config once
+        return SdkTransport(settings(env))
+
+    first = transport().account_handle(ACCOUNT)
+    assert first == transport().account_handle(ACCOUNT)  # stable while the key is the same
+    assert len(first) == 64 and set(first) <= set("0123456789abcdef") and ACCOUNT not in first
+    assert first != transport().account_handle(ACCOUNT + "1")
+    assert first != hashlib.sha256(ACCOUNT.encode()).hexdigest()  # not a bare hash of the id
+    monkeypatch.setenv("T_APP_SECRET", SECRET + "x")
+    assert transport().account_handle(ACCOUNT) != first  # another key, another handle

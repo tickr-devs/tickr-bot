@@ -21,7 +21,8 @@
             "emergency",
             "live-on",
             "live-off",
-            "sold-by-hand"
+            "sold-by-hand",
+            "choose-account"
           ]
         },
         "requested_at": {
@@ -69,6 +70,16 @@
           "anyOf": [
             {
               "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "account": {
+          "anyOf": [
+            {
+              "type": "string"
             },
             {
               "type": "null"

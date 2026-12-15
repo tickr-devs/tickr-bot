@@ -1,0 +1,184 @@
+"""The account the operator chooses: the adapter lists the key's accounts by handle and, at the
+start, trades the chosen one (or says it is missing); the choice file keeps it."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import logging
+from collections import deque
+from dataclasses import replace
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tickr.broker.base import AccountChooser, BrokerCapabilities
+from tickr.broker.budget import RequestBudget, RouteLimit
+from tickr.broker.choice import (
+    ChoiceUnreadable,
+    choice_path,
+    read_choice,
+    restore_choice,
+    write_choice,
+)
+from tickr.broker.webull import (
+    AdapterConfigError,
+    Route,
+    TransportFailure,
+    WebullBroker,
+    WireResponse,
+    chosen_account,
+)
+from tickr.broker.webull.wire import HandleTransport
+from tickr.config import GateResult, load
+
+ROOT = Path(__file__).resolve().parents[2]
+CAPABILITIES = BrokerCapabilities("Webull", 32, Decimal("0.01"), True)
+PREFIXES = ("ap-", "probe-")
+CONFIGURED = "CANARY-OLD-1100"
+MARGIN = "CANARY-NEW-4410"
+CASH = "CANARY-CASH-1"
+KEY = b"test handle key"
+
+
+def handle(account_id: str) -> str:
+    return hmac.new(KEY, account_id.encode(), hashlib.sha256).hexdigest()
+
+
+def listing(*rows: tuple[str, str, str, str]) -> WireResponse:
+    return WireResponse(200, [{"account_id": a, "account_number": n, "account_label": label,
+                               "account_class": c} for a, n, label, c in rows])
+
+
+LISTED = listing((CASH, "5MV07310", "Individual Cash", "INDIVIDUAL_CASH"),
+                 (MARGIN, "5MV04821", "Individual Margin", "INDIVIDUAL_MARGIN"),
+                 ("CANARY-FUT-2", "", "", "FUTURES"))
+
+
+class Script:
+    """A scripted transport that, like SdkTransport, names a chosen account and its handle."""
+
+    def __init__(self, *responses: WireResponse | Exception) -> None:
+        self.responses: deque[WireResponse | Exception] = deque(responses)
+        self.sent: list[Route] = []
+        self.configured_account = CONFIGURED
+        self.account_id = CONFIGURED
+
+    def send(self, route: Route, params: dict[str, Any]) -> WireResponse:
+        self.sent.append(route)
+        item = self.responses.popleft()
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def is_own_account(self, account_id: str) -> bool:
+        return account_id == self.account_id
+
+    def use_account(self, account_id: str) -> None:
+        self.account_id = account_id
+
+    def account_handle(self, account_id: str) -> str:
+        return handle(account_id)
+
+
+def broker(*responses: WireResponse | Exception, follow: bool = True,
+           ) -> tuple[WebullBroker, Script]:
+    transport = Script(*responses)
+    budget = RequestBudget(RouteLimit(30, 60, 60), clock=lambda: 1000.0)
+    b = WebullBroker(transport, budget, 3, CAPABILITIES, PREFIXES,
+                     lambda: GateResult(True, "test: open"), clock=lambda: 1000.0,
+                     history_max_pages=3, history_fill_max_pages=3, cash_activities_max_pages=3,
+                     follow_account_class=follow, account_relist_seconds=60.0)
+    return b, transport
+
+
+def test_the_adapter_and_the_script_are_what_the_runtime_checks_for():
+    assert isinstance(Script(), HandleTransport)
+    assert isinstance(broker()[0], AccountChooser)
+
+
+def test_choices_name_each_account_by_handle_never_by_id_or_number():
+    b, transport = broker(LISTED)
+    transport.account_id = MARGIN
+    choices = b.account_choices()
+    assert [(c.label, c.number_last4, c.tradable, c.in_use) for c in choices] == [
+        ("Individual Cash", "7310", False, False), ("Individual Margin", "4821", True, True),
+        ("FUTURES", None, False, False)]
+    assert [c.handle for c in choices] == [handle(CASH), handle(MARGIN), handle("CANARY-FUT-2")]
+    text = repr(choices)
+    assert "CANARY" not in text and "5MV0" not in text
+
+
+def test_a_chosen_listed_account_is_traded_and_never_followed_by_class(caplog):
+    b, transport = broker(LISTED)
+    with caplog.at_level(logging.INFO):
+        b.resolve_account(handle(MARGIN))
+    assert transport.account_id == MARGIN and not b.chosen_missing
+    assert "CANARY" not in caplog.text
+    assert b._follow_class is False  # a later denied read never picks by class
+
+
+def test_a_chosen_account_missing_from_the_list_keeps_the_configured_one_and_says_so():
+    b, transport = broker(LISTED)
+    b.resolve_account(handle("CANARY-GONE-9"))
+    assert transport.account_id == CONFIGURED and b.chosen_missing
+
+
+def test_with_a_choice_an_unreadable_list_refuses_the_start():
+    b, _ = broker(TransportFailure("down"))
+    with pytest.raises(AdapterConfigError, match="the chosen account is not confirmed"):
+        b.resolve_account(handle(MARGIN))
+
+
+def test_without_a_choice_the_start_is_as_before():
+    b, transport = broker(LISTED)
+    b.resolve_account()  # configured not listed: the one margin account (following on)
+    assert transport.account_id == MARGIN and not b.chosen_missing
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    config = load(ROOT / "config" / "bot.toml")
+    return replace(config, root=tmp_path)
+
+
+def test_the_choice_file_round_trips_owner_only(cfg):
+    assert read_choice(cfg) is None
+    write_choice(cfg, handle(MARGIN))
+    assert read_choice(cfg) == handle(MARGIN) == chosen_account(cfg)
+    assert Path(choice_path(cfg)).stat().st_mode & 0o777 == 0o600
+    assert MARGIN not in Path(choice_path(cfg)).read_text("utf-8")
+    restore_choice(cfg, None)
+    assert read_choice(cfg) is None
+    restore_choice(cfg, handle(CASH))
+    assert read_choice(cfg) == handle(CASH)
+
+
+@pytest.mark.parametrize("content, cause", [
+    ("not json", "unreadable"),
+    ('{"format": 1, "environment": "sandbox"}', "malformed"),
+    ('{"format": 1, "environment": "sandbox", "account": "ABC"}', "malformed"),
+    ('{"format": 2, "environment": "sandbox", "account": "' + "a" * 64 + '"}', "malformed"),
+    ('{"format": 1, "environment": "elsewhere", "account": "' + "a" * 64 + '"}',
+     "another environment"),
+])
+def test_a_choice_file_that_cannot_be_used_refuses_never_reads_as_no_choice(cfg, content, cause):
+    path = Path(choice_path(cfg))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, "utf-8")
+    with pytest.raises(ChoiceUnreadable, match=cause):
+        read_choice(cfg)
+    with pytest.raises(AdapterConfigError, match=cause):
+        chosen_account(cfg)
+
+
+def test_only_a_handle_is_ever_written(cfg):
+    with pytest.raises(ValueError):
+        write_choice(cfg, MARGIN)
+    assert not Path(choice_path(cfg)).exists()
+    write_choice(cfg, handle(MARGIN))
+    assert set(json.loads(Path(choice_path(cfg)).read_text("utf-8"))) == {
+        "format", "environment", "account"}

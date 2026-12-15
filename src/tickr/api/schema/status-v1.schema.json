@@ -698,7 +698,8 @@
               "emergency",
               "live-on",
               "live-off",
-              "sold-by-hand"
+              "sold-by-hand",
+              "choose-account"
             ]
           },
           "requested_at": {

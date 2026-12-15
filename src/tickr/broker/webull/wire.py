@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
@@ -241,6 +241,40 @@ def listed_accounts(body: Any) -> list[tuple[str, str]]:
             raise MalformedResponse("accounts: a row without account_id")
         listed.append((str(row["account_id"]), str(row.get("account_class") or "")))
     return listed
+
+
+@runtime_checkable
+class HandleTransport(Protocol):
+    """A transport that names each account by a keyed digest the operator may choose by."""
+
+    def account_handle(self, account_id: str) -> str:
+        """A keyed digest of `account_id` (64 lowercase hex), stable while the key is the
+        same; never the id."""
+        ...
+
+
+@dataclass(frozen=True)
+class ListedAccount:
+    """One account-list row as the operator may see it; the id and number stay in repr-less
+    fields and never leave the adapter (only the number's last four characters do)."""
+
+    account_id: str = field(repr=False)
+    number: str = field(repr=False)
+    label: str
+    account_class: str
+
+
+def account_rows(body: Any) -> list[ListedAccount]:
+    """Every row of an account-list body with its number, label and class (empty when the row
+    has none: never traded by class). A row without an id is malformed."""
+    rows = []
+    for row in _unwrap_list(body, "accounts"):
+        if not isinstance(row, Mapping) or not row.get("account_id"):
+            raise MalformedResponse("accounts: a row without account_id")
+        rows.append(ListedAccount(str(row["account_id"]), str(row.get("account_number") or ""),
+                                  str(row.get("account_label") or ""),
+                                  str(row.get("account_class") or "")))
+    return rows
 
 
 # How `choose_account` chose: the account named in the requests now, the configured one, or

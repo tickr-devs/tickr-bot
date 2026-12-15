@@ -53,6 +53,7 @@ from tickr.runtime.account import (
     record_exact_fills,
     record_reconcile,
 )
+from tickr.runtime.account_choice import AccountChoices
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.dayend import DayEnd
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
@@ -177,6 +178,8 @@ class ServicePaths:
     run_facts: Path | None = None
     # The watchdog's record of restarts for positions without a broker stop; None: never read.
     watchdog_extended_restart: Path | None = None
+    # The broker key's accounts (broker-accounts-v1); None: never written (tools, some tests).
+    broker_accounts: Path | None = None
 
     @classmethod
     def from_config(cls, config: Config) -> ServicePaths:
@@ -185,7 +188,7 @@ class ServicePaths:
         return cls(data / config.api.status_file, commands / api.INBOX,
                    commands / api.PROCESSED, data / config.api.account_file,
                    entry_restart_file(config), data, data / config.runtime.run_facts_file,
-                   extended_restart_file(config))
+                   extended_restart_file(config), data / config.api.broker_accounts_file)
 
 
 def _no_quote(symbol: str) -> Quote | None:  # noqa: ARG001 - no market: no quote for any
@@ -284,6 +287,9 @@ class Service:
         self._facts_trades: tuple[api.TradeSettingsVersion, ...] | None = None
         # Balances, account kind and today's fills, read on their own thread (display only).
         self.account_reads = account_reads
+        # The broker account the operator chooses (choose-account, broker-accounts-v1).
+        self.account_choices = AccountChoices(self.config, engine, account_reads,
+                                              paths.broker_accounts, now)
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
@@ -299,6 +305,10 @@ class Service:
         self._entry: dict[str, tuple[api.EntrySend, str | None]] = {}
 
     # --- commands --------------------------------------------------------------------------
+
+    def _stopping(self) -> bool:
+        """An obeyed stop-bot, or a close-and-stop in progress: no account change."""
+        return self.stopped_by is not None or self._closing is not None
 
     def _seen(self, command_id: str) -> bool:
         return bool(self.engine.store.journal(COMMAND, command_id))
@@ -396,6 +406,12 @@ class Service:
             return
         if kind is api.CommandKind.SOLD_BY_HAND:
             self._sold_by_hand(command)
+            return
+        if kind is api.CommandKind.CHOOSE_ACCOUNT:
+            cause = self.account_choices.choose(command.account, self._stopping())
+            with store.transaction():
+                self._record(command, api.CommandOutcome.REFUSED if cause else
+                             api.CommandOutcome.DONE, cause)
             return
         if kind is not api.CommandKind.FLATTEN:
             with store.transaction():
@@ -1426,6 +1442,7 @@ class Service:
             if trade.exit_requested is None:
                 self.engine.cancel_entry(trade.trade_id, RESTART_ENTRY_CANCEL)
         self._fence_after_early_watchdog_start()
+        self.account_choices.start()
         self._close_interrupted_stop()
         # Nothing when the startup reconcile did not read.
         self._disagreed = record_reconcile(self.engine, False)
@@ -1439,6 +1456,7 @@ class Service:
         last_reconcile = monotonic()
         while not should_stop():
             self.process_commands()
+            self.account_choices.write(self._stopping())
             self.carry_out_stop()
             if self.stopped_by is not None:
                 break  # an operator stop-bot: nothing more this run, straight to the drain
