@@ -711,6 +711,45 @@ def test_a_slow_pass_across_1600_with_a_wide_book_is_no_outage(rig: Rig) -> None
     assert rig.engine.trade(t).exit_requested is None
 
 
+def test_a_book_still_too_wide_after_a_slow_pass_across_1600_exits_after_the_blind_time(
+        rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")
+    rig.run(every=GAP + 6.5)
+    assert rig.engine.trade(t).exit_requested is None
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert "no usable book above the stop" in rig.verdicts(t)[0]["cause"]
+
+
+def test_a_hand_over_pass_longer_than_the_unwatched_bound_is_an_outage(rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")
+    rig.run(every=float(CFG.session.handover_max_unwatched_seconds) + 1)
+    assert "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
+def test_a_regular_trade_held_through_no_window_and_handed_to_pre_is_an_outage(
+        rig: Rig) -> None:
+    """Passes with no window open between the regular session and the pre-market: no stop
+    acted meanwhile, even with a stop row that protects at the change."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = None
+    rig.run(3)
+    box[0] = WindowKind.PRE
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) and "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
 def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(
         rig: Rig) -> None:
     """Nothing watched the trade while the process was down across 16:00: an outage."""

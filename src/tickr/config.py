@@ -138,6 +138,7 @@ class SessionConfig:
     extended_stop_confirm_checks: int
     extended_stop_trails: bool
     extended_watch_max_gap_seconds: Decimal
+    handover_max_unwatched_seconds: Decimal
     extended_blind_seconds: Decimal
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
@@ -980,6 +981,8 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if not 0 < session.extended_watch_max_gap_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] needs 0 < extended_watch_max_gap_seconds < "
                           "extended_blind_seconds")
+    if not 0 < session.handover_max_unwatched_seconds:
+        raise ConfigError("[session] handover_max_unwatched_seconds must be above 0")
     if not (0 < session.extended_exit_offset_percent <= session.extended_exit_max_offset_percent
             < 100):
         raise ConfigError("[session] needs 0 < extended_exit_offset_percent <= "
