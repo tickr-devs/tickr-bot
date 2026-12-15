@@ -688,17 +688,20 @@ def remainder_in_slices(tmp_path: Path) -> Rig:
 def test_a_new_minutes_position_goes_before_a_remainder_still_in_slices(tmp_path):
     rig = remainder_in_slices(tmp_path)
     rig.now += timedelta(minutes=1)  # 09:36:26: the 09:35 minute is due
-    rig.evaluator.tick(Market(FORTY_FIVE))
+    market = Market(FORTY_FIVE)
+    rig.evaluator.tick(market)
+    assert market.discovered == 1  # the minute's first pass starts its discovery
     (position,) = rig.strategy.seen[41:]
     assert position.symbol == "S20" and position.position is not None
     assert position.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M") == "09:35"
-    rig.evaluator.tick(Market(FORTY_FIVE))  # the remainder's last slice, on its own bar
+    rig.evaluator.tick(market)  # the remainder's last slice, on its own bar
     assert [c.symbol for c in rig.strategy.seen[42:]] == FORTY_FIVE[41:]
     assert {c.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M")
             for c in rig.strategy.seen[42:]} == {"09:34"}
-    rig.evaluator.tick(Market(FORTY_FIVE))  # then the 09:35 candidates, in slices
+    market.symbols = list(reversed(FORTY_FIVE))  # the list that minute's discovery found
+    rig.evaluator.tick(market)  # then the 09:35 candidates, in slices
     assert [c.symbol for c in rig.strategy.seen[46:]] == [
-        s for s in FORTY_FIVE if s != "S20"][:20]
+        s for s in reversed(FORTY_FIVE) if s != "S20"][:20]
     taken = [r for r in records(rig) if r[1] == "09:34"]
     assert [r[0] for r in taken] == FORTY_FIVE  # each once
     assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [

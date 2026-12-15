@@ -305,9 +305,9 @@ class Evaluator:
             if stopped:
                 return
             self._waiting = (bar_start, first)
-            if self._remainder is not None:
-                return  # the record-only remainder goes on next pass, then these candidates
-        market.discover()
+        market.discover()  # only a minute's first pass starts one
+        if self._remainder is not None:
+            return  # the record-only remainder goes on next pass, then these candidates
         if self._sliced is not None:
             left = self._sliced[1]
             self._sliced = None
