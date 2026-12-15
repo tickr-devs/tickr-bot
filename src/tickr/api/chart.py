@@ -14,9 +14,14 @@ How an answer is built:
   5m/30m/1h candles are cut from M1, anchored at the start of each part of the day (pre-market
   open, regular open, regular close), so no candle spans a session edge: the last candle of a part
   may be shorter, and a bucket without bars has no candle.
-- Ranges 1m, 3m and 1y (intervals 1d, 1w, 1mo): D bars from one request, each mapped to its New
-  York date; weeks (from Monday) and months are merged from them. The range starts that many
-  months before today, moved back to the start of its week or month so the first candle is whole.
+- Ranges 1m, 3m, 1y and 5y (intervals 1d, 1w, 1mo, 3mo): D bars from one request, each mapped to
+  its New York date; weeks (from Monday), months and quarters (from January) are merged from
+  them. The range starts that many months before its last day, moved back to the start of its
+  week, month or quarter so the first candle is whole.
+- Paging back (`before`, a New York date): the same range ending on the days before it, the
+  sessions before it for 1d/5d. Each answer names the `before` of the page older than it
+  (`next_before`): its oldest session, or its first day while the daily data reaches back that
+  far; none once a page is empty or the data starts inside it.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact Decimal.
 - Cache: a session's M1 bars are written to disk once `[chart] closed_day_settle_seconds` have
@@ -83,8 +88,14 @@ INTRADAY_MINUTES = {ChartInterval.M1: 1, ChartInterval.M5: 5, ChartInterval.M30:
                     ChartInterval.H1: 60}
 RANGE_SESSIONS = {ChartRange.D1: 1, ChartRange.D5: 5}
 MONTHS_PER_YEAR = 12
-RANGE_MONTHS = {ChartRange.M1: 1, ChartRange.M3: 3, ChartRange.Y1: MONTHS_PER_YEAR}
-DAILY_INTERVALS = (ChartInterval.D1, ChartInterval.W1, ChartInterval.MO1)
+YEARS_BACK = 5  # the longest daily range, in years (5y): one D read covers every daily range
+RANGE_MONTHS = {ChartRange.M1: 1, ChartRange.M3: 3, ChartRange.Y1: MONTHS_PER_YEAR,
+                ChartRange.Y5: MONTHS_PER_YEAR * YEARS_BACK}
+DAILY_INTERVALS = (ChartInterval.D1, ChartInterval.W1, ChartInterval.MO1, ChartInterval.Q1)
+MONTHS_PER_QUARTER = 3
+# Daily data that starts within this many days of a page's first day reaches its start: a
+# week or month candle's first day can be a holiday or a weekend.
+REACH_SLACK = timedelta(days=7)
 # Provider session labels of M1 bars (probe M4).
 PRE, REGULAR, POST = "PRE", "RTH", "ATH"
 CHART_SESSIONS = {PRE: ChartSession.PRE, REGULAR: ChartSession.REGULAR, POST: ChartSession.AFTER}
@@ -145,9 +156,26 @@ def parse_query(params: Mapping[str, str]) -> tuple[str, ChartInterval, ChartRan
     daily_pair = interval in DAILY_INTERVALS and span in RANGE_MONTHS
     if not (intraday_pair or daily_pair):
         raise ChartRefused("bad_request", f"interval {interval.value} is not served for range "
-                           f"{span.value}: 1m/5m/30m/1h take 1d or 5d, 1d/1w/1mo take 1m, 3m "
-                           "or 1y")
+                           f"{span.value}: 1m/5m/30m/1h take 1d or 5d, 1d/1w/1mo/3mo take 1m, "
+                           "3m, 1y or 5y")
     return symbol, interval, span
+
+
+def parse_before(params: Mapping[str, str], now: datetime) -> date | None:
+    """The query's optional `before` (YYYY-MM-DD, a New York date not after tomorrow there), or
+    ChartRefused(bad_request)."""
+    text = params.get("before")
+    if text is None:
+        return None
+    try:
+        before = date.fromisoformat(text) if len(text) == len("YYYY-MM-DD") else None
+    except ValueError:
+        before = None
+    if before is None:
+        raise ChartRefused("bad_request", f"before {text!r} is not a YYYY-MM-DD date")
+    if before > ny_date_of(now) + ONE_DAY:
+        raise ChartRefused("bad_request", f"before {text} is after tomorrow in New York")
+    return before
 
 
 # ---------------------------------------------------------------- aggregation (pure)
@@ -209,11 +237,14 @@ def aggregate_intraday(placed: Sequence[PlacedBar], minutes: int) -> list[ChartB
 
 
 def bucket_day(day: date, interval: ChartInterval) -> date:
-    """First calendar day of the 1d/1w/1mo candle holding `day`."""
+    """First calendar day of the 1d/1w/1mo/3mo candle holding `day`."""
     if interval is ChartInterval.W1:
         return day - timedelta(days=day.weekday())
     if interval is ChartInterval.MO1:
         return day.replace(day=1)
+    if interval is ChartInterval.Q1:
+        return day.replace(month=(day.month - 1) // MONTHS_PER_QUARTER * MONTHS_PER_QUARTER + 1,
+                           day=1)
     return day
 
 
@@ -268,8 +299,9 @@ class Chart:
             self._live.clear()
 
     def answer(self, symbol: str, interval: ChartInterval, span: ChartRange,
-               now: datetime) -> ChartV1:
-        """The chart document, or ChartRefused (unavailable)."""
+               now: datetime, before: date | None = None) -> ChartV1:
+        """The chart document (the page before `before`, else the latest), or ChartRefused
+        (unavailable)."""
         with self._lock:
             source = self._source
             off_cause = self._off_cause
@@ -282,13 +314,13 @@ class Chart:
             previous_after: int | None = None
             try:
                 if interval in INTRADAY_MINUTES:
-                    read_at, bars = self._intraday(source, symbol, interval,
-                                                   RANGE_SESSIONS[span], now)
-                    if span is ChartRange.D1:
+                    read_at, bars, older = self._intraday(source, symbol, interval,
+                                                          RANGE_SESSIONS[span], now, before)
+                    if span is ChartRange.D1 and before is None:
                         previous_after = self._previous_after(source, symbol, interval, now)
                 else:
-                    read_at, bars = self._daily(source, symbol, interval, RANGE_MONTHS[span],
-                                                now)
+                    read_at, bars, older = self._daily(source, symbol, interval,
+                                                       RANGE_MONTHS[span], now, before)
             except SourceRefused as exc:
                 raise ChartRefused("unavailable", exc.cause) from None
             except DelayedData as exc:
@@ -303,7 +335,7 @@ class Chart:
         cause = None if bars else (f"no {interval.value} bars from {source.provider} "
                                               f"for {symbol} in range {span.value}")
         return ChartV1(symbol, interval, span, source.provider, read_at, cause, tuple(bars),
-                       previous_after)
+                       previous_after, before, older if bars else None)
 
     # ------------------------------------------------------------ intraday
 
@@ -318,10 +350,13 @@ class Chart:
             live = self._live.get(key)
         return live if live is not None and now < live.expires else None
 
-    def _sessions(self, now: datetime, count: int) -> list[MarketDay]:
-        """The latest `count` sessions whose pre-market has begun, oldest first."""
+    def _sessions(self, now: datetime, count: int,
+                  before: date | None = None) -> list[MarketDay]:
+        """The latest `count` sessions whose pre-market has begun (on days before `before` when
+        given), oldest first."""
         found: list[MarketDay] = []
-        day = ny_date_of(now)
+        day = start = (ny_date_of(now) if before is None
+                       else min(ny_date_of(now), before - ONE_DAY))
         for _ in range(self.settings.session_lookback_days + 1):  # today and the days before
             try:
                 market_day = self._calendar_().day(day)
@@ -336,17 +371,20 @@ class Chart:
             day -= ONE_DAY
         raise ChartRefused("unavailable", f"fewer than {count} sessions in the "
                            f"{self.settings.session_lookback_days} days before "
-                           f"{ny_date_of(now).isoformat()} ([chart] session_lookback_days)")
+                           f"{start.isoformat()} ([chart] session_lookback_days)")
 
     def _intraday(self, source: MarketData, symbol: str, interval: ChartInterval, sessions: int,
-                  now: datetime) -> tuple[datetime, list[ChartBarV1]]:
-        """The sessions' M1 bars, oldest first, as candles of `interval`; a failed read of any
-        session fails the answer (no chart with a gap)."""
-        read = [(day, *self._minutes(source, symbol, day, now))
-                for day in self._sessions(now, sessions)]
+                  now: datetime, before: date | None
+                  ) -> tuple[datetime, list[ChartBarV1], date | None]:
+        """The sessions' M1 bars, oldest first, as candles of `interval`, and the oldest
+        session's date (the next page's `before`); a failed read of any session fails the answer
+        (no chart with a gap)."""
+        days = self._sessions(now, sessions, before)
+        read = [(day, *self._minutes(source, symbol, day, now)) for day in days]
         placed = [place(day, row) for day, _, rows in read for row in rows]
         oldest = min((read_at for _, read_at, _ in read), default=now)
-        return oldest, aggregate_intraday(placed, INTRADAY_MINUTES[interval])
+        return (oldest, aggregate_intraday(placed, INTRADAY_MINUTES[interval]),
+                days[0].ny_date)
 
     def _previous_after(self, source: MarketData, symbol: str, interval: ChartInterval,
                         now: datetime) -> int | None:
@@ -402,10 +440,13 @@ class Chart:
     # ------------------------------------------------------------ daily
 
     def _daily(self, source: MarketData, symbol: str, interval: ChartInterval, months: int,
-               now: datetime) -> tuple[datetime, list[ChartBarV1]]:
-        today = ny_date_of(now)
-        first = bucket_day(months_back(today, months), interval)
-        read_at, rows = self._daily_rows(source, symbol, now)
+               now: datetime, before: date | None
+               ) -> tuple[datetime, list[ChartBarV1], date | None]:
+        """Candles of `interval` over `months` up to the day before `before` (today without
+        it), and the next page's `before`: this page's first day while the data reaches it."""
+        last = ny_date_of(now) if before is None else min(ny_date_of(now), before - ONE_DAY)
+        first = bucket_day(months_back(last, months), interval)
+        read_at, rows = self._daily_rows(source, symbol, now, None if before is None else last)
         days: list[tuple[date, Bar]] = []
         for row in rows:
             day = ny_date_of(row.bar.start)
@@ -413,26 +454,32 @@ class Chart:
                 raise ChartRefused("unavailable", f"{symbol} daily bars: two bars or a step back "
                                    f"at {day.isoformat()}")
             days.append((day, row.bar))
-        return read_at, aggregate_daily([(d, b) for d, b in days if d >= first], interval)
+        reaches = bool(days) and days[0][0] <= first + REACH_SLACK
+        return (read_at, aggregate_daily([(d, b) for d, b in days if first <= d <= last],
+                                         interval), first if reaches else None)
 
-    def _daily_rows(self, source: MarketData, symbol: str,
-                    now: datetime) -> tuple[datetime, list[SessionBar]]:
-        """D bars from the start of the week or month a year back (enough for every daily
-        range and interval), shared by all of them. Kept across midnight until it expires: a
-        series read earlier starts earlier, so it still covers every range."""
-        today = ny_date_of(now)
-        live = self._cached((symbol, BarSpan.D.value, None), now)
+    def _daily_rows(self, source: MarketData, symbol: str, now: datetime,
+                    last: date | None) -> tuple[datetime, list[SessionBar]]:
+        """D bars from the start of the week, month or quarter `YEARS_BACK` years before
+        `last` (today when None) up to it: enough for every daily range and interval, shared by
+        all of them. Kept across midnight until it expires: a series read earlier starts
+        earlier, so it still covers every range. Rows after `last` are left out by the reader."""
+        key = (symbol, BarSpan.D.value, last)
+        live = self._cached(key, now)
         if live is not None:
             return live.read_at, live.rows
-        back = months_back(today, max(RANGE_MONTHS.values()))
-        first = min(bucket_day(back, ChartInterval.W1), bucket_day(back, ChartInterval.MO1))
-        count = (today - first).days + 1  # calendar days: never fewer than the sessions
+        end_day = ny_date_of(now) if last is None else last
+        back = months_back(end_day, max(RANGE_MONTHS.values()))
+        first = min(bucket_day(back, interval) for interval in DAILY_INTERVALS)
+        count = (end_day - first).days + 1  # calendar days: never fewer than the sessions
         if count > self.settings.bars_per_request:
-            raise ChartRefused("unavailable", f"a year of daily bars needs up to {count} bars, "
-                               "more than [chart] bars_per_request")
-        got = source.history_bars(symbol, BarSpan.D, now, count)
+            raise ChartRefused("unavailable", f"{YEARS_BACK} years of daily bars need up to "
+                               f"{count} bars, more than [chart] bars_per_request")
+        end = now if last is None else min(now, datetime.combine(last + ONE_DAY, time(),
+                                                                 NEW_YORK))
+        got = source.history_bars(symbol, BarSpan.D, end, count)
         rows = [r for r in got if r.bar.symbol == symbol]
-        self._remember((symbol, BarSpan.D.value, None), self._daily_expiry(now), now, rows)
+        self._remember(key, self._daily_expiry(now), now, rows)
         return now, rows
 
     def _daily_expiry(self, now: datetime) -> datetime:

@@ -388,7 +388,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/days` | `200` `days-v1`: every New York date with records (closed trades, a bot run, captured data), newest first, each with its clean-day verdict (`clean`). |
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
-| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data; `400`, `503` `unavailable`. |
+| GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo\|3mo>&range=<1d\|5d\|1m\|3m\|1y\|5y>[&before=<YYYY-MM-DD>]` | `200` `chart-v1`: candles of any US stock from market data, the page before `before` when given; `400`, `503` `unavailable`. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
@@ -624,7 +624,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {names}; the bars' `chart_bar_outside_sessions` {symbol, time, day},
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
-  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count};
+  `chart_daily_out_of_order` {symbol, day}, `chart_daily_too_many_bars` {years, count}, `chart_before_invalid` {text}, `chart_before_future` {day};
 - the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
   `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
   `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
@@ -1801,11 +1801,19 @@ Candles of any US stock for the apps' chart, read from market data by the API pr
 from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in bot.toml.
 
 - Query: exactly `symbol` (upper-case ticker, letters and digits with one optional `.` or `-`
-  class suffix, e.g. `BRK.B`), `interval` and `range`. Served pairs: `1m`, `5m`, `30m`, `1h` with
-  `1d` (the latest session) or `5d` (the latest five); `1d`, `1w`, `1mo` with `1m`, `3m`, `1y`
-  (calendar months back from today). Anything else is `400 bad_request`.
+  class suffix, e.g. `BRK.B`), `interval` and `range`, and optionally `before`. Served pairs: `1m`,
+  `5m`, `30m`, `1h` with `1d` (the latest session) or `5d` (the latest five); `1d`, `1w`, `1mo`,
+  `3mo` (calendar quarters from January) with `1m`, `3m`, `1y`, `5y` (calendar months back from
+  today). Anything else is `400 bad_request`.
+- Paging back: `before=YYYY-MM-DD` (a New York date, at most tomorrow there) serves the same range
+  ending on the days before it: the sessions before it for `1d`/`5d`, the months up to the day
+  before it for the daily ranges. `before` echoes it (null for the latest page) and
+  `next_before` is the `before` of the page just older (both added after version 1 shipped): the
+  oldest session's date, or the page's first day while the daily data reaches back that far;
+  null once a page has no candles or the daily data starts inside it, so the apps stop asking.
+  `previous_after_candles` is served on the latest `1d` page only.
 - `chart-v1`: `{symbol, interval, range, source, cached_at, cause, bars[], pending, previous_after_candles,
-  api_version}`;
+  before, next_before, api_version}`;
   each bar `{start, open, high, low, close, volume, extended, session}`, oldest first; `session`
   (added after version 1 shipped) is the part of the day by the calendar, `pre`, `regular` or
   `after`, for 1m/5m/30m/1h candles and null for daily ones. `source` names the
@@ -1827,10 +1835,11 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   answer (`503`). 5m/30m/1h candles are merged from M1, anchored at the start of each part of the
   day (04:00, the regular open, the regular close), so no candle spans a session edge; the last
   candle of a part can be shorter, and minutes without trades simply have no bar.
-- Daily candles: one D bar per New York date; `1w` (from Monday) and `1mo` (from the 1st) are
-  merged from them; their `start` is 00:00 New York time of the candle's first calendar day and
-  `extended` is false. The range start is moved back to the start of its week or month, so the
-  first candle is whole. Daily bars are split-adjusted, minute bars are not.
+- Daily candles: one D bar per New York date; `1w` (from Monday), `1mo` (from the 1st) and `3mo`
+  (from January, April, July, October 1st) are merged from them; their `start` is 00:00 New York
+  time of the candle's first calendar day and `extended` is false. The range start is moved back to
+  the start of its week, month or quarter, so the first candle is whole. One read of five years
+  serves every daily range of a page. Daily bars are split-adjusted, minute bars are not.
 - Merging: open of the first bar, close of the last, highest high, lowest low, summed volume,
   exact decimals.
 - Cache: a session's M1 bars are kept on disk under `<data_dir>/<[chart] cache_dir>/

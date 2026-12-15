@@ -22,6 +22,7 @@ from tickr.api.chart import (
     aggregate_daily,
     aggregate_intraday,
     months_back,
+    parse_before,
     parse_query,
     place,
 )
@@ -60,7 +61,7 @@ def daily(day: date, o: str, h: str, lo: str, c: str, v: str = "1000") -> Sessio
 
 
 def settings(tmp_path: Path, **overrides) -> ChartSettings:
-    base = ChartSettings(enabled=False, bars_per_request=1200, live_ttl=TTL,
+    base = ChartSettings(enabled=False, bars_per_request=2000, live_ttl=TTL,
                          closed_day_settle=SETTLE,
                          cache_dir=tmp_path / "chart", calendar_dir=CALENDAR_DIR,
                          session_lookback_days=14)
@@ -610,3 +611,58 @@ def test_http_refusal_cause_is_logged(served, capsys):
     assert resp.status == 503
     assert "GET /chart refused: unavailable: chart market data is starting: test" in \
         capsys.readouterr().err
+
+
+def test_paging_back_reads_the_sessions_before_the_given_day(tmp_path):
+    fake = FakeMarketData("fake")
+    days = [date(2026, 11, d) for d in (10, 11, 12, 13, 16)]
+    fake.add_history_bars(BarSpan.M1, [m1(d, "10:00", "RTH") for d in days])
+    chart = Chart(settings(tmp_path), fake)
+    now = ny(MONDAY, "12:00")
+    latest = chart.answer("ABCD", IV.M1, R.D1, now)
+    assert (latest.before, latest.next_before) == (None, MONDAY)
+    page = chart.answer("ABCD", IV.M1, R.D1, now, latest.next_before)
+    assert [c.start for c in page.bars] == [ny(FRIDAY, "10:00")]
+    assert (page.before, page.next_before) == (MONDAY, FRIDAY)
+    assert page.previous_after_candles is None  # only the latest 1d page reserves after-hours
+    older = chart.answer("ABCD", IV.H1, R.D5, now, FRIDAY)
+    assert [c.start.date() for c in older.bars] == [date(2026, 11, d) for d in (10, 11, 12)]
+    assert older.next_before == date(2026, 11, 6)  # five sessions: 6, 9, 10, 11, 12
+    empty = chart.answer("ABCD", IV.M1, R.D1, now, date(2026, 11, 10))
+    assert (empty.bars, empty.next_before) == ((), None)  # nothing older is served
+
+
+def test_quarters_and_five_years_page_back_while_the_data_reaches(tmp_path):
+    fake = FakeMarketData("fake")
+    fake.add_history_bars(BarSpan.D, [
+        daily(date(2020, 3, 2), "1", "1", "1", "1"),  # the listing day: nothing earlier
+        daily(date(2021, 2, 1), "2", "2", "2", "2"),
+        daily(date(2025, 5, 5), "3", "4", "3", "4"),
+        daily(date(2025, 6, 30), "4", "6", "4", "5"),
+        daily(date(2026, 11, 13), "5", "7", "5", "6")])
+    chart = Chart(settings(tmp_path), fake)
+    now = ny(MONDAY, "12:00")
+    quarters = chart.answer("ABCD", IV.Q1, R.Y1, now)
+    assert [c.start for c in quarters.bars] == [ny(date(2026, 10, 1), "00:00")]
+    assert quarters.next_before == date(2025, 10, 1)  # the data reaches back past it
+    page = chart.answer("ABCD", IV.Q1, R.Y1, now, quarters.next_before)
+    assert [(c.start, c.high, c.close) for c in page.bars] == [
+        (ny(date(2025, 4, 1), "00:00"), D("6"), D("5"))]  # May and June in one quarter
+    five = chart.answer("ABCD", IV.MO1, R.Y5, now)
+    assert [c.start.date() for c in five.bars] == [date(2025, 5, 1), date(2025, 6, 1),
+                                                   date(2026, 11, 1)]
+    assert five.next_before == date(2021, 11, 1)  # 60 months back from November
+    oldest = chart.answer("ABCD", IV.MO1, R.Y5, now, five.next_before)
+    assert [c.start.date() for c in oldest.bars] == [date(2020, 3, 1), date(2021, 2, 1)]
+    assert oldest.next_before is None  # the data starts inside this page
+
+
+def test_a_bad_or_future_before_is_refused():
+    now = ny(MONDAY, "12:00")
+    assert parse_before({}, now) is None
+    assert parse_before({"before": "2026-11-17"}, now) == date(2026, 11, 17)
+    for text, match in (("2026-1-5", "not a YYYY-MM-DD"), ("soon", "not a YYYY-MM-DD"),
+                        ("2026-11-18", "after tomorrow")):
+        with pytest.raises(ChartRefused, match=match) as refused:
+            parse_before({"before": text}, now)
+        assert refused.value.error == "bad_request"
