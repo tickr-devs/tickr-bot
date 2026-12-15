@@ -1699,10 +1699,10 @@ app_bundle_id = "bot.tickr.ios"
 attributes_type = "TickrActivityAttributes"
 # Least seconds since the last push before a push that only refreshes prices and P&L (sent only when they changed, at
 # routine_priority); 0 = events only (start, fill, stop confirmed, pause, alarm, close, end), which leaves the card's
-# P&L as of the last event. A third of keepalive_seconds: at most three routine pushes per device per keep-alive span,
-# so a moving price shows within 5 s while the iOS push budget is spent at a bounded rate; read by
-# runtime.live_activity.
-pnl_refresh_seconds = 5
+# P&L as of the last event. At most one price-only push per 10 s per device, between the keep-alives: at 5 s (up to
+# ~9 pushes a minute) iOS held pushes back, so the card's countdown sat at 0:00 and an end could be lost among later
+# updates; events still go at once; read by runtime.live_activity.
+pnl_refresh_seconds = 10
 # Most seconds between two pushes: the watchdog pushes the unchanged content again, at routine_priority, at the first
 # look at least this minus [api] poll_seconds after the last push (one look early, so it is sent by the content's
 # refresh_at = push time plus this, which the app's "Refresh" countdown counts to), and the stale date (below) moves

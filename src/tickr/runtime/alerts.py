@@ -597,6 +597,15 @@ class ApnsClient:
             raise NotifyError(f"apns-store-unreadable: {exc}") from None
         return [t for _key, t in sorted(held.items()) if not t.expired(now)]
 
+    def retire(self, token: str) -> None:
+        """Drop every stored entry holding `token`, as a 410 would: a Live Activity's update token
+        once its end was pushed (the activity takes no push after it). NotifyError when the store
+        cannot be written."""
+        try:
+            self._store.remove_token(token)
+        except (OSError, StoreError) as exc:
+            raise NotifyError(f"apns-store-unwritable: {type(exc).__name__}") from None
+
     def send(self, device: PushToken, payload: bytes, *, push_type: str, priority: str,
              topic_suffix: str = "") -> str | None:
         """One push to one device on topic `<bundle id><topic_suffix>`; the error text, or None

@@ -16,7 +16,9 @@ derives the activity's content-state, and compares what makes an event with what
 - end when flat outside the bot's day (with `all_day` off: when flat), when a flat bot stopped
   cleanly (its last status `stopped`), and when the activity has stood `renew_after_seconds`
   (iOS ends one 8 hours after its start; the next look starts a fresh one); every end carries
-  `dismissal-date` = now + `end_linger_seconds`, so 0 takes the card away at once.
+  `dismissal-date` = now + `end_linger_seconds`, so 0 takes the card away at once. The update
+  tokens an end went to are dropped from the store (`ApnsClient.retire`): no later update reaches
+  the ended card, and the next one waits for the new activity's token.
 
 A start with no `activity_start` token of the app (or no way to read the tokens) is not sent:
 the activity stays not live, the journal names the cause once (again only when the cause changes,
@@ -681,6 +683,17 @@ class Publisher:
                 body["sent"] += 1
             else:
                 body["failures"].append(f"device {short_hash(device.token)}: {error}")
+        if event is Event.END:
+            # The ended activity's update token takes no push again. Until the next activity
+            # registers its own, the publisher would otherwise go on pushing updates to the old
+            # one, and iOS, which throttles a burst of pushes and shows only the newest, can let
+            # such an update win over the end: the old card stays on screen, frozen, beside the
+            # next one.
+            for device in devices:
+                try:
+                    self._client.retire(device.token)
+                except NotifyError as exc:
+                    body["failures"].append(f"device {short_hash(device.token)}: {exc}")
         if record:
             self._journal(RECORD, body)
         return body
