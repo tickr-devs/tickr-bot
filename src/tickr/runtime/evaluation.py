@@ -29,8 +29,8 @@ waits for every symbol's reads. Before the open, `HistoryPreload` (runtime/prelo
 screeners' symbols' history and builds their bases off the loop. A history refusal is not an
 error here: the strategy gets no prior sessions and refuses with its own cause, and the decision
 is recorded like any other. Delayed data or a failed read (bars or history) stops the rest of the
-minute (journaled); a strategy exception is journaled and that symbol skipped. An unexpected exception before the positions' symbols are done
-leaves the minute to the next pass. As soon as a decision leaves an order needing the loop (an entry
+minute (journaled); a strategy exception is journaled and that symbol skipped. An unexpected
+exception before the positions' symbols are done leaves the minute to the next pass. As soon as a decision leaves an order needing the loop (an entry
 sent, an exit asked; runtime/protection.py), the rest of the minute (candidates included) waits
 (journaled with the symbols left and their quotes at that moment), so the fill and its stop are not
 kept waiting behind more reads. On the first pass the service runs the strategy again, that
