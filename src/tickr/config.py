@@ -441,6 +441,13 @@ class ChartConfig:
     feed_poll_seconds: Decimal
     feed_answer_timeout_seconds: Decimal
     daily_reach_slack_days: int
+    live_dir: str
+    live_write_seconds: Decimal
+    live_want_seconds: Decimal
+    live_max_symbols: int
+    live_closed_minutes: int
+    live_stale_seconds: Decimal
+    live_max_lag_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1311,6 +1318,22 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "(read_timeout_seconds + feed_poll_seconds)")
     if chart.daily_reach_slack_days < 0:
         raise ConfigError("[chart] daily_reach_slack_days must not be negative")
+    if not PLAIN_FOLDER.match(chart.live_dir) or chart.live_dir in (chart.cache_dir,
+                                                                      chart.feed_dir):
+        raise ConfigError("[chart] live_dir must be one plain folder name under [run] data_dir, "
+                          f"other than cache_dir and feed_dir, not {chart.live_dir!r}")
+    if chart.live_write_seconds <= 0 or chart.live_max_symbols < 1 or chart.live_closed_minutes < 1:
+        raise ConfigError("[chart] live_write_seconds must be above 0, live_max_symbols and "
+                          "live_closed_minutes at least 1")
+    if chart.live_want_seconds <= chart.live_write_seconds:
+        raise ConfigError("[chart] live_want_seconds must be above live_write_seconds (the API "
+                          "rewrites an asked-for symbol at most that often)")
+    if chart.live_stale_seconds <= chart.live_write_seconds:
+        raise ConfigError("[chart] live_stale_seconds must be above live_write_seconds (the bot "
+                          "rewrites the file that often while a symbol is charted)")
+    if not 0 < chart.live_max_lag_seconds < built["massive"].discovery_follow_max_lag_seconds:
+        raise ConfigError("[chart] live_max_lag_seconds must be above 0 and below [massive] "
+                          "discovery_follow_max_lag_seconds (the chart gives way first)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")

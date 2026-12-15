@@ -976,3 +976,21 @@ def test_a_pending_change_closes_even_an_authorized_live_gate(live):
     _authorize_key(live)
     _write(live, pending="replace")
     assert _code(live) == "credentials_changing"
+
+
+@pytest.mark.parametrize(("old", "new", "match"), [
+    ('live_dir = "chart-live"', 'live_dir = "../x"', "live_dir must be one plain folder"),
+    ('live_dir = "chart-live"', 'live_dir = "chart-feed"', "other than cache_dir and feed_dir"),
+    ("live_write_seconds = 1", "live_write_seconds = 0", "live_write_seconds must be above 0"),
+    ("live_max_symbols = 20", "live_max_symbols = 0", "live_max_symbols and"),
+    ("live_closed_minutes = 5", "live_closed_minutes = 0", "live_closed_minutes at least 1"),
+    ("live_want_seconds = 30", "live_want_seconds = 1", "live_want_seconds must be above"),
+    ("live_stale_seconds = 10", "live_stale_seconds = 1", "live_stale_seconds must be above"),
+    ("live_max_lag_seconds = 2", "live_max_lag_seconds = 5", "live_max_lag_seconds must be"),
+    ("live_max_lag_seconds = 2", "live_max_lag_seconds = 0", "live_max_lag_seconds must be"),
+])
+def test_the_chart_live_settings_are_checked(tmp_path, old, new, match):
+    text = BOT.read_text("utf-8")
+    assert old in text
+    with pytest.raises(config.ConfigError, match=match):
+        config.load(_copy_in(tmp_path, "live", text.replace(old, new, 1)))

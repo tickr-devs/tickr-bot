@@ -726,6 +726,27 @@
     "allowed"
    ]
   ],
+  "chart_live_full": [
+   [
+    "count"
+   ]
+  ],
+  "chart_live_invalid": [
+   [
+    "detail"
+   ]
+  ],
+  "chart_live_none": [
+   []
+  ],
+  "chart_live_stale": [
+   []
+  ],
+  "chart_live_wants_unwritten": [
+   [
+    "detail"
+   ]
+  ],
   "chart_off": [
    []
   ],

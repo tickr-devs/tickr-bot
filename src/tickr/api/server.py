@@ -73,6 +73,7 @@ from tickr.api.alerts import AlertsSettings, alerts_document, push_token_documen
 from tickr.api.botstart import StartRefused, StartSettings, run_command, start_bot
 from tickr.api.causes import safe_cause
 from tickr.api.chart import Chart, ChartRefused, ChartSettings, parse_before, parse_query
+from tickr.api.chart_live import LiveCharts, LiveChartSettings
 from tickr.api.configview import config_document
 from tickr.api.contract import (
     AccountResponseV1,
@@ -287,6 +288,7 @@ class ApiSettings:
     performance_max_range_days: int  # longest GET /performance range, both ends counted
     performance_decimal_places: int  # rounding of GET /performance quotients
     chart: ChartSettings  # GET /chart: source switch, cache and calendar
+    chart_live: LiveChartSettings  # GET /chart/live: the bot's live minutes and the wants file
     after: AfterSettings  # prices after, overshoot (day-v1) and what-if (skipped-v1)
     jobs: JobsSettings  # GET /jobs: schedule, database and calendar
     schedule: ScheduleSettings  # GET /status schedule: the bot's timer and the calendar
@@ -503,6 +505,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         performance_max_range_days=api.performance_max_range_days,
         performance_decimal_places=api.performance_decimal_places,
         chart=ChartSettings.from_config(cfg),
+        chart_live=LiveChartSettings.from_config(cfg),
         after=AfterSettings(minutes, api.after_r_decimal_places,
                             (cfg.root / cfg.session.calendar_file).parent),
         jobs=JobsSettings.from_config(cfg),
@@ -657,6 +660,7 @@ class ApiServer(ThreadingHTTPServer):
             # One chart source for both listeners: the source is
             # attached to the local listener (python -m tickr.api), and the phone reads it too.
             self.chart = shared.chart
+            self.chart_live = shared.chart_live  # one set of charted symbols for both
         else:
             # Captured bars by symbol, read on as the bot appends; shared by every reader below.
             self.captured_bars = CapturedBarsDays()
@@ -685,6 +689,7 @@ class ApiServer(ThreadingHTTPServer):
                 build_lock)
             # No source until one is attached (python -m tickr.api, or the demo's world).
             self.chart = Chart(settings.chart)
+            self.chart_live = LiveCharts(settings.chart_live)
         self.start_runner = run_command  # runs [api] start_bot_command; replaced in tests
         port = settings.remote_port if remote else settings.port
         super().__init__((settings.host, port), Handler, bind_and_activate=listen)
@@ -1182,12 +1187,13 @@ _ERROR_CODES = {
     "auth_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
 }
+CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_live.py)
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
               "/settings", APP_SUPPORT,
               "/explain", "/observers", "/decisions", "/skipped", "/account", "/flow",
-              "/watching", "/performance", "/chart", "/jobs", "/system", "/journal", "/config",
-              "/readiness",
+              "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
+              "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
               LIVE_ACTIVITY, LAB_REPLAY,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
@@ -1790,6 +1796,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._live_activity()
             elif path == "/chart":
                 self._chart()
+            elif path == CHART_LIVE:
+                self._chart_live()
             elif path in COMMAND_ROUTES or path == START_BOT:
                 self._error("method_not_allowed", "use POST", {"Allow": "POST"})
             elif path in ("/days", "/bars", "/performance") or path.startswith(DAY_PREFIX):
@@ -2934,6 +2942,21 @@ class Handler(BaseHTTPRequestHandler):
             return
         except ChartRefused as exc:
             self.log_message("GET /chart refused: %s: %s", exc.error, exc.cause)
+            self._error(exc.error, exc.cause)
+            return
+        self._json(200, document)
+
+    def _chart_live(self) -> None:
+        """GET /chart/live?symbol=: the symbol's newest minutes from the bot's stream
+        (api/chart_live.py); every refusal's cause is logged next to its status line."""
+        try:
+            params = _query(urlsplit(self.path).query, frozenset({"symbol"}))
+            document = self.server.chart_live.answer(params["symbol"], self.server.clock())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        except ChartRefused as exc:
+            self.log_message("GET /chart/live refused: %s: %s", exc.error, exc.cause)
             self._error(exc.error, exc.cause)
             return
         self._json(200, document)

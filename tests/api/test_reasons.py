@@ -388,6 +388,11 @@ FIELD_SAMPLES = {
     # api/server.py, its source in tickr.chartfeed)
     "chart error cause": (
         "chart market data is off ([chart] massive_enabled = false)",
+        "20 symbols are charted live at once; this one is served when one of them lapses",
+        "the charted symbols could not be written (OSError: no space left)",
+        "the bot has not written its chart minutes",
+        "chart minutes file is invalid (ContractError: missing field written_at)",
+        "the bot's chart minutes are not current (it is not running or cannot write them)",
         "chart market data is starting: its client is still being built",
         "chart market data unavailable: client build failed (RuntimeError)",
         "chart market data unavailable: HistoryUnavailable: credential_missing: ABCD M1 bars",
@@ -598,6 +603,8 @@ CAUSE_WRITERS = (
     ("api/chart.py", "answer", ("=cause", "ChartRefused")),
     ("api/chart.py", "parse_query", ("ChartRefused",)),
     ("api/chart.py", "parse_before", ("ChartRefused",)),
+    ("api/chart_live.py", "_ask", ("ChartRefused",)),
+    ("api/chart_live.py", "answer", ("ChartRefused",)),
     ("api/chart.py", "place", ("ChartRefused",)),
     ("api/chart.py", "aggregate_intraday", ("ChartRefused",)),
     ("api/chart.py", "_sessions", ("ChartRefused",)),

@@ -854,7 +854,7 @@ live_frames_per_minute = 600
 # Seconds a write to a socket may block (the app not reading); past it the socket is closed.
 live_send_timeout_seconds = 10
 # Watched routes rebuilt every live_fast_watch_seconds; every other watched route every live_watch_seconds.
-live_fast_watch_paths = ["/status", "/quotes"]
+live_fast_watch_paths = ["/status", "/quotes", "/chart/live"]
 # Seconds between two builds of a watched route of live_fast_watch_paths; only a changed answer is sent.
 live_fast_watch_seconds = 1
 # Seconds between two builds of every other watched route; only a changed answer is sent.
@@ -1819,6 +1819,35 @@ feed_answer_timeout_seconds = 20
 # A week or quarter can open on a holiday, a weekend or a halted day; a chosen bound, not measured; read by the api
 # server.
 daily_reach_slack_days = 7
+# Folder of the chart's live minutes, relative to [run] data_dir (one plain folder name, other than cache_dir and
+# feed_dir): the API writes <live_dir>/wants.json (the symbols GET /chart/live was asked for, each with the time of its
+# last ask), the bot (the one process with Massive's stocks socket, which allows one per account) follows their trades
+# and writes <live_dir>/minutes.json (each one's minute in progress and newest closed minutes); read by the api server and
+# the bot (runtime.chart_live).
+live_dir = "chart-live"
+# Seconds between two passes of the bot's chart minutes thread (read wants.json, follow, write minutes.json) and the most
+# often the API rewrites wants.json for a symbol already in it; with the apps' watch of GET /chart/live ([api]
+# live_fast_watch_seconds) this bounds how late a trade reaches the chart's candle; read by the bot and the api server.
+live_write_seconds = 1
+# Seconds a symbol stays followed for the chart after GET /chart/live last asked for it (an app that stopped watching,
+# closed or lost its socket); above live_write_seconds; read by the bot and the api server.
+live_want_seconds = 30
+# Most symbols charted live at once, count: GET /chart/live for one more answers 503 unavailable until one lapses
+# (live_want_seconds), so the apps cannot make the bot follow the trades of an unbounded set; the bot also takes no more
+# than this from wants.json; read by the api server and the bot.
+live_max_symbols = 20
+# Closed minutes kept per charted symbol, count: they cover Massive's REST aggregates, which GET /chart reads and which
+# trail the market by a minute or two; read by the bot.
+live_closed_minutes = 5
+# Seconds past which minutes.json is old (the bot stopped or its thread fails; the thread rewrites it every pass, empty
+# while nothing is charted): GET /chart/live then answers 503 unavailable; above live_write_seconds; read by the api
+# server.
+live_stale_seconds = 10
+# Seconds the stream's trades and quotes may lag (router or a trades/quotes lane, MassiveFeed.tick_lag_seconds) before the
+# chart follows nothing and drops its trades until they catch up: the open trades' stops read the same stream and come
+# first. Below [massive] discovery_follow_max_lag_seconds, so the chart gives way before discovery; a chosen bound, not
+# measured; read by the bot (runtime.chart_live).
+live_max_lag_seconds = 2
 
 [parity]
 # The replay parity harness (python -m tickr.model.parity) runs on the owner's Mac beside the live bot; these keys keep

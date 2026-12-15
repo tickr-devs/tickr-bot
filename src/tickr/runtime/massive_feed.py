@@ -99,13 +99,22 @@ class TickListener(Protocol):
               receipt_time: datetime) -> None: ...
 
 
+class TradeRows(Protocol):
+    """Handed every trade row as received, after the listener, on the stream's lane thread
+    (the chart's minutes, runtime.chart_live); never raises."""
+
+    def trades(self, rows: list[dict[str, Any]]) -> None: ...
+
+
 class BotTicks:
     """The shared stream's trades/quotes sink for the bot (module text). Thread safe: the
     stream's lanes call `add` and the gap methods, the bot loop the readers. `listener`, when
-    set, is told of each taken quote and each trade (`TickListener`)."""
+    set, is told of each taken quote and each trade (`TickListener`); `chart`, when set, is
+    handed the trade rows (`TradeRows`)."""
 
     def __init__(self) -> None:
         self.listener: TickListener | None = None
+        self.chart: TradeRows | None = None
         self._lock = threading.Lock()
         self._books: dict[str, Quote] = {}
         self._touched: dict[str, int] = {}  # symbol -> receipt (ns) of its newest live stream quote
@@ -143,6 +152,9 @@ class BotTicks:
                     listener.trade(row["ticker"], _price(row["price"]),
                                    _price(row.get("size") or 0), _time(row["sip_timestamp"]),
                                    _time(recv_ns))
+        chart = self.chart
+        if chart is not None and kind != "quotes":
+            chart.trades(rows)
         return len(rows)
 
     def _acked_ns(self, symbol: str) -> int | None:
