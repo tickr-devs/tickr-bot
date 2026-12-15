@@ -1308,8 +1308,10 @@ class ChartV1:
     after-hours (mockup v113); null otherwise (added after version 1 shipped).
     `before`: the query's `before` (the answer holds only candles of days before it), null for
     the latest; `next_before`: the `before` of the page just older than this one, so the apps
-    scroll back without date math of their own; null when nothing older can be served (a page
-    with no candles, or daily data that starts inside this page). Both added after version 1."""
+    scroll back without date math of their own; null when nothing older can be served: a page
+    with no candles, an intraday page whose oldest session is the calendar's first, or a daily
+    page whose data starts more than [chart] daily_reach_slack_days after its first day. Both
+    added after version 1."""
 
     symbol: str
     interval: ChartInterval

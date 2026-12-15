@@ -126,7 +126,7 @@ class ChartSettings:
     session_lookback_days: int
     # Daily data starting within this of a page's first day reaches it ([chart]
     # daily_reach_slack_days): an older page is offered.
-    reach_slack: timedelta = timedelta(days=7)
+    reach_slack: timedelta
 
     @classmethod
     def from_config(cls, cfg: Config) -> ChartSettings:
@@ -168,8 +168,8 @@ def parse_query(params: Mapping[str, str]) -> tuple[str, ChartInterval, ChartRan
 
 
 def parse_before(params: Mapping[str, str], now: datetime) -> date | None:
-    """The query's optional `before` (YYYY-MM-DD, a New York date not after tomorrow there), or
-    ChartRefused(bad_request)."""
+    """The query's optional `before` (YYYY-MM-DD, a New York date from January 1 of
+    `OLDEST_BEFORE_YEAR` to tomorrow there), or ChartRefused(bad_request)."""
     text = params.get("before")
     if text is None:
         return None
@@ -368,8 +368,10 @@ class Chart:
             try:
                 market_day = self._calendar_().day(day)
             except CalendarRefused as exc:
-                if exc.cause is CalendarCause.OUT_OF_COVERAGE and before is not None:
-                    # past the calendar's first day: a shorter page, or an empty one
+                if (exc.cause is CalendarCause.OUT_OF_COVERAGE and before is not None
+                        and not self._covers(day)):
+                    # before the calendar's first day: a shorter page, or an empty one; a day
+                    # after its last file or in a gap still refuses
                     return list(reversed(found))
                 if exc.cause not in SKIPPED_DAYS:
                     raise
@@ -386,9 +388,9 @@ class Chart:
     def _intraday(self, source: MarketData, symbol: str, interval: ChartInterval, sessions: int,
                   now: datetime, before: date | None
                   ) -> tuple[datetime, list[ChartBarV1], date | None]:
-        """The sessions' M1 bars, oldest first, as candles of `interval`, and the oldest
-        session's date (the next page's `before`); a failed read of any session fails the answer
-        (no chart with a gap)."""
+        """The sessions' M1 bars, oldest first, as candles of `interval`, and the next page's
+        `before`: the oldest session's date while the calendar holds the day before it, else
+        None. A failed read of any session fails the answer (no chart with a gap)."""
         days = self._sessions(now, sessions, before)
         if not days:  # a page before the calendar's first session
             return now, [], None
@@ -399,8 +401,9 @@ class Chart:
                 days[0].ny_date if self._covers(days[0].ny_date - ONE_DAY) else None)
 
     def _covers(self, day: date) -> bool:
-        """Whether the calendar holds `day`, so a page ending before it can be served."""
-        return any(start <= day <= end for start, end in self._calendar_().coverage)
+        """Whether `day` is on or after the calendar's first covered day, so a page ending
+        before it can be served (a later uncovered day is refused when it is read)."""
+        return day >= self._calendar_().coverage[0][0]
 
     def _previous_after(self, source: MarketData, symbol: str, interval: ChartInterval,
                         now: datetime) -> int | None:

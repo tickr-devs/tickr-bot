@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import threading
 import time
+import tomllib
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as wall
@@ -38,6 +39,9 @@ from .test_server import doc, request, schema
 
 ROOT = Path(__file__).resolve().parents[2]
 CALENDAR_DIR = ROOT / "config" / "calendar"
+# the configured [chart] daily_reach_slack_days, so the slack test follows bot.toml
+REACH_SLACK = timedelta(days=tomllib.loads((ROOT / "config" / "bot.toml").read_text("utf-8"))
+                        ["chart"]["daily_reach_slack_days"])
 CALENDAR = SessionCalendar.load(CALENDAR_DIR)
 MONDAY = date(2026, 11, 16)
 FRIDAY = date(2026, 11, 13)
@@ -64,7 +68,7 @@ def settings(tmp_path: Path, **overrides) -> ChartSettings:
     base = ChartSettings(enabled=False, bars_per_request=2000, live_ttl=TTL,
                          closed_day_settle=SETTLE,
                          cache_dir=tmp_path / "chart", calendar_dir=CALENDAR_DIR,
-                         session_lookback_days=14)
+                         session_lookback_days=14, reach_slack=REACH_SLACK)
     return replace(base, **overrides)
 
 
@@ -666,17 +670,20 @@ def test_a_bad_or_future_before_is_refused():
     for text, match in (("2026-1-5", "not a YYYY-MM-DD"), ("soon", "not a YYYY-MM-DD"),
                         ("2026-W47-2", "not a YYYY-MM-DD"), ("20261117", "not a YYYY-MM-DD"),
                         ("2026-11-18", "after tomorrow"),
-                        ("0001-01-01", "is before 0007-01-01")):
+                        ("0001-01-01", "is before 0007-01-01"),
+                        ("0006-12-31", "is before 0007-01-01")):
         with pytest.raises(ChartRefused, match=match) as refused:
             parse_before({"before": text}, now)
         assert refused.value.error == "bad_request"
 
 
 def test_daily_data_reaches_a_page_within_the_reach_slack(tmp_path):
-    """The month page of Monday starts Friday 2026-10-16: data from up to 7 days later
-    ([chart] daily_reach_slack_days) still offers an older page, data from 8 days later not."""
+    """The month page of Monday starts Friday 2026-10-16: data from up to [chart]
+    daily_reach_slack_days later still offers an older page, data from a day more not."""
     now = ny(MONDAY, "12:00")
-    for start, older in ((date(2026, 10, 23), date(2026, 10, 16)), (date(2026, 10, 24), None)):
+    first = date(2026, 10, 16)
+    for start, older in ((first + REACH_SLACK, first), (first + REACH_SLACK + timedelta(days=1),
+                                                        None)):
         fake = FakeMarketData("fake")
         fake.add_history_bars(BarSpan.D, [daily(start, "1", "1", "1", "1"),
                                           daily(FRIDAY, "2", "2", "2", "2")])
@@ -713,3 +720,28 @@ def test_http_paged_chart_matches_the_schema(served):
     assert errors(schema("chart-v1"), body) == []
     assert (body["before"], body["next_before"]) == ("2026-11-16", "2026-11-13")
     assert [b["start"] for b in body["bars"]] == ["2026-11-13T15:00:00.000Z"]
+
+
+def test_the_oldest_before_is_served_without_an_error(tmp_path):
+    """before=0007-01-01 (the lower bound): the five-year daily read and the session walk stay
+    within the dates Python holds, and the pages are empty."""
+    chart = Chart(settings(tmp_path), FakeMarketData("fake"))
+    now = ny(MONDAY, "12:00")
+    oldest = parse_before({"before": "0007-01-01"}, now)
+    for interval, span in ((IV.MO1, R.Y5), (IV.Q1, R.Y5), (IV.D1, R.M1), (IV.M1, R.D1),
+                           (IV.H1, R.D5)):
+        page = chart.answer("ABCD", interval, span, now, oldest)
+        assert (page.bars, page.next_before) == ((), None)
+
+
+def test_a_page_past_the_calendar_last_day_is_refused(tmp_path):
+    """Only the days before the calendar's first one end a page; a day after its last file
+    refuses with the calendar's cause, as the latest page does."""
+    fake = FakeMarketData("fake")
+    fake.add_history_bars(BarSpan.M1, [m1(date(2027, 12, 31), "10:00", "RTH")])
+    chart = Chart(settings(tmp_path), fake)
+    now = ny(date(2028, 1, 4), "12:00")
+    for before in (None, date(2028, 1, 4)):
+        with pytest.raises(ChartRefused, match="calendar") as refused:
+            chart.answer("ABCD", IV.M1, R.D5, now, before)
+        assert refused.value.error == "unavailable"
