@@ -643,6 +643,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {trades}, `stop_close_failed` {trades, fences}, `stop_close_kept`, `stop_new_trade` {trades},
   `stop_interrupted`, `no_open_position` {symbol}, `close_refused_before` {trades},
   `close_held_outside_session` {trades}, `close_not_sent_now` (with the close refusal's values),
+  `close_outside_window` {trades, broker},
   `nothing_open`, `entry_cancels_requested` {count}, `step_done`, `steps_done` {steps},
   `steps_not_run` {steps}, `every_step_ran`, a refused command file's
   `command_file_unreadable` {detail}, `command_file_misnamed`, `command_from_future`
@@ -2390,7 +2391,7 @@ preconditions to every command.
   after 15:59:00 ET, ...": no MARKET order is sent from `[session] close_order_cutoff_seconds`
   before the regular close until the next open; the stops stay; close in the Webull app), and
   with a pre-market or post-market trade whose window is not the one open now ("no closing
-  order is sent now for <trade> (<cause>)"). A pre-market or post-market trade in its open
+  order is sent now for <trades> outside their trading window"). A pre-market or post-market trade in its open
   window gets its exit request and closes by LIMIT (risk.extended_exit), also after the regular
   close. The emergency's flatten step and a `close_and_stop` are refused or carried out the
   same way. `{"symbol": null}`, a lower-case ticker

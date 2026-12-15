@@ -259,7 +259,7 @@ def test_operator_flatten_of_a_post_market_trade_after_its_window_is_refused(tmp
     bot.service.process_commands()
     body = outcome(bot, cmd)
     assert body["outcome"] == api.CommandOutcome.REFUSED
-    assert body["cause"].startswith(f"no closing order is sent now for {t} (")
+    assert body["cause"].startswith(f"no closing order is sent now for {t} outside their")
     assert not bot.engine.trade(t).exit_requested
 
 

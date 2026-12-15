@@ -714,6 +714,8 @@ _PROSE = _shapes(
      r"in the regular session"),
     ("close_not_sent_now", r"no closing order is sent now: " + _CLOSE_REFUSAL + r"; the stops "
                            r"stay\. Close the position in the (?P<broker>.+?) app"),
+    ("close_outside_window", r"no closing order is sent now for (?P<trades>.+) outside their "
+                             r"trading window\. Close the position in the (?P<broker>.+?) app"),
     ("nothing_open", r"nothing open"),
     ("entry_cancels_requested", r"(?P<count>[0-9]+) entry cancel\(s\) requested"),
     ("step_done", r"done"),

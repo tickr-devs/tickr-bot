@@ -454,12 +454,11 @@ class Service:
         # Only a regular trade closes by MARKET; an extended-hours trade closes by LIMIT in its
         # own window (risk.extended_exit), so it is refused only while that window is not the
         # one open now (nothing would be sent, and the request would carry into a later one).
-        outside = [f"{t.trade_id} ({cause})" for t in trades
-                   if (cause := engine.window_refusal(t)) is not None]
+        outside = [t.trade_id for t in trades if engine.window_refusal(t) is not None]
         if outside:
             return api.CommandOutcome.REFUSED, (
-                f"no closing order is sent now for {', '.join(outside)}; close the position "
-                f"in the {engine.broker_name} app")
+                f"no closing order is sent now for {', '.join(outside)} outside their trading "
+                f"window. Close the position in the {engine.broker_name} app")
         regular = [t for t in trades if t.trading_window is WindowKind.REGULAR]
         closed = engine.close_refusal() if regular else None
         if closed is not None:
