@@ -691,6 +691,26 @@ def test_at_1600_no_book_is_blind_only_after_the_blind_time(rig: Rig) -> None:
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
 
 
+def test_a_slow_pass_across_1600_with_a_wide_book_is_no_outage(rig: Rig) -> None:
+    """The last regular pass ended longer than the watch's max gap before the hand-over (a
+    slow loop pass across 16:00, the process alive): the broker stop still protected the
+    trade until the change, so a book too wide to use holds for the blind time, as when no
+    book is there, instead of exiting at the first check."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")  # spread about 6%, over the post-market ceiling
+    rig.run(every=GAP + 6.5)
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).exit_requested is None
+    rig.ask_gap = D("0.01")
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
+    assert rig.engine.trade(t).exit_requested is None
+
+
 def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(
         rig: Rig) -> None:
     """Nothing watched the trade while the process was down across 16:00: an outage."""
