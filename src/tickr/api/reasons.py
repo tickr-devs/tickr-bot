@@ -634,6 +634,13 @@ _PROSE = _shapes(
                                  r"(?P<day>" + _DAY + ")"),
     ("chart_year_too_many_bars", r"a year of daily bars needs up to (?P<count>[0-9]+) bars, more "
                                  r"than \[chart\] bars_per_request"),
+    ("chart_live_full", r"(?P<count>[0-9]+) symbols are charted live at once; this one is "
+                        r"served when one of them lapses"),
+    ("chart_live_wants_unwritten", r"the charted symbols could not be written \((?P<detail>.*)\)"),
+    ("chart_live_none", r"the bot has not written its chart minutes"),
+    ("chart_live_invalid", r"chart minutes file is invalid \((?P<detail>.*)\)"),
+    ("chart_live_stale", r"the bot's chart minutes are not current \(it is not running or "
+                         r"cannot write them\)"),
     ("query_malformed", r"malformed query string: (?P<detail>.*)"),
     ("query_unknown_parameter", r"unknown query parameter '(?P<name>[^']*)'"),
     ("query_parameter_twice", r"query parameter '(?P<name>[^']*)' given twice"),

@@ -625,7 +625,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {names}; the bars' `chart_bar_outside_sessions` {symbol, time, day},
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
-  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count};
+  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count}, `chart_live_full` {count}, `chart_live_wants_unwritten` {detail}, `chart_live_none`, `chart_live_invalid` {detail}, `chart_live_stale`;
 - the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
   `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
   `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
