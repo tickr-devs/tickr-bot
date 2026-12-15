@@ -16,6 +16,7 @@ from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.engine.core import Engine, Fence, TradeState
 from tickr.engine.manual import close_refusal
+from tickr.risk.timers import WindowKind
 from tickr.runtime import service
 from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.runtime.watch import ALERT, Watch
@@ -201,6 +202,23 @@ def test_operator_flatten_after_the_close_is_refused_and_sends_nothing(tmp_path)
     assert rec.body["cause"].startswith(f"no closing order is sent now: {LATE}")
     assert not bot.engine.trade(t).exit_requested
     assert bot.markets() == [] and len(bot.stops()) == 1
+
+
+def test_operator_flatten_of_a_post_market_trade_after_the_close_asks_for_its_exit(tmp_path):
+    """A trade handed to the post-market closes by LIMIT in its window: the regular session's
+    hours do not refuse its close."""
+    bot = Bot(tmp_path, MONDAY)
+    t = bot.open()
+    with bot.store.transaction():
+        bot.store.execute("UPDATE trades SET trading_window = ? WHERE trade_id = ?",
+                          (WindowKind.POST, t))
+    bot.now = MONDAY_CLOSE + timedelta(minutes=1)
+    cmd = bot.command(api.CommandKind.FLATTEN)
+    bot.service.process_commands()
+    (rec,) = bot.store.journal(service.COMMAND, cmd.command_id)
+    assert rec.body["outcome"] == api.CommandOutcome.DONE
+    assert bot.engine.trade(t).exit_requested
+    assert bot.markets() == []
 
 
 def test_emergency_after_the_close_stops_entries_but_refuses_the_flatten(tmp_path):
