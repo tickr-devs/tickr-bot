@@ -113,12 +113,10 @@ class WatchResult:
     state: WatchState
 
 
-def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits, *,
-                 any_spread: bool = False) -> str | None:
+def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits) -> str | None:
     """Why `quote` is not a usable book, or None. Usable: both sides present and not crossed,
-    spread within the window's ceiling (any spread with `any_spread`), provider time not ahead
-    of our clock by more than the skew, and no older than `max_quote_age_seconds` when the
-    limits set one."""
+    spread within the window's ceiling, provider time not ahead of our clock by more than the
+    skew, and no older than `max_quote_age_seconds` when the limits set one."""
     if quote is None:
         return "no quote"
     if quote.bid <= 0 or quote.ask <= 0:
@@ -126,7 +124,7 @@ def book_refusal(quote: Quote | None, now: datetime, lim: WatchLimits, *,
     if quote.ask < quote.bid:
         return f"crossed book (bid {quote.bid}, ask {quote.ask})"
     spread = (quote.ask - quote.bid) / ((quote.ask + quote.bid) / 2)
-    if not any_spread and spread > lim.max_spread_ratio:
+    if spread > lim.max_spread_ratio:
         return f"spread {spread:.4f} > {lim.max_spread_ratio}"
     age = Decimal(str((now - quote.provider_time).total_seconds()))
     if -age > lim.max_clock_skew_seconds:

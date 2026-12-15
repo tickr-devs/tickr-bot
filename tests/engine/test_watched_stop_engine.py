@@ -397,8 +397,42 @@ def test_an_old_trade_is_not_a_price(rig: Rig, monkeypatch: pytest.MonkeyPatch) 
     rig.bid, rig.ask_gap = D("9.00"), D("2.00")
     rig.last = (D("8.80"), 3600.0)
     rig.run(int(BLIND // POLL) + 3)
-    row = rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body
-    assert row["source"] == "wide-bid" and D(str(row["base"])) == D("9.00")
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-usable-bid"
+
+
+def test_a_stub_book_never_prices_an_exit_and_the_last_usable_bid_does(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)  # a usable bid of 10.00 seen
+    rig.bid, rig.ask_gap = D("0.01"), D("19.99")  # a stub quote: 0.01 x 20.00
+    rig.run(int(BLIND // POLL) + 3)
+    rows = [r.body for r in rig.store.journal(EXTENDED_EXIT_PRICE, t)]
+    assert rows and all(r["source"] != "wide-bid" for r in rows)
+    assert rows[0]["source"] == "last-usable-bid"
+
+
+@pytest.mark.parametrize("bid, gap", [(D("9.90"), D("-0.05")), (D("0"), D("9.90"))])
+def test_a_crossed_or_one_sided_book_never_prices_an_exit(rig: Rig, bid: D, gap: D) -> None:
+    """Handed over at 16:00 with no usable bid remembered: such a book prices nothing, so
+    the exit waits."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = bid, gap
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t) == []
+
+
+def test_a_stub_book_with_no_usable_bid_remembered_prices_nothing(rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = D("0.01"), D("19.99")
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t) == []
 
 
 def test_a_wide_book_with_no_recent_trade_and_no_usable_bid_prices_from_its_bid(

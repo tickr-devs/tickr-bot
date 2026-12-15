@@ -285,15 +285,22 @@ extended_blind_seconds = 30
 # (market-feed-down fence). Not measured yet: revisit with recorded drop and reconnect times; read by risk.watched_stop.
 extended_stream_down_blind_seconds = 60
 # Exit of a bot-watched trade with no usable book: the symbol's own newest trade of the trade's session (Massive) prices
-# the exit when it is at most this many seconds old; older, the last usable bid does. Not measured yet: revisit with
-# recorded pre-market and post-market data; read by Engine._exit_base.
+# the exit when it is at most this many seconds old; older, a wide book's bid does (extended_exit_max_spread_ratio),
+# else the last usable bid. Not measured yet: revisit with recorded pre-market and post-market data; read by
+# Engine._exit_base.
 extended_liveness_seconds = 10
+# Exit of a bot-watched trade with no usable book and no recent trade: widest book, (ask - bid) / mid, whose bid still
+# prices the exit; a wider one (a stub quote) prices nothing and the last usable bid does, else the exit waits. Above
+# the windows' max_spread_ratio: a post-market book stayed near 6% wide for minutes on a symbol that rarely traded. A
+# chosen setting, not measured beyond that; read by Engine._exit_base.
+extended_exit_max_spread_ratio = 0.10
 # Bot-watched stop: most Massive trades kept for one watched symbol between two loop passes, count; more are lost and
 # journaled (watch-prints-lost), and a lost print is never evidence. Not measured yet: revisit with the recorded
 # losses; read by runtime.massive_feed.
 watch_prints_max = 20000
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
-# percent under the base (the current usable bid, else the last usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
+# percent under the base (Engine._exit_base: the current usable bid, a recent trade, a wide book's bid, else the last
+# usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
 # read by risk.extended_exit.
 extended_exit_offset_percent = 0.5
 # Exit of an extended-hours trade: each further attempt is priced this many percent further under its base, so an exit
