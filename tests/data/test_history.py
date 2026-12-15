@@ -400,3 +400,37 @@ def test_equal_values_are_kept_once_fetched_and_loaded(tmp_path):
         assert len({id(x.symbol) for x in a.bars}) == 1
         assert a.bars[1].open is not a.bars[0].open and str(a.bars[1].open) == "10.0"
         assert all(x.start is y.start for x, y in zip(a.bars, b.bars, strict=True))
+
+
+def test_a_read_waiting_on_the_provider_holds_no_other_reader_back(tmp_path):
+    """The provider is asked without the reader's lock: while one thread's request is in
+    flight, another thread's read of a symbol held in memory answers at once."""
+    import threading
+
+    md = week_source("AAA")
+    for day in [date(2026, 11, 6), *WEEK, MONDAY]:
+        md.add_bars(session_bars("BBB", day))
+    rd = reader(md, tmp_path)
+    one(rd, "AAA", MONDAY, 5)  # AAA in memory
+    asked, release = threading.Event(), threading.Event()
+    plain = md.bars_before
+
+    def slow(symbols, end, count):
+        asked.set()
+        release.wait(10)
+        return plain(symbols, end, count)
+
+    md.bars_before = slow
+    other = threading.Thread(target=lambda: one(rd, "BBB", MONDAY, 5))
+    other.start()
+    assert asked.wait(5)
+    answered = threading.Event()
+    reading = threading.Thread(target=lambda: (one(rd, "AAA", MONDAY, 5), answered.set()))
+    reading.start()
+    assert answered.wait(5)  # while BBB's request still waits on the provider
+    release.set()
+    other.join(5)
+    reading.join(5)
+    md.bars_before = plain
+    assert one(rd, "BBB", MONDAY, 5).sessions == tuple(WEEK)
+    assert [p.name for p in tmp_path.rglob("*.partial")] == []

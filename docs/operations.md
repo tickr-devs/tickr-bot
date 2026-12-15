@@ -436,7 +436,9 @@ next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
 loads the prior-session history of the screener recorder's symbols (below), one batch of up to
-`[market_data] symbols_per_pass` symbols per loop pass. Each batch that settled symbols writes a `history-preload` row
+`[market_data] symbols_per_pass` symbols at a time, on its own thread (the loop never waits on the
+history route), and builds each loaded symbol's running-series base there, so the evaluation at
+the open neither reads nor folds that history. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read writes one with
 `error` and the preload pauses `history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
 symbol a day.
