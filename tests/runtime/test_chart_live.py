@@ -11,6 +11,8 @@ import pytest
 from tickr import config
 from tickr.api import contract as api
 from tickr.runtime.chart_live import (
+    CHART_LIVE_FAILED,
+    CHART_LIVE_LAGGING,
     CHART_TRADES,
     ChartBars,
     ChartLiveFile,
@@ -173,6 +175,10 @@ def test_wants_take_the_recent_asks_and_refuse_a_bad_or_too_large_list():
 class Feed:
     def __init__(self) -> None:
         self.calls: list[tuple] = []
+        self.lag = 0.0
+
+    def tick_lag_seconds(self, now_ns):
+        return self.lag
 
     def follow(self, symbols):
         self.calls.append(("follow", symbols))
@@ -197,8 +203,8 @@ def test_the_thread_follows_the_wanted_symbols_and_writes_their_minutes(cfg):
     feed, chart = Feed(), ChartMinutes(cfg.chart.live_closed_minutes, lambda at: True)
     thread = ChartLiveFile(cfg, chart, feed, lambda: now[0])
     minutes_path = wants_path(cfg).parent / "minutes.json"
-    assert not thread.pass_once()  # nothing charted: no file
-    assert feed.calls == [] and not minutes_path.exists()
+    assert thread.pass_once()  # nothing charted: an empty file, its time says the thread runs
+    assert feed.calls == [] and api.read_chart_live(minutes_path) == api.ChartLiveV1(T0, ())
     api.write_chart_wants(wants_path(cfg), api.ChartWantsV1(T0, (api.ChartWant("ABCD", T0),)))
     assert thread.pass_once()
     assert feed.calls == [("trades", CHART_TRADES, {"ABCD"}), ("follow", {"ABCD"})]
@@ -210,12 +216,11 @@ def test_the_thread_follows_the_wanted_symbols_and_writes_their_minutes(cfg):
     assert [s.symbol for s in written.symbols] == ["ABCD"]
     assert written.symbols[0].minutes[0].close == D("10.00")
     assert feed.calls[-1] == ("follow", {"ABCD"})  # kept asked for every pass
-    # The ask lapses: its trades go at once, the file is written once more, empty.
+    # The ask lapses: its trades go at once, the file is written empty.
     now[0] = T0 + timedelta(seconds=float(cfg.chart.live_want_seconds) + 1)
     assert thread.pass_once()
     assert feed.calls[-1] == ("trades", CHART_TRADES, frozenset())
     assert api.read_chart_live(minutes_path).symbols == ()
-    assert not thread.pass_once()
 
 
 def test_an_unreadable_wants_file_is_no_wants_and_a_failure_for_the_loop(cfg):
@@ -224,7 +229,77 @@ def test_an_unreadable_wants_file_is_no_wants_and_a_failure_for_the_loop(cfg):
     api.write_chart_wants(wants_path(cfg), api.ChartWantsV1(T0, (api.ChartWant("ABCD", T0),)))
     assert thread.pass_once()
     wants_path(cfg).write_text("{", "utf-8")
-    assert thread.pass_once()  # the symbols go: written once more, empty
+    assert thread.pass_once()  # the symbols go: the file is written empty
     assert feed.calls[-1] == ("trades", CHART_TRADES, frozenset())
     thread.pass_once()  # the same failure again is not reported twice
-    assert [f["error"] for f in thread._failures] == ["ContractError"]
+    engine = Engine()
+    thread.journal_failures(engine)  # type: ignore[arg-type]
+    thread.journal_failures(engine)  # type: ignore[arg-type]
+    assert engine.store.rows == [(CHART_LIVE_FAILED, {"error": "ContractError"})]
+    # A good pass ends the stretch: the next failure is journaled again.
+    api.write_chart_wants(wants_path(cfg), api.ChartWantsV1(T0, ()))
+    thread.pass_once()
+    wants_path(cfg).write_text("{", "utf-8")
+    thread.pass_once()
+    thread.journal_failures(engine)  # type: ignore[arg-type]
+    assert [kind for kind, _ in engine.store.rows] == [CHART_LIVE_FAILED] * 2
+
+
+class Store:
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, dict]] = []
+
+    def transaction(self):
+        from contextlib import nullcontext
+        return nullcontext()
+
+    def append(self, kind, body, run_id):
+        self.rows.append((kind, body))
+
+
+class Engine:
+    def __init__(self) -> None:
+        self.store = Store()
+        self.run_id = "r1"
+
+
+def test_a_failed_write_keeps_the_old_file_and_is_journaled_once(cfg, monkeypatch):
+    feed, chart = Feed(), ChartMinutes(cfg.chart.live_closed_minutes, lambda at: True)
+    now = [T0]
+    thread = ChartLiveFile(cfg, chart, feed, lambda: now[0])
+    minutes_path = wants_path(cfg).parent / "minutes.json"
+    assert thread.pass_once()
+
+    def full(path, document):
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(api, "write_chart_live", full)
+    now[0] = T0 + timedelta(seconds=1)
+    assert not thread.pass_once()
+    assert not thread.pass_once()
+    monkeypatch.undo()
+    assert api.read_chart_live(minutes_path).written_at == T0  # the old file
+    engine = Engine()
+    thread.journal_failures(engine)  # type: ignore[arg-type]
+    assert engine.store.rows == [(CHART_LIVE_FAILED, {"error": "OSError"})]
+
+
+def test_a_lagging_stream_drops_the_chart_until_it_catches_up(cfg):
+    feed, chart = Feed(), ChartMinutes(cfg.chart.live_closed_minutes, lambda at: True)
+    thread = ChartLiveFile(cfg, chart, feed, lambda: T0)
+    api.write_chart_wants(wants_path(cfg), api.ChartWantsV1(T0, (api.ChartWant("ABCD", T0),)))
+    thread.pass_once()
+    assert feed.calls == [("trades", CHART_TRADES, {"ABCD"}), ("follow", {"ABCD"})]
+    feed.calls.clear()
+    feed.lag = float(cfg.chart.live_max_lag_seconds) + 1
+    thread.pass_once()
+    thread.pass_once()  # still lagging: nothing followed, nothing journaled twice
+    assert feed.calls == [("trades", CHART_TRADES, frozenset())]
+    minutes_path = wants_path(cfg).parent / "minutes.json"
+    assert api.read_chart_live(minutes_path).symbols == ()
+    feed.lag = 0.0
+    thread.pass_once()
+    assert feed.calls[-2:] == [("trades", CHART_TRADES, {"ABCD"}), ("follow", {"ABCD"})]
+    engine = Engine()
+    thread.journal_failures(engine)  # type: ignore[arg-type]
+    assert engine.store.rows == [(CHART_LIVE_LAGGING, {"lag_seconds": f"{feed.lag + 3:.1f}"})]

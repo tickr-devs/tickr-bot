@@ -1867,11 +1867,14 @@ per account, which the bot holds. Code: `src/tickr/api/chart_live.py` (API) and
   `live_max_symbols` others were asked for within `live_want_seconds` is `503`.
 - A thread of the bot, every `live_write_seconds`, follows the symbols asked for within
   `live_want_seconds` on its stream with their trades, and writes `<live_dir>/minutes.json`
-  (`chart-live-v1`) while any is charted: each symbol's minute in progress, folded from its trades
+  (`chart-live-v1`) every pass (empty while nothing is charted, so `written_at` says it runs): each symbol's minute in progress, folded from its trades
   (a trade that sets no high or low counts its size only, the watched stop's rule), and its last
   `live_closed_minutes` closed minutes. A minute becomes the stream's own minute bar (`AM`) when
   that arrives (`final`). A wants file that is unreadable or names more than `live_max_symbols`
-  symbols is no wants (journaled `chart-live-failed`). Nothing in it reaches a decision.
+  symbols is no wants (journaled `chart-live-failed`). While the stream's trades and quotes lag
+  more than `live_max_lag_seconds` (below `[massive] discovery_follow_max_lag_seconds`), the chart
+  follows nothing and drops its trades until they catch up (journaled `chart-live-lagging` once
+  per stretch): the stops read the same stream. Nothing in it reaches a decision.
 - The answer: `closed` (oldest first; a /chart 1m candle with the same `start` is replaced by
   it), `forming` (null before the minute's first trade) and `forming_ends_at`, placed in their
   sessions as /chart's candles. The apps watch it on the live socket (`[api]

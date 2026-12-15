@@ -10,9 +10,14 @@ the bot (`ChartLiveFile`) every `[chart] live_write_seconds`:
   that is missing, unreadable or names more is no wants: nothing is guessed from it);
 - follows them on the stream with their trades (`MassiveFeed.follow`, `want_trades`), so a
   symbol no longer asked for loses its trades at once and its quotes after `[massive]
-  unfollow_after_seconds`, as any symbol nothing asks for;
-- writes `<live_dir>/minutes.json` (`ChartLiveV1`) while a symbol is charted (and once more
-  when the last one goes): per symbol its newest minutes (`ChartMinutes`).
+  unfollow_after_seconds`, as any symbol nothing asks for. The open trades' stops read the same
+  stream and come first: while its trades and quotes lag more than `[chart] live_max_lag_seconds`
+  (below `[massive] discovery_follow_max_lag_seconds`, so the chart gives way before discovery
+  does), the chart follows nothing and drops its trades, journaled once per stretch
+  (`chart-live-lagging`), and takes its symbols again once the lanes catch up;
+- writes `<live_dir>/minutes.json` (`ChartLiveV1`) every pass, empty while nothing is charted,
+  so its `written_at` tells the API the thread runs: per symbol its newest minutes
+  (`ChartMinutes`).
 
 `ChartMinutes` folds the trades of the charted symbols into minutes on the stream's trades lane,
 by the rule the watched stop reads prices with (`massive_feed.price_setting`: a trade that sets no
@@ -27,6 +32,7 @@ from __future__ import annotations
 import collections
 import logging
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -48,6 +54,8 @@ WANTS_FILE = "wants.json"
 MINUTES_FILE = "minutes.json"
 # Journal row (by the loop) when the thread could not read, follow or write: `{error}` (type only).
 CHART_LIVE_FAILED = "chart-live-failed"
+# Journal row (by the loop) when the chart let its symbols go for the stream's lag: `{lag_seconds}`.
+CHART_LIVE_LAGGING = "chart-live-lagging"
 THREAD_NAME = "tickr-chart-live"
 MINUTE = timedelta(minutes=1)
 MS_PER_SECOND = 1000  # unit factor
@@ -57,6 +65,8 @@ class Feed(Protocol):
     def follow(self, symbols: frozenset[str]) -> None: ...
 
     def want_trades(self, asker: str, symbols: frozenset[str]) -> None: ...
+
+    def tick_lag_seconds(self, now_ns: int) -> float: ...
 
 
 def minute_of(instant: datetime) -> datetime:
@@ -229,13 +239,18 @@ class ChartLiveFile:
     """The thread of the module text. `start`/`stop` as the quotes file's thread."""
 
     def __init__(self, cfg: Config, minutes: ChartMinutes, feed: Feed,
-                 now: Callable[[], datetime]) -> None:
+                 now: Callable[[], datetime],
+                 clock_ns: Callable[[], int] = time.time_ns) -> None:
         folder = cfg.root / cfg.run.data_dir / cfg.chart.live_dir
         self._wants_path: Path = folder / WANTS_FILE
         self._minutes_path: Path = folder / MINUTES_FILE
         self._interval = float(cfg.chart.live_write_seconds)
         self._want_for = timedelta(seconds=float(cfg.chart.live_want_seconds))
         self._most = cfg.chart.live_max_symbols
+        self._max_lag = float(cfg.chart.live_max_lag_seconds)
+        self._clock_ns = clock_ns
+        self._lagging = False
+        self._lags: list[dict[str, str]] = []  # stretches of lag to journal
         self._minutes = minutes
         self._feed = feed
         self._now = now
@@ -282,34 +297,44 @@ class ChartLiveFile:
 
     def pass_once(self) -> bool:
         """One pass (module text); True when it wrote the file. Never raises: a failure is kept
-        for the loop and the charted symbols stay as they were."""
+        for the loop and the old file stays."""
         self._failed_now = False
         try:
             now = self._now()
             symbols = self._wants(now)
+            lag = self._feed.tick_lag_seconds(self._clock_ns())
+            lagging = lag > self._max_lag
+            if lagging and not self._lagging:
+                with self._lock:
+                    self._lags.append({"lag_seconds": f"{lag:.1f}"})
+            self._lagging = lagging
+            if lagging:
+                symbols = frozenset()  # the stops' stream comes first
             if symbols != self._symbols:
                 self._feed.want_trades(CHART_TRADES, symbols)  # before follow: T rides along
                 self._minutes.watch(symbols)
             if symbols:
                 self._feed.follow(symbols)  # also keeps them asked for (`unfollow_idle`)
-            wrote = bool(symbols or self._symbols)
-            if wrote:
-                api.write_chart_live(self._minutes_path,
-                                     api.ChartLiveV1(now, self._minutes.snapshot(now)))
             self._symbols = symbols
+            self._minutes_path.parent.mkdir(parents=True, exist_ok=True)
+            api.write_chart_live(self._minutes_path,
+                                 api.ChartLiveV1(now, self._minutes.snapshot(now)))
         except Exception as exc:  # noqa: BLE001 - the display thread must outlive a bug
             self._fail(exc)
             return False
         if not self._failed_now:
             with self._lock:
                 self._failing = False
-        return wrote
+        return True
 
     def journal_failures(self, engine: Engine) -> None:
         """On the loop thread: journal the failures reported since the last call."""
         with self._lock:
             failures, self._failures = self._failures, []
-        if failures:
+            lags, self._lags = self._lags, []
+        if failures or lags:
             with engine.store.transaction():
                 for body in failures:
                     engine.store.append(CHART_LIVE_FAILED, body, run_id=engine.run_id)
+                for body in lags:
+                    engine.store.append(CHART_LIVE_LAGGING, body, run_id=engine.run_id)

@@ -1833,9 +1833,15 @@ live_max_symbols = 20
 # Closed minutes kept per charted symbol, count: they cover Massive's REST aggregates, which GET /chart reads and which
 # trail the market by a minute or two; read by the bot.
 live_closed_minutes = 5
-# Seconds past which minutes.json is old (the bot stopped or its thread fails): GET /chart/live then answers 503
-# unavailable; above live_write_seconds; read by the api server.
+# Seconds past which minutes.json is old (the bot stopped or its thread fails; the thread rewrites it every pass, empty
+# while nothing is charted): GET /chart/live then answers 503 unavailable; above live_write_seconds; read by the api
+# server.
 live_stale_seconds = 10
+# Seconds the stream's trades and quotes may lag (router or a trades/quotes lane, MassiveFeed.tick_lag_seconds) before the
+# chart follows nothing and drops its trades until they catch up: the open trades' stops read the same stream and come
+# first. Below [massive] discovery_follow_max_lag_seconds, so the chart gives way before discovery; a chosen bound, not
+# measured; read by the bot (runtime.chart_live).
+live_max_lag_seconds = 2
 
 [parity]
 # The replay parity harness (python -m tickr.model.parity) runs on the owner's Mac beside the live bot; these keys keep

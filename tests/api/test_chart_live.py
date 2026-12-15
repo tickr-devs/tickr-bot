@@ -136,3 +136,12 @@ def test_the_route_serves_the_schema_and_refuses_with_its_cause(served):
     assert body["forming"]["close"] == "10.3"
     resp, _ = request(served, "GET", "/chart/live?symbol=ABCD&interval=1m")
     assert resp.status == 400
+
+
+def test_the_first_ask_after_an_idle_stretch_is_served_while_the_bot_runs(charts):
+    path = charts.settings.minutes_path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Nothing was charted: the bot still rewrites an empty file every pass.
+    contract.write_chart_live(path, contract.ChartLiveV1(NOW - timedelta(seconds=1), ()))
+    answer = charts.answer("ABCD", NOW)
+    assert (answer.closed, answer.forming) == ((), None)

@@ -446,6 +446,7 @@ class ChartConfig:
     live_max_symbols: int
     live_closed_minutes: int
     live_stale_seconds: Decimal
+    live_max_lag_seconds: Decimal
 
 
 @dataclass(frozen=True)
@@ -1327,6 +1328,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.live_stale_seconds <= chart.live_write_seconds:
         raise ConfigError("[chart] live_stale_seconds must be above live_write_seconds (the bot "
                           "rewrites the file that often while a symbol is charted)")
+    if not 0 < chart.live_max_lag_seconds < built["massive"].discovery_follow_max_lag_seconds:
+        raise ConfigError("[chart] live_max_lag_seconds must be above 0 and below [massive] "
+                          "discovery_follow_max_lag_seconds (the chart gives way first)")
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")

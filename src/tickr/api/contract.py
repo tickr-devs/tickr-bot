@@ -1365,7 +1365,8 @@ class LiveSymbolMinutes:
 @dataclass(frozen=True)
 class ChartLiveV1:
     """The bot's live minutes file (runtime/chart_live.py), rewritten every `[chart]
-    live_write_seconds` while a symbol is charted. Written by the bot, never by the API."""
+    live_write_seconds`, empty while nothing is charted (its `written_at` tells the thread runs).
+    Written by the bot, never by the API."""
 
     written_at: datetime
     symbols: tuple[LiveSymbolMinutes, ...]  # by symbol
