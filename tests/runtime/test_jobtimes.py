@@ -178,7 +178,9 @@ def test_the_watchdog_bounds_follow_the_days_last_window(config_path):
 
     base = config_module.load(config_path)
     cfg = replace(base, session=replace(base.session, premarket_enabled=True,
-                                        postmarket_enabled=True, carry_across_sessions=True))
+                                        postmarket_enabled=True, carry_across_sessions=True,
+                                        postmarket_last_entry_minutes_before_close=60,
+                                        postmarket_flatten_minutes_before_close=30))
     assert flattening_windows(cfg.session) == ((
         "post-market", cfg.session.postmarket_last_entry_minutes_before_close,
         cfg.session.postmarket_flatten_minutes_before_close),)

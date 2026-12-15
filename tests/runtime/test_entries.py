@@ -540,7 +540,7 @@ def test_a_post_market_entry_is_cancelled_at_its_own_window_last_entry(tmp_path)
                                             postmarket_enabled=True))
     desk = Desk(tmp_path)
     opened(desk)
-    last_entry = datetime(2026, 11, 16, 19, 0, tzinfo=NEW_YORK)  # 60 min before 20:00
+    last_entry = datetime(2026, 11, 16, 19, 43, tzinfo=NEW_YORK)  # 17 min before 20:00
     before = last_entry - timedelta(hours=2)
 
     def at(now: datetime) -> list[str]:
@@ -553,4 +553,9 @@ def test_a_post_market_entry_is_cancelled_at_its_own_window_last_entry(tmp_path)
         return causes
 
     assert not any(c.startswith("last entry time") for c in at(before))
+    # The pre-market and the regular session carry their trades on: no last-entry cancel
+    # before their close (the hand-over cancels a still-working entry).
+    for carried in (datetime(2026, 11, 16, 9, 29, tzinfo=NEW_YORK),
+                    datetime(2026, 11, 16, 15, 59, tzinfo=NEW_YORK)):
+        assert not any(c.startswith("last entry time") for c in at(carried))
     assert any(c.startswith("last entry time") for c in at(last_entry))

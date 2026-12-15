@@ -2198,6 +2198,11 @@ class Engine:
         self._last_usable.pop(tid, None)
         self._outside_noted.pop(tid, None)
         self._clear_fence(Fence.HELD_OUTSIDE_SESSIONS, tid)
+        if target is not WindowKind.REGULAR:
+            # The bot-watched stop protects from here and `_watch_protection` no longer runs for
+            # this trade: a regular fill whose stop was not verified yet would keep its fence
+            # (and refuse every entry) until the trade closes.
+            self._clear_fence(Fence.UNPROTECTED, tid)
         if target is WindowKind.REGULAR and trade.trading_window is not WindowKind.REGULAR:
             self._watched_until_stop.add(tid)
 

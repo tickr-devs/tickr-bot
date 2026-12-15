@@ -1057,3 +1057,25 @@ def test_a_reconnect_after_the_release_pause_with_a_late_first_quote_holds(
     rig.run()
     assert rig.engine.trade(t).state is TradeState.OPEN
     assert "blind" not in [v["verdict"] for v in rig.verdicts(t)]
+
+
+def test_a_regular_fill_handed_to_the_post_market_before_its_stop_is_verified_leaves_no_fence(
+        rig: Rig):
+    """An entry filled in the last pass before 16:00 has its stop sent but not verified yet
+    (`unprotected` set). The hand-over cancels that stop and the bot-watched stop protects
+    from there, so the fence goes with it and later entries are not refused."""
+    rig.engine.recover()
+    box = guard(rig, WindowKind.REGULAR)
+    t = rig.engine.open_trade("ABC", D(4), D(10), D("9.80"), D(1))
+    entry = next(o for o in rig.engine.orders(t) if o.leg is Leg.ENTRY)
+    rig.broker.fill(entry.client_order_id, D(4), D(10))
+    rig.run()  # the fill is seen and its stop sent, not verified yet
+    assert f"{Fence.UNPROTECTED}:{t}" in rig.engine.fences()
+    box[0] = WindowKind.POST
+    rig.run(8)
+    trade = rig.engine.trade(t)
+    assert trade.trading_window is WindowKind.POST and trade.exit_requested is None
+    assert rig.engine.watches_stop(trade) and not [s for s in stops(rig, t) if s.live]
+    assert not rig.engine.fences()
+    rig.engine.open_trade("XYZ", D(1), D(10), D("9.80"), D(1), window=WindowKind.POST,
+                          reserved_usd=D(10))

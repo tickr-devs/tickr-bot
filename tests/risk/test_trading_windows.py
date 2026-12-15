@@ -48,12 +48,13 @@ def test_with_both_off_only_the_regular_session_is_traded() -> None:
 def test_extended_windows_follow_the_shipped_offsets() -> None:
     pre, regular, post = trading_windows(MONDAY, BOTH)
     d = MONDAY.ny_date
-    # Positions are carried across sessions: only the last window flattens.
+    # Positions are carried across sessions: only the last window flattens, and a window
+    # that carries its trades on takes entries until its close (no pause at 09:30 or 16:00).
     assert (pre.opens, pre.first_entry, pre.last_entry, pre.flatten, pre.closes) == (
-        ny(d, 4, 0), ny(d, 4, 0), ny(d, 9, 15), None, ny(d, 9, 30))
-    assert regular.flatten is None
+        ny(d, 4, 0), ny(d, 4, 0), ny(d, 9, 30), None, ny(d, 9, 30))
+    assert (regular.last_entry, regular.flatten) == (ny(d, 16, 0), None)
     assert (post.opens, post.first_entry, post.last_entry, post.flatten, post.closes) == (
-        ny(d, 16, 0), ny(d, 16, 0), ny(d, 19, 0), ny(d, 19, 30), ny(d, 20, 0))
+        ny(d, 16, 0), ny(d, 16, 0), ny(d, 19, 43), ny(d, 19, 49), ny(d, 20, 0))
     assert pre.order_session is post.order_session is TradingSession.EXTENDED
     assert pre.size_fraction == post.size_fraction == Decimal(1)
     windows = (pre, regular, post)
@@ -70,7 +71,9 @@ def test_without_carry_every_window_flattens_itself() -> None:
     times = MONDAY.session_times(CFG.session.last_entry_minutes_before_close,
                                  CFG.session.flatten_minutes_before_close)
     assert (pre.flatten, regular.flatten, post.flatten) == (
-        ny(d, 9, 25), times.flatten, ny(d, 19, 30))
+        ny(d, 9, 25), times.flatten, ny(d, 19, 49))
+    # Each window's own last-entry offset applies when it flattens itself.
+    assert (pre.last_entry, regular.last_entry) == (ny(d, 9, 15), times.last_entry)
 
 
 def test_the_last_enabled_window_always_flattens() -> None:
@@ -84,11 +87,11 @@ def test_half_day_post_market_ends_at_the_calendar_extended_close() -> None:
     post = trading_windows(HALF_DAY, BOTH)[-1]
     assert post.kind is WindowKind.POST
     assert post.closes == ny(HALF_DAY.ny_date, 17, 0)
-    assert post.flatten == ny(HALF_DAY.ny_date, 16, 30)
+    assert post.flatten == ny(HALF_DAY.ny_date, 16, 49)
 
 
 @pytest.mark.parametrize("change", [
-    {"postmarket_last_entry_minutes_before_close": 20},  # last entry after flatten
+    {"postmarket_last_entry_minutes_before_close": 10},  # last entry after flatten
     {"premarket_first_entry_minutes_after_open": 400},  # first entry after last entry
     {"premarket_size_fraction": Decimal(0)},
     {"postmarket_size_fraction": Decimal("1.5")},
