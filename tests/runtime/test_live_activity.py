@@ -25,7 +25,7 @@ from tickr.api.contract import EntryBlock, Fence, Freshness, PushTokenKind, Stop
 from tickr.runtime import live_activity
 from tickr.runtime.alerts import APNS_PATH, ApnsClient, NotifyError
 from tickr.runtime.live_activity import ActivityState, Event, Publisher
-from tickr.runtime.push_tokens import PushToken, PushTokenStore
+from tickr.runtime.push_tokens import PushToken, PushTokenStore, short_hash
 
 from .test_apns import APNS, AT, IOS, MACOS, Clock, Wire, environ, key  # noqa: F401
 
@@ -1204,6 +1204,29 @@ def test_an_ended_cards_update_token_takes_no_push_after_the_end(cfg, store, env
     _register(world, PushTokenKind.ACTIVITY_UPDATE, new_update, world.now.at)
     event, calls = world.look(positions=(POSITION,), result_today_net_usd=Decimal("99"))
     assert (event, [_token(c) for c in calls]) == (Event.UPDATE, [new_update])
+
+
+def test_an_end_still_goes_once_when_the_store_cannot_drop_its_token(cfg, store, environ,  # noqa: F811
+                                                                    monkeypatch):
+    """A token store that cannot be written at an end: the end is pushed once and marked sent,
+    and the journal names the failure by device hash and exception type only."""
+    world = _day_world(cfg, store, environ, renew=27000)
+    world.now.at = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)  # 04:00 ET
+    assert world.look(positions=(POSITION,))[0] is Event.START
+
+    def refuse(_token):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(world.store, "remove_token", refuse)
+    event, calls = world.look(27000, positions=(POSITION,))
+    assert (event, [_token(c) for c in calls]) == (Event.END, [UPDATE_TOKEN])
+    line = world.journal[-1]
+    assert line["event"] == "end" and line["sent"] == 1
+    unwritable = f"device {short_hash(UPDATE_TOKEN)}: apns-store-unwritable: OSError"
+    assert line["failures"] == [unwritable]
+    assert UPDATE_TOKEN not in json.dumps(world.journal)
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["active"] is False
 
 
 def test_renewal_off_never_ends_a_live_card(cfg, store, environ):  # noqa: F811
