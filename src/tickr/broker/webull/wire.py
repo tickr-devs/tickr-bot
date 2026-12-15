@@ -115,8 +115,9 @@ class Route(Enum):
 # is not listed (a paper account's reset gives it a new id), the one listed account of this
 # class is traded instead.
 TRADED_ACCOUNT_CLASS = "INDIVIDUAL_MARGIN"
-# The error code of a request naming an account the App Key cannot use (HTTP 403): the
-# transport then re-reads the account list.
+# The error code of a request naming an account the App Key cannot use (HTTP 403): with
+# `follow_account_class` on, the adapter then re-reads the account list
+# (`WebullBroker._relist_if_due`).
 ACCOUNT_DENIED_CODE = "ACCOUNT_ACCESS_DENIED"
 
 # Routes that are not account-scoped: the transport never adds the account id to them.
@@ -213,7 +214,8 @@ class Transport(Protocol):
         ...
 
     def is_own_account(self, account_id: str) -> bool:
-        """True if `account_id` is the configured account. The value is never stored."""
+        """True if `account_id` is the account the requests name now (the configured one until
+        an adapter chooses another). The value is never stored."""
         ...
 
 

@@ -91,3 +91,20 @@ def test_the_switch_turns_the_thread_off():
     assert isinstance(cli._trade_event_wakes(cfg, engine), TradeEventWakes)  # noqa: SLF001
     off = replace(cfg, orders=replace(cfg.orders, trade_event_wakes=False))
     assert cli._trade_event_wakes(off, engine) is None  # noqa: SLF001
+
+
+def test_the_run_s_events_name_the_account_of_its_broker(monkeypatch):
+    from pathlib import Path
+
+    from tickr import cli, config
+
+    cfg = config.load(Path(__file__).resolve().parents[2] / "config" / "bot.toml")
+    broker = object()
+    engine = type("E", (), {"wake_detail": lambda self, cid: None, "broker": broker})()
+    received = []
+    monkeypatch.setattr(cli, "TRADE_EVENTS_SOURCE",
+                        lambda *args: received.append(args) or object())
+    wakes = cli._trade_event_wakes(cfg, engine)  # noqa: SLF001
+    assert wakes is not None
+    wakes._make_source()  # noqa: SLF001
+    assert received == [(cfg, broker)]
