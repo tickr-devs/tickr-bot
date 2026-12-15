@@ -193,6 +193,9 @@ class CommandKind(StrEnum):
     # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
     LIVE_ON = "live-on"
     LIVE_OFF = "live-off"  # turn it off again; no step-up, always queued
+    # The open position in `symbol` was sold by hand at the broker: the bot closes its trade
+    # from the broker's own fills (`Engine.hand_sale`), or refuses and says why. Sends nothing.
+    SOLD_BY_HAND = "sold-by-hand"
 
 
 class CommandOutcome(StrEnum):
@@ -719,7 +722,8 @@ class CommandV1:
     requested_at: datetime
     source: str
     # flatten: close just this symbol; cancel-own-orders: cancel just this symbol's working
-    # entries (added 2026-11-26); null = everything; null for every other kind.
+    # entries (added 2026-11-26); null = everything; sold-by-hand: the symbol sold by hand,
+    # always named; null for every other kind.
     symbol: str | None = None
     # stop-bot only (added after version 1 shipped, backlog V4): what to do with open
     # positions; null = the old rule (refused while any trade is open).

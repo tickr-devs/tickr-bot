@@ -166,6 +166,7 @@ COMMAND_ROUTES = {
     "/commands/flatten": CommandKind.FLATTEN,
     "/commands/stop-bot": CommandKind.STOP_BOT,
     "/commands/emergency": CommandKind.EMERGENCY,
+    "/commands/sold-by-hand": CommandKind.SOLD_BY_HAND,
 }
 # Optional on every POST /commands/*: a repeat with the same key returns the first answer.
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -1863,6 +1864,14 @@ class Handler(BaseHTTPRequestHandler):
                         or not SYMBOL_PATTERN.match(body["symbol"])):
                     self._error("bad_request", 'body must be {} or {"symbol": "<TICKER>"} '
                                 "with the ticker in upper case")
+                    return
+                symbol = body["symbol"]
+            elif kind is CommandKind.SOLD_BY_HAND:
+                # The symbol is required: a sale by hand is always of one named position.
+                if (set(body) != {"symbol"} or not isinstance(body["symbol"], str)
+                        or not SYMBOL_PATTERN.match(body["symbol"])):
+                    self._error("bad_request", 'body must be {"symbol": "<TICKER>"} with the '
+                                "ticker in upper case")
                     return
                 symbol = body["symbol"]
             elif kind is CommandKind.STOP_BOT and body:

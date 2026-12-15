@@ -18,12 +18,19 @@ import threading
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
 from typing import Any
 
-from tickr.broker.base import Broker, BrokerError, OrderNotFound, RateLimited, Refused
+from tickr.broker.base import (
+    Broker,
+    BrokerError,
+    BrokerFill,
+    OrderNotFound,
+    RateLimited,
+    Refused,
+)
 from tickr.calendar import CalendarRefused
 from tickr.config import Config, GateResult
 from tickr.engine import chase
@@ -247,6 +254,10 @@ LISTED_KEY = "/listed"
 # An order no broker read can settle, resolved by the operator (`Engine.resolve_order`): the
 # journal row (key: the order; body: the evidence) and the close cause of its trade.
 ORDER_RESOLVED = "order-resolved-by-operator"
+# Shares of a trade sold by hand at the broker (`Engine.hand_sale`, `close_sold_by_hand_row`):
+# the journal row of each adopted broker fill (key: its client order id) and the trade's close
+# cause.
+SOLD_BY_HAND = "sold-by-hand"
 # The fences of one order that only a broker read could clear, cleared when it is resolved.
 _RESOLVED_FENCES = (Fence.ORDER_MISSING, Fence.STATUS_UNKNOWN, Fence.DETAIL_UNREADABLE,
                     Fence.CANCEL_UNKNOWN, Fence.UNKNOWN_ORDER)
@@ -741,6 +752,116 @@ class Engine:
             # One transaction: a crash never leaves resolved orders on an open trade.
             self._close_row(trade, ORDER_RESOLVED)
         return None
+
+    def hand_sale(self, trade_id: str, day: date) -> list[BrokerFill] | str:
+        """Operator command, first half: the broker fills that sold the trade's shares by
+        hand, or why they cannot be named (a refusal; nothing is written). Reads only. Refused
+        unless the trade is open with a quantity-mismatch fence, none of its
+        orders can still act, the broker holds exactly none of the symbol and lists no open
+        order in it, and the SELL fills of the symbol in the broker's history of `day` (New
+        York) that are not ours, filled after the entry's own fill (both times the broker's),
+        add up to exactly what the trade holds by our records (its own exit fills deducted),
+        each with an order id, a price, fees and an order type known here. A read that fails
+        or is partial refuses; so does an entry not filled on `day` (a sale on an earlier day
+        is not read). The caller names one open trade per symbol (`close_sold_by_hand_row`
+        then closes it)."""
+        if not self.store.query("SELECT 1 FROM trades WHERE trade_id = ?", (trade_id,)):
+            return f"{trade_id}: not a trade of ours"
+        trade = self.trade(trade_id)
+        if trade.state is TradeState.CLOSED:
+            return f"{trade_id}: already closed"
+        if not self._has_fence(Fence.QUANTITY_MISMATCH, trade_id):
+            return (f"{trade.symbol}: the broker's quantity agrees with our records, "
+                    "nothing was sold by hand")
+        orders = self.orders(trade_id)
+        live = sorted(o.client_order_id for o in orders if o.live)
+        if live:
+            return (f"{trade.symbol}: our orders {', '.join(live)} can still act; cancel them "
+                    f"in the {self.broker_name} app or wait until they end")
+        expected = self.expected_quantity(orders)
+        try:
+            held = sum((p.quantity for p in self.broker.positions() if p.symbol == trade.symbol),
+                       ZERO)
+            listed = sorted(o.client_order_id for o in self.broker.open_orders()
+                            if o.symbol == trade.symbol)
+            fills = self.broker.fills_today(day)
+        except BrokerError as exc:
+            return f"broker read failed ({type(exc).__name__})"
+        if held != 0:
+            return f"the broker still holds {held} {trade.symbol}"
+        if listed:
+            return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
+                    f"cancel them in the {self.broker_name} app first")
+        # The entry's own fill time, as the broker shows it: hand sales are those after it.
+        entry_ids = {o.client_order_id for o in orders if o.leg is Leg.ENTRY}
+        entry_times = [f.filled_at for f in fills if f.client_order_id in entry_ids]
+        if not entry_times or any(t is None for t in entry_times):
+            return (f"{trade.symbol}: the entry's fill is not in the {self.broker_name} history "
+                    f"of {day}; a sale on another day is not read here")
+        bought_at = min(t for t in entry_times if t is not None)
+        # Every id we hold a row for, adopted hand sales included, so no fill is used twice.
+        ours = set(self.orders_by_id(f.client_order_id for f in fills
+                                     if f.client_order_id is not None))
+        candidates = [f for f in fills
+                      if f.symbol == trade.symbol and f.side.upper() == Side.SELL
+                      and (f.client_order_id is None or f.client_order_id not in ours)]
+        if any(f.client_order_id is None or f.filled_at is None for f in candidates):
+            return (f"{trade.symbol}: a sale in the {self.broker_name} history has no order id "
+                    "or no fill time")
+        hand = [f for f in candidates if f.filled_at is not None and f.filled_at >= bought_at]
+        sold = sum((f.filled_quantity for f in hand), ZERO)
+        if sold != expected:
+            return (f"{trade.symbol}: the {self.broker_name} history shows {sold} sold by hand "
+                    f"since the entry filled, our records hold {expected}")
+        ids = [f.client_order_id for f in hand]
+        if len(set(ids)) != len(ids):  # one order listed twice: not one fill per row
+            return (f"{trade.symbol}: the {self.broker_name} history lists a hand sale's order "
+                    "more than once")
+        if any(f.filled_price is None or f.fees is None for f in hand):
+            return (f"{trade.symbol}: a hand sale's price or fees is unreadable in the "
+                    f"{self.broker_name} history")
+        if any((f.filled_price is not None and f.filled_price <= 0)
+               or (f.fees is not None and f.fees < 0) for f in hand):
+            return (f"{trade.symbol}: a hand sale shows a price of zero or below or negative "
+                    f"fees in the {self.broker_name} history")
+        kinds = {str(t) for t in OrderType}
+        odd = sorted({f.order_type for f in hand if f.order_type not in kinds})
+        if odd:  # its row could not be read back as one of ours
+            return f"{trade.symbol}: a hand sale of an order type not known here ({', '.join(odd)})"
+        return hand
+
+    def close_sold_by_hand_row(self, trade_id: str, fills: list[BrokerFill]) -> None:
+        """Inside the caller's transaction: adopt the hand sale's fills (`hand_sale`) as the
+        trade's exit orders, filled with the broker's figures, and close the trade with cause
+        `sold-by-hand`, so its result and the daily loss count the sale."""
+        trade = self.trade(trade_id)
+        for fill in fills:
+            cid = str(fill.client_order_id)  # `hand_sale` admits only fills with an id
+            self.store.execute(
+                "INSERT INTO orders(client_order_id, trade_id, leg, symbol, side, order_type, "
+                "quantity, send_state, broker_state, filled_quantity, average_fill_price, "
+                "fees_usd, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (cid, trade_id, Leg.EXIT, trade.symbol, Side.SELL, OrderType(fill.order_type),
+                 str(fill.filled_quantity), SendState.ACKNOWLEDGED, OrderState.FILLED,
+                 str(fill.filled_quantity), str(fill.filled_price), str(fill.fees),
+                 self.store.stamp()))
+            self.store.append(SOLD_BY_HAND, {
+                "trade_id": trade_id, "symbol": trade.symbol, "quantity": fill.filled_quantity,
+                "price": fill.filled_price, "fees_usd": fill.fees,
+                "filled_at": None if fill.filled_at is None else fill.filled_at.isoformat(),
+                "broker_client_order_id": fill.client_order_id},
+                key=cid, run_id=self.run_id)
+        # Stops refused only after the shares were gone are explained by the sale: cleared.
+        # One set before the broker showed the sale stays for the operator (`clear-fence`):
+        # the next trade could meet the same refusal.
+        since = {r["name"]: r["set_at_epoch"] for r in self.store.query(
+            "SELECT name, set_at_epoch FROM fences WHERE name IN (?, ?)",
+            (f"{Fence.QUANTITY_MISMATCH}:{trade_id}", f"{Fence.STOP_REJECTED}:{trade_id}"))}
+        mismatch = since.get(f"{Fence.QUANTITY_MISMATCH}:{trade_id}")
+        rejected = since.get(f"{Fence.STOP_REJECTED}:{trade_id}")
+        self._close_row(trade, SOLD_BY_HAND)
+        if rejected is not None and mismatch is not None and rejected >= mismatch:
+            self._unfence_row(Fence.STOP_REJECTED, trade_id)
 
     def _unsettled_by_detail(self, row: OrderRow) -> tuple[OrderDetail | None, str | None]:
         """A fresh Detail read of this order (None: not found) and why it still cannot settle
