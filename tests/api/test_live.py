@@ -16,6 +16,7 @@ from decimal import Decimal
 
 import pytest
 from websockets.exceptions import ConnectionClosed
+from websockets.protocol import Protocol, Side, State
 from websockets.sync.client import connect
 
 from tickr import config
@@ -480,6 +481,61 @@ def test_a_refresh_closes_the_old_tokens_socket_without_a_counted_failure(settin
     assert code == live.ACCESS_EXPIRED and failures(server) == 0
     with open_live(server, doc(payload)["access_token"]) as ws:
         frames(ws, "hello")
+
+
+def raced_close(settings, request=None):
+    """Run one socket, past its upgrade, whose device check finds the token retired while the
+    server has just asked it to close with 4401 (a refresh). `request`, if given, is a frame the
+    app sends first. The close code the app receives, and the routes the socket ran."""
+    server_end, app_end = socket.socketpair()
+    protocol = Protocol(Side.SERVER, state=State.OPEN)  # a socket past its upgrade
+    holder, ran = {}, []
+
+    def authorize():
+        holder["connection"].close_soon(live.Closing(live.ACCESS_EXPIRED, "renewed"))
+        return live.Closing(live.REVOKED, "this socket's token is no longer the device's")
+
+    def call(method, target, key, body):
+        ran.append((method, target))
+        return live.Answer(200, b"{}")
+
+    peer = live.Peer("iPhone", None, call, authorize, lambda _: False, lambda *_: True)
+    connection = live.Connection(server_end, protocol, peer, settings.live, lambda: T0, "e1")
+    holder["connection"] = connection
+    app = Protocol(Side.CLIENT, state=State.OPEN)
+    if request is not None:
+        app.send_text(json.dumps(request).encode())
+        app_end.sendall(b"".join(app.data_to_send()))
+    with redirect_stderr(io.StringIO()):
+        runner = threading.Thread(target=connection.run)
+        runner.start()
+        runner.join(WAIT)
+    assert not runner.is_alive()
+    app_end.settimeout(WAIT)
+    while app.close_rcvd is None:
+        data = app_end.recv(65536)
+        assert data, "the socket ended without a close frame"
+        app.receive_data(data)
+    server_end.close()
+    app_end.close()
+    return app.close_rcvd.code, ran
+
+
+def test_a_recheck_racing_the_servers_own_close_gives_the_servers_cause(settings):
+    """A refresh retires the old token, then asks its sockets to close with 4401; a re-check
+    that read the device list in between sees only a token that is no longer the device's
+    (4403). The close the server asked for names the real cause, so it is the one sent."""
+    code, ran = raced_close(settings)
+    assert code == live.ACCESS_EXPIRED and ran == []
+
+
+def test_a_command_checked_during_the_servers_own_close_gives_its_cause_and_never_runs(settings):
+    """The same race at the check before a command: the command is refused, never run, and
+    the socket closes with the cause the server asked for."""
+    settings = fast(settings, auth_recheck_seconds=Decimal("60"))  # only the command checks
+    code, ran = raced_close(settings, dict(type="request", id="c1", method="POST",
+                                           path="/commands/flatten", key="k1", body={}))
+    assert code == live.ACCESS_EXPIRED and ran == []
 
 
 def test_the_socket_closes_when_its_access_token_expires(settings, signed_in):
