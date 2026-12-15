@@ -804,7 +804,7 @@ class ApiServer(ThreadingHTTPServer):
         return StatusResponseV1(
             served_at=now,
             status=None if status is None else contract.served_status(
-                status, self._run_facts(), self._position_closes()),
+                status, self._run_facts(), self._position_closes(), self._mismatches()),
             age_seconds=age,
             stale=stale,
             unavailable_cause=cause,
@@ -829,6 +829,14 @@ class ApiServer(ThreadingHTTPServer):
         only: the positions then show no close)."""
         try:
             return self.history.position_closes()
+        except (HistoryUnavailable, sqlite3.Error):
+            return ()
+
+    def _mismatches(self) -> tuple[contract.PositionMismatchV1, ...]:
+        """The positions the broker disagrees on, from the bot's database; none when it cannot
+        be read (display only: the positions then ask nothing)."""
+        try:
+            return self.history.position_mismatches()
         except (HistoryUnavailable, sqlite3.Error):
             return ()
 

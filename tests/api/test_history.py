@@ -785,3 +785,27 @@ def test_position_closes_name_the_step_of_every_close_under_way_or_stuck(paths):
 
 def test_no_database_serves_no_closes(paths):
     assert History(paths).position_closes() == ()
+
+
+def test_position_mismatches_name_both_quantities_of_every_fenced_open_trade(paths):
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        for trade, cause in (("sold", "broker holds 0, Detail says 10"),
+                             ("odd", "a cause in another shape")):
+            _trade_rows(store, run, trade, None, "12.34", None, "11.90", "10")
+            store.execute(
+                "INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                (f"quantity-mismatch:{trade}", cause, OPEN.isoformat(), OPEN.timestamp()))
+        _trade_rows(store, run, "quiet", None, "12.34", None, "11.90", "10")
+    _trade(store, run, "closed", OPEN + timedelta(minutes=5))
+    with store.transaction():  # a fence left over from a trade closed since names nothing
+        store.execute("INSERT INTO fences(name, cause, set_at, set_at_epoch) VALUES (?, ?, ?, ?)",
+                      ("quantity-mismatch:closed", "broker holds 0, Detail says 10",
+                       OPEN.isoformat(), OPEN.timestamp()))
+    assert History(paths).position_mismatches() == (
+        contract.PositionMismatchV1("ABCD", Decimal("10"), Decimal("0")),)
+
+
+def test_no_database_serves_no_mismatches(paths):
+    assert History(paths).position_mismatches() == ()

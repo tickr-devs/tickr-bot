@@ -572,6 +572,18 @@ class PositionCloseV1:
 
 
 @dataclass(frozen=True)
+class PositionMismatchV1:
+    """An open position whose quantity at the broker disagrees with the bot's records
+    (`ServedStatusV1.mismatches`): its trade's quantity-mismatch fence is on."""
+
+    symbol: str
+    quantity: Decimal  # shares the bot's records hold (the fence's `expected`)
+    # Shares the broker holds (the fence's `held`); 0 means none: the apps then ask whether the
+    # position was sold by hand (command `sold-by-hand`).
+    broker_quantity: Decimal
+
+
+@dataclass(frozen=True)
 class ServedStatusV1(StatusV1):
     """The bot's status as GET /status serves it: status.json with the facts of the same run
     from the run facts file."""
@@ -596,6 +608,10 @@ class ServedStatusV1(StatusV1):
     # bot's database when the status is served (status.json keeps the shape an older reader
     # accepts); empty while none is, and when the database cannot be read.
     closes: tuple[PositionCloseV1, ...] = _added_later(())
+    # Added after v1 shipped: every open position whose broker quantity disagrees with the
+    # bot's records, read from the bot's database like `closes`; empty while none does, and
+    # when the database cannot be read.
+    mismatches: tuple[PositionMismatchV1, ...] = _added_later(())
 
 
 def _init_values(document: Any, cls: type) -> dict[str, Any]:
@@ -610,9 +626,10 @@ def _served_trade(trade: Trade, versions: Mapping[str, str]) -> ServedTradeV1:
 
 
 def served_status(status: StatusV1, facts: RunFactsV1 | None,
-                  closes: tuple[PositionCloseV1, ...] = ()) -> ServedStatusV1:
-    """`status` with the facts of its own run (none when `facts` is missing or of another run)
-    and the closes under way."""
+                  closes: tuple[PositionCloseV1, ...] = (),
+                  mismatches: tuple[PositionMismatchV1, ...] = ()) -> ServedStatusV1:
+    """`status` with the facts of its own run (none when `facts` is missing or of another run),
+    the closes under way and the positions the broker disagrees on."""
     if facts is None or status.run_id is None or facts.run_id != status.run_id:
         facts = None
     versions = ({} if facts is None else
@@ -627,7 +644,7 @@ def served_status(status: StatusV1, facts: RunFactsV1 | None,
         "realized_loss_week_usd": None if facts is None else facts.realized_loss_week_usd,
         "stop_out_streak": None if facts is None else facts.stop_out_streak,
         "broker_name": None if facts is None else facts.broker_name,
-        "closes": closes})
+        "closes": closes, "mismatches": mismatches})
 
 
 # ---------------------------------------------------------------- account written by the bot
