@@ -33,6 +33,7 @@ from tickr.api.contract import (
     BotState,
     ChartBarV1,
     ChartInterval,
+    ChartLiveResponseV1,
     ChartRange,
     ChartSession,
     ChartV1,
@@ -863,6 +864,21 @@ def documents() -> dict[str, object]:
                 ("12.10", "12.18", "12.05", "12.16", "3120"),
                 ("12.16", "12.31", "12.15", "12.30", "5410"),
                 ("12.30", "12.52", "12.28", "12.47", "182300"))))),
+        # ABCD at 09:31:40 New York: 09:29 (pre-market) and 09:30 closed (09:29 from the
+        # stream's own bar, 09:30 still folded from trades), 09:31 in progress.
+        "chart-live-response-v1": ChartLiveResponseV1(
+            datetime(2026, 11, 16, 14, 31, 40, tzinfo=UTC), "ABCD",
+            datetime(2026, 11, 16, 14, 31, 39, 600000, tzinfo=UTC), (
+                ChartBarV1(datetime(2026, 11, 16, 14, 29, tzinfo=UTC), Decimal("12.40"),
+                           Decimal("12.44"), Decimal("12.38"), Decimal("12.43"),
+                           Decimal("8120"), True, ChartSession.PRE),
+                ChartBarV1(datetime(2026, 11, 16, 14, 30, tzinfo=UTC), Decimal("12.43"),
+                           Decimal("12.58"), Decimal("12.41"), Decimal("12.55"),
+                           Decimal("61200"), False, ChartSession.REGULAR)),
+            ChartBarV1(datetime(2026, 11, 16, 14, 31, tzinfo=UTC), Decimal("12.55"),
+                       Decimal("12.61"), Decimal("12.52"), Decimal("12.60"), Decimal("20450"),
+                       False, ChartSession.REGULAR),
+            datetime(2026, 11, 16, 14, 32, tzinfo=UTC)),
         "chart-v1.empty": ChartV1("ABCD", ChartInterval.D1, ChartRange.Y1, "massive",
                                   datetime(2026, 11, 16, 14, 41, 2, 250000, tzinfo=UTC),
                                   "no 1d bars from massive for ABCD in range 1y", ()),

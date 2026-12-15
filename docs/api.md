@@ -389,6 +389,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/days/<YYYY-MM-DD>` | `200` `day-v1`: trades closed that New York date (with prices after the exit and overshoot) and the symbols with captured M1 bars that start on that date. A date without records answers with empty lists. |
 | GET | `/bars?symbol=<ticker>&date=<YYYY-MM-DD>` | `200` `bars-v1`: captured M1 bars of one symbol that start on that New York date, oldest first. A day's capture file also holds bars of the sessions before it (the session's first reads reach back `[market_data] bars_per_symbol` minutes); those are left out here (the simulations still read them as history). |
 | GET | `/chart?symbol=<ticker>&interval=<1m\|5m\|30m\|1h\|1d\|1w\|1mo>&range=<1d\|5d\|1m\|3m\|1y>` | `200` `chart-v1`: candles of any US stock from market data; `400`, `503` `unavailable`. |
+| GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
@@ -624,7 +625,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {names}; the bars' `chart_bar_outside_sessions` {symbol, time, day},
   `chart_bar_session_differs` {symbol, time, provider, calendar}, `chart_bars_out_of_order`
   {symbol}, `chart_too_few_sessions` {count, days, day}, `chart_request_too_short` {count, day},
-  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count};
+  `chart_daily_out_of_order` {symbol, day}, `chart_year_too_many_bars` {count}, `chart_live_full` {count}, `chart_live_wants_unwritten` {detail}, `chart_live_none`, `chart_live_invalid` {detail}, `chart_live_stale`;
 - the AI advisor: `no_advisor_runs`, `proposals_unreadable` {error}, an unreadable run's
   `run_folder_misnamed`, `run_folder_unreadable` {error}, `run_file_missing` {file},
   `run_file_invalid` {file, error}, `run_file_wrong_schema` {file, schema}; a refused answer's
@@ -1852,6 +1853,34 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
   `503` with the cause. `tickr demo` serves its simulated world here (regular session only).
 - Delayed data (`delay_minutes` not 0), a failed read or a calendar refusal is `503 unavailable`
   with the cause.
+
+### GET /chart/live (read-only, the bot's stream)
+
+The newest minutes of one symbol, for the chart's last candles: GET /chart reads Massive's REST
+aggregates, which trail the market by a minute or two, and Massive allows one stocks WebSocket
+per account, which the bot holds. Code: `src/tickr/api/chart_live.py` (API) and
+`src/tickr/runtime/chart_live.py` (bot); settings: `[chart] live_*`.
+
+- Each answer records that the symbol is asked for now. The API writes
+  `<data_dir>/<live_dir>/wants.json` (`chart-wants-v1`: each symbol with the time of its last ask)
+  when a symbol is new there and at most every `live_write_seconds` otherwise. A new symbol while
+  `live_max_symbols` others were asked for within `live_want_seconds` is `503`.
+- A thread of the bot, every `live_write_seconds`, follows the symbols asked for within
+  `live_want_seconds` on its stream with their trades, and writes `<live_dir>/minutes.json`
+  (`chart-live-v1`) every pass (empty while nothing is charted, so `written_at` says it runs): each symbol's minute in progress, folded from its trades
+  (a trade that sets no high or low counts its size only, the watched stop's rule), and its last
+  `live_closed_minutes` closed minutes. A minute becomes the stream's own minute bar (`AM`) when
+  that arrives (`final`). A wants file that is unreadable or names more than `live_max_symbols`
+  symbols is no wants (journaled `chart-live-failed`). While the stream's trades and quotes lag
+  more than `live_max_lag_seconds` (below `[massive] discovery_follow_max_lag_seconds`), the chart
+  follows nothing and drops its trades until they catch up (journaled `chart-live-lagging` once
+  per stretch): the stops read the same stream. Nothing in it reaches a decision.
+- The answer: `closed` (oldest first; a /chart 1m candle with the same `start` is replaced by
+  it), `forming` (null before the minute's first trade) and `forming_ends_at`, placed in their
+  sessions as /chart's candles. The apps watch it on the live socket (`[api]
+  live_fast_watch_paths`), so a trade reaches the candle within about `live_write_seconds` +
+  `live_fast_watch_seconds`. Coarser intervals are built by the apps from these minutes over the
+  candle /chart gave.
 
 ### GET /performance (read-only)
 
