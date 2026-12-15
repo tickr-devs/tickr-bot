@@ -266,6 +266,15 @@ def _closing(step: contract.CloseStep, sold: str,
         (contract.PositionCloseV1(POSITION.symbol, step, Decimal(sold), since),)))
 
 
+def _sold_by_hand() -> contract.StatusResponseV1:
+    fence = contract.Fence("quantity-mismatch:t1", T0, "broker holds 0, Detail says 10",
+                           "quantity_mismatch", {"held": "0", "expected": "10"})
+    st = status(fences=(fence,))
+    return replace(_response(st, Decimal("2.000"), False), status=contract.served_status(
+        st, run_facts(st.run_id or "", st.written_at), (),
+        (contract.PositionMismatchV1(POSITION.symbol, POSITION.quantity, Decimal("0")),)))
+
+
 def documents() -> dict[str, object]:
     minimal = status(entry_block=None, fences=(), position=None, trades_today=(),
                      recent_commands=(), run_id=None, result_today_gross_usd=Decimal("0"),
@@ -303,6 +312,9 @@ def documents() -> dict[str, object]:
         "status-response-v1.close-selling": _closing(contract.CloseStep.SELLING, "4", None),
         # The broker refused the closing order: the stop is placed again, the close waits.
         "status-response-v1.close-refused": _closing(contract.CloseStep.REFUSED, "0", T0),
+        # The position was sold by hand in the broker's app: the broker holds none of it, the
+        # trade's quantity-mismatch fence is on, and the apps ask whether it was sold by hand.
+        "status-response-v1.sold-by-hand": _sold_by_hand(),
         # Stopped with a position left open (mode leave_open): the last status the bot wrote,
         # stale now, still lists the position as of the last broker read.
         "status-response-v1.stopped-left-open": _response(status(

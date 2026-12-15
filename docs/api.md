@@ -779,6 +779,14 @@ closing orders filled so far; `since` is when the stuck step's fence was set, `n
 the close released it on purpose. A close that filled completely removes the position; its trade
 is then in `trades_today`.
 
+GET /status also serves `mismatches` (added after version 1 shipped; GET /status only, read from
+the bot's database like `closes`; empty while none is, and when the database cannot be read):
+`[{symbol, quantity, broker_quantity}]`, one per open position whose trade has a
+`quantity-mismatch` fence on: `quantity` is what the bot's records hold (the fence's `expected`),
+`broker_quantity` what the broker holds (its `held`). A fence cause in another shape is left out;
+the fence itself still shows in `fences`. `broker_quantity` `"0"` means the broker holds none:
+the apps ask whether the position was sold by hand and send `sold-by-hand` on a yes.
+
 ### GET /quotes
 
 `quotes` is the bot's `quotes-v1` file: `{written_at, quotes: [{symbol, bid, ask, quoted_at,
