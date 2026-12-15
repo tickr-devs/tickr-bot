@@ -433,7 +433,8 @@ class Service:
         for every open trade, or only those of `symbol`. Refused when `symbol` has no open
         trade, while a close of a chosen trade waits for the operator, and outside the
         regular session when a regular trade is among them (no closing MARKET order is sent
-        then; the stops stay). Extended-hours trades close by LIMIT in their window."""
+        then; the stops stay). Extended-hours trades close by LIMIT in their window, and are
+        refused while that window is not the one open now."""
         engine = self.engine
         trades = [t for t in engine.trades() if symbol is None or t.symbol == symbol]
         if symbol is not None and not trades:
@@ -451,7 +452,14 @@ class Service:
                 f"sent (fence market-closed); the stop stays: close it in the {engine.broker_name} "
                 "app, or clear the fence in the regular session")
         # Only a regular trade closes by MARKET; an extended-hours trade closes by LIMIT in its
-        # own window (risk.extended_exit), which the regular session's hours do not refuse.
+        # own window (risk.extended_exit), so it is refused only while that window is not the
+        # one open now (nothing would be sent, and the request would carry into a later one).
+        outside = [f"{t.trade_id} ({cause})" for t in trades
+                   if (cause := engine.window_refusal(t)) is not None]
+        if outside:
+            return api.CommandOutcome.REFUSED, (
+                f"no closing order is sent now for {', '.join(outside)}; close the position "
+                f"in the {engine.broker_name} app")
         regular = [t for t in trades if t.trading_window is WindowKind.REGULAR]
         closed = engine.close_refusal() if regular else None
         if closed is not None:
