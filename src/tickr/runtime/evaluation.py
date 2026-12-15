@@ -86,7 +86,9 @@ HISTORY_RELOADED = "history-reloaded"
 PROTECT_FIRST = "protect-first"
 CANDIDATES_LATE = "candidates-late"
 REMAINDER = "evaluation-remainder"
-Remainder = tuple[datetime, dict[str, Quote | None], Decimal | None]
+REMAINDER_SLICED = "remainder-sliced"
+# The put-aside row's key, its bar, the saved quotes of its symbols and the loss budget.
+Remainder = tuple[str, datetime, dict[str, Quote | None], Decimal | None]
 
 
 class CandidateSource(Protocol):
@@ -223,18 +225,20 @@ class Evaluator:
                     filled_at=_first_fill_seen(self.engine, entry.client_order_id))
         return views
 
-    def _pending_remainder(self) -> Remainder | None:  # bar, saved quotes, loss budget
-        """The latest protect-first remainder not yet evaluated (survives restarts)."""
+    def _pending_remainder(self) -> Remainder | None:
+        """The latest put-aside remainder (protect-first, or the part a remainder's slice left)
+        not yet evaluated (survives restarts)."""
         # The newest such row only, found by SQL, not by decoding every stop ever (T17).
         latest = self.engine.store.query(
-            "SELECT key, body FROM journal WHERE kind = ? AND json_extract(body, '$.stage') = ? "
+            "SELECT key, body FROM journal WHERE kind = ? "
+            "AND json_extract(body, '$.stage') IN (?, ?) "
             "AND json_array_length(json_extract(body, '$.remaining')) > 0 "
-            "ORDER BY seq DESC LIMIT 1", (EVALUATION_STOPPED, PROTECT_FIRST))
+            "ORDER BY seq DESC LIMIT 1", (EVALUATION_STOPPED, PROTECT_FIRST, REMAINDER_SLICED))
         if not latest or self.engine.store.journal(REMAINDER, latest[0]["key"]):
             return None
         body = json.loads(latest[0]["body"])
         budget = body.get("loss_budget_usd")
-        return (datetime.fromisoformat(body["bar_start"]),
+        return (latest[0]["key"], datetime.fromisoformat(body["bar_start"]),
                 {s: _quote(s, body["quotes"].get(s)) for s in body["remaining"]},
                 None if budget is None else Decimal(budget))
 
@@ -316,13 +320,17 @@ class Evaluator:
         """The minute's candidates, as many groups as one slice starts: the rest wait for the
         next pass of the same minute (the loop's broker work and the watched stops' checks come
         first)."""
-        deadline = (None if self.monotonic is None else self.monotonic()
-                    + float(self.config.runtime.evaluation_slice_seconds))
         left: list[str] = []
         stopped = self._run(symbols, bar_start, session_open, self._positions(), late=None,
-                            deadline=deadline, left=left)
+                            deadline=self._deadline(), left=left)
         if left and not stopped:
             self._sliced = (bar_start, left)
+
+    def _deadline(self) -> float | None:
+        """When this pass's slice ends (monotonic), or None: no clock, one pass."""
+        if self.monotonic is None:
+            return None
+        return self.monotonic() + float(self.config.runtime.evaluation_slice_seconds)
 
     def _late(self) -> None:
         """The candidates of the waiting minute were never evaluated, or a slice left some:
@@ -342,11 +350,12 @@ class Evaluator:
 
     def _finish_remainder(self, now: datetime) -> None:
         assert self._remainder is not None
-        bar_start, quotes, self._budget = self._remainder  # that minute's room, not today's now
+        # That minute's room, not today's now.
+        key, bar_start, quotes, self._budget = self._remainder
         self._remainder = None
         symbols = list(quotes)
         with self.engine.store.transaction():  # before the records: never twice
-            self.engine.store.append(REMAINDER, {"symbols": symbols}, key=bar_start.isoformat(),
+            self.engine.store.append(REMAINDER, {"symbols": symbols}, key=key,
                                      run_id=self.engine.run_id)
         try:
             deciding = decision_session(self.calendar.day_at(bar_start), bar_start, self.config)
@@ -362,7 +371,21 @@ class Evaluator:
             return
         self._session, session_open = deciding
         self._session_open = session_open
-        self._run(symbols, bar_start, session_open, self._positions(), late=quotes)
+        left: list[str] = []
+        stopped = self._run(symbols, bar_start, session_open, self._positions(), late=quotes,
+                            deadline=self._deadline(), left=left)
+        if left and not stopped:
+            # The slice's end: the rest is put aside again, under its own key, for the next
+            # passes (its own `evaluation-remainder` row then, so a restart never records twice).
+            rest = {s: quotes[s] for s in left}
+            sliced = f"{bar_start.isoformat()}/{len(left)}"  # fewer left each time: unique
+            with self.engine.store.transaction():
+                self.engine.store.append(EVALUATION_STOPPED, {
+                    "bar_start": bar_start.isoformat(), "stage": REMAINDER_SLICED,
+                    "remaining": left, "quotes": {s: _quote_body(q) for s, q in rest.items()},
+                    "loss_budget_usd": None if self._budget is None else str(self._budget)},
+                    key=sliced, run_id=self.engine.run_id)
+            self._remainder = (sliced, bar_start, rest, self._budget)
 
     def _run(self, ordered: list[str], bar_start: datetime, session_open: datetime,
              positions: dict[str, PositionView], late: dict[str, Quote | None] | None,
@@ -517,7 +540,7 @@ class Evaluator:
                 "loss_budget_usd": None if self._budget is None else str(self._budget)},
                 key=bar_start.isoformat(), run_id=self.engine.run_id)
         if remaining:
-            self._remainder = (bar_start, quotes, self._budget)
+            self._remainder = (bar_start.isoformat(), bar_start, quotes, self._budget)
 
     def _history(self, read: HistoryRead, symbol: str,
                  today: date) -> tuple[str | None, SessionHistory | None]:

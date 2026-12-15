@@ -604,6 +604,77 @@ def test_candidates_a_minute_has_no_time_for_are_late_never_on_the_next_bar(tmp_
     assert {c.bars[-1].start.minute for c in rig.strategy.seen[20:]} == {35}
 
 
+FORTY_FIVE = [f"S{i:02d}" for i in range(45)]
+
+
+def slicing(tmp_path: Path) -> Rig:
+    """45 candidates, one group (symbols_per_pass, 20) per 2 s slice; the first pass is done."""
+    rig = Rig(tmp_path)
+    for symbol in FORTY_FIVE:
+        rig.symbol(symbol)
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert len(rig.strategy.seen) == 20
+    return rig
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_an_entry_in_a_later_slice_puts_aside_exactly_the_candidates_not_evaluated(tmp_path):
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen[20:]] == ["S20"]
+    (aside,) = rig.store.journal(EVALUATION_STOPPED)
+    assert (aside.body["stage"], aside.body["remaining"]) == ("protect-first", FORTY_FIVE[21:])
+    protect(rig)
+    # The remainder goes in slices too (S21..S40, then S41..S44); the candidates' own slices
+    # never resume.
+    for _ in range(3):
+        rig.now += timedelta(seconds=3)
+        rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen] == FORTY_FIVE  # each once, none lost
+    assert len(rig.engine.trades()) == 1
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+    stages = [(r.body["stage"], r.body.get("remaining")) for r in
+              rig.store.journal(EVALUATION_STOPPED)]
+    assert stages == [("protect-first", FORTY_FIVE[21:]), ("remainder-sliced", FORTY_FIVE[41:])]
+    assert [r[0] for r in records(rig)] == FORTY_FIVE
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_sliced_remainder_left_at_a_restart_is_still_recorded_once(tmp_path):
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    protect(rig)
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # the remainder's first slice: S21..S40
+    clock = rig.evaluator.monotonic
+    rig.evaluator = restarted(rig)
+    rig.evaluator.monotonic = clock
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # S41..S44 from the saved row
+    assert [r[0] for r in records(rig)] == FORTY_FIVE
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+
+
+def test_a_failed_read_in_a_later_slice_stops_the_minute(tmp_path):
+    rig = slicing(tmp_path)
+    rig.source.delay_bars(D(15))
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    (stop,) = rig.store.journal(EVALUATION_STOPPED)
+    assert stop.body["stage"] == "bars"
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # no later pass goes on with the list
+    stages = [r.body["stage"] for r in rig.store.journal(EVALUATION_STOPPED)]
+    assert stages == ["bars"] and len(rig.strategy.seen) == 20
+
+
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
     rig = Rig(tmp_path)
     symbols = [f"S{i:02d}" for i in range(25)]
@@ -948,7 +1019,8 @@ def test_outside_every_deciding_session_nothing_is_evaluated(tmp_path):
 def test_a_remainder_of_a_bar_in_no_deciding_session_is_journaled_not_evaluated(tmp_path):
     rig = Rig(tmp_path)  # the extended windows off: 17:00 is in no deciding session
     bar_start = datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK)
-    rig.evaluator._remainder = (bar_start, {"ABC": None}, None)  # noqa: SLF001
+    rig.evaluator._remainder = (bar_start.isoformat(), bar_start, {"ABC": None},  # noqa: SLF001
+                               None)
     rig.evaluator._finish_remainder(bar_start + timedelta(minutes=1))  # noqa: SLF001
     row = rig.store.journal(EVALUATION_STOPPED)[-1]
     assert (row.body["stage"], row.body["symbols"], row.body["error"]) == (
