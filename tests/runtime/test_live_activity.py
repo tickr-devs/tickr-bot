@@ -1182,6 +1182,30 @@ def test_the_card_is_renewed_before_the_eight_hour_limit(cfg, store, environ):  
     assert _aps(calls[0])["content-state"]["positions"]
 
 
+def test_an_ended_cards_update_token_takes_no_push_after_the_end(cfg, store, environ):  # noqa: F811
+    """A renewal ends the card and starts a new one seconds later; the new activity's update token
+    reaches the bot only when the app registers it. Meanwhile no update goes to the ended card's
+    token (it is dropped from the store with the end), so no update can win over the end on the
+    phone; the change waits and goes to the new token once registered."""
+    renew = 27000
+    world = _day_world(cfg, store, environ, renew=renew)
+    world.now.at = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)  # 04:00 ET
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    event, calls = world.look(renew, positions=(POSITION,))
+    assert (event, [_token(c) for c in calls]) == (Event.END, [UPDATE_TOKEN])
+    held = {t.token for t in world.store.read().values()}
+    assert UPDATE_TOKEN not in held and START_TOKEN in held
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    for _ in range(3):  # a change, and the keep-alive's time: nothing reaches the old token
+        _, calls = world.look(world.cfg.live_activity.keepalive_seconds, positions=(POSITION, ),
+                              result_today_net_usd=Decimal(len(world.wire.calls)))
+        assert UPDATE_TOKEN not in [_token(c) for c in calls]
+    new_update = "c9" * 32
+    _register(world, PushTokenKind.ACTIVITY_UPDATE, new_update, world.now.at)
+    event, calls = world.look(positions=(POSITION,), result_today_net_usd=Decimal("99"))
+    assert (event, [_token(c) for c in calls]) == (Event.UPDATE, [new_update])
+
+
 def test_renewal_off_never_ends_a_live_card(cfg, store, environ):  # noqa: F811
     world = _day_world(cfg, store, environ, renew=0)
     world.look(positions=(POSITION,))
