@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import logging
 from collections import deque
+from decimal import Decimal
 from typing import Any
 
 import pytest
 
-from tests.broker.test_webull_broker import CAPABILITIES, PREFIXES
+from tickr.broker.base import BrokerCapabilities
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.webull import (
     AdapterConfigError,
@@ -30,6 +31,8 @@ from tickr.broker.webull.wire import (
 )
 from tickr.config import GateResult
 
+CAPABILITIES = BrokerCapabilities("Webull", 32, Decimal("0.01"), True)
+PREFIXES = ("ap-", "probe-")
 CONFIGURED = "CANARY-OLD-1100"
 NEW = "CANARY-NEW-4410"
 OTHER = "CANARY-OTHER-5520"
@@ -209,9 +212,21 @@ def test_a_full_accounts_window_sends_no_re_read():
     assert t.lists() == 1 and t.account_id == CONFIGURED
 
 
+class Recorded:
+    """A transport that cannot name another account (a recorded one)."""
+
+    def send(self, route: Route, params: dict[str, Any]) -> WireResponse:
+        raise AssertionError("nothing is sent")
+
+    def is_own_account(self, account_id: str) -> bool:
+        return account_id == CONFIGURED
+
+
 def test_a_recorded_transport_has_no_account_to_choose():
-    from tests.broker.test_webull_broker import broker as plain
-    b, _, _ = plain()
+    b = WebullBroker(Recorded(), RequestBudget(RouteLimit(30, 60, 60)), 3, CAPABILITIES,
+                     PREFIXES, lambda: GateResult(True, "test: open"), history_max_pages=3,
+                     history_fill_max_pages=3, cash_activities_max_pages=3,
+                     account_relist_seconds=60.0)
     assert b.traded_account() is None
     with pytest.raises(AdapterConfigError):
         b.resolve_account()
