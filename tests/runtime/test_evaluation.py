@@ -320,12 +320,17 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
     rig.evaluator = restarted(rig)  # the budget comes back from the journal row too
     rig.evaluator.strategy = rig.strategy
     rig.now += timedelta(seconds=20)
+    # After the restart the minute's positions' phase runs first (today's room), then the
+    # remainder with its own minute's room.
     rig.evaluator.tick(Market(list(BREAKOUT)))
-    assert [c.loss_budget_usd for c in rig.strategy.seen] == [D(50), D(50), D(50)]
+    rig.evaluator.tick(Market(list(BREAKOUT)))
+    assert [(c.symbol, c.loss_budget_usd) for c in rig.strategy.seen] == [
+        ("ABC", D(50)), ("ABC", D(20)), ("DEF", D(50)), ("GHI", D(50))]
     assert evaluation.daily_loss_room(rig.engine, CFG, rig.now) == D(20)  # not used late
     rig.evaluator.desk.log.close()
     late = load_records([rig.dir / MONDAY.isoformat() / "decisions.jsonl"])
-    assert [(r.symbol, r.decision.quantity, r.admission) for r in late] == [
+    assert [(r.symbol, r.decision.quantity, r.admission) for r in late if r.symbol != "ABC"
+            or r.admission == "taken"] == [
         ("ABC", D(10), "taken"), ("DEF", D(10), "not_evaluated"),
         ("GHI", D(10), "not_evaluated")]
 
@@ -334,14 +339,15 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
 def test_a_remainder_freed_after_the_next_bar_still_uses_its_own_bar(tmp_path):
     rig = breakout(tmp_path)
     protect(rig)
-    rig.now += timedelta(minutes=2)  # 09:37:20: the 09:35 bar has completed meanwhile
-    rig.evaluator.tick(Market(list(BREAKOUT)))
-    assert [c.bars[-1].start.strftime("%H:%M") for c in rig.strategy.seen[1:]] == [
-        "09:34", "09:34"]
-    rig.evaluator.tick(Market(list(BREAKOUT)))  # the next pass evaluates the current minute
+    rig.now += timedelta(minutes=2)  # 09:37:20: later bars have completed meanwhile
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # the new minute's position first
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the remainder, on its own bar
+    assert [(c.symbol, c.bars[-1].start.strftime("%H:%M")) for c in rig.strategy.seen[1:]] == [
+        ("ABC", "09:35"), ("DEF", "09:34"), ("GHI", "09:34")]
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the current minute's candidates
     assert records(rig) == [
-        ("ABC", "09:34", "taken"), ("DEF", "09:34", "not_evaluated"),
-        ("GHI", "09:34", "not_evaluated"), ("ABC", "09:35", "refused"),
+        ("ABC", "09:34", "taken"), ("ABC", "09:35", "refused"),
+        ("DEF", "09:34", "not_evaluated"), ("GHI", "09:34", "not_evaluated"),
         ("DEF", "09:35", "refused"), ("GHI", "09:35", "refused")]
 
 
@@ -351,12 +357,13 @@ def test_a_remainder_is_recorded_once_across_restarts(tmp_path):
     protect(rig)
     rig.evaluator = restarted(rig)  # restart before the remainder ran: it is not lost
     rig.now += timedelta(seconds=20)
-    rig.evaluator.tick(Market(list(BREAKOUT)))
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # the restarted minute's position first
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the remainder
     rig.evaluator = restarted(rig)  # restart after: it is not run again
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(list(BREAKOUT)))
     assert [r[:2] for r in records(rig)] == [
-        ("ABC", "09:34"), ("DEF", "09:34"), ("GHI", "09:34"),
+        ("ABC", "09:34"), ("ABC", "09:34"), ("DEF", "09:34"), ("GHI", "09:34"),
         ("ABC", "09:35"), ("DEF", "09:35"), ("GHI", "09:35")]
 
 
@@ -554,9 +561,10 @@ class Ticking(Scripted):
 
 
 def sliced(rig: Rig, cost: float) -> list[float]:
-    """The rig's evaluator timed by a clock each evaluation moves by `cost` seconds."""
+    """The rig's evaluator timed by a clock each evaluation moves by `cost` seconds (a hair
+    more, so a whole group reaches the slice's end whatever the float sums)."""
     clock = [0.0]
-    rig.strategy = Ticking(clock, cost)
+    rig.strategy = Ticking(clock, cost * (1 + 1e-9))
     rig.evaluator.strategy = rig.strategy
     rig.evaluator.monotonic = lambda: clock[0]
     return clock
@@ -655,11 +663,65 @@ def test_a_sliced_remainder_left_at_a_restart_is_still_recorded_once(tmp_path):
     clock = rig.evaluator.monotonic
     rig.evaluator = restarted(rig)
     rig.evaluator.monotonic = clock
-    rig.now += timedelta(seconds=3)
+    rig.evaluator._last_bar = NOW.replace(second=0) - timedelta(minutes=1)  # noqa: SLF001
+    rig.now += timedelta(seconds=3)  # (its minute's positions' phase is done)
     rig.evaluator.tick(Market(FORTY_FIVE))  # S41..S44 from the saved row
     assert [r[0] for r in records(rig)] == FORTY_FIVE
     assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
         FORTY_FIVE[21:], FORTY_FIVE[41:]]
+
+
+def remainder_in_slices(tmp_path: Path) -> Rig:
+    """S20 is entered on the second pass; its remainder (S21..S44) has done one slice."""
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    protect(rig)
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen[21:]] == FORTY_FIVE[21:41]
+    return rig
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_new_minutes_position_goes_before_a_remainder_still_in_slices(tmp_path):
+    rig = remainder_in_slices(tmp_path)
+    rig.now += timedelta(minutes=1)  # 09:36:26: the 09:35 minute is due
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    (position,) = rig.strategy.seen[41:]
+    assert position.symbol == "S20" and position.position is not None
+    assert position.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M") == "09:35"
+    rig.evaluator.tick(Market(FORTY_FIVE))  # the remainder's last slice, on its own bar
+    assert [c.symbol for c in rig.strategy.seen[42:]] == FORTY_FIVE[41:]
+    assert {c.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M")
+            for c in rig.strategy.seen[42:]} == {"09:34"}
+    rig.evaluator.tick(Market(FORTY_FIVE))  # then the 09:35 candidates, in slices
+    assert [c.symbol for c in rig.strategy.seen[46:]] == [
+        s for s in FORTY_FIVE if s != "S20"][:20]
+    taken = [r for r in records(rig) if r[1] == "09:34"]
+    assert [r[0] for r in taken] == FORTY_FIVE  # each once
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_new_put_aside_supersedes_a_remainder_still_in_slices_journaled(tmp_path,
+                                                                       monkeypatch):
+    rig = remainder_in_slices(tmp_path)
+    # The new minute's first decision (the position's) leaves an order working.
+    rig.now += timedelta(minutes=1)
+    calls = iter(["entry working"])
+    monkeypatch.setattr(evaluation, "busy", lambda engine: next(calls, None))
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    rows = [r for r in rig.store.journal(EVALUATION_STOPPED)]
+    assert [r.body["stage"] for r in rows] == [
+        "protect-first", "remainder-sliced", "protect-first", "remainder-superseded"]
+    assert rows[-1].body["symbols"] == FORTY_FIVE[41:]
+    assert rig.store.journal(REMAINDER, rows[1].key)  # answered: never taken up again
+    rig.evaluator = restarted(rig)
+    assert rig.evaluator._remainder is not None  # noqa: SLF001
+    assert rig.evaluator._remainder[0] == rows[2].key  # noqa: SLF001
 
 
 def test_a_failed_read_in_a_later_slice_stops_the_minute(tmp_path):

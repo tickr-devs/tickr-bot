@@ -488,8 +488,12 @@ on that same bar and those quotes, for the record only: their ENTERs are recorde
 `not_evaluated` and nothing is sent, in slices like the candidates: what a slice does not
 reach is put aside again (`evaluation-stopped`, stage `remainder-sliced`, keyed
 `<bar_start>/<count left>`, with `remaining`, the saved quotes and budget) and evaluated on the
-next passes. An `evaluation-remainder` row, keyed like the put-aside row it answers, marks that
-this was done (once, also across a restart). If their bars or history cannot be read, an
+next passes. A newly completed minute's positions and WATCH symbols are decided before the
+remainder's next slice; that minute's candidates follow once the remainder ends (or are
+`candidates-late`). A remainder that a newer put-aside replaces while still in slices is
+journaled `remainder-superseded` with the symbols left without a record. An
+`evaluation-remainder` row, keyed like the put-aside row it answers, marks that this was done
+(once, also across a restart). If their bars or history cannot be read, an
 `evaluation-stopped` row with stage `remainder-...` names the symbols left without a record.
 
 Each trade that had a fill gets one `protection-latency` row: `fill_observed_at` (first Detail

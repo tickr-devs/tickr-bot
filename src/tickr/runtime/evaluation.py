@@ -36,13 +36,18 @@ minute (journaled); a strategy exception is journaled and that symbol skipped. A
 exception before the positions' symbols are done leaves the minute to the next pass. As soon as a
 decision leaves an order needing the loop (an entry sent, an exit asked; runtime/protection.py), the
 rest of the minute (candidates included) waits (journaled with the symbols left and their quotes at
-that moment), so the fill and its stop are not kept waiting behind more reads. On the first pass the
-service runs the strategy again, that remainder is evaluated on the same bar (bars cut at it), the
-saved quotes and the daily loss budget of that minute (never the room left at replay time), for the
-record only: an ENTER is recorded `not_evaluated`, nothing is sent or asked, the WATCH set is
-untouched. A `evaluation-remainder` row (keyed by the bar) is written before the records, so a
-restart never records the remainder twice; a remainder whose bars or history cannot be read is
-journaled, never silently dropped. Nothing here ever ends the trading loop. """
+that moment), so the fill and its stop are not kept waiting behind more reads. From the first pass
+the service runs the strategy again, that remainder is evaluated on the same bar (bars cut at it),
+the saved quotes and the daily loss budget of that minute (never the room left at replay time), for
+the record only: an ENTER is recorded `not_evaluated`, nothing is sent or asked, the WATCH set is
+untouched. It goes in slices like the candidates: what a slice does not reach is put aside again
+(stage `remainder-sliced`, keyed `<bar>/<count left>`) for the next passes, and a newly completed
+minute's positions' and WATCH phase runs before its next slice (that minute's candidates wait
+for the remainder to end). An `evaluation-remainder` row, keyed like the put-aside row it
+answers, is written before the records, so a restart never records the remainder twice; a
+remainder whose bars or history cannot be read, or that a newer put-aside replaces while still
+in slices (`remainder-superseded`), is journaled, never silently dropped. Nothing here ever ends
+the trading loop. """
 
 from __future__ import annotations
 
@@ -172,8 +177,9 @@ class Evaluator:
                  now: Callable[[], datetime], spawn: Spawn = run_in_place,
                  monotonic: Callable[[], float] | None = None) -> None:
         """`spawn` runs the pre-open history preload's batches (runtime/preload.py): a daemon
-        thread in `tickr run`, in place on a fake clock. `monotonic` times the candidates'
-        slices (`[runtime] evaluation_slice_seconds`); None evaluates them in one pass."""
+        thread in `tickr run`, in place on a fake clock. `monotonic` times the slices of the
+        candidates and of a protect-first remainder (`[runtime] evaluation_slice_seconds`);
+        None evaluates each in one pass."""
         self.engine = engine
         self.config = config
         self.source = source
@@ -262,7 +268,8 @@ class Evaluator:
         self.contexts = []
         now = self.now()
         self.evaluated_at = now
-        if self._remainder is not None:
+        pending = self._remainder
+        if pending is not None and not self._minute_due(now):
             self._finish_remainder(now)
             return
         try:
@@ -293,9 +300,13 @@ class Evaluator:
                                 rest=lambda: [s for s in market.candidates()
                                               if s not in first])
             self._last_bar = bar_start  # only once the positions' minute is done
+            if pending is not None and self._remainder is not pending:
+                self._superseded(pending)
             if stopped:
                 return
             self._waiting = (bar_start, first)
+            if self._remainder is not None:
+                return  # the record-only remainder goes on next pass, then these candidates
         market.discover()
         if self._sliced is not None:
             left = self._sliced[1]
@@ -332,6 +343,29 @@ class Evaluator:
             return None
         return self.monotonic() + float(self.config.runtime.evaluation_slice_seconds)
 
+    def _minute_due(self, now: datetime) -> bool:
+        """A completed minute whose positions' and WATCH phase has not run yet: it goes before
+        a remainder still in slices (that remainder is for the record only)."""
+        try:
+            deciding = decision_session(self.calendar.day_at(now), now, self.config)
+        except CalendarRefused:
+            return False
+        if deciding is None:
+            return False
+        bar_start = now.replace(second=0, microsecond=0) - M1
+        return bar_start >= deciding[1] and bar_start != self._last_bar
+
+    def _superseded(self, pending: Remainder) -> None:
+        """A newer put-aside replaced a remainder still in slices: its symbols get no record
+        (journaled, and answered so a restart does not take it up)."""
+        key, bar_start, quotes, _ = pending
+        with self.engine.store.transaction():
+            self.engine.store.append(EVALUATION_STOPPED, {
+                "bar_start": bar_start.isoformat(), "stage": "remainder-superseded",
+                "symbols": list(quotes)}, run_id=self.engine.run_id)
+            self.engine.store.append(REMAINDER, {"symbols": []}, key=key,
+                                     run_id=self.engine.run_id)
+
     def _late(self) -> None:
         """The candidates of the waiting minute were never evaluated, or a slice left some:
         its minute is over (discovery still in flight, protection held the loop, or the
@@ -349,6 +383,15 @@ class Evaluator:
                                            "stage": CANDIDATES_LATE})
 
     def _finish_remainder(self, now: datetime) -> None:
+        assert self._remainder is not None
+        # The current minute's session and room come back after it (its candidates may wait).
+        held = (self._session, self._session_open, self._budget)
+        try:
+            self._remainder_part(now)
+        finally:
+            self._session, self._session_open, self._budget = held
+
+    def _remainder_part(self, now: datetime) -> None:
         assert self._remainder is not None
         # That minute's room, not today's now.
         key, bar_start, quotes, self._budget = self._remainder
