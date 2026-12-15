@@ -328,6 +328,13 @@ def test_read_failures_are_typed(outcome, error):
     assert len(t.sent) == 1  # reads are not retried either
 
 
+def test_a_failed_read_logs_the_brokers_code(caplog):
+    b, _, _ = broker(err(403, "ACCOUNT_ACCESS_DENIED", "Invalid account"))
+    with pytest.raises(BrokerReadFailed):
+        b.positions()
+    assert "POSITIONS read failed: http 403 ACCOUNT_ACCESS_DENIED" in caplog.text
+
+
 def test_open_orders_pages_until_no_key():
     page1 = {"data": [], "pagination_key": "k2"}
     page2 = {"data": []}

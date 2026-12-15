@@ -272,3 +272,53 @@ def test_a_failing_hook_never_stops_token_creation(env, monkeypatch, sdk_clock, 
 
     SdkTransport(settings(env), hook)  # no exception: the token still becomes usable
     assert "token-pending alert failed (OSError)" in capsys.readouterr().err
+
+
+
+# --- The traded account (chosen by the adapter) ---------------------------------------------
+
+NEW = "CANARY-NEW-4410"
+
+
+def test_a_used_account_is_named_and_every_id_ever_used_stays_scrubbed(env, monkeypatch):
+    wire = install(monkeypatch, {"/trading/assets/positions/list": [
+        (400, {"error_code": "X", "message": f"old {ACCOUNT} new {NEW}"})] * 2})
+    transport = SdkTransport(settings(env))
+    assert transport.account_id == transport.configured_account == ACCOUNT
+    transport.use_account(NEW)
+    answer = transport.send(Route.POSITIONS, {})
+    assert parse_qs(urlsplit(wire.calls[-1].url).query)["account_id"] == [NEW]
+    assert answer.body["message"] == "old <account> new <account>"
+    assert transport.is_own_account(NEW) and not transport.is_own_account(ACCOUNT)
+    assert transport.configured_account == ACCOUNT
+
+
+def test_the_events_subscribe_the_account_the_adapter_names_now(env):
+    from types import SimpleNamespace
+
+    from tickr.broker.webull.adapter import WebullBroker
+    from tickr.broker.webull.events import (
+        SdkTradeEventsSource,
+        TradeEventsSettings,
+        trade_events_source_from_config,
+    )
+
+    events = TradeEventsSettings("events.example", 443, frozenset({"events.example"}),
+                                 "T_APP_KEY", "T_APP_SECRET", "T_ACCOUNT")
+    chosen: list[str | None] = [None]
+    source = SdkTradeEventsSource(events, lambda: chosen[0])
+    assert source._subscribed_account() == ACCOUNT  # no answer: the configured account
+    chosen[0] = NEW
+    assert source._subscribed_account() == NEW
+    assert source._scrub(f"{ACCOUNT} and {NEW}") == "<account> and <account>"
+    assert SdkTradeEventsSource(events)._subscribed_account() == ACCOUNT
+
+    connection = SimpleNamespace(events_host="events.example", events_port=443,
+                                 hosts=frozenset({"events.example"}),
+                                 app_key_variable="T_APP_KEY",
+                                 app_secret_variable="T_APP_SECRET", account_variable="T_ACCOUNT")
+    run_broker = WebullBroker.__new__(WebullBroker)
+    run_broker.traded_account = lambda: NEW  # type: ignore[method-assign]
+    config = SimpleNamespace(connection=connection)
+    assert trade_events_source_from_config(config, run_broker)._subscribed_account() == NEW
+    assert trade_events_source_from_config(config)._subscribed_account() == ACCOUNT

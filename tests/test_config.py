@@ -1010,3 +1010,10 @@ def test_the_chart_live_settings_are_checked(tmp_path, old, new, match):
     assert old in text
     with pytest.raises(config.ConfigError, match=match):
         config.load(_copy_in(tmp_path, "live", text.replace(old, new, 1)))
+
+
+def test_the_account_list_is_re_read_at_most_once_a_second(tmp_path):
+    text = re.sub(r"(?m)^account_relist_seconds = \S+", "account_relist_seconds = 0",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="account_relist_seconds must be at least 1"):
+        config.load(_copy(tmp_path, text))

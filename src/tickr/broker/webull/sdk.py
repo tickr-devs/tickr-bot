@@ -134,7 +134,11 @@ class SdkTransport:
         self._allowed = settings.allowed_hosts
         app_key = _read_credential(settings.app_key_env)
         app_secret = _read_credential(settings.app_secret_env)
-        self._account_id = _read_credential(settings.account_id_env)
+        self._configured_account = _read_credential(settings.account_id_env)
+        self._account_id = self._configured_account
+        # Every id ever used, for scrubbing; replaced whole (never mutated) so a reader on
+        # another thread always iterates a complete tuple.
+        self._known_accounts: tuple[str, ...] = (self._configured_account,)
 
         silence_sdk_loggers()  # SDK modules attach handlers at import time
         from webull.core.client import ApiClient
@@ -190,7 +194,26 @@ class SdkTransport:
     def _scrub(self, text: str) -> str:
         if not text:
             return text
-        return text.replace(self._account_id, "<account>")
+        for account_id in self._known_accounts:
+            text = text.replace(account_id, "<account>")
+        return text
+
+    @property
+    def account_id(self) -> str:
+        """The account every account-scoped request names now. Never logged or stored."""
+        return self._account_id
+
+    @property
+    def configured_account(self) -> str:
+        """The account named by the configured credential variable."""
+        return self._configured_account
+
+    def use_account(self, account_id: str) -> None:
+        """Name `account_id` in every account-scoped request from now on (chosen by the
+        adapter from the App Key's account list). Every id ever used stays scrubbed."""
+        if account_id not in self._known_accounts:
+            self._known_accounts = (*self._known_accounts, account_id)
+        self._account_id = account_id
 
     def send(self, route: Route, params: Mapping[str, Any]) -> WireResponse:
         from webull.core.exception.exceptions import ClientException, ServerException

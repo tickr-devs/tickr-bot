@@ -1982,6 +1982,13 @@ http_read_timeout_seconds = 10
 token_check_duration_seconds = 300
 # Seconds between token approval checks while waiting; read by the broker adapter.
 token_check_interval_seconds = 5
+# true: when the configured account is not listed for the App Key (a paper account's reset
+# gives it a new id), trade the one listed individual margin account instead, chosen at start
+# and again after a read refused for its account; false: that is refused. Read by the broker adapter.
+follow_account_class = true
+# Seconds between two reads of the App Key's account list after a read is refused for its
+# account (only with follow_account_class); read by the broker adapter.
+account_relist_seconds = 60
 # Maximum pages read when listing open orders; more pages = refuse as incomplete; read by the broker adapter.
 open_orders_max_pages = 20
 # Maximum pages of the order history read for today's fills (a display read on its own thread); more pages =
@@ -2027,6 +2034,13 @@ http_read_timeout_seconds = 10
 token_check_duration_seconds = 300
 # Seconds between token approval checks while waiting; read by the broker adapter.
 token_check_interval_seconds = 5
+# true: when the configured account is not listed for the App Key (a paper account's reset
+# gives it a new id), trade the one listed individual margin account instead, chosen at start
+# and again after a read refused for its account; false: that is refused. Read by the broker adapter.
+follow_account_class = false
+# Seconds between two reads of the App Key's account list after a read is refused for its
+# account (only with follow_account_class); read by the broker adapter.
+account_relist_seconds = 60
 # Maximum pages read when listing open orders; more pages = refuse as incomplete; read by the broker adapter.
 open_orders_max_pages = 20
 # Maximum pages of the order history read for today's fills (a display read on its own thread); more pages =
