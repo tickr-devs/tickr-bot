@@ -1101,3 +1101,169 @@ def test_the_base_serves_every_window_of_its_trading_day_only(tmp_path):
     rig.evaluator._kept["ABC"] = rig.evaluator._kept["ABC"].__class__(OPEN, base=base)
     rig.evaluator._forget_series(bar_start + timedelta(days=1))
     assert "ABC" not in rig.evaluator._kept  # an earlier day's base is dropped
+
+
+def test_a_preload_batch_runs_off_the_loop_and_its_bases_serve_the_open(tmp_path):
+    """The batch runs where `spawn` puts it (a thread in `tickr run`): the pass that starts it
+    does not read; a later pass journals it. At the open the evaluation takes the bases it
+    built: no history read, the same series as one built there."""
+    from tickr.strategy.series import SeriesNeeds
+
+    needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+    rig = _series_rig(tmp_path)
+    jobs: list = []
+    rig.evaluator.preload._spawn = jobs.append  # held: run when the test says
+    rig.evaluator.preload.needs = needs
+    rig.source.add_bars(prior_bars("AAA"))
+    screener(rig, ["AAA"])
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)  # starts the batch: nothing read on this pass
+    assert len(jobs) == 1 and bars_calls(rig, "bars_before") == []
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)  # one batch in flight at a time
+    assert len(jobs) == 1 and rig.store.journal(PRELOAD) == []
+    jobs.pop()()  # the thread's work
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body["loaded"] for r in rig.store.journal(PRELOAD)] == [1]
+    reads = len(bars_calls(rig, "bars_before"))
+    rig.now = NOW
+    rig.source.add_bars(bars("AAA", OPEN, 6))
+    rig.evaluator.tick(Market(["AAA"]))
+    assert len(bars_calls(rig, "bars_before")) == reads  # the base came from the preload
+    seen = rig.strategy.seen[-1].series
+    fresh = _series_rig(tmp_path / "fresh")
+    fresh.source.add_bars(prior_bars("AAA"))
+    fresh.source.add_bars(bars("AAA", OPEN, 6))
+    fresh.now = NOW
+    fresh.evaluator.tick(Market(["AAA"]))
+    built = fresh.strategy.seen[-1].series
+    assert (seen.count, seen.prior_count, seen.ema(2), seen.atr(3), seen.tail()) == (
+        built.count, built.prior_count, built.ema(2), built.atr(3), built.tail())
+    assert rig.evaluator.preload.take_base("AAA", MONDAY) is None  # taken once
+
+
+def _preload_rig(tmp_path, symbols: list[str]):
+    """A series rig before the open with `symbols` on a screener; its preload batches wait in
+    `jobs` until the test runs them."""
+    from tickr.strategy.series import SeriesNeeds
+
+    rig = _series_rig(tmp_path)
+    jobs: list = []
+    rig.evaluator.preload._spawn = jobs.append
+    rig.evaluator.preload.needs = SeriesNeeds((2,), (3,), 3, 2, 5)
+    for symbol in symbols:
+        rig.source.add_bars(prior_bars(symbol))
+    screener(rig, symbols)
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    return rig, jobs, market
+
+
+def test_a_preload_batch_that_raises_is_journaled_and_pauses(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+
+    def broken(symbols, before, sessions):
+        raise RuntimeError("reader bug")
+
+    rig.evaluator.preload.history = SimpleNamespace(prior_sessions=broken)
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    jobs.pop()()
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    (row,) = rig.store.journal(PRELOAD)
+    assert row.body["error"] == "RuntimeError" and row.body["queued"] == 1
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert jobs == []  # paused
+    rig.now += timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    rig.evaluator.tick(market)  # the recorder's next round takes this pass
+    rig.evaluator.tick(market)
+    assert len(jobs) == 1  # the next batch after the pause
+
+
+def test_a_spawn_that_fails_leaves_the_preload_able_to_start_again(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+
+    def cannot(run):
+        raise RuntimeError("can't start new thread")
+
+    rig.evaluator.preload._spawn = cannot
+    rig.now += timedelta(seconds=1)
+    with pytest.raises(RuntimeError):
+        rig.evaluator.preload.tick(CALENDAR.day(MONDAY), rig.now, None)
+    rig.evaluator.preload._spawn = jobs.append
+    rig.evaluator.preload.tick(CALENDAR.day(MONDAY), rig.now, None)
+    assert len(jobs) == 1
+
+
+def test_a_base_that_cannot_be_built_costs_only_that_symbol(tmp_path):
+    """The read is kept: the batch leaves the queue, the row has the true counts and the
+    error, and the other symbols keep their bases."""
+    from tickr.strategy import series as series_module
+
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA", "BBB"])
+    plain = series_module.SymbolSeries.of
+
+    def of(symbol, *args):
+        if symbol == "AAA":
+            raise ValueError("fold bug")
+        return plain(symbol, *args)
+
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(series_module.SymbolSeries, "of", staticmethod(of))
+        jobs.pop()()
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    (row,) = rig.store.journal(PRELOAD)
+    assert row.body == {"symbols": 2, "loaded": 2, "refused": 0, "requests": 1, "queued": 0,
+                        "error": "ValueError"}
+    assert rig.evaluator.preload.take_base("AAA", MONDAY) is None
+    assert rig.evaluator.preload.take_base("BBB", MONDAY) is not None
+    retry = timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    assert rig.evaluator.preload._paused_until == rig.now + retry  # the base's error pauses
+
+
+def test_a_batch_finishing_after_the_open_writes_no_row_and_serves_its_bases(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    rig.now = NOW  # the open passed while the batch was in flight
+    jobs.pop()()
+    rig.source.add_bars(bars("AAA", OPEN, 6))
+    reads = len(bars_calls(rig, "bars_before"))
+    rig.evaluator.tick(Market(["AAA"]))
+    assert len(bars_calls(rig, "bars_before")) == reads
+    assert rig.evaluator._kept["AAA"].base is not None  # the batch's base, taken
+    assert rig.evaluator.preload._bases == {}
+    assert rig.store.journal(PRELOAD) == []
+    tuesday = CALENDAR.day(date(2026, 11, 17))
+    rig.evaluator.preload.tick(tuesday, tuesday.regular_open - timedelta(minutes=10), None)
+    assert rig.store.journal(PRELOAD) == []  # the stale batch is never journaled
+
+
+def test_a_base_of_another_trading_day_is_not_served(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    jobs.pop()()
+    preload = rig.evaluator.preload
+    assert preload.take_base("AAA", date(2026, 11, 17)) is None  # a later day: dropped
+    assert preload.take_base("AAA", MONDAY) is None
+
+
+def test_the_next_days_first_preload_pass_drops_the_earlier_days_bases(tmp_path):
+    rig, jobs, market = _preload_rig(tmp_path, ["AAA"])
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    jobs.pop()()
+    tuesday = CALENDAR.day(date(2026, 11, 17))
+    rig.evaluator.preload.tick(tuesday, tuesday.regular_open - timedelta(minutes=10), None)
+    assert rig.evaluator.preload.take_base("AAA", MONDAY) is None

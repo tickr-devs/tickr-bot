@@ -268,8 +268,9 @@ def run_in_place(run: Callable[[], None]) -> None:
     run()
 
 
-# How `tickr run` runs a discovery pass (runtime.market.Spawn): its own daemon thread; replaced
-# with `run_in_place` (with SLEEP, NOW and MONOTONIC) wherever the run lives on a fake clock.
+# How `tickr run` runs a discovery pass (runtime.market.Spawn) and a pre-open history preload batch
+# (runtime.preload): its own daemon thread; replaced with `run_in_place` (with SLEEP, NOW and
+# MONOTONIC) wherever the run lives on a fake clock.
 DISCOVERY_SPAWN: Callable[[Callable[[], None]], Any] = _discovery_thread
 
 
@@ -912,7 +913,7 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, now=NOW)
+                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:

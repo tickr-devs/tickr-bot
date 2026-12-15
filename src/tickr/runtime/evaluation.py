@@ -26,21 +26,20 @@ with any read, completeness trusts the local clock: a bar the provider publishes
 the strategy decides on the previous bar. The symbols go in groups of `[market_data]
 symbols_per_pass` (positions first), each group's reads before its decisions, so a position never
 waits for every symbol's reads. Before the open, `HistoryPreload` (runtime/preload.py) loads the
-screeners' symbols' history. A history refusal is not an error here: the strategy gets no prior
-sessions and refuses with its own cause, and the decision is recorded like any other. Delayed data
-or a failed read (bars or history) stops the rest of the minute (journaled); a strategy exception is
-journaled and that symbol skipped. An unexpected exception before the positions' symbols are done
-leaves the minute to the next pass. As soon as a decision leaves an order needing the loop (an entry
-sent, an exit asked; runtime/protection.py), the rest of the minute (candidates included) waits
-(journaled with the symbols left and their quotes at that moment), so the fill and its stop are not
-kept waiting behind more reads. On the first pass the service runs the strategy again, that
-remainder is evaluated on the same bar (bars cut at it), the saved quotes and the daily loss budget
-of that minute (never the room left at replay time), for the record only: an ENTER is recorded
-`not_evaluated`, nothing is sent or asked, the WATCH set is untouched. A `evaluation-remainder` row
-(keyed by the bar) is written before the records, so a restart never records the remainder twice; a
-remainder whose bars or history cannot be read is journaled, never silently dropped. Nothing here
-ever ends the trading loop.
-"""
+screeners' symbols' history and builds their bases off the loop. A history refusal is not an error
+here: the strategy gets no prior sessions and refuses with its own cause, and the decision is
+recorded like any other. Delayed data or a failed read (bars or history) stops the rest of the
+minute (journaled); a strategy exception is journaled and that symbol skipped. An unexpected
+exception before the positions' symbols are done leaves the minute to the next pass. As soon as a
+decision leaves an order needing the loop (an entry sent, an exit asked; runtime/protection.py), the
+rest of the minute (candidates included) waits (journaled with the symbols left and their quotes at
+that moment), so the fill and its stop are not kept waiting behind more reads. On the first pass the
+service runs the strategy again, that remainder is evaluated on the same bar (bars cut at it), the
+saved quotes and the daily loss budget of that minute (never the room left at replay time), for the
+record only: an ENTER is recorded `not_evaluated`, nothing is sent or asked, the WATCH set is
+untouched. A `evaluation-remainder` row (keyed by the bar) is written before the records, so a
+restart never records the remainder twice; a remainder whose bars or history cannot be read is
+journaled, never silently dropped. Nothing here ever ends the trading loop. """
 
 from __future__ import annotations
 
@@ -61,7 +60,7 @@ from tickr.engine.core import Engine, Leg
 from tickr.observers.runner import ObserverFeed, Whole
 from tickr.runtime.entries import EntryDesk, daily_loss_room
 from tickr.runtime.market import StreamInbox
-from tickr.runtime.preload import HistoryPreload
+from tickr.runtime.preload import HistoryPreload, Spawn, run_in_place
 from tickr.runtime.protection import busy
 from tickr.runtime.screeners import decision_session
 from tickr.strategy.base import (
@@ -165,14 +164,17 @@ class Evaluator:
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  strategy: Strategy, desk: EntryDesk, history: HistoryReader,
                  inbox: StreamInbox, calendar: SessionCalendar,
-                 now: Callable[[], datetime]) -> None:
+                 now: Callable[[], datetime], spawn: Spawn = run_in_place) -> None:
+        """`spawn` runs the pre-open history preload's batches (runtime/preload.py): a daemon
+        thread in `tickr run`, in place on a fake clock."""
         self.engine = engine
         self.config = config
         self.source = source
         self.strategy = strategy
         self.desk = desk
         self.history = history
-        self.preload = HistoryPreload(engine, config, source, history)
+        self.preload = HistoryPreload(engine, config, source, history,
+                                      needs=getattr(strategy, "series_needs", None), spawn=spawn)
         self.inbox = inbox
         self.calendar = calendar
         self.now = now
@@ -408,8 +410,11 @@ class Evaluator:
                 # another window of the same trading day reads the same prior sessions
                 same_day = (kept is not None and kept.session_open.astimezone(NEW_YORK).date()
                             == session_open.astimezone(NEW_YORK).date())
-                kept = self._kept[symbol] = _Kept(session_open,
-                                                  base=kept.base if same_day else None)
+                base = kept.base if same_day and kept is not None else None
+                if base is None:  # one the pre-open preload built, if any
+                    base = self.preload.take_base(symbol,
+                                                  session_open.astimezone(NEW_YORK).date())
+                kept = self._kept[symbol] = _Kept(session_open, base=base)
             if answer.first == 0:  # from the session's first bar
                 kept.restarts = next(self._restarts)  # never repeats, even after a forget
                 kept.bars = []
