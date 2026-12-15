@@ -793,6 +793,8 @@ def test_current_bot_toml_uses_no_old_key_names():
     ("extended_watch_max_gap_seconds", "0", "extended_watch_max_gap_seconds"),
     ("handover_max_unwatched_seconds", "0", "handover_max_unwatched_seconds"),
     ("extended_blind_seconds", "10", "extended_blind_seconds"),
+    ("extended_exit_max_spread_ratio", "0.01", "extended_exit_max_spread_ratio"),
+    ("extended_exit_max_spread_ratio", "1", "extended_exit_max_spread_ratio"),
 ])
 def test_extended_sessions_refused_at_load(tmp_path, key, value, match):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))

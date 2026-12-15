@@ -142,6 +142,7 @@ class SessionConfig:
     extended_blind_seconds: Decimal
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
+    extended_exit_max_spread_ratio: Decimal
     watch_prints_max: int
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
@@ -990,6 +991,10 @@ def check_extended_sessions(session: SessionConfig) -> None:
                           "extended_exit_max_offset_percent < 100")
     if session.extended_liveness_seconds <= 0:
         raise ConfigError("[session] extended_liveness_seconds must be above 0")
+    if not (max(session.premarket_max_spread_ratio, session.postmarket_max_spread_ratio)
+            <= session.extended_exit_max_spread_ratio < 1):
+        raise ConfigError("[session] extended_exit_max_spread_ratio must be at least both "
+                          "windows' max_spread_ratio and below 1")
     if session.watch_prints_max < 1:
         raise ConfigError("[session] watch_prints_max must be at least 1")
     if session.regular_trail_min_step_percent <= 0:

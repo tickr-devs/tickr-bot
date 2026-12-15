@@ -17,7 +17,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
@@ -2664,7 +2664,12 @@ class Engine:
         """What an exit attempt is priced from, newest evidence first: the current usable
         book's bid; else the symbol's newest extended trade when it is at most
         `[session] extended_liveness_seconds` old (the book is broken but the symbol trades);
-        else the last usable bid this process saw for the trade, else the one its watch verdict
+        else the current book's bid when its spread is over the window's ceiling but within
+        `[session] extended_exit_max_spread_ratio` (a wide book is no evidence for the stop,
+        but its bid is what a buyer pays now: a symbol that trades rarely must not hold its
+        exit until a print comes; a stub book wider than that prices nothing); else the last
+        usable bid
+        this process saw for the trade, else the one its watch verdict
         recorded (their age is journaled with the attempt; one priced too high does not fill,
         and the next attempt prices from whatever is newer). None when there is none: the exit
         holds and tries again on the next pass."""
@@ -2682,6 +2687,10 @@ class Engine:
                 if (-age <= self.config.risk.max_clock_skew_seconds
                         and age <= self.config.session.extended_liveness_seconds):
                     return price, "last-trade", at
+            wide = replace(lim, max_spread_ratio=self.config.session.extended_exit_max_spread_ratio)
+            if watched_stop.book_refusal(seen.quote, now, wide) is None:
+                assert seen.quote is not None
+                return seen.quote.bid, "wide-bid", seen.quote.provider_time
         last = self._last_usable.get(trade.trade_id)
         if last is not None:
             return last[0], "last-usable-bid", last[1]
