@@ -397,7 +397,25 @@ def test_an_old_trade_is_not_a_price(rig: Rig, monkeypatch: pytest.MonkeyPatch) 
     rig.bid, rig.ask_gap = D("9.00"), D("2.00")
     rig.last = (D("8.80"), 3600.0)
     rig.run(int(BLIND // POLL) + 3)
-    assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-usable-bid"
+    row = rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body
+    assert row["source"] == "wide-bid" and D(str(row["base"])) == D("9.00")
+
+
+def test_a_wide_book_with_no_recent_trade_and_no_usable_bid_prices_from_its_bid(
+        rig: Rig) -> None:
+    """A trade handed over at 16:00 whose post-market book is too wide and whose symbol does
+    not trade: its exit is offered under the current bid instead of waiting for a print."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = D("9.90"), D("0.60")
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    sell = [s for s in exit_sells(rig) if s.order_type is OrderType.LIMIT][0]
+    assert sell.limit_price == D("9.85")  # 9.90 less 0.5 %, down to the cent
+    row = rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body
+    assert row["source"] == "wide-bid"
 
 
 def test_only_the_first_check_after_a_start_counts_the_outage(
