@@ -161,6 +161,14 @@ class Fence(StrEnum):
     # unknown): the bot could not record its orders durably much longer, so no new entry until
     # there is room. Clears itself; protection, exits and the flatten go on.
     DISK_LOW = "disk-low"
+    # The operator's chosen broker account was not listed for the key at the start
+    # (runtime/service.py): the requests name the configured account, which the operator did
+    # not choose. Set or cleared by the runtime at each start; protection, exits and the
+    # flatten go on.
+    BROKER_ACCOUNT = "broker-account"
+    # A new broker account was chosen and the restart that applies it was asked for: no entry
+    # on the old account meanwhile. Cleared by the runtime at the next start.
+    ACCOUNT_CHANGING = "account-changing"
     # A broker row of one of our orders disagrees with the order as sent (`_read_conflict`):
     # a fill above what we sent (nothing from that row is recorded), a quantity or price
     # changed at the broker, or an order last seen working missing from the open-orders list.
@@ -890,6 +898,17 @@ class Engine:
                 self._clear_fence(Fence.DISK_LOW)
         elif not self._has_fence(Fence.DISK_LOW):
             self._set_fence(Fence.DISK_LOW, "", cause)
+
+    def account_fence(self, fence: Fence, cause: str | None) -> None:
+        """The runtime's broker-account fences (BROKER_ACCOUNT, ACCOUNT_CHANGING): `cause`
+        sets `fence` (once), None clears it."""
+        if fence not in (Fence.BROKER_ACCOUNT, Fence.ACCOUNT_CHANGING):
+            raise ValueError(f"{fence} is not a broker-account fence")
+        if cause is None:
+            if self._has_fence(fence):
+                self._clear_fence(fence)
+        elif not self._has_fence(fence):
+            self._set_fence(fence, "", cause)
 
     def watchdog_started_fence(self, cause: str) -> None:
         """Block new entries after an early watchdog start; only the operator clears it."""

@@ -79,6 +79,33 @@ class AccountSnapshot:
 
 
 @dataclass(frozen=True)
+class AccountChoice:
+    """One account the broker key reaches, as the operator may choose it. `handle` is a keyed
+    digest of the broker's account id (stable while the key is the same), never the id."""
+
+    handle: str
+    label: str  # the broker's name for the account kind ("Individual Margin")
+    number_last4: str | None  # the last four characters of the account number, if listed
+    tradable: bool  # the bot can trade this account (its kind is the one the bot trades)
+    in_use: bool  # the account the bot's requests name now
+
+
+@runtime_checkable
+class AccountChooser(Protocol):
+    """A broker whose key reaches several accounts and that lists them for the operator."""
+
+    def account_choices(self) -> list[AccountChoice]:
+        """One read of the key's accounts. Raises BrokerError when it cannot be read."""
+        ...
+
+    @property
+    def chosen_missing(self) -> bool:
+        """True when the operator's chosen account was not listed at the start: the requests
+        name the configured account, which the operator did not choose."""
+        ...
+
+
+@dataclass(frozen=True)
 class AccountBalance:
     """The account's money as the broker reports it, in USD. Display only: nothing in the bot
     decides on it (limits live in the platform settings)."""

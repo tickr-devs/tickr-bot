@@ -97,6 +97,8 @@
   "weekly_money_unknown"
  ],
  "fence_kinds": [
+  "account_changing",
+  "broker_account",
   "broker_read_failed",
   "cancel_failed",
   "cancel_not_sent",
@@ -132,6 +134,16 @@
   "watchdog_started"
  ],
  "fence_reasons": {
+  "account_change_pending": [
+   [
+    "broker"
+   ]
+  ],
+  "account_chosen_missing": [
+   [
+    "broker"
+   ]
+  ],
   "broker_fill_contradicts": [
    [
     "broker",

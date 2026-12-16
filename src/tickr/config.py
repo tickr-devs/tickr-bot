@@ -25,6 +25,7 @@ SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
+PLAIN_FILE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$")  # one file name, no folder
 
 
 class ConfigError(ValueError):
@@ -340,6 +341,7 @@ class ApiConfig:
     demo_port: int
     status_file: str
     account_file: str
+    broker_accounts_file: str  # broker-accounts-v1, relative to data_dir
     account_stale_seconds: Decimal
     commands_dir: str
     status_stale_seconds: Decimal
@@ -711,6 +713,12 @@ class EnvironmentConfig:
     # Name of the env variable holding the credential generation this process was started with
     # (a counter, not a credential); read by the trading gate when credential_state_file is set.
     generation_variable: str
+    # The broker account the operator chose in the app (broker/choice.py): a keyed digest of
+    # it, never its id, relative to [run] data_dir; written by the bot, read at its start.
+    account_choice_file: str
+    # This bot's random key the account digests are keyed by (broker/choice.py), relative to
+    # [run] data_dir; made once by the broker adapter at the start.
+    account_handle_key_file: str
 
 
 @dataclass(frozen=True)
@@ -1070,9 +1078,18 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     }
 
     for name, env in environments.items():
+        for key in ("account_choice_file", "account_handle_key_file"):
+            if not PLAIN_FILE.match(getattr(env, key)):
+                raise ConfigError(f"[environments.{name}] {key} must be one plain file name in "
+                                  "the data folder")
         if env.broker not in BROKER_PROBES:
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
                               f"{', '.join(BROKER_PROBES)}")
+    files = [f for env in environments.values()
+             for f in (env.account_choice_file, env.account_handle_key_file)]
+    if len(set(files)) != len(files):
+        raise ConfigError("[environments.*] account_choice_file and account_handle_key_file must "
+                          "name a file of their own for each environment")
     brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:

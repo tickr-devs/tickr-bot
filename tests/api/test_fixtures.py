@@ -895,6 +895,21 @@ def documents() -> dict[str, object]:
             stream_received_at=T0 + timedelta(milliseconds=1200),
             stream_connected_at=T0 - timedelta(minutes=10))),
         "account-v1.mismatch": mismatch,
+        # Two of the key's five accounts shown; the margin one is traded and chosen.
+        "broker-accounts-v1": contract.BrokerAccountsV1(
+            T0 + timedelta(seconds=3), T0, (
+                contract.BrokerAccount("a" * 64, "Individual Margin", "4821", True, True, True),
+                contract.BrokerAccount("b" * 64, "Individual Cash", "7310", False, False,
+                                       False)),
+            False, contract.AccountSwitchBlock.TRADES_OPEN,
+            "the bot has 1 open trade(s) and 2 live order(s): choose another "
+            "account once it is flat"),
+        # A reset paper account: the chosen one is gone; nothing blocks choosing another.
+        "broker-accounts-v1.chosen-missing": contract.BrokerAccountsV1(
+            T0 + timedelta(seconds=3), T0, (
+                contract.BrokerAccount("c" * 64, "Individual Margin", "5502", True, False,
+                                       False),),
+            True, None, None),
         "account-response-v1": AccountResponseV1(T0 + timedelta(seconds=4), account(),
                                                  Decimal("4.000"), False),
         "account-response-v1.stale": AccountResponseV1(T0 + timedelta(seconds=40), mismatch,

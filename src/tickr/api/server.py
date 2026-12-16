@@ -168,7 +168,10 @@ COMMAND_ROUTES = {
     "/commands/stop-bot": CommandKind.STOP_BOT,
     "/commands/emergency": CommandKind.EMERGENCY,
     "/commands/sold-by-hand": CommandKind.SOLD_BY_HAND,
+    "/commands/choose-account": CommandKind.CHOOSE_ACCOUNT,
 }
+ACCOUNT_HANDLE = re.compile(r"^[0-9a-f]{64}$")  # a broker-accounts-v1 handle
+BROKER_ACCOUNTS = "/broker-accounts"  # the broker key's accounts (broker-accounts-v1)
 # Optional on every POST /commands/*: a repeat with the same key returns the first answer.
 IDEMPOTENCY_HEADER = "Idempotency-Key"
 IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
@@ -271,6 +274,7 @@ class ApiSettings:
     shown: SettingsV1  # served at GET /settings
     strategies_root: Path  # holds strategies/<folder>/strategy.toml, read by GET /observers
     account_path: Path  # the bot's account-v1 file, served at GET /account
+    broker_accounts_path: Path  # the bot's broker-accounts-v1 file, GET /broker-accounts
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
@@ -489,6 +493,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         shown=shown_settings(cfg),
         strategies_root=cfg.root,
         account_path=data / api.account_file,
+        broker_accounts_path=data / api.broker_accounts_file,
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
@@ -869,6 +874,16 @@ class ApiServer(ThreadingHTTPServer):
         return AccountResponseV1(served_at=now, account=account, age_seconds=age,
                                  stale=age > self.settings.account_stale_seconds)
 
+    def broker_accounts(self) -> contract.BrokerAccountsV1 | ErrorV1:
+        """The bot's broker-accounts-v1 file; an `unavailable` error when it is missing or
+        invalid."""
+        try:
+            return contract.read_broker_accounts(self.settings.broker_accounts_path)
+        except FileNotFoundError:
+            return ErrorV1("unavailable", "the bot has not written a broker accounts file")
+        except (ContractError, OSError) as exc:
+            return ErrorV1("unavailable", f"broker accounts file is invalid ({safe_cause(exc)})")
+
     def quotes_response(self) -> QuotesResponseV1 | ErrorV1:
         """The bot's quotes-v1 file; an `unavailable` error when it is missing or invalid."""
         try:
@@ -1076,7 +1091,8 @@ class ApiServer(ThreadingHTTPServer):
                                        symbols.mover_rules(toml), records)
 
     def enqueue(self, kind: CommandKind, symbol: str | None = None, key: str | None = None,
-                mode: contract.StopMode | None = None) -> CommandAcceptedV1 | ErrorV1 | bytes:
+                mode: contract.StopMode | None = None, account: str | None = None,
+                ) -> CommandAcceptedV1 | ErrorV1 | bytes:
         """Queue one command. With an Idempotency-Key already seen within its lifetime the
         first answer comes back as stored bytes and nothing is queued; the same key for a
         different command is a conflict. The command file is written before the key, so a
@@ -1087,6 +1103,8 @@ class ApiServer(ThreadingHTTPServer):
             request: dict[str, Any] = {"kind": kind.value, "symbol": symbol}
             if mode is not None:  # absent without one, so a key stored before modes still matches
                 request["mode"] = mode.value
+            if account is not None:  # likewise
+                request["account"] = account
             if key is not None:
                 stored = self._remembered(key, now)
                 if stored is not None:
@@ -1098,7 +1116,7 @@ class ApiServer(ThreadingHTTPServer):
                 return ErrorV1("too_many_pending",
                                f"{self.settings.max_pending_commands} commands are already "
                                "waiting for the bot")
-            command = contract.new_command(kind, now, COMMAND_SOURCE, symbol, mode)
+            command = contract.new_command(kind, now, COMMAND_SOURCE, symbol, mode, account)
             contract.write_command(self.settings.inbox, command)
             state = self.status_response()
             warning = None
@@ -1191,7 +1209,8 @@ CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
               "/settings", APP_SUPPORT,
-              "/explain", "/observers", "/decisions", "/skipped", "/account", "/flow",
+              "/explain", "/observers", "/decisions", "/skipped", "/account", BROKER_ACCOUNTS,
+              "/flow",
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
@@ -1790,6 +1809,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._recorded_decisions(path)
             elif path == "/account":
                 self._account()
+            elif path == BROKER_ACCOUNTS:
+                self._broker_accounts()
             elif path == "/quotes":
                 self._quotes()
             elif path == LIVE_ACTIVITY:
@@ -1867,7 +1888,7 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return
             kind = COMMAND_ROUTES[path]
-            symbol, mode = None, None
+            symbol, mode, account = None, None, None
             if kind is None:
                 if set(body) != {"state"} or body["state"] not in ENTRY_STOP_STATES:
                     self._error("bad_request", 'body must be exactly {"state": "on"} or '
@@ -1890,6 +1911,14 @@ class Handler(BaseHTTPRequestHandler):
                                 "ticker in upper case")
                     return
                 symbol = body["symbol"]
+            elif kind is CommandKind.CHOOSE_ACCOUNT:
+                # The handle is required and checked for form; the bot checks it is listed.
+                if (set(body) != {"account"} or not isinstance(body["account"], str)
+                        or not ACCOUNT_HANDLE.match(body["account"])):
+                    self._error("bad_request", 'body must be {"account": "<handle>"} with a '
+                                "handle from GET /broker-accounts")
+                    return
+                account = body["account"]
             elif kind is CommandKind.STOP_BOT and body:
                 # Only the two modes: anything else is a client bug, never a guess.
                 if set(body) != {"mode"} or body["mode"] not in STOP_MODES:
@@ -1900,12 +1929,14 @@ class Handler(BaseHTTPRequestHandler):
             elif body:
                 self._error("bad_request", "body must be an empty JSON object {}")
                 return
-            result = self.server.enqueue(kind, symbol, key, mode)
+            result = self.server.enqueue(kind, symbol, key, mode, account)
             if isinstance(result, ErrorV1):
                 self._error(result.error, result.cause)
                 return
             if kind is CommandKind.ENTRY_STOP_OFF:
                 self._risk_used("entry-stop off (entries allowed again)")
+            elif kind is CommandKind.CHOOSE_ACCOUNT:
+                self._risk_used("choose-account (another broker account)")
             if isinstance(result, bytes):
                 self._send(202, result, f"{JSON_TYPE}; charset=utf-8", {})
             else:
@@ -2880,6 +2911,19 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", safe_cause(exc))
             return
         result = self.server.account_response()
+        if isinstance(result, ErrorV1):
+            self._error(result.error, result.cause)
+        else:
+            self._json(200, result)
+
+    def _broker_accounts(self) -> None:
+        """GET /broker-accounts: the broker key's accounts and whether one may be chosen now."""
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        result = self.server.broker_accounts()
         if isinstance(result, ErrorV1):
             self._error(result.error, result.cause)
         else:

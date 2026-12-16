@@ -14,6 +14,7 @@ from typing import Any
 
 from tickr.broker.base import (
     AccountBalance,
+    AccountChoice,
     AccountSnapshot,
     Acknowledgement,
     BrokerCapabilities,
@@ -27,6 +28,7 @@ from tickr.broker.base import (
     ReplaceAck,
 )
 from tickr.broker.budget import RequestBudget
+from tickr.broker.choice import account_handle
 from tickr.broker.webull.wire import (
     ACCOUNT_DENIED_CODE,
     ACCOUNT_FREE_ROUTES,
@@ -55,6 +57,7 @@ from tickr.broker.webull.wire import (
     _optional,
     _require,
     _unwrap_list,
+    account_rows,
     build_order_body,
     build_replace_stop_body,
     choose_account,
@@ -143,6 +146,7 @@ class WebullBroker:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         follow_account_class: bool = False,
         account_relist_seconds: float | None = None,
+        handle_key: bytes | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -172,6 +176,9 @@ class WebullBroker:
         self._relist_seconds = account_relist_seconds
         self._relist_lock = threading.Lock()
         self._relist_at: float | None = None  # None: no re-read until resolve_account ran
+        self._chosen_missing = False  # resolve_account: the chosen account was not listed
+        # The bot's key of the account handles (broker/choice.py); None: no handles (tools).
+        self._handle_key = handle_key
 
     @property
     def capabilities(self) -> BrokerCapabilities:
@@ -230,14 +237,45 @@ class WebullBroker:
         return (self._transport.account_id
                 if isinstance(self._transport, AccountTransport) else None)
 
-    def resolve_account(self) -> None:
-        """Read the App Key's account list (budgeted) and name the account `choose_account`
-        picks in every request. A list naming none to trade refuses the start
-        (AdapterConfigError); a list that cannot be read keeps the configured account. With
-        `follow_account_class` a denied read re-reads it during the run, at most once per
-        `account_relist_seconds`."""
+    @property
+    def chosen_missing(self) -> bool:
+        """True when the operator's chosen account was not listed at the start
+        (`resolve_account`): the requests name the configured account, not the chosen one."""
+        return self._chosen_missing
+
+    def account_choices(self) -> list[AccountChoice]:
+        """One budgeted read of the App Key's accounts, each named by its handle (a keyed
+        digest, never the id), with its label, the last four characters of its number, whether
+        the bot can trade it (TRADED_ACCOUNT_CLASS) and whether the requests name it now."""
+        transport, key = self._transport, self._handle_key
+        if not isinstance(transport, AccountTransport) or key is None:
+            raise MalformedResponse("accounts: this adapter names no account handles")
+        in_use = transport.account_id
+        return [AccountChoice(account_handle(key, row.account_id),
+                              row.label or row.account_class, row.number[-4:] or None,
+                              row.account_class == TRADED_ACCOUNT_CLASS,
+                              row.account_id == in_use)
+                for row in account_rows(self._read(Route.ACCOUNTS, {}))]
+
+    def resolve_account(self, chosen: str | None = None) -> None:
+        """Read the App Key's account list (budgeted) and name in every request the account
+        the operator chose (`chosen`, a handle from `account_choices`), or without a choice the
+        one `choose_account` picks.
+
+        With a choice: a list that cannot be read refuses the start (AdapterConfigError: the
+        chosen account is not confirmed, and the configured one may be another); a list
+        without it keeps the configured account and sets `chosen_missing` (the runtime fences
+        entries and asks the operator); the account is never followed by class.
+
+        Without one: a list naming none to trade refuses the start (AdapterConfigError); a
+        list that cannot be read keeps the configured account. With `follow_account_class` a
+        denied read re-reads it during the run, at most once per `account_relist_seconds`."""
         if not isinstance(self._transport, AccountTransport) or self._relist_seconds is None:
             raise AdapterConfigError("this transport has no account to choose")
+        if chosen is not None:
+            self._follow_class = False  # the operator's choice is never replaced by class
+            self._resolve_chosen(self._transport, chosen)
+            return
         with self._relist_lock:
             self._relist_at = self._clock() + self._relist_seconds
             chosen = self._relist(self._transport)
@@ -246,6 +284,29 @@ class WebullBroker:
                 "no account to trade: the configured account is not listed for this App Key"
                 + (f" and it lists not exactly one {TRADED_ACCOUNT_CLASS} account"
                    if self._follow_class else ""))
+
+    def _resolve_chosen(self, transport: AccountTransport, chosen: str) -> None:
+        key = self._handle_key
+        if key is None:
+            raise AdapterConfigError("this adapter names no account handles")
+        with self._relist_lock:
+            self._relist_at = self._clock() + float(self._relist_seconds or 0)
+            try:
+                rows = account_rows(self._read(Route.ACCOUNTS, {}))
+            except BrokerError as exc:
+                raise AdapterConfigError(
+                    f"account list not read ({type(exc).__name__}): the chosen account is not "
+                    "confirmed") from None
+            found = [r.account_id for r in rows if account_handle(key, r.account_id) == chosen]
+            if len(found) != 1:
+                self._chosen_missing = True
+                log.warning("the chosen account is not listed for this App Key (%d accounts "
+                            "listed); entries stay fenced until the operator chooses one",
+                            len(rows))
+                return
+            if found[0] != transport.account_id:
+                transport.use_account(found[0])
+            log.info("trading the chosen account")
 
     def _relist(self, transport: AccountTransport) -> bool | None:
         """Read the account list and name the chosen account. True: chosen; False: the list

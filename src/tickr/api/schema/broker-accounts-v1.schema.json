@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:broker-accounts-v1",
+  "title": "BrokerAccountsV1",
+  "type": "object",
+  "properties": {
+    "written_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "read_at": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "accounts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "handle": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "number_last4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tradable": {
+            "type": "boolean"
+          },
+          "in_use": {
+            "type": "boolean"
+          },
+          "chosen": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "handle",
+          "label",
+          "number_last4",
+          "tradable",
+          "in_use",
+          "chosen"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "chosen_missing": {
+      "type": "boolean"
+    },
+    "switch_blocked": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "trades_open",
+            "authorized_environment",
+            "list_not_read",
+            "stopping"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "switch_blocked_cause": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "required": [
+    "written_at",
+    "read_at",
+    "accounts",
+    "chosen_missing",
+    "switch_blocked",
+    "switch_blocked_cause",
+    "schema_version"
+  ],
+  "additionalProperties": false
+}

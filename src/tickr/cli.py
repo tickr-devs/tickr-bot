@@ -155,7 +155,7 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
     def token_pending() -> None:
         print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
-    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=token_pending)
+    return registry.adapter(cfg).chosen_broker(cfg, token_pending)
 
 
 @dataclass(frozen=True)
