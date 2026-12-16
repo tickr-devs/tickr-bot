@@ -24,7 +24,7 @@ from tickr.engine.core import Engine, Fence
 from tickr.runtime import account_choice, service
 from tickr.runtime.account import AccountReads
 from tickr.runtime.alerts import AlertKind
-from tickr.runtime.restartrequest import request_path
+from tickr.runtime.restartrequest import RequestCause, request_path
 from tickr.runtime.watch import ALERT_AT_ONCE, FENCE_ALERTS
 from tickr.store import Store
 
@@ -343,3 +343,27 @@ def test_a_missing_chosen_account_with_a_live_order_refuses_the_start(tmp_path, 
     _orders_only(engine, monkeypatch)
     with pytest.raises(account_choice.AccountChoiceRefused, match="0 open trade.*1 live order"):
         account_choice.AccountChoices(first.cfg, engine, None, None, lambda: MONDAY_11)
+
+
+@pytest.mark.parametrize(("text", "expected"), (
+    (account_choice.AUTHORIZED, (("account_authorized_environment", {}),)),
+    (account_choice.NOT_READ, (("account_list_not_read", {}),)),
+    (account_choice.STOPPING, (("bot_stopping", {}),)),
+    (account_choice.TRADES_OPEN.format(trades=1, orders=2),
+     (("account_trades_open", {"trades": "1", "orders": "2"}),)),
+    (account_choice.NOT_LISTED, (("account_not_listed", {}),)),
+    (account_choice.NOT_TRADABLE.format(label="Individual Cash"),
+     (("account_not_tradable", {"label": "Individual Cash"}),)),
+    (account_choice.CHOICE_NOT_WRITTEN.format(error="PermissionError"),
+     (("account_choice_not_written", {"error": "PermissionError"}),)),
+    *((account_choice.RESTART_REFUSED.format(cause=cause),
+       (("account_restart_not_asked", {"cause": str(cause)}),)) for cause in RequestCause),
+    (account_choice.RESTART_REFUSED.format(cause=RequestCause.WRITE_FAILED)
+     + "; the old choice could not be put back (OSError), so it applies at the next start and "
+       "no new entry goes out until then",
+     (("account_restart_not_asked", {"cause": "write-failed"}),
+      ("account_choice_kept", {"error": "OSError"}))),
+))
+def test_every_refusal_of_a_choice_reads_as_its_code(text, expected):
+    """The apps say a refused choice in the reader's language, never in the bot's words."""
+    assert tuple((r.code, r.params) for r in reasons.prose_reasons(text)) == expected

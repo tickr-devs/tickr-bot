@@ -646,6 +646,12 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `stop_interrupted`, `no_open_position` {symbol}, `close_refused_before` {trades},
   `close_held_outside_session` {trades}, `close_not_sent_now` (with the close refusal's values),
   `close_outside_window` {trades, broker},
+  a refused choose-account's `account_authorized_environment`, `account_list_not_read`,
+  `bot_stopping`, `account_trades_open` {trades, orders}, `account_not_listed`,
+  `account_not_tradable` {label}, `account_choice_not_written` {error},
+  `account_restart_not_asked` {cause} (the restart request's refusal: `cause-invalid`,
+  `control-folder-missing`, `write-failed`, ...), and after it, when the old choice could not be
+  put back, a second reason `account_choice_kept` {error},
   `nothing_open`, `entry_cancels_requested` {count}, `step_done`, `steps_done` {steps},
   `steps_not_run` {steps}, `every_step_ran`, a refused command file's
   `command_file_unreadable` {detail}, `command_file_misnamed`, `command_from_future`

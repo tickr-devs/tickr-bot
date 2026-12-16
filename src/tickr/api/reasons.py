@@ -722,6 +722,25 @@ _PROSE = _shapes(
                            r"stay\. Close the position in the (?P<broker>.+?) app"),
     ("close_outside_window", r"no closing order is sent now for (?P<trades>.+) outside their "
                              r"trading window\. Close the position in the (?P<broker>.+?) app"),
+    # a choose-account command the bot refused (runtime/account_choice.py)
+    ("account_authorized_environment", r"this environment trades under the owner's "
+                                       r"authorization, which names its key and account: the "
+                                       r"account changes with the key"),
+    ("account_list_not_read", r"the broker's account list has not been read yet"),
+    ("bot_stopping", r"the bot is stopping"),
+    ("account_trades_open", r"the bot has (?P<trades>[0-9]+) open trade\(s\) and "
+                            r"(?P<orders>[0-9]+) live order\(s\): choose another account once "
+                            r"it is flat"),
+    ("account_not_listed", r"the account is not in the latest read of the broker's account "
+                           r"list"),
+    ("account_not_tradable", r"the bot does not trade this kind of account \((?P<label>.+)\)"),
+    ("account_choice_not_written", r"the choice could not be recorded \((?P<error>" + _ERROR
+                                   + r")\)"),
+    ("account_restart_not_asked", r"the restart that applies the choice could not be asked for "
+                                  r"\((?P<cause>[a-z-]+)\)"),
+    ("account_choice_kept", r"the old choice could not be put back \((?P<error>" + _ERROR
+                            + r")\), so it applies at the next start and no new entry goes out "
+                            r"until then"),
     ("nothing_open", r"nothing open"),
     ("entry_cancels_requested", r"(?P<count>[0-9]+) entry cancel\(s\) requested"),
     ("step_done", r"done"),
