@@ -520,7 +520,9 @@
    ]
   ],
   "account_restart_not_asked": [
-   []
+   [
+    "cause"
+   ]
   ],
   "account_trades_open": [
    [

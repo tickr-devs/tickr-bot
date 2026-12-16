@@ -560,11 +560,10 @@ FIELD_SAMPLES = {
         "the account is not in the latest read of the broker's account list",
         "the bot does not trade this kind of account (Individual Cash)",
         "the choice could not be recorded (PermissionError)",
-        "the restart that applies the choice could not be asked for (a restart is already asked "
-        "for)",
-        "the restart that applies the choice could not be asked for (a restart is already asked "
-        "for); the old choice could not be put back (OSError), so it applies at the next start "
-        "and no new entry goes out until then",
+        "the restart that applies the choice could not be asked for (control-folder-missing)",
+        "the restart that applies the choice could not be asked for (write-failed); the old "
+        "choice could not be put back (OSError), so it applies at the next start and no new "
+        "entry goes out until then",
     ),
 }
 SAMPLES = tuple(s for samples in FIELD_SAMPLES.values() for s in samples)

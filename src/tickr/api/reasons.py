@@ -737,7 +737,7 @@ _PROSE = _shapes(
     ("account_choice_not_written", r"the choice could not be recorded \((?P<error>" + _ERROR
                                    + r")\)"),
     ("account_restart_not_asked", r"the restart that applies the choice could not be asked for "
-                                  r"\(.+\)"),
+                                  r"\((?P<cause>[a-z-]+)\)"),
     ("account_choice_kept", r"the old choice could not be put back \((?P<error>" + _ERROR
                             + r")\), so it applies at the next start and no new entry goes out "
                             r"until then"),
