@@ -409,6 +409,27 @@ daily loss rule refuses new entries for the rest of that New York day; run it af
 trading when you can. If the broker later shows the order working again, the bot takes it back
 as its own and fences `resurrected`.
 
+### Open trades the broker's account no longer has (a paper account reset)
+
+A reset of the Sandbox account in the Webull app gives it a new id: the bot then trades the new
+account (`follow_account_class`), which holds neither the old positions nor their orders or
+history. Their trades stay open (`quantity-mismatch:<trade>`, `watch-blind:<trade>`), entries
+stay blocked, `sold-by-hand` refuses (it needs the sale in the history), and the server deploy
+refuses because the database holds open trades. To end them:
+
+1. Stop the bot (`docker compose stop bot` on the server).
+2. `tickr close-gone <trade> [<trade> ...]` with the image the next release runs.
+3. Start the bot again (or deploy).
+
+The command does not reconcile or step first, so it sends no order. For each trade it refuses
+(exit 1, the cause printed, nothing changed for that trade) unless the traded account holds no
+shares and no open order in the symbol and every live order of the trade is one a fresh Detail
+read cannot settle (in a reset account: not found). Then it marks those orders resolved (journal
+`order-resolved-by-operator`), clears every fence keyed by the trade or one of those orders and
+closes the trade as `gone-at-broker-closed-by-operator`. A resolved order makes that New York
+day's money unknown, so the daily loss refuses entries for the rest of that day: run it on the
+day of the reset, before midnight New York time.
+
 ### `refused: the database holds runs of environment ...`
 
 One database belongs to one environment (spec section 10). After changing `[run] environment`,
