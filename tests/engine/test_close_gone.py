@@ -12,8 +12,8 @@ import pytest
 
 from tickr import cli, config
 from tickr.broker.fake import FakeBroker
-from tickr.engine.core import GONE_CLOSED, ORDER_RESOLVED, Engine, Leg, TradeState
-from tickr.runtime.entries import realized_loss_today
+from tickr.engine.core import GONE_CLOSED, ORDER_RESOLVED, Engine, Fence, Leg, TradeState
+from tickr.runtime.entries import realized_loss_today, realized_loss_week
 from tickr.store import Store
 
 from .test_engine import CFG, OPEN, Clock, enter, legs, run
@@ -27,9 +27,10 @@ def store(tmp_path):
     s.close()
 
 
-def held_then_reset(store, environment: str = "test") -> tuple[FakeBroker, Engine, str]:
+def held_then_reset(store, environment: str = "test",
+                    before=lambda e, t: None) -> tuple[FakeBroker, Engine, str]:
     """A filled trade with its broker stop working, then an account reset: the account now
-    knows neither the shares nor any order."""
+    knows neither the shares nor any order. `before` runs just before the reset."""
     b = FakeBroker()
     run_id = store.start_run(environment=environment, config_digest="d", strategy="s",
                              strategy_version="1", code_version="x")
@@ -38,6 +39,7 @@ def held_then_reset(store, environment: str = "test") -> tuple[FakeBroker, Engin
     b.fill(legs(e, t, Leg.ENTRY)[0].client_order_id, D(2), D(10))
     run(e, 4)
     assert [o for o in legs(e, t, Leg.STOP) if o.live]
+    before(e, t)
     b.before_reset = dict(b.orders)  # type: ignore[attr-defined]
     b.holdings.clear()
     b.orders.clear()
@@ -50,6 +52,7 @@ def held_then_reset(store, environment: str = "test") -> tuple[FakeBroker, Engin
 def test_a_trade_gone_with_the_reset_closes_and_its_fences_clear(store):
     b, e, t = held_then_reset(store)
     stop = [o for o in legs(e, t, Leg.STOP) if o.live]
+    (entry,) = legs(e, t, Leg.ENTRY)
     sent = len(b.sent)
     assert e.close_gone(t) is None
     assert e.trade(t).state is TradeState.CLOSED
@@ -58,12 +61,15 @@ def test_a_trade_gone_with_the_reset_closes_and_its_fences_clear(store):
     assert not [name for name in e.fences()
                 if name.endswith(f":{t}") or any(o.client_order_id in name for o in stop)]
     assert all(not o.live for o in e.orders(t))
-    assert [r.key for r in store.journal(ORDER_RESOLVED)] == [o.client_order_id for o in stop]
+    # The useless stop, and the filled entry whose shares left with no sale in our records.
+    assert sorted(r.key for r in store.journal(ORDER_RESOLVED)) == sorted(
+        [o.client_order_id for o in stop] + [entry.client_order_id])
     assert len(b.sent) == sent  # nothing is sent
-    assert realized_loss_today(e, datetime.now(UTC)) is None  # a resolved order: money unknown
+    now = datetime.now(UTC)
+    assert realized_loss_today(e, now) is None and realized_loss_week(e, now) is None
 
 
-def test_a_trade_with_no_live_order_keeps_the_day_s_money_known(store):
+def test_unsold_shares_with_no_live_order_make_the_money_unknown(store):
     b, e, t = held_then_reset(store)
     with store.transaction():  # its stop already ended in our records
         store.execute("UPDATE orders SET broker_state = 'CANCELLED' WHERE trade_id = ? "
@@ -71,7 +77,45 @@ def test_a_trade_with_no_live_order_keeps_the_day_s_money_known(store):
     assert not [o for o in e.orders(t) if o.live]
     assert e.close_gone(t) is None
     assert e.trade(t).state is TradeState.CLOSED
-    assert realized_loss_today(e, datetime.now(UTC)) == D(0)
+    (entry,) = legs(e, t, Leg.ENTRY)
+    assert [r.key for r in store.journal(ORDER_RESOLVED)] == [entry.client_order_id]
+    now = datetime.now(UTC)
+    assert realized_loss_today(e, now) is None and realized_loss_week(e, now) is None
+
+
+def test_an_entry_that_never_filled_keeps_the_money_known(store):
+    b = FakeBroker()
+    run_id = store.start_run(environment="test", config_digest="d", strategy="s",
+                             strategy_version="1", code_version="x")
+    e = Engine(store, b, CFG, run_id, lambda: OPEN, clock=Clock())
+    t = enter(e, "2")
+    with store.transaction():  # the entry ended unfilled in our records
+        store.execute("UPDATE orders SET broker_state = 'CANCELLED' WHERE trade_id = ?", (t,))
+    b.orders.clear()
+    assert not [o for o in e.orders(t) if o.live]
+    assert e.close_gone(t) is None
+    assert e.trade(t).state is TradeState.CLOSED
+    assert not store.journal(ORDER_RESOLVED)
+    now = datetime.now(UTC)
+    assert realized_loss_today(e, now) == D(0) and realized_loss_week(e, now) == D(0)
+
+
+def test_operator_fences_stay_for_clear_fence(store):
+    """A stop refusal and an unconfirmed replace set before the reset point at the broker
+    refusing our orders: only the operator clears them."""
+    def refused(e, t):
+        (stop,) = [o for o in legs(e, t, Leg.STOP) if o.live]
+        e._set_fence(Fence.STOP_REJECTED, t, "stop refused")
+        e._set_fence(Fence.REPLACE_UNRESOLVED, stop.client_order_id, "replace not confirmed")
+        refused.stop = stop.client_order_id  # type: ignore[attr-defined]
+
+    b, e, t = held_then_reset(store, before=refused)
+    assert e.close_gone(t) is None
+    left = set(e.fences())
+    assert f"{Fence.STOP_REJECTED}:{t}" in left
+    assert f"{Fence.REPLACE_UNRESOLVED}:{refused.stop}" in left  # type: ignore[attr-defined]
+    assert not {f"{f}:{t}" for f in (Fence.QUANTITY_MISMATCH, Fence.WATCH_BLIND,
+                                     Fence.UNPROTECTED)} & left
 
 
 def test_refused_while_the_account_holds_the_symbol_or_an_order_in_it(store):

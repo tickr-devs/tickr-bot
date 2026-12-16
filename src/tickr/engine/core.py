@@ -888,11 +888,18 @@ class Engine:
         and every live order of the trade is useless to a fresh Detail read the way
         `resolve_order` requires (not found, a row that cannot be ours, an unmapped status);
         one that Detail describes is the bot's to settle. It runs before any loop step, so it
-        sends nothing. Each useless order is marked resolved (its money is then unknown, so
-        the daily loss refuses entries for the rest of that New York day), every fence keyed
-        by the trade or by one of those orders is cleared, and the trade closes as
-        GONE_CLOSED. A trade with no live order and no exit fill keeps known money: it closes
-        with no exit and counts in no result."""
+        sends nothing. Each useless order is marked resolved, the fences only a read could
+        clear are cleared for it (as `resolve_order` clears them), and the trade closes as
+        GONE_CLOSED, which clears the fences `_close_row` clears. If our records show bought
+        shares not sold (`expected_quantity` above zero), how they left is not known, so the
+        filled entry orders are marked resolved too: the trade's money is then unknown
+        (api.history.trade_net, runtime.entries), the daily loss refuses entries for the rest
+        of that New York day and, with `[risk] max_weekly_loss_usd` on, the weekly loss for
+        the rest of that week. A trade keeps known money only when no order of it is resolved:
+        none was live, and our records show its shares sold or its entry never filled.
+        Operator fences (a stop the broker refused, a replace or cancel not confirmed, a
+        resurrected order) stay for `tickr clear-fence`: they point at the broker refusing our
+        orders, which the next trade could meet too."""
         if not self.store.query("SELECT 1 FROM trades WHERE trade_id = ?", (trade_id,)):
             return f"{trade_id}: not a trade of ours"
         trade = self.trade(trade_id)
@@ -908,6 +915,8 @@ class Engine:
                 return (f"{order.client_order_id}: Detail describes it; the bot settles it "
                         "itself (`tickr resume`)")
             evidence[order.client_order_id] = useless
+        orders = self.orders(trade_id)
+        unsold = self.expected_quantity(orders)
         try:
             held = sum((p.quantity for p in self.broker.positions() if p.symbol == trade.symbol),
                        ZERO)
@@ -921,6 +930,12 @@ class Engine:
         if listed:
             return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
                     f"cancel them in the {self.broker_name} app first")
+        if unsold > 0:
+            for order in orders:
+                if order.leg is Leg.ENTRY and order.filled_quantity > 0:
+                    evidence.setdefault(order.client_order_id, (
+                        f"{unsold} bought shares the broker's account no longer holds, "
+                        "with no sale in our records"))
         with self.store.transaction():
             for cid, why in evidence.items():
                 self.store.execute("UPDATE orders SET operator_resolved_at = ? "
@@ -928,14 +943,10 @@ class Engine:
                 self.store.append(ORDER_RESOLVED, {"trade_id": trade_id, "evidence": why,
                                                    "symbol": trade.symbol},
                                   key=cid, run_id=self.run_id)
-            keys = (trade_id, *evidence)
-            for row in self.store.query("SELECT name FROM fences"):
-                name = str(row["name"])
-                key = name.split(":", 1)[1] if ":" in name else ""
-                if key in keys or key.removesuffix(LISTED_KEY) in evidence:
-                    self.store.execute("DELETE FROM fences WHERE name = ?", (name,))
-                    self.store.append("fence-cleared", {"by": "operator"}, key=name,
-                                      run_id=self.run_id)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid + LISTED_KEY)
+                for fence in _RESOLVED_FENCES:
+                    self._unfence_row(fence, cid)
             self._close_row(trade, GONE_CLOSED)
         return None
 
