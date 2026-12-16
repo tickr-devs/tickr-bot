@@ -405,9 +405,37 @@ order, every other live order of the trade is unsettled the same way or shown en
 shown), and the account holds no shares and no open order in the symbol. Then it marks those orders resolved (the evidence is in
 the journal as `order-resolved-by-operator`), clears the fences only a read could clear, and
 closes the trade as "resolved by the operator". What the trade made or lost is unknown, so the
-daily loss rule refuses new entries for the rest of that New York day; run it after the day's
-trading when you can. If the broker later shows the order working again, the bot takes it back
+daily loss rule refuses new entries for the rest of that New York day and, with
+`[risk] max_weekly_loss_usd` on, the weekly loss rule for the rest of that New York week; run it
+after the day's trading when you can. If the broker later shows the order working again, the bot takes it back
 as its own and fences `resurrected`.
+
+### Open trades the broker's account no longer has (a paper account reset)
+
+A reset of the Sandbox account in the Webull app gives it a new id: the bot then trades the new
+account (`follow_account_class`), which holds neither the old positions nor their orders or
+history. Their trades stay open (`quantity-mismatch:<trade>`, `watch-blind:<trade>`), entries
+stay blocked, `sold-by-hand` refuses (it needs the sale in the history), and the server deploy
+refuses because the database holds open trades. To end them:
+
+1. Stop the bot (`docker compose stop bot` on the server).
+2. `tickr close-gone <trade> [<trade> ...]` with the image the next release runs.
+3. Start the bot again (or deploy).
+
+The command does not reconcile or step first, so it sends no order. For each trade it refuses
+(exit 1, the cause printed, nothing changed for that trade) unless the traded account holds no
+shares and no open order in the symbol and every live order of the trade is one a fresh Detail
+read cannot settle (in a reset account: not found). Then it marks those orders resolved (journal
+`order-resolved-by-operator`), clears the fences only a read could clear for them and the
+trade's own fences a close clears (`quantity-mismatch`, `watch-blind`, `extended-exit-slow`,
+...), and closes the trade as `gone-at-broker-closed-by-operator`. A trade that held shares our
+records do not show sold has its filled entry marked resolved too: how the shares left is not
+known. Every closed trade that held shares therefore makes that New York day's money unknown,
+so the daily loss refuses entries for the rest of that day and, with `[risk]
+max_weekly_loss_usd` on, the weekly loss for the rest of that week: run it on the day of the
+reset, before midnight New York time. Operator fences (`stop-rejected`, `exit-refused`,
+`replace-unresolved`, ...) stay: the command prints the fences left, and `tickr clear-fence`
+clears one once you have looked.
 
 ### `refused: the database holds runs of environment ...`
 

@@ -262,6 +262,10 @@ LISTED_KEY = "/listed"
 # An order no broker read can settle, resolved by the operator (`Engine.resolve_order`): the
 # journal row (key: the order; body: the evidence) and the close cause of its trade.
 ORDER_RESOLVED = "order-resolved-by-operator"
+# Close cause of a trade whose shares the broker's traded account no longer holds and whose
+# orders it does not know (`Engine.close_gone`, `tickr close-gone`), such as after a paper
+# account's reset gave the account a new id.
+GONE_CLOSED = "gone-at-broker-closed-by-operator"
 # Shares of a trade sold by hand at the broker (`Engine.hand_sale`, `close_sold_by_hand_row`):
 # the journal row of each adopted broker fill (key: its client order id) and the trade's close
 # cause.
@@ -872,6 +876,79 @@ class Engine:
         self._close_row(trade, SOLD_BY_HAND)
         if rejected is not None and mismatch is not None and rejected >= mismatch:
             self._unfence_row(Fence.STOP_REJECTED, trade_id)
+
+    def close_gone(self, trade_id: str) -> str | None:
+        """Operator command, bot stopped (`tickr close-gone`): close an open trade whose
+        shares the broker's traded account does not hold and whose orders it does not know,
+        such as after a paper account's reset gave the account a new id, which leaves neither
+        the position nor its history to settle it (`sold-by-hand` needs both). None when done,
+        else why it was refused (nothing changed).
+
+        Refused unless the broker shows the symbol flat with no open order in it, ours or not,
+        and every live order of the trade is useless to a fresh Detail read the way
+        `resolve_order` requires (not found, a row that cannot be ours, an unmapped status);
+        one that Detail describes is the bot's to settle. It runs before any loop step, so it
+        sends nothing. Each useless order is marked resolved, the fences only a read could
+        clear are cleared for it (as `resolve_order` clears them), and the trade closes as
+        GONE_CLOSED, which clears the fences `_close_row` clears. If our records show bought
+        shares not sold (`expected_quantity` above zero), how they left is not known, so the
+        filled entry orders are marked resolved too: the trade's money is then unknown
+        (api.history.trade_net, runtime.entries), the daily loss refuses entries for the rest
+        of that New York day and, with `[risk] max_weekly_loss_usd` on, the weekly loss for
+        the rest of that week. A trade keeps known money only when no order of it is resolved:
+        none was live, and our records show its shares sold or its entry never filled.
+        Operator fences (a stop the broker refused, a replace or cancel not confirmed, a
+        resurrected order) stay for `tickr clear-fence`: they point at the broker refusing our
+        orders, which the next trade could meet too."""
+        if not self.store.query("SELECT 1 FROM trades WHERE trade_id = ?", (trade_id,)):
+            return f"{trade_id}: not a trade of ours"
+        trade = self.trade(trade_id)
+        if trade.state is TradeState.CLOSED:
+            return f"{trade_id}: already closed"
+        evidence: dict[str, str] = {}
+        for order in (o for o in self.orders(trade_id) if o.live):
+            try:
+                _, useless = self._unsettled_by_detail(order)
+            except BrokerError as exc:
+                return f"{order.client_order_id}: Detail read failed ({type(exc).__name__})"
+            if useless is None:
+                return (f"{order.client_order_id}: Detail describes it; the bot settles it "
+                        "itself (`tickr resume`)")
+            evidence[order.client_order_id] = useless
+        orders = self.orders(trade_id)
+        unsold = self.expected_quantity(orders)
+        try:
+            held = sum((p.quantity for p in self.broker.positions() if p.symbol == trade.symbol),
+                       ZERO)
+            listed = sorted(o.client_order_id for o in self.broker.open_orders()
+                            if o.symbol == trade.symbol)
+        except BrokerError as exc:
+            return f"broker read failed ({type(exc).__name__})"
+        if held != 0:
+            return (f"the broker holds {held} {trade.symbol}: close it in the "
+                    f"{self.broker_name} app first")
+        if listed:
+            return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
+                    f"cancel them in the {self.broker_name} app first")
+        if unsold > 0:
+            for order in orders:
+                if order.leg is Leg.ENTRY and order.filled_quantity > 0:
+                    evidence.setdefault(order.client_order_id, (
+                        f"{unsold} bought shares the broker's account no longer holds, "
+                        "with no sale in our records"))
+        with self.store.transaction():
+            for cid, why in evidence.items():
+                self.store.execute("UPDATE orders SET operator_resolved_at = ? "
+                                   "WHERE client_order_id = ?", (self.store.stamp(), cid))
+                self.store.append(ORDER_RESOLVED, {"trade_id": trade_id, "evidence": why,
+                                                   "symbol": trade.symbol},
+                                  key=cid, run_id=self.run_id)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid + LISTED_KEY)
+                for fence in _RESOLVED_FENCES:
+                    self._unfence_row(fence, cid)
+            self._close_row(trade, GONE_CLOSED)
+        return None
 
     def _unsettled_by_detail(self, row: OrderRow) -> tuple[OrderDetail | None, str | None]:
         """A fresh Detail read of this order (None: not found) and why it still cannot settle
