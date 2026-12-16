@@ -35,7 +35,7 @@ from tickr.broker.base import (
     BrokerCapabilities,
 )
 from tickr.broker.budget import RequestBudget, RouteLimit
-from tickr.broker.choice import ChoiceUnreadable, read_choice
+from tickr.broker.choice import ChoiceUnreadable, handle_key, read_choice
 from tickr.broker.webull.adapter import (
     BLOCKED_PROFILE_STATUSES,
     ENTRY_PROFILE_STATUSES,
@@ -184,9 +184,11 @@ def capabilities_from_config(config: Config) -> BrokerCapabilities:
 
 def broker_from_config(config: Config, transport: Transport | None = None,
                        budget: RequestBudget | None = None,
-                       on_token_pending: Callable[[], None] = _no_token_hook) -> WebullBroker:
+                       on_token_pending: Callable[[], None] = _no_token_hook,
+                       handle_key: bytes | None = None) -> WebullBroker:
     """The adapter for the active environment. `transport` defaults to the SDK transport
-    (which reads credentials); tests pass a recorded one."""
+    (which reads credentials); tests pass a recorded one. `handle_key`: the bot's account
+    handle key (broker/choice.py); None names no account handles."""
     return WebullBroker(
         transport if transport is not None
         else SdkTransport(settings_from_config(config), on_token_pending),
@@ -200,7 +202,17 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         cash_activities_max_pages=config.connection.cash_activities_max_pages,
         follow_account_class=config.connection.follow_account_class,
         account_relist_seconds=float(config.connection.account_relist_seconds),
+        handle_key=handle_key,
     )
+
+
+def bot_handle_key(config: Config) -> bytes:
+    """The bot's account handle key (broker/choice.py), made once; a file that is not a key
+    refuses the start."""
+    try:
+        return handle_key(config)
+    except ChoiceUnreadable as exc:
+        raise AdapterConfigError(str(exc)) from None
 
 
 def chosen_account(config: Config) -> str | None:
@@ -216,7 +228,8 @@ def probe_broker(config: Config, on_token_pending: Callable[[], None] = _no_toke
                  ) -> WebullBroker:
     """The broker for the manual probe commands (their quotes come from Massive)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
-    broker = broker_from_config(config, transport, budget_from_config(config))
+    broker = broker_from_config(config, transport, budget_from_config(config),
+                                handle_key=bot_handle_key(config))
     broker.resolve_account(chosen_account(config))
     return broker
 
@@ -227,6 +240,7 @@ def bot_adapters(
     """The broker for `tickr run`. The run reads no Webull market data: lists, profiles, bars
     and quotes come from Massive (runtime.massive_market)."""
     transport = SdkTransport(settings_from_config(config), on_token_pending)
-    broker = broker_from_config(config, transport, budget_from_config(config))
+    broker = broker_from_config(config, transport, budget_from_config(config),
+                                handle_key=bot_handle_key(config))
     broker.resolve_account(chosen_account(config))
     return broker

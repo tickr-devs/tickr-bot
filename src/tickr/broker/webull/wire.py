@@ -243,16 +243,6 @@ def listed_accounts(body: Any) -> list[tuple[str, str]]:
     return listed
 
 
-@runtime_checkable
-class HandleTransport(Protocol):
-    """A transport that names each account by a keyed digest the operator may choose by."""
-
-    def account_handle(self, account_id: str) -> str:
-        """A keyed digest of `account_id` (64 lowercase hex), stable while the key is the
-        same; never the id."""
-        ...
-
-
 @dataclass(frozen=True)
 class ListedAccount:
     """One account-list row as the operator may see it; the id and number stay in repr-less

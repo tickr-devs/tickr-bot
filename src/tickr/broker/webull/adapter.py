@@ -28,6 +28,7 @@ from tickr.broker.base import (
     ReplaceAck,
 )
 from tickr.broker.budget import RequestBudget
+from tickr.broker.choice import account_handle
 from tickr.broker.webull.wire import (
     ACCOUNT_DENIED_CODE,
     ACCOUNT_FREE_ROUTES,
@@ -46,7 +47,6 @@ from tickr.broker.webull.wire import (
     AdapterConfigError,
     BrokerReadFailed,
     ForeignOrdersUnreadable,
-    HandleTransport,
     MalformedResponse,
     Route,
     Transport,
@@ -146,6 +146,7 @@ class WebullBroker:
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
         follow_account_class: bool = False,
         account_relist_seconds: float | None = None,
+        handle_key: bytes | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -176,6 +177,8 @@ class WebullBroker:
         self._relist_lock = threading.Lock()
         self._relist_at: float | None = None  # None: no re-read until resolve_account ran
         self._chosen_missing = False  # resolve_account: the chosen account was not listed
+        # The bot's key of the account handles (broker/choice.py); None: no handles (tools).
+        self._handle_key = handle_key
 
     @property
     def capabilities(self) -> BrokerCapabilities:
@@ -244,12 +247,11 @@ class WebullBroker:
         """One budgeted read of the App Key's accounts, each named by its handle (a keyed
         digest, never the id), with its label, the last four characters of its number, whether
         the bot can trade it (TRADED_ACCOUNT_CLASS) and whether the requests name it now."""
-        transport = self._transport
-        if not isinstance(transport, AccountTransport) or not isinstance(transport,
-                                                                       HandleTransport):
-            raise MalformedResponse("accounts: this transport names no account handles")
+        transport, key = self._transport, self._handle_key
+        if not isinstance(transport, AccountTransport) or key is None:
+            raise MalformedResponse("accounts: this adapter names no account handles")
         in_use = transport.account_id
-        return [AccountChoice(transport.account_handle(row.account_id),
+        return [AccountChoice(account_handle(key, row.account_id),
                               row.label or row.account_class, row.number[-4:] or None,
                               row.account_class == TRADED_ACCOUNT_CLASS,
                               row.account_id == in_use)
@@ -284,8 +286,9 @@ class WebullBroker:
                    if self._follow_class else ""))
 
     def _resolve_chosen(self, transport: AccountTransport, chosen: str) -> None:
-        if not isinstance(transport, HandleTransport):
-            raise AdapterConfigError("this transport names no account handles")
+        key = self._handle_key
+        if key is None:
+            raise AdapterConfigError("this adapter names no account handles")
         with self._relist_lock:
             self._relist_at = self._clock() + float(self._relist_seconds or 0)
             try:
@@ -294,7 +297,7 @@ class WebullBroker:
                 raise AdapterConfigError(
                     f"account list not read ({type(exc).__name__}): the chosen account is not "
                     "confirmed") from None
-            found = [r.account_id for r in rows if transport.account_handle(r.account_id) == chosen]
+            found = [r.account_id for r in rows if account_handle(key, r.account_id) == chosen]
             if len(found) != 1:
                 self._chosen_missing = True
                 log.warning("the chosen account is not listed for this App Key (%d accounts "

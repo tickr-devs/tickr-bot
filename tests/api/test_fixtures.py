@@ -902,7 +902,8 @@ def documents() -> dict[str, object]:
                 contract.BrokerAccount("b" * 64, "Individual Cash", "7310", False, False,
                                        False)),
             False, contract.AccountSwitchBlock.TRADES_OPEN,
-            "the bot has 1 open trade(s): choose another account once it is flat"),
+            "the bot has 1 open trade(s) and 2 live order(s): choose another "
+            "account once it is flat"),
         # A reset paper account: the chosen one is gone; nothing blocks choosing another.
         "broker-accounts-v1.chosen-missing": contract.BrokerAccountsV1(
             T0 + timedelta(seconds=3), T0, (

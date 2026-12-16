@@ -15,7 +15,10 @@ is accepted now, and carries out a choose-account command:
   back and refuses the command.
 
 At each start the runtime fences entries (`broker-account`) when the chosen account was not
-listed (a reset paper account gets a new id): the operator chooses again.
+listed (a reset paper account gets a new id, or the key no longer reaches it): the operator
+chooses again. If the bot then holds an open trade or a live order, it is on the chosen account,
+which the requests can no longer name: the start is refused (`AccountChoiceRefused`), never
+carried on against the configured account.
 """
 
 from __future__ import annotations
@@ -45,11 +48,20 @@ AUTHORIZED = ("this environment trades under the owner's authorization, which na
               "and account: the account changes with the key")
 NOT_READ = "the broker's account list has not been read yet"
 STOPPING = "the bot is stopping"
-TRADES_OPEN = "the bot has {count} open trade(s): choose another account once it is flat"
+TRADES_OPEN = ("the bot has {trades} open trade(s) and {orders} live order(s): choose another "
+               "account once it is flat")
+MISSING_WITH_TRADES = ("the chosen {broker} account is not listed for this key while the bot "
+                       "holds {trades} open trade(s) and {orders} live order(s) on it: not "
+                       "started, so nothing of them is read or sent on another account")
 NOT_LISTED = "the account is not in the latest read of the broker's account list"
 NOT_TRADABLE = "the bot does not trade this kind of account ({label})"
 CHOICE_NOT_WRITTEN = "the choice could not be recorded ({error})"
 RESTART_REFUSED = "the restart that applies the choice could not be asked for ({cause})"
+
+
+class AccountChoiceRefused(RuntimeError):
+    """The bot may not start: its open trades are on a chosen account the key no longer
+    lists, and the configured account it would fall back to is another."""
 
 
 class AccountChoices:
@@ -67,6 +79,11 @@ class AccountChoices:
             self._chosen = None  # the adapter refused the start on it; tools read no choice
         chooser = engine.broker
         self._missing = isinstance(chooser, AccountChooser) and chooser.chosen_missing
+        if self._missing:
+            trades, orders = len(engine.trades()), len(engine.live_orders())
+            if trades or orders:
+                raise AccountChoiceRefused(MISSING_WITH_TRADES.format(
+                    broker=self._broker, trades=trades, orders=orders))
         self.changing = False  # a choice waits for the restart that applies it
         self._written: tuple[object, ...] | None = None
         self._failing = False
@@ -92,9 +109,10 @@ class AccountChoices:
             return api.AccountSwitchBlock.STOPPING, STOPPING
         if self._accounts()[0] is None:
             return api.AccountSwitchBlock.LIST_NOT_READ, NOT_READ
-        trades = self._engine.trades()
-        if trades or any(o.live for o in self._engine.orders()):
-            return api.AccountSwitchBlock.TRADES_OPEN, TRADES_OPEN.format(count=len(trades))
+        trades, orders = len(self._engine.trades()), len(self._engine.live_orders())
+        if trades or orders:
+            return api.AccountSwitchBlock.TRADES_OPEN, TRADES_OPEN.format(trades=trades,
+                                                                         orders=orders)
         return None
 
     def document(self, stopping: bool) -> api.BrokerAccountsV1:
@@ -117,7 +135,7 @@ class AccountChoices:
             return
         document = self.document(stopping)
         state = (document.read_at, document.accounts, document.chosen_missing,
-                 document.switch_blocked)
+                 document.switch_blocked, document.switch_blocked_cause)
         if state == self._written:
             return
         try:

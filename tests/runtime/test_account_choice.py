@@ -4,11 +4,13 @@ choice file and a restart, and the start's fence when the chosen account is gone
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
 
+import pytest
 from baseline import load_baseline
 
 from tickr.api import contract as api
@@ -21,7 +23,9 @@ from tickr.config import GateResult
 from tickr.engine.core import Engine, Fence
 from tickr.runtime import account_choice, service
 from tickr.runtime.account import AccountReads
+from tickr.runtime.alerts import AlertKind
 from tickr.runtime.restartrequest import request_path
+from tickr.runtime.watch import ALERT_AT_ONCE, FENCE_ALERTS
 from tickr.store import Store
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -146,7 +150,7 @@ def test_a_choice_is_refused_while_the_bot_has_an_open_trade(tmp_path):
     bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
     rec = bot.choose(MARGIN)
     assert rec.outcome is api.CommandOutcome.REFUSED
-    assert rec.cause == account_choice.TRADES_OPEN.format(count=1)
+    assert rec.cause == account_choice.TRADES_OPEN.format(trades=1, orders=1)
     assert bot.accounts().switch_blocked is api.AccountSwitchBlock.TRADES_OPEN
     assert read_choice(bot.cfg) is None and not Path(request_path(bot.cfg)).exists()
 
@@ -218,3 +222,95 @@ def test_a_broker_without_accounts_to_choose_writes_an_empty_list(tmp_path):
     assert not engine.fences()
     doc = choices.document(False)
     assert doc.accounts == () and doc.switch_blocked is api.AccountSwitchBlock.LIST_NOT_READ
+
+
+def test_the_cause_is_rewritten_when_the_open_trades_change(tmp_path, monkeypatch):
+    bot = Bot(tmp_path)
+    bot.reads.read_once()
+    bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    first = bot.accounts().switch_blocked_cause
+    live = bot.engine.live_orders()
+    monkeypatch.setattr(bot.engine, "live_orders", lambda: live * 2)  # a stop joins the entry
+    assert bot.accounts().switch_blocked_cause != first
+    assert bot.accounts().switch_blocked_cause == account_choice.TRADES_OPEN.format(
+        trades=1, orders=2)
+
+
+def test_a_choice_is_refused_while_a_stop_or_close_and_stop_runs(tmp_path):
+    bot = Bot(tmp_path)
+    bot.reads.read_once()
+    bot.service._closing = (api.new_command(api.CommandKind.STOP_BOT, bot.now, "test"),
+                            frozenset())
+    assert bot.choose(MARGIN).cause == account_choice.STOPPING
+    bot.service._closing = None
+    bot.service.stopped_by = "stop-1"
+    assert bot.service.account_choices.choose(MARGIN, bot.service._stopping()) == \
+        account_choice.STOPPING
+    assert read_choice(bot.cfg) is None
+
+
+def test_a_choice_that_cannot_be_written_is_refused_with_nothing_changed(tmp_path, monkeypatch):
+    bot = Bot(tmp_path)
+    bot.reads.read_once()
+
+    def refuse(config, handle):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(account_choice, "write_choice", refuse)
+    rec = bot.choose(MARGIN)
+    assert rec.cause == account_choice.CHOICE_NOT_WRITTEN.format(error="PermissionError")
+    assert not Path(request_path(bot.cfg)).exists()
+    assert str(Fence.ACCOUNT_CHANGING) not in bot.engine.fences()
+
+
+def test_when_the_old_choice_cannot_be_put_back_the_fence_stays_until_the_restart(
+        tmp_path, monkeypatch):
+    bot = Bot(tmp_path, control=False)
+    bot.reads.read_once()
+
+    def refuse(config, previous):
+        raise OSError("disk")
+
+    monkeypatch.setattr(account_choice, "restore_choice", refuse)
+    rec = bot.choose(MARGIN)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert "could not be put back (OSError), so it applies at the next start" in rec.cause
+    assert read_choice(bot.cfg) == MARGIN  # what the next start trades
+    assert str(Fence.ACCOUNT_CHANGING) in bot.engine.fences()
+    assert bot.accounts().switch_blocked is api.AccountSwitchBlock.STOPPING
+
+
+def test_a_failed_broker_accounts_write_is_journaled_once_per_stretch(tmp_path):
+    bot = Bot(tmp_path)
+    os.makedirs(bot.paths.broker_accounts)  # a folder where the file goes: every write fails
+    choices = bot.service.account_choices
+    bot.reads.read_once()
+    choices.write(False)
+    bot.now += timedelta(minutes=1)
+    bot.reads.read_once()
+    choices.write(False)
+    assert len(bot.store.journal(account_choice.ACCOUNTS_WRITE_FAILED)) == 1
+    os.rmdir(bot.paths.broker_accounts)
+    choices.write(False)
+    assert api.read_broker_accounts(bot.paths.broker_accounts).accounts
+    os.remove(bot.paths.broker_accounts)
+    os.makedirs(bot.paths.broker_accounts)
+    bot.now += timedelta(minutes=1)
+    bot.reads.read_once()
+    choices.write(False)
+    assert len(bot.store.journal(account_choice.ACCOUNTS_WRITE_FAILED)) == 2
+
+
+def test_a_missing_chosen_account_alerts_at_once():
+    assert FENCE_ALERTS[Fence.BROKER_ACCOUNT] is AlertKind.BROKER_READS_FAILING
+    assert Fence.BROKER_ACCOUNT in ALERT_AT_ONCE
+    assert Fence.ACCOUNT_CHANGING not in FENCE_ALERTS  # an asked-for change is no alarm
+
+
+def test_a_missing_chosen_account_with_open_trades_refuses_the_start(tmp_path):
+    first = Bot(tmp_path)
+    first.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    with pytest.raises(account_choice.AccountChoiceRefused, match="1 open trade"):
+        account_choice.AccountChoices(first.cfg, Engine(
+            first.store, Chooser(missing=True), first.cfg, "svc00002",
+            lambda: GateResult(True, "t"), clock=lambda: 0.0), None, None, lambda: MONDAY_11)

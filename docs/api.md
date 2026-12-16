@@ -392,6 +392,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
+| GET | `/broker-accounts` | `200` `broker-accounts-v1`: the broker key's accounts and whether one may be chosen now (see "Broker account"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
 | GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired: the apps keep a lost send's `Idempotency-Key` at most this long (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
 | GET | `/config` | `200` `config-v1`: the configuration file the API was started with, as it is on disk now, read-only. Every `[section]` in file order, each key with its value as written (TOML text) and the comment above it. `valid`/`error`: whether the file loads now, as the next start would. `changed_since_start`: the file differs from the one this API loaded (running processes keep the old values until restarted). The file holds credential variable names only, never values. `503 unavailable` when the API was started without a file path (the demo) or the file is unreadable. |
@@ -822,18 +823,23 @@ event accounts for one key). The bot reads the list with the display reads (ever
 balance_read_seconds`, journal `accounts-read-failed` once per stretch of failures) and writes
 `broker-accounts-v1` to `[api] broker_accounts_file` after each read and whenever the answer to
 "may the account change now" does (journal `broker-accounts-write-failed` once per stretch).
-`GET /broker-accounts` serves it; a missing or invalid file is `503 unavailable`.
+`GET /broker-accounts` serves it; a missing or invalid file is `503 unavailable`. The document
+has no staleness flag: `written_at` moves only when its content changes, so after the bot stops
+the file keeps its last `in_use` and `switch_blocked`; a reader checks `/status` to know the bot
+is running.
 
 Each account carries a `handle`: a keyed digest of the broker's account id (HMAC-SHA256 under
-the key's secret), never the id. Only the label, the last four characters of the number and
+this bot's own random key, `[environments.<name>] account_handle_key_file`, made once with mode
+0600), never the id. The key is not a broker credential, so a handle names the same account
+after the broker key is rotated. Only the label, the last four characters of the number and
 `tradable` (the kind the bot trades: Webull's `INDIVIDUAL_MARGIN`) are shown with it. `in_use` is
 the account the bot's requests name now, `chosen` the one the choice file names.
 
 `switch_blocked` (with `switch_blocked_cause`) says why a choose-account would be refused now:
 `authorized_environment` (the environment needs the owner's authorization, which is bound to its
 key and account), `stopping` (a stop-bot or close-and-stop, or a choice waiting for its
-restart), `list_not_read`, `trades_open` (the bot has an open trade: a position or a working
-order of its own). Null: a choice is accepted.
+restart), `list_not_read`, `trades_open` (the bot has an open trade or a live order of its
+own). Null: a choice is accepted. Apps show their own words per code, never the cause text.
 
 **choose-account** is refused with that cause, or when the handle is not in the latest list, or
 its account is not `tradable`. Otherwise the bot writes the choice file (`[environments.<name>]
@@ -847,9 +853,13 @@ raises a `risk-command-used` alert.
 
 At each start with a choice file the adapter reads the list: the chosen account is traded; a
 list that cannot be read refuses the start (the chosen account is not confirmed); a list
-without it (a reset paper account gets a new id) keeps the configured account and the fence
-`broker-account` blocks new entries until another account is chosen (`chosen_missing` true,
-alert `broker-reads-failing`). The bot never moves to another account by itself while a choice
+without it (a reset paper account gets a new id, or the key no longer reaches it) keeps the
+configured account and the fence `broker-account` blocks new entries until another account is
+chosen (`chosen_missing` true, alert `broker-reads-failing`). If the bot's records then hold an
+open trade or a live order, those are on the chosen account, which no request can name now: the
+start is refused, never carried on against the configured account. The operator then puts the
+key that reaches that account back, or closes the position in the broker's app and deletes the
+choice file. The bot never moves to another account by itself while a choice
 exists. Without a choice file the account is the one the connection's `account_variable` names.
 
 ### GET /account

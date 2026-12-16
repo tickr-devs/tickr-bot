@@ -716,6 +716,9 @@ class EnvironmentConfig:
     # The broker account the operator chose in the app (broker/choice.py): a keyed digest of
     # it, never its id, relative to [run] data_dir; written by the bot, read at its start.
     account_choice_file: str
+    # This bot's random key the account digests are keyed by (broker/choice.py), relative to
+    # [run] data_dir; made once by the broker adapter at the start.
+    account_handle_key_file: str
 
 
 @dataclass(frozen=True)
@@ -1075,12 +1078,18 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     }
 
     for name, env in environments.items():
-        if not PLAIN_FILE.match(env.account_choice_file):
-            raise ConfigError(f"[environments.{name}] account_choice_file must be one plain "
-                              "file name in the data folder")
+        for key in ("account_choice_file", "account_handle_key_file"):
+            if not PLAIN_FILE.match(getattr(env, key)):
+                raise ConfigError(f"[environments.{name}] {key} must be one plain file name in "
+                                  "the data folder")
         if env.broker not in BROKER_PROBES:
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
                               f"{', '.join(BROKER_PROBES)}")
+    files = [f for env in environments.values()
+             for f in (env.account_choice_file, env.account_handle_key_file)]
+    if len(set(files)) != len(files):
+        raise ConfigError("[environments.*] account_choice_file and account_handle_key_file must "
+                          "name a file of their own for each environment")
     brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:

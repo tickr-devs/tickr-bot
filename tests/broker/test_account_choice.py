@@ -3,10 +3,9 @@ start, trades the chosen one (or says it is missing); the choice file keeps it."
 
 from __future__ import annotations
 
-import hashlib
-import hmac
 import json
 import logging
+import os
 from collections import deque
 from dataclasses import replace
 from decimal import Decimal
@@ -15,11 +14,14 @@ from typing import Any
 
 import pytest
 
-from tickr.broker.base import AccountChooser, BrokerCapabilities
+from tickr.broker.base import AccountChooser, BrokerCapabilities, BrokerError
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.choice import (
     ChoiceUnreadable,
+    account_handle,
     choice_path,
+    handle_key,
+    key_path,
     read_choice,
     restore_choice,
     write_choice,
@@ -30,10 +32,10 @@ from tickr.broker.webull import (
     TransportFailure,
     WebullBroker,
     WireResponse,
+    bot_handle_key,
     chosen_account,
 )
-from tickr.broker.webull.wire import HandleTransport
-from tickr.config import GateResult, load
+from tickr.config import ConfigError, GateResult, load, loads
 
 ROOT = Path(__file__).resolve().parents[2]
 CAPABILITIES = BrokerCapabilities("Webull", 32, Decimal("0.01"), True)
@@ -41,11 +43,11 @@ PREFIXES = ("ap-", "probe-")
 CONFIGURED = "CANARY-OLD-1100"
 MARGIN = "CANARY-NEW-4410"
 CASH = "CANARY-CASH-1"
-KEY = b"test handle key"
+KEY = b"k" * 32
 
 
 def handle(account_id: str) -> str:
-    return hmac.new(KEY, account_id.encode(), hashlib.sha256).hexdigest()
+    return account_handle(KEY, account_id)
 
 
 def listing(*rows: tuple[str, str, str, str]) -> WireResponse:
@@ -59,7 +61,7 @@ LISTED = listing((CASH, "5MV07310", "Individual Cash", "INDIVIDUAL_CASH"),
 
 
 class Script:
-    """A scripted transport that, like SdkTransport, names a chosen account and its handle."""
+    """A scripted transport that, like SdkTransport, names a chosen account."""
 
     def __init__(self, *responses: WireResponse | Exception) -> None:
         self.responses: deque[WireResponse | Exception] = deque(responses)
@@ -80,24 +82,29 @@ class Script:
     def use_account(self, account_id: str) -> None:
         self.account_id = account_id
 
-    def account_handle(self, account_id: str) -> str:
-        return handle(account_id)
-
 
 def broker(*responses: WireResponse | Exception, follow: bool = True,
-           ) -> tuple[WebullBroker, Script]:
+           key: bytes | None = KEY) -> tuple[WebullBroker, Script]:
     transport = Script(*responses)
     budget = RequestBudget(RouteLimit(30, 60, 60), clock=lambda: 1000.0)
     b = WebullBroker(transport, budget, 3, CAPABILITIES, PREFIXES,
                      lambda: GateResult(True, "test: open"), clock=lambda: 1000.0,
                      history_max_pages=3, history_fill_max_pages=3, cash_activities_max_pages=3,
-                     follow_account_class=follow, account_relist_seconds=60.0)
+                     follow_account_class=follow, account_relist_seconds=60.0,
+                     handle_key=key)
     return b, transport
 
 
-def test_the_adapter_and_the_script_are_what_the_runtime_checks_for():
-    assert isinstance(Script(), HandleTransport)
+def test_the_adapter_is_what_the_runtime_checks_for():
     assert isinstance(broker()[0], AccountChooser)
+
+
+def test_without_a_handle_key_nothing_is_listed_or_chosen():
+    b, _ = broker(LISTED, key=None)
+    with pytest.raises(BrokerError):
+        b.account_choices()
+    with pytest.raises(AdapterConfigError, match="no account handles"):
+        b.resolve_account(handle(MARGIN))
 
 
 def test_choices_name_each_account_by_handle_never_by_id_or_number():
@@ -182,3 +189,49 @@ def test_only_a_handle_is_ever_written(cfg):
     write_choice(cfg, handle(MARGIN))
     assert set(json.loads(Path(choice_path(cfg)).read_text("utf-8"))) == {
         "format", "environment", "account"}
+
+
+def test_the_handle_key_is_made_once_owner_only_and_never_replaced(cfg):
+    key = handle_key(cfg)
+    assert len(key) == 32 and handle_key(cfg) == key == bot_handle_key(cfg)
+    assert os.stat(key_path(cfg)).st_mode & 0o777 == 0o600
+    other = replace(cfg, root=cfg.root / "other")
+    assert handle_key(other) != key  # another bot, another key: handles say nothing of ids
+
+
+def test_a_handle_key_file_that_is_not_a_key_refuses(cfg):
+    path = key_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"short")
+    with pytest.raises(ChoiceUnreadable, match="malformed"):
+        handle_key(cfg)
+    with pytest.raises(AdapterConfigError, match="malformed"):
+        bot_handle_key(cfg)
+    assert path.read_bytes() == b"short"  # never replaced
+
+
+def test_a_failed_choice_write_changes_nothing(cfg, monkeypatch):
+    write_choice(cfg, handle(CASH))
+
+    def refuse(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", refuse)
+    with pytest.raises(OSError):
+        write_choice(cfg, handle(MARGIN))
+    assert read_choice(cfg) == handle(CASH)
+    assert [p.name for p in Path(choice_path(cfg)).parent.iterdir()
+            if p.name.endswith(".tmp")] == []
+
+
+def test_each_environment_has_choice_files_of_its_own(cfg):
+    assert len({e.account_choice_file for e in cfg.environments.values()}) == len(
+        cfg.environments)
+    write_choice(cfg, handle(MARGIN))
+    production = replace(cfg, run=replace(cfg.run, environment="production"))
+    assert read_choice(production) is None  # a sandbox choice never stops another start
+    text = (ROOT / "config" / "bot.toml").read_text("utf-8").replace(
+        'account_choice_file = "production-account-choice.json"',
+        'account_choice_file = "sandbox-account-choice.json"')
+    with pytest.raises(ConfigError, match="a file of their own"):
+        loads(text.encode(), ROOT / "config" / "bot.toml")

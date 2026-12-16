@@ -1935,9 +1935,13 @@ credential_state_file = ""
 # read by the trading gate when credential_state_file is set.
 generation_variable = "WEBULL_SANDBOX_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
-# its id, one file name in [run] data_dir; written by the bot after a choice, read by the broker adapter at the
-# bot's start (no file = the account named by the connection's account_variable).
-account_choice_file = "broker-account-choice.json"
+# its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
+# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+account_choice_file = "sandbox-account-choice.json"
+# This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
+# after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
+# made and read by the broker adapter at the bot's start.
+account_handle_key_file = "sandbox-account-handle.key"
 
 [environments.production]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
@@ -1957,9 +1961,13 @@ credential_state_file = ""
 # read by the trading gate when credential_state_file is set.
 generation_variable = "WEBULL_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
-# its id, one file name in [run] data_dir; written by the bot after a choice, read by the broker adapter at the
-# bot's start (no file = the account named by the connection's account_variable).
-account_choice_file = "broker-account-choice.json"
+# its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
+# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+account_choice_file = "production-account-choice.json"
+# This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
+# after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
+# made and read by the broker adapter at the bot's start.
+account_handle_key_file = "production-account-handle.key"
 
 [brokers.webull.sandbox]
 # How the Webull adapter connects in [environments.sandbox]: hosts, credential variable names, token folder,

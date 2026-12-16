@@ -121,7 +121,7 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `detail-unreadable` | An order's detail keeps failing to read, so its state is unknown. | Nothing; it clears on the next good read. |
 | `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | You: clear it when ready. |
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
-| `broker-account` | The account chosen in the app is not listed for the broker key (a reset paper account gets a new id); the bot trades nothing new. | Choose an account in the app (Settings, broker account); the bot restarts on it. Alert `broker-reads-failing`. |
+| `broker-account` | The account chosen in the app is not listed for the broker key (a reset paper account gets a new id, or the key no longer reaches it); the bot trades nothing new. | Choose an account in the app (Settings, broker account); the bot restarts on it. Alert `broker-reads-failing`. |
 | `account-changing` | Another broker account was chosen; the bot asked for its own restart, which applies it. | Nothing: the restart clears it. |
 | `order-conflict` | A broker row disagrees with the order as the bot sent it. | If it never ends, see operations (same section as `order-missing`). |
 | `watch-blind` | Outside the regular session the bot could not see a usable price above a position's stop, so it is selling that position (Webull holds no stop then). | Nothing; it clears when the position is closed. Look in the Webull app if it lasts. |

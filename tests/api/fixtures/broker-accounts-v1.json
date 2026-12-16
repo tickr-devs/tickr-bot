@@ -21,6 +21,6 @@
   ],
   "chosen_missing": false,
   "switch_blocked": "trades_open",
-  "switch_blocked_cause": "the bot has 1 open trade(s): choose another account once it is flat",
+  "switch_blocked_cause": "the bot has 1 open trade(s) and 2 live order(s): choose another account once it is flat",
   "schema_version": 1
 }
