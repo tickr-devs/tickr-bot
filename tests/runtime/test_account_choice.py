@@ -314,3 +314,32 @@ def test_a_missing_chosen_account_with_open_trades_refuses_the_start(tmp_path):
         account_choice.AccountChoices(first.cfg, Engine(
             first.store, Chooser(missing=True), first.cfg, "svc00002",
             lambda: GateResult(True, "t"), clock=lambda: 0.0), None, None, lambda: MONDAY_11)
+
+
+def _orders_only(engine: Engine, monkeypatch) -> None:
+    """One live order and no open trade, as after a trade closed whose cancel is unconfirmed."""
+    orders = engine.live_orders()[:1]
+    assert orders
+    monkeypatch.setattr(engine, "trades", lambda: [])
+    monkeypatch.setattr(engine, "live_orders", lambda: orders)
+
+
+def test_a_live_order_without_an_open_trade_refuses_a_choice(tmp_path, monkeypatch):
+    bot = Bot(tmp_path)
+    bot.reads.read_once()
+    bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    _orders_only(bot.engine, monkeypatch)
+    rec = bot.choose(MARGIN)
+    assert rec.outcome is api.CommandOutcome.REFUSED
+    assert rec.cause == account_choice.TRADES_OPEN.format(trades=0, orders=1)
+    assert read_choice(bot.cfg) is None
+
+
+def test_a_missing_chosen_account_with_a_live_order_refuses_the_start(tmp_path, monkeypatch):
+    first = Bot(tmp_path)
+    first.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    engine = Engine(first.store, Chooser(missing=True), first.cfg, "svc00002",
+                    lambda: GateResult(True, "t"), clock=lambda: 0.0)
+    _orders_only(engine, monkeypatch)
+    with pytest.raises(account_choice.AccountChoiceRefused, match="0 open trade.*1 live order"):
+        account_choice.AccountChoices(first.cfg, engine, None, None, lambda: MONDAY_11)

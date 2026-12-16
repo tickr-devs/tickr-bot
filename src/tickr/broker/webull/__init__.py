@@ -224,6 +224,22 @@ def chosen_account(config: Config) -> str | None:
         raise AdapterConfigError(str(exc)) from None
 
 
+def chosen_broker(config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
+                  transport: Transport | None = None) -> WebullBroker:
+    """The broker on the account the bot trades, for the processes beside the run (watchdog,
+    `require-flat`, the manual commands): the chosen account as the run resolves it, or
+    without a choice the one `resolve_account` picks. A chosen account the list does not name
+    refuses (AdapterConfigError): its positions and orders are unknown, never read as flat."""
+    chosen = chosen_account(config)
+    broker = broker_from_config(config, transport, on_token_pending=on_token_pending,
+                                handle_key=bot_handle_key(config) if chosen else None)
+    broker.resolve_account(chosen)
+    if broker.chosen_missing:
+        raise AdapterConfigError("the chosen account is not listed for the broker key: its "
+                                 "positions and orders are unknown")
+    return broker
+
+
 def probe_broker(config: Config, on_token_pending: Callable[[], None] = _no_token_hook,
                  ) -> WebullBroker:
     """The broker for the manual probe commands (their quotes come from Massive)."""

@@ -34,6 +34,7 @@ from tickr.broker.webull import (
     WireResponse,
     bot_handle_key,
     chosen_account,
+    chosen_broker,
 )
 from tickr.config import ConfigError, GateResult, load, loads
 
@@ -235,3 +236,68 @@ def test_each_environment_has_choice_files_of_its_own(cfg):
         'account_choice_file = "sandbox-account-choice.json"')
     with pytest.raises(ConfigError, match="a file of their own"):
         loads(text.encode(), ROOT / "config" / "bot.toml")
+
+
+def test_the_side_processes_read_the_chosen_account(cfg):
+    write_choice(cfg, account_handle(handle_key(cfg), MARGIN))
+    transport = Script(LISTED)
+    chosen_broker(cfg, transport=transport)
+    assert transport.account_id == MARGIN
+
+
+def test_the_side_processes_refuse_a_missing_chosen_account_never_read_it_as_flat(cfg):
+    write_choice(cfg, account_handle(handle_key(cfg), "CANARY-GONE-9"))
+    with pytest.raises(AdapterConfigError, match="positions and orders are unknown"):
+        chosen_broker(cfg, transport=Script(LISTED))
+    with pytest.raises(AdapterConfigError, match="not confirmed"):
+        chosen_broker(cfg, transport=Script(TransportFailure("down")))
+
+
+def test_without_a_choice_the_side_processes_read_the_account_the_run_picks(cfg):
+    transport = Script(LISTED)
+    chosen_broker(cfg, transport=transport)
+    assert transport.account_id == MARGIN and not key_path(cfg).exists()
+
+
+def test_a_key_made_at_the_same_time_elsewhere_wins_whole(cfg, monkeypatch):
+    other = b"o" * 32
+    link = os.link
+
+    def racing(source, target):
+        Path(target).write_bytes(other)  # the other process linked its key first
+        link(source, target)
+
+    monkeypatch.setattr(os, "link", racing)
+    assert handle_key(cfg) == other
+    assert [p.name for p in key_path(cfg).parent.iterdir()] == [key_path(cfg).name]
+
+
+def test_a_key_write_that_fails_leaves_no_file_behind(cfg, monkeypatch):
+    def failing(source, target):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "link", failing)
+    with pytest.raises(OSError):
+        handle_key(cfg)
+    assert not any(key_path(cfg).parent.iterdir())
+    monkeypatch.undo()
+    assert len(handle_key(cfg)) == 32
+
+
+def test_the_watchdog_require_flat_and_manual_commands_build_the_chosen_broker(cfg, monkeypatch):
+    from tickr import cli
+    from tickr.broker import registry
+    from tickr.runtime import __main__ as runtime_main
+
+    built: list[str] = []
+
+    class Adapter:
+        def chosen_broker(self, config, on_token_pending):
+            built.append("chosen")
+            return "broker"
+
+    monkeypatch.setattr(registry, "adapter", lambda config: Adapter())
+    assert runtime_main.WATCHDOG_BROKER(cfg, lambda: None) == "broker"
+    assert runtime_main.FLAT_BROKER(cfg, lambda: None) == "broker"
+    assert cli.BROKER_FACTORY(cfg) == "broker"
+    assert built == ["chosen"] * 3

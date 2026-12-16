@@ -862,6 +862,10 @@ key that reaches that account back, or closes the position in the broker's app a
 choice file. The bot never moves to another account by itself while a choice
 exists. Without a choice file the account is the one the connection's `account_variable` names.
 
+The watchdog, `require-flat` and the manual commands resolve the same account as the run. A
+chosen account missing from the list, or a list that cannot be read, is a failed read for them
+("unknown"), never flat.
+
 ### GET /account
 
 `account` is the bot's `account-v1` document, written (temp file + fsync + rename, like status)

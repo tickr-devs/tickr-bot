@@ -13,6 +13,7 @@ account after the broker key is rotated, and a handle seen by an app says nothin
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import hmac
 import json
@@ -26,7 +27,7 @@ from tickr.api.contract import fsync_dir
 from tickr.config import Config
 
 CHOICE_FORMAT = 1  # layout version of the choice file
-HANDLE = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/webull/sdk.py)
+HANDLE = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (`account_handle`)
 FILE_MODE = 0o600
 KEY_BYTES = 32  # the handle key's length (HMAC-SHA256 takes any; 32 = its block's half)
 
@@ -44,20 +45,25 @@ def key_path(config: Config) -> Path:
 
 
 def handle_key(config: Config) -> bytes:
-    """This bot's handle key: read, or made once (random, 0600, created exclusively so two
-    processes starting together read the same one). Raises ChoiceUnreadable when the file is
-    not a key; never replaced, since a new key would make every choice read as missing."""
+    """This bot's handle key: read, or made once (random, 0600). The key is written whole to a
+    temporary file and linked to its name, which fails when the name exists, so the file is
+    never short and two processes starting together read the first key linked. Raises
+    ChoiceUnreadable when the file is not a key; never replaced, since a new key would make
+    every choice read as missing."""
     path = key_path(config)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
-    except FileExistsError:
-        pass
-    else:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(secrets.token_bytes(KEY_BYTES))
-            handle.flush()
-            os.fsync(handle.fileno())
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(secrets.token_bytes(KEY_BYTES))
+                handle.flush()
+                os.fsync(handle.fileno())
+            with contextlib.suppress(FileExistsError):  # another process linked its key first
+                os.link(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
         fsync_dir(path.parent)
     try:
         key = path.read_bytes()
