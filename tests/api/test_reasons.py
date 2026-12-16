@@ -552,6 +552,19 @@ FIELD_SAMPLES = {
         "flatten: no closing order is sent now: at or after 15:58:00 ET, 120 s before the "
         "regular close 16:00 ET of 2026-11-16; the stops stay. Close the position in the Webull "
         "app",
+        "this environment trades under the owner's authorization, which names its key and "
+        "account: the account changes with the key",
+        "the broker's account list has not been read yet",
+        "the bot is stopping",
+        "the bot has 1 open trade(s) and 2 live order(s): choose another account once it is flat",
+        "the account is not in the latest read of the broker's account list",
+        "the bot does not trade this kind of account (Individual Cash)",
+        "the choice could not be recorded (PermissionError)",
+        "the restart that applies the choice could not be asked for (a restart is already asked "
+        "for)",
+        "the restart that applies the choice could not be asked for (a restart is already asked "
+        "for); the old choice could not be put back (OSError), so it applies at the next start "
+        "and no new entry goes out until then",
     ),
 }
 SAMPLES = tuple(s for samples in FIELD_SAMPLES.values() for s in samples)
@@ -632,6 +645,10 @@ CAUSE_WRITERS = (
     ("runtime/service.py", "_stop_bot", ("_record",)),
     ("runtime/service.py", "_emergency", ("_record", "step")),
     ("api/contract.py", "read_commands", ("InboxItem",)),
+    ("runtime/account_choice.py", "AUTHORIZED", ()), ("runtime/account_choice.py", "NOT_READ", ()),
+    ("runtime/account_choice.py", "STOPPING", ()),
+    ("runtime/account_choice.py", "NOT_LISTED", ()),
+    ("runtime/account_choice.py", "choose", ("return",)),
 )
 _LETTER = re.compile(r"[A-Za-z]")
 

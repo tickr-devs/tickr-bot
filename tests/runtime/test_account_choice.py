@@ -343,3 +343,15 @@ def test_a_missing_chosen_account_with_a_live_order_refuses_the_start(tmp_path, 
     _orders_only(engine, monkeypatch)
     with pytest.raises(account_choice.AccountChoiceRefused, match="0 open trade.*1 live order"):
         account_choice.AccountChoices(first.cfg, engine, None, None, lambda: MONDAY_11)
+
+
+@pytest.mark.parametrize("text", (
+    account_choice.AUTHORIZED, account_choice.NOT_READ, account_choice.STOPPING,
+    account_choice.TRADES_OPEN.format(trades=1, orders=2), account_choice.NOT_LISTED,
+    account_choice.NOT_TRADABLE.format(label="Individual Cash"),
+    account_choice.CHOICE_NOT_WRITTEN.format(error="PermissionError"),
+    account_choice.RESTART_REFUSED.format(cause="a restart is already asked for"),
+))
+def test_every_refusal_of_a_choice_reads_as_a_code(text):
+    """The apps say a refused choice in the reader's language, never in the bot's words."""
+    assert reasons.UNRECOGNIZED not in [r.code for r in reasons.prose_reasons(text)]
