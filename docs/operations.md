@@ -473,8 +473,10 @@ history route), and builds each loaded symbol's running-series base there, so th
 the open neither reads nor folds that history. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read, or a base that
 could not be built after the read answered, writes one with `error` and the preload pauses
-`history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
-symbol a day.
+`history_preload_retry_seconds`. A symbol whose own read the data provider refused (`BARS_REFUSED`)
+stays queued, is counted in `retry`, and pauses the preload the same way. History refusals of the
+strategy's symbols are `history-refused` rows, once a symbol a day for a refusal kept all day, and
+once a symbol, day and cause for one that is not (`BARS_REFUSED`, `CACHE`).
 
 The evaluation keeps at most `[market_data] history_memory_symbols` prior-session histories in
 memory; one pushed out is read again from its cache file. A minute that read any back writes one

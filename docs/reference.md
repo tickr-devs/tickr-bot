@@ -205,7 +205,8 @@ The same reason as above, as the apps show it for a symbol that was not judged. 
 ### Price history: `tickr.data.history.HistoryCause`
 
 Why the bot could not build the earlier sessions' price history for a symbol. That symbol is not
-traded that day.
+traded while the refusal lasts: all day for every cause except `BARS_REFUSED` and `CACHE`, which
+are asked again on the next read.
 
 | Code | What it means | You do |
 | --- | --- | --- |

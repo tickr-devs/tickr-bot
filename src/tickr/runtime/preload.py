@@ -19,8 +19,10 @@ writes one `history-preload` journal row on the loop thread (counts, requests, s
 queued). Its `error` is the failed history read's or, when the read answered, the first base that
 could not be built (the other symbols keep theirs); either one pauses the preload
 `history_preload_retry_seconds` (a screener kind not read is the recorder's `screener-skipped`
-capture event). Symbols refused by history are not retried this day (the reader
-remembers the refusal); symbols the open reached first are loaded by the evaluation. A batch that
+capture event). Symbols refused by history for the whole day (the reader remembers the refusal)
+are not retried this day; a symbol whose own read the source refused (BARS_REFUSED, not kept all
+day) stays queued, is counted in the row's `retry`, and pauses the preload the same way; symbols
+the open reached first are loaded by the evaluation. A batch that
 finishes after the open writes no row, but its bases are still taken. An earlier day's bases are
 dropped at the next day's first preload pass or the first base asked for a later day.
 """
@@ -168,20 +170,27 @@ class HistoryPreload:
             return
         md = self.config.market_data
         read = done.read
-        settled = set() if read is None else set(read.found) | set(read.refused)
+        # A refusal the reader does not keep all day (its source refused the symbol's read)
+        # settles nothing: the symbol stays queued and the preload pauses, as for a failed read.
+        lasting = set() if read is None else {s for s, r in read.refused.items()
+                                              if r.cause.kept_all_day}
+        retry = set() if read is None else set(read.refused) - lasting
+        settled = set() if read is None else set(read.found) | lasting
         self._queue = [s for s in self._queue if s not in settled]
         error = (read.error if read is not None else None) or done.failed
-        if settled or error is not None:
+        if settled or error is not None or retry:
             body: dict[str, object] = {
                 "symbols": len(done.symbols),
                 "loaded": 0 if read is None else len(set(read.found) & set(done.symbols)),
-                "refused": 0 if read is None else len(set(read.refused) & set(done.symbols)),
+                "refused": len(lasting & set(done.symbols)),
                 "requests": 0 if read is None else read.requests,
                 "queued": len(self._queue)}
+            if retry:
+                body["retry"] = len(retry & set(done.symbols))
             if error is not None:
                 body["error"] = type(error).__name__
             self._journal(body)
-        if error is not None:
+        if error is not None or retry:
             self._paused_until = now + timedelta(seconds=float(md.history_preload_retry_seconds))
 
     def _screen(self, rows: list[ScreenerRow]) -> None:

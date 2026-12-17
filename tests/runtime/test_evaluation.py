@@ -517,6 +517,60 @@ def test_one_symbols_refused_bars_read_never_stops_the_minute(tmp_path):
     assert len(rig.store.journal(HISTORY_REFUSED)) == 1
 
 
+def test_a_lasting_refusal_after_a_refused_read_still_gets_its_row(tmp_path):
+    """BARS_REFUSED on one minute, a refusal kept all day on the next: two rows; the
+    lasting one is then not written again."""
+    answers = [HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13")]
+
+    class Changing:
+        def prior_sessions(self, symbols, before, sessions):
+            return HistoryRead({}, {s: answers.pop(0) for s in symbols}, None, 1)
+
+    rig = Rig(tmp_path, history=Changing())
+    rig.symbol("ABC")
+    for _ in range(4):
+        rig.evaluator.tick(Market(["ABC"]))
+        rig.now += timedelta(minutes=1)
+    assert [r.body["cause"] for r in rig.store.journal(HISTORY_REFUSED)] == [
+        "BARS_REFUSED", "EMPTY_SESSION"]
+    assert len(rig.strategy.seen) == 4 and rig.store.journal(EVALUATION_STOPPED) == []
+
+
+def test_preload_keeps_a_symbol_whose_read_was_refused_queued_and_pauses(tmp_path):
+    rig = Rig(tmp_path)
+    for symbol in ("AAA", "BBB"):
+        rig.source.add_bars(prior_bars(symbol))
+    screener(rig, ["AAA", "BBB"])
+    healthy = rig.source.bars_before
+    refusing = [True]
+
+    def one_refused(names, end, count):
+        if not refusing[0] or "BBB" not in names:
+            return healthy(names, end, count)
+        rows = healthy([s for s in names if s != "BBB"], end, count)
+        raise SymbolReadsRefused(rows, {"BBB": "bars_backfill_failed: BBB: http_status 429"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)  # AAA loaded, BBB refused this read: kept queued, a pause
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 2, "loaded": 1, "refused": 0, "requests": 1, "queued": 1, "retry": 1}]
+    refusing[0] = False
+    rig.now += timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    rig.evaluator.tick(market)  # the recorder's next round takes this pass
+    rig.evaluator.tick(market)
+    assert rig.store.journal(PRELOAD)[-1].body == {
+        "symbols": 1, "loaded": 1, "refused": 0, "requests": 1, "queued": 0}
+
+
 @pytest.mark.parametrize(("room", "budget"), [
     (None, None),                                  # money unknown: admission refuses it
     (CFG.risk.min_daily_room_usd - D("0.01"), None),  # below the minimum: admission refuses

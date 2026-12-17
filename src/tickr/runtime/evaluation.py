@@ -201,7 +201,8 @@ class Evaluator:
         self._waiting: tuple[datetime, list[str]] | None = None
         # The bar whose candidates a slice left, and those candidates, in order.
         self._sliced: tuple[datetime, list[str]] | None = None
-        self._history_refused: set[tuple[str, date]] = set()
+        # (symbol, day) of a refusal kept all day; (symbol, day, cause) of one that is not
+        self._history_refused: set[tuple[object, ...]] = set()
         # The minute being evaluated and how many histories it read back from their files.
         self._reloads: tuple[datetime, int] | None = None
         self._budget: Decimal | None = None  # daily loss room of the current minute
@@ -589,15 +590,20 @@ class Evaluator:
     def _history(self, read: HistoryRead, symbol: str,
                  today: date) -> tuple[str | None, SessionHistory | None]:
         """(error type, prior sessions) of `symbol` in this minute's history read. History
-        None when refused (recorded once a day); an error (delayed data, a failed or
+        None when refused (journaled once, as below); an error (delayed data, a failed or
         malformed read) that left it unknown stops this minute: the next minute tries again."""
         found = read.found.get(symbol)
         if found is not None:
             return None, found
         refused = read.refused.get(symbol)
         if refused is not None:
-            if (symbol, today) not in self._history_refused:
-                self._history_refused.add((symbol, today))
+            # A refusal kept all day is journaled once a symbol a day; one that is not (the
+            # source refused this read) once a symbol, day and cause, so a lasting refusal
+            # after it still gets its row and a repeating one never writes every minute.
+            seen = ((symbol, today) if refused.cause.kept_all_day
+                    else (symbol, today, refused.cause))
+            if seen not in self._history_refused:
+                self._history_refused.add(seen)
                 self._journal(HISTORY_REFUSED, {"symbol": symbol, "cause": refused.cause,
                                                 "detail": refused.detail})
             return None, None

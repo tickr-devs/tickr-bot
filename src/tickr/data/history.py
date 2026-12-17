@@ -178,7 +178,8 @@ class HistoryReader:
 
     A refusal is remembered in memory for the (symbol, day, sessions) and answered again without
     reads; DelayedData and a failed read are not refusals and are not kept.
-    A failed disk write keeps the history in memory but is not remembered as a refusal.
+    A failed disk write keeps the history in memory but is not remembered as a refusal (CACHE),
+    and neither is a symbol whose own read the source refused (BARS_REFUSED).
     INVALID_REQUEST is not remembered either (no request was made)."""
 
     def __init__(self, source: MarketData, calendar: SessionCalendar,
