@@ -39,7 +39,7 @@ from tickr.calendar import MarketDay
 from tickr.config import Config
 from tickr.data.base import MarketData, ScreenerRow
 from tickr.data.discovery import DiscoverySettings, merge, universe_cause
-from tickr.data.history import HistoryRead, HistoryReader
+from tickr.data.history import HistoryCause, HistoryRead, HistoryReader
 from tickr.engine.core import Engine
 from tickr.strategy.series import SeriesNeeds, SymbolSeries
 
@@ -170,11 +170,12 @@ class HistoryPreload:
             return
         md = self.config.market_data
         read = done.read
-        # A refusal the reader does not keep all day (its source refused the symbol's read)
-        # settles nothing: the symbol stays queued and the preload pauses, as for a failed read.
-        lasting = set() if read is None else {s for s, r in read.refused.items()
-                                              if r.cause.kept_all_day}
-        retry = set() if read is None else set(read.refused) - lasting
+        # A symbol whose own read the source refused (BARS_REFUSED) settles nothing: it stays
+        # queued and the preload pauses, as for a failed read. Every other refusal settles the
+        # symbol, CACHE included (a bad file is never fetched over: no retry would cure it).
+        retry = set() if read is None else {s for s, r in read.refused.items()
+                                            if r.cause is HistoryCause.BARS_REFUSED}
+        lasting = set() if read is None else set(read.refused) - retry
         settled = set() if read is None else set(read.found) | lasting
         self._queue = [s for s in self._queue if s not in settled]
         error = (read.error if read is not None else None) or done.failed

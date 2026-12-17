@@ -571,6 +571,31 @@ def test_preload_keeps_a_symbol_whose_read_was_refused_queued_and_pauses(tmp_pat
         "symbols": 1, "loaded": 1, "refused": 0, "requests": 1, "queued": 0}
 
 
+def test_preload_settles_a_cache_refusal_without_a_pause(tmp_path):
+    """An unreadable cache file is refused as CACHE on every ask (never fetched over): the
+    preload counts it refused, drops it from the queue and does not pause."""
+    rig = Rig(tmp_path)
+    rig.source.add_bars(prior_bars("AAA"))
+    screener(rig, ["AAA"])
+    reader = HistoryReader(rig.source, CALENDAR, HistorySettings.from_config(CFG),
+                           tmp_path / "history")
+    rig.evaluator.history = rig.evaluator.preload.history = reader
+    bad = reader._path(MONDAY, "AAA", CFG.market_data.history_sessions)  # noqa: SLF001
+    assert bad is not None
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("not a bar\n")
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 1, "loaded": 0, "refused": 1, "requests": 0, "queued": 0}]
+    assert rig.evaluator.preload._paused_until is None  # noqa: SLF001
+
+
 @pytest.mark.parametrize(("room", "budget"), [
     (None, None),                                  # money unknown: admission refuses it
     (CFG.risk.min_daily_room_usd - D("0.01"), None),  # below the minimum: admission refuses
