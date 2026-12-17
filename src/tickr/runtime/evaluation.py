@@ -63,7 +63,7 @@ from tickr.broker.base import BrokerError
 from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
 from tickr.data.base import MarketData, MarketDataError, ScreenerRow, ScreenerSession
-from tickr.data.history import HistoryCause, HistoryRead, HistoryReader, SessionHistory
+from tickr.data.history import HistoryRead, HistoryReader, SessionHistory
 from tickr.engine.core import Engine, Leg
 from tickr.observers.runner import ObserverFeed, Whole
 from tickr.runtime.entries import EntryDesk, daily_loss_room
@@ -484,7 +484,7 @@ class Evaluator:
                         return True
                     refused = histories.refused.get(symbol)
                     self._build(symbol, kept, history, lasting=refused is None
-                                or refused.cause != HistoryCause.CACHE)
+                                or refused.cause.kept_all_day)
                 if late is not None:
                     self._evaluate(symbol, kept, history, positions.get(symbol), now,
                                    session_open, late_quote=late.get(symbol), late=True)
@@ -540,7 +540,8 @@ class Evaluator:
         """A series-reading strategy's base from the history (none when refused: the strategy
         then refuses for too little history, as on a bar list), and the series of the session
         read so far. Nothing for a strategy that reads no series. A refusal the reader does
-        not remember (`lasting` false: a cache file it could not use) keeps no base: this
+        not remember (`lasting` false: a cache file it could not use, or the source refused
+        the symbol's bars read) keeps no base: this
         minute's series is of the session alone, and the next minute asks the history again
         with the session's bars still held."""
         if self._needs is None:

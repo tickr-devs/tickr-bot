@@ -13,7 +13,7 @@ import pytest
 
 from tickr import config
 from tickr.calendar import SessionCalendar
-from tickr.data.base import ScreenerSession, SymbolsRefused
+from tickr.data.base import ScreenerSession, SymbolReadsRefused, SymbolsRefused
 from tickr.model.errors import ModelRefused
 from tickr.runtime.massive_bars import AM_KEYS, BarsRefused, StreamBars, _bar
 
@@ -49,6 +49,7 @@ class Rest:
         self.rows: dict[str, list[dict[str, Any]]] = {}
         self.calls: list[tuple[str, int, int]] = []
         self.fail = False
+        self.failing: set[str] = set()  # symbols whose reads fail
 
     def put(self, symbol: str, start: datetime, close: float) -> None:
         self.rows.setdefault(symbol, []).append(
@@ -61,7 +62,7 @@ class Rest:
         assert found is not None
         symbol, first, last = found.group(1), int(found.group(2)), int(found.group(3))
         self.calls.append((symbol, first, last))
-        if self.fail:
+        if self.fail or symbol in self.failing:
             raise ModelRefused("http_failed", "TimeoutError")
         return [r for r in self.rows.get(symbol, []) if first <= r["t"] <= last]
 
@@ -219,6 +220,20 @@ def test_history_reads_go_out_in_parallel_in_the_symbols_order() -> None:
     assert [(b.symbol, b.close) for b in got] == [("CCC", D("3.0")), ("AAA", D("1.0")),
                                                    ("BBB", D("2.0"))]
     assert sorted(c[0] for c in rest.calls) == ["AAA", "BBB", "CCC"]
+
+
+def test_one_symbols_failed_history_read_refuses_it_alone() -> None:
+    bars, rest, _ = make(PRE_OPEN + timedelta(hours=1), frozenset({"AAA", "BBB", "CCC"}))
+    before = datetime(2026, 12, 4, 14, 30, tzinfo=UTC)  # Friday 09:30 ET
+    for symbol, close in (("AAA", 1.0), ("BBB", 2.0), ("CCC", 3.0)):
+        rest.put(symbol, before, close)
+    rest.failing = {"BBB"}
+    with pytest.raises(SymbolReadsRefused) as refused:
+        bars.bars_before(["CCC", "BBB", "AAA"], before + timedelta(minutes=1), 5)
+    assert [(b.symbol, b.close) for b in refused.value.rows] == [("CCC", D("3.0")),
+                                                                 ("AAA", D("1.0"))]
+    assert list(refused.value.refused) == ["BBB"]
+    assert refused.value.refused["BBB"].startswith("bars_backfill_failed")
 
 
 def test_a_new_day_drops_yesterday() -> None:

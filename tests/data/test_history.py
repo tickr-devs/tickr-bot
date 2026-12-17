@@ -11,7 +11,7 @@ import pytest
 
 from tickr import config
 from tickr.calendar import SessionCalendar
-from tickr.data.base import FakeMarketData, MarketDataError, SymbolsRefused
+from tickr.data.base import FakeMarketData, MarketDataError, SymbolReadsRefused, SymbolsRefused
 from tickr.data.history import (
     HistoryCause,
     HistoryReader,
@@ -329,6 +329,38 @@ def test_one_symbols_refusal_never_fails_the_others(tmp_path):
     calls = len(md.calls)
     again = reader(md, tmp_path)  # a fresh reader: AAA from disk; refusals are per reader
     assert again.prior_sessions(["AAA"], MONDAY, 5).requests == 0 and len(md.calls) == calls
+
+
+class FailsOne(FakeMarketData):
+    """The source refuses FAIL's own answer while `failing`, with the others' bars."""
+
+    failing = True
+
+    def bars_before(self, symbols, end, count):
+        rows = super().bars_before([s for s in symbols if s != "FAIL" or not self.failing],
+                                   end, count)
+        if "FAIL" in symbols and self.failing:
+            raise SymbolReadsRefused(rows, {"FAIL": "bars_backfill_failed: FAIL: http_failed"})
+        return rows
+
+
+def test_one_symbols_refused_answer_refuses_it_alone_and_is_asked_again(tmp_path):
+    md = FailsOne()
+    for symbol in ("AAA", "FAIL", "ZZZ"):
+        for day in [date(2026, 11, 6), *WEEK, MONDAY]:
+            md.add_bars(session_bars(symbol, day))
+    rd = reader(md, tmp_path)
+    read = rd.prior_sessions(["AAA", "FAIL", "ZZZ"], MONDAY, 5)
+    assert read.error is None and read.found.keys() == {"AAA", "ZZZ"}
+    assert read.refused["FAIL"].cause is HistoryCause.BARS_REFUSED
+    assert "http_failed" in read.refused["FAIL"].detail
+    assert not HistoryCause.BARS_REFUSED.kept_all_day and HistoryCause.LOOKBACK.kept_all_day
+    calls = len(md.calls)
+    again = rd.prior_sessions(["AAA", "FAIL"], MONDAY, 5)  # not remembered: read again
+    assert again.refused["FAIL"].cause is HistoryCause.BARS_REFUSED
+    assert len(md.calls) == calls + 1  # one read, of FAIL only (AAA is known)
+    md.failing = False
+    assert len(one(rd, "FAIL", MONDAY, 5).bars) == 5 * 390
 
 
 class UnknownSymbol(FakeMarketData):

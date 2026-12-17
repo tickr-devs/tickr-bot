@@ -130,6 +130,19 @@ class SymbolsRefused(MarketDataError):
         self.code = code
 
 
+class SymbolReadsRefused(MarketDataError):
+    """A bars read of many symbols (`MarketData.bars_before`) answered for some and refused
+    others, each refused one with its own cause (its failed or unreadable answer). `rows` holds
+    the whole answer of the symbols that were read; `refused` maps each refused symbol to its
+    cause. The caller keeps the rows and treats the refused symbols alone: one symbol never
+    fails the others."""
+
+    def __init__(self, rows: list[Bar], refused: dict[str, str]) -> None:
+        super().__init__(f"refused: {', '.join(f'{s} ({c})' for s, c in refused.items())}")
+        self.rows = rows
+        self.refused = refused
+
+
 def read_without_refused[T](read: Callable[[Sequence[str]], list[T]], symbols: Sequence[str],
                            found: Callable[[str], None]) -> list[T]:
     """`read(symbols)`; when the route refuses the request for an unknown symbol
@@ -246,7 +259,8 @@ class MarketData(Protocol):
         """Up to `count` regular-session M1 bars PER SYMBOL (probe 2026-11-16) of each of
         `symbols` that START strictly before the aware `end`, oldest first per symbol: one page
         of history for all of them; `tickr.data.history` pages and caches. Refused
-        whole as `SymbolsRefused` when one symbol is unknown to the route."""
+        whole as `SymbolsRefused` when one symbol is unknown to the route; a symbol whose own
+        answer fails is refused alone (`SymbolReadsRefused`, with the others' bars)."""
         ...
 
     def history_bars(self, symbol: str, span: BarSpan, end: datetime,

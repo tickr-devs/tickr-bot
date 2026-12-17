@@ -14,8 +14,20 @@ from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, ScreenerRow
-from tickr.data.history import HistoryRead, HistoryReader, HistorySettings, HistoryUnavailable
+from tickr.data.base import (
+    FakeMarketData,
+    MarketDataError,
+    ScreenerKind,
+    ScreenerRow,
+    SymbolReadsRefused,
+)
+from tickr.data.history import (
+    HistoryCause,
+    HistoryRead,
+    HistoryReader,
+    HistorySettings,
+    HistoryUnavailable,
+)
 from tickr.engine.core import Engine
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission as RecordAdmission
@@ -404,7 +416,8 @@ class RefusingHistory:
 
 
 def test_history_refusal_is_recorded_once_a_day_and_the_strategy_still_decides(tmp_path):
-    history = RefusingHistory(HistoryUnavailable("ABC", "LOOKBACK", "no sessions in range"))
+    history = RefusingHistory(HistoryUnavailable("ABC", HistoryCause.LOOKBACK,
+                                                 "no sessions in range"))
     rig = Rig(tmp_path, history=history)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
@@ -465,6 +478,43 @@ def test_a_failed_history_read_stops_the_minute_and_is_retried(tmp_path, error):
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     assert [c.symbol for c in rig.strategy.seen] == ["ABC"]
+
+
+def test_one_symbols_refused_bars_read_never_stops_the_minute(tmp_path):
+    """The source refuses one symbol's own history answer: that symbol is decided without
+    prior sessions (its refusal journaled once), every other symbol of the minute is decided
+    with its history, and the next minute asks the refused symbol again."""
+    rig = Rig(tmp_path)
+    rig.evaluator.history = HistoryReader(rig.source, CALENDAR,
+                                          HistorySettings.from_config(CFG), tmp_path / "history")
+    symbols = [f"S{i:02d}" for i in range(25)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    healthy = rig.source.bars_before
+    asked: list[list[str]] = []
+
+    def one_refused(names, end, count):
+        asked.append(list(names))
+        rows = healthy([s for s in names if s != "S03"], end, count)
+        if "S03" not in names:
+            return rows
+        raise SymbolReadsRefused(rows, {"S03": "bars_backfill_failed: S03: http_failed"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    rig.evaluator.tick(Market(symbols))
+    assert rig.store.journal(EVALUATION_STOPPED) == []
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    seen = {c.symbol: len(c.prior_sessions) for c in rig.strategy.seen}
+    assert seen["S03"] == 0 and all(n > 0 for s, n in seen.items() if s != "S03")
+    (refused,) = rig.store.journal(HISTORY_REFUSED)
+    assert refused.body["symbol"] == "S03" and refused.body["cause"] == "BARS_REFUSED"
+    rig.source.bars_before = healthy  # type: ignore[method-assign]
+    rig.strategy.seen.clear()
+    rig.now += timedelta(minutes=1)
+    rig.evaluator.tick(Market(symbols))
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    assert all(len(c.prior_sessions) > 0 for c in rig.strategy.seen)  # S03 asked again
+    assert len(rig.store.journal(HISTORY_REFUSED)) == 1
 
 
 @pytest.mark.parametrize(("room", "budget"), [
@@ -1228,7 +1278,7 @@ def test_a_cache_refusal_keeps_no_base_and_the_history_is_asked_again(tmp_path):
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     reader = rig.evaluator.history
-    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", "CACHE", "unreadable")},
+    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", HistoryCause.CACHE, "unreadable")},
                            None, 0)]
 
     def prior_sessions(symbols, before, sessions):

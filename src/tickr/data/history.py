@@ -15,7 +15,8 @@ unknown symbol (`SymbolsRefused`), it is split until that symbol is alone
 The answer is a `HistoryRead`: the histories found, the refusals (per symbol: one symbol's
 refusal never fails another), and the error that stopped the rest, if any: `DelayedData` or a
 failed read stop the call; symbols settled before it are kept (memory and disk), the others are
-simply not in the answer and are asked again next time.
+simply not in the answer and are asked again next time. One symbol's own failed answer is no
+such error: it refuses that symbol alone (BARS_REFUSED).
 
 Refusals (`HistoryUnavailable`, one `HistoryCause`), never a silent partial answer:
 - CALENDAR: the calendar cannot say which days were sessions (out of coverage, invalid);
@@ -26,6 +27,9 @@ Refusals (`HistoryUnavailable`, one `HistoryCause`), never a silent partial answ
 - OUTSIDE_SESSION: a bar inside the window starts outside every wanted regular session;
 - CONFLICT: two different bars for the same symbol and minute;
 - SYMBOL_REFUSED: the bars route refused the symbol as unknown;
+- BARS_REFUSED: the source refused this symbol's own answer (`SymbolReadsRefused`: a failed or
+  unreadable read of its bars); the other symbols of the call are settled as usual, and this
+  refusal is not kept: the next ask reads the symbol again;
 - CACHE, INVALID_REQUEST: see below and the argument checks.
 
 A minute with no bar inside a session is not a refusal: thin symbols do not trade every minute.
@@ -41,7 +45,8 @@ a history out (it would be fetched again). A cache file deleted mid-day is fetch
 next ask of a history no longer in memory (read from the source once more). A cache file that
 does not parse, or a failed write, is refused as CACHE; a bad file is never silently
 re-fetched over. A fetched history whose write failed stays in memory all day (it has no file),
-so it is not read twice. Refusals are kept all day (they hold no bars).
+so it is not read twice. Refusals are kept all day (they hold no bars), except CACHE and
+BARS_REFUSED (`HistoryCause.kept_all_day`).
 """
 
 from __future__ import annotations
@@ -67,7 +72,12 @@ from tickr.calendar import (
     ny_date_of,
 )
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError, read_without_refused
+from tickr.data.base import (
+    MarketData,
+    MarketDataError,
+    SymbolReadsRefused,
+    read_without_refused,
+)
 from tickr.data.capture import bar_record
 from tickr.replay.bars import parse_bar
 from tickr.replay.errors import BarFileError
@@ -89,8 +99,16 @@ class HistoryCause(StrEnum):
     OUTSIDE_SESSION = "OUTSIDE_SESSION"
     CONFLICT = "CONFLICT"
     SYMBOL_REFUSED = "SYMBOL_REFUSED"
+    BARS_REFUSED = "BARS_REFUSED"
     CACHE = "CACHE"
     INVALID_REQUEST = "INVALID_REQUEST"
+
+    @property
+    def kept_all_day(self) -> bool:
+        """Whether the reader answers this refusal again all day without a read. CACHE (a file
+        it could not use) and BARS_REFUSED (the source failed this symbol's read) are asked
+        again: the next read may succeed."""
+        return self not in (HistoryCause.CACHE, HistoryCause.BARS_REFUSED)
 
 
 class HistoryUnavailable(MarketDataError):
@@ -245,9 +263,10 @@ class HistoryReader:
             # request; a symbol both ask for at once is read twice and settled the same way.
             assert days is not None  # the same days for every symbol of one call
             unknown: list[str] = []
+            failed: dict[str, str] = {}
             answer: list[Bar] = []
             try:
-                answer = self._read(missing, days, unknown, counter)
+                answer = self._read(missing, days, unknown, failed, counter)
             except (MarketDataError, BrokerError) as exc:  # DelayedData, a failed read
                 error = exc
             with self._lock:
@@ -255,10 +274,13 @@ class HistoryReader:
                     self._refuse(refused, before, sessions, HistoryUnavailable(
                         symbol, HistoryCause.SYMBOL_REFUSED,
                         "the bars route refused the symbol as unknown"))
+                for symbol, cause in failed.items():
+                    self._refuse(refused, before, sessions, HistoryUnavailable(
+                        symbol, HistoryCause.BARS_REFUSED, cause))
                 if error is None:
                     try:
-                        self._settle(missing, days, before, sessions, answer, set(unknown),
-                                     found, refused)
+                        self._settle(missing, days, before, sessions, answer,
+                                     set(unknown) | set(failed), found, refused)
                     except MarketDataError as exc:  # bars of a symbol not asked for
                         error = exc
         return HistoryRead(found, refused, error, counter[0], reloads)
@@ -282,7 +304,7 @@ class HistoryReader:
 
     def _refuse(self, refused: dict[str, HistoryUnavailable], before: date, sessions: int,
                 exc: HistoryUnavailable) -> None:
-        if exc.cause is not HistoryCause.CACHE:
+        if exc.cause.kept_all_day:
             self._refusals[(exc.symbol, before, sessions)] = exc  # same answer all day
         refused[exc.symbol] = exc
 
@@ -305,15 +327,21 @@ class HistoryReader:
 
     # -- provider
     def _read(self, batch: list[str], days: list[MarketDay], unknown: list[str],
-              counter: list[int]) -> list[Bar]:
+              failed: dict[str, str], counter: list[int]) -> list[Bar]:
         """The whole window of every symbol of `batch` in one call (split around a symbol the
-        route refuses as unknown, which goes to `unknown` at once). Touches no state."""
+        route refuses as unknown, which goes to `unknown` at once; a symbol whose own answer the
+        source refused goes to `failed` with its cause, the others' bars kept). Touches no
+        state."""
         end = days[-1].regular_close
         count = sum(int((d.regular_close - d.regular_open) / MINUTE) for d in days)
 
         def read(symbols: Sequence[str]) -> list[Bar]:
             counter[0] += 1  # answered, also when refused whole for an unknown symbol
-            return self._source.bars_before(symbols, end, count)
+            try:
+                return self._source.bars_before(symbols, end, count)
+            except SymbolReadsRefused as exc:
+                failed.update(exc.refused)
+                return exc.rows
 
         return read_without_refused(read, batch, unknown.append)
 
