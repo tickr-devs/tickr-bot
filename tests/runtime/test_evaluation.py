@@ -14,8 +14,20 @@ from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, ScreenerRow
-from tickr.data.history import HistoryRead, HistoryReader, HistorySettings, HistoryUnavailable
+from tickr.data.base import (
+    FakeMarketData,
+    MarketDataError,
+    ScreenerKind,
+    ScreenerRow,
+    SymbolReadsRefused,
+)
+from tickr.data.history import (
+    HistoryCause,
+    HistoryRead,
+    HistoryReader,
+    HistorySettings,
+    HistoryUnavailable,
+)
 from tickr.engine.core import Engine
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission as RecordAdmission
@@ -404,7 +416,8 @@ class RefusingHistory:
 
 
 def test_history_refusal_is_recorded_once_a_day_and_the_strategy_still_decides(tmp_path):
-    history = RefusingHistory(HistoryUnavailable("ABC", "LOOKBACK", "no sessions in range"))
+    history = RefusingHistory(HistoryUnavailable("ABC", HistoryCause.LOOKBACK,
+                                                 "no sessions in range"))
     rig = Rig(tmp_path, history=history)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
@@ -465,6 +478,122 @@ def test_a_failed_history_read_stops_the_minute_and_is_retried(tmp_path, error):
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     assert [c.symbol for c in rig.strategy.seen] == ["ABC"]
+
+
+def test_one_symbols_refused_bars_read_never_stops_the_minute(tmp_path):
+    """The source refuses one symbol's own history answer: that symbol is decided without
+    prior sessions (its refusal journaled once), every other symbol of the minute is decided
+    with its history, and the next minute asks the refused symbol again."""
+    rig = Rig(tmp_path)
+    rig.evaluator.history = HistoryReader(rig.source, CALENDAR,
+                                          HistorySettings.from_config(CFG), tmp_path / "history")
+    symbols = [f"S{i:02d}" for i in range(25)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    healthy = rig.source.bars_before
+    asked: list[list[str]] = []
+
+    def one_refused(names, end, count):
+        asked.append(list(names))
+        rows = healthy([s for s in names if s != "S03"], end, count)
+        if "S03" not in names:
+            return rows
+        raise SymbolReadsRefused(rows, {"S03": "bars_backfill_failed: S03: http_failed"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    rig.evaluator.tick(Market(symbols))
+    assert rig.store.journal(EVALUATION_STOPPED) == []
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    seen = {c.symbol: len(c.prior_sessions) for c in rig.strategy.seen}
+    assert seen["S03"] == 0 and all(n > 0 for s, n in seen.items() if s != "S03")
+    (refused,) = rig.store.journal(HISTORY_REFUSED)
+    assert refused.body["symbol"] == "S03" and refused.body["cause"] == "BARS_REFUSED"
+    rig.source.bars_before = healthy  # type: ignore[method-assign]
+    rig.strategy.seen.clear()
+    rig.now += timedelta(minutes=1)
+    rig.evaluator.tick(Market(symbols))
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    assert all(len(c.prior_sessions) > 0 for c in rig.strategy.seen)  # S03 asked again
+    assert len(rig.store.journal(HISTORY_REFUSED)) == 1
+
+
+def test_a_lasting_refusal_after_a_refused_read_still_gets_its_row(tmp_path):
+    """BARS_REFUSED on one minute, a refusal kept all day on the next: two rows; the
+    lasting one is then not written again."""
+    answers = [HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13")]
+
+    class Changing:
+        def prior_sessions(self, symbols, before, sessions):
+            return HistoryRead({}, {s: answers.pop(0) for s in symbols}, None, 1)
+
+    rig = Rig(tmp_path, history=Changing())
+    rig.symbol("ABC")
+    for _ in range(4):
+        rig.evaluator.tick(Market(["ABC"]))
+        rig.now += timedelta(minutes=1)
+    assert [r.body["cause"] for r in rig.store.journal(HISTORY_REFUSED)] == [
+        "BARS_REFUSED", "EMPTY_SESSION"]
+    assert len(rig.strategy.seen) == 4 and rig.store.journal(EVALUATION_STOPPED) == []
+
+
+def test_preload_keeps_a_symbol_whose_read_was_refused_queued_and_pauses(tmp_path):
+    rig = Rig(tmp_path)
+    for symbol in ("AAA", "BBB"):
+        rig.source.add_bars(prior_bars(symbol))
+    screener(rig, ["AAA", "BBB"])
+    healthy = rig.source.bars_before
+    refusing = [True]
+
+    def one_refused(names, end, count):
+        if not refusing[0] or "BBB" not in names:
+            return healthy(names, end, count)
+        rows = healthy([s for s in names if s != "BBB"], end, count)
+        raise SymbolReadsRefused(rows, {"BBB": "bars_backfill_failed: BBB: http_status 429"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)  # AAA loaded, BBB refused this read: kept queued, a pause
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 2, "loaded": 1, "refused": 0, "requests": 1, "queued": 1, "retry": 1}]
+    refusing[0] = False
+    rig.now += timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    rig.evaluator.tick(market)  # the recorder's next round takes this pass
+    rig.evaluator.tick(market)
+    assert rig.store.journal(PRELOAD)[-1].body == {
+        "symbols": 1, "loaded": 1, "refused": 0, "requests": 1, "queued": 0}
+
+
+def test_preload_settles_a_cache_refusal_without_a_pause(tmp_path):
+    """An unreadable cache file is refused as CACHE on every ask (never fetched over): the
+    preload counts it refused, drops it from the queue and does not pause."""
+    rig = Rig(tmp_path)
+    rig.source.add_bars(prior_bars("AAA"))
+    screener(rig, ["AAA"])
+    reader = HistoryReader(rig.source, CALENDAR, HistorySettings.from_config(CFG),
+                           tmp_path / "history")
+    rig.evaluator.history = rig.evaluator.preload.history = reader
+    bad = reader._path(MONDAY, "AAA", CFG.market_data.history_sessions)  # noqa: SLF001
+    assert bad is not None
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("not a bar\n")
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 1, "loaded": 0, "refused": 1, "requests": 0, "queued": 0}]
+    assert rig.evaluator.preload._paused_until is None  # noqa: SLF001
 
 
 @pytest.mark.parametrize(("room", "budget"), [
@@ -1228,7 +1357,7 @@ def test_a_cache_refusal_keeps_no_base_and_the_history_is_asked_again(tmp_path):
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     reader = rig.evaluator.history
-    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", "CACHE", "unreadable")},
+    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", HistoryCause.CACHE, "unreadable")},
                            None, 0)]
 
     def prior_sessions(symbols, before, sessions):
