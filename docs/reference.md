@@ -217,6 +217,7 @@ traded that day.
 | `OUTSIDE_SESSION` | Bars arrived outside the regular session. | Nothing. |
 | `CONFLICT` | Cached and fresh data disagree. | Clear the cache if it repeats. |
 | `SYMBOL_REFUSED` | The symbol is not in a form the bot accepts. | Nothing. |
+| `BARS_REFUSED` | The data provider refused this symbol's bars (a failed read, or its request limit); asked again next minute. | Check the data subscription if it repeats for many symbols. |
 | `CACHE` | The history cache is unreadable. | Clear the cache. |
 | `INVALID_REQUEST` | The request was malformed. | Report it. |
 
