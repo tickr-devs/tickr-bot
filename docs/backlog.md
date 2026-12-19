@@ -343,6 +343,15 @@ Unattended days:
   inside the stop block ends with a traceback (marker already removed); a stop between
   `alert_once` recording the day and sending leaves that day's unclean end in the journal only.
   Status: done (#129), reboot check waiting on the next reboot.
+- **T25** A refused Massive stream never retries: `model/stream.py` `_status` raises
+  `ModelRefused("stream_refused")` on `auth_failed`, `max_connections` or `error`, and
+  `MassiveFeed._run` ends its thread, so the `market-feed-down` fence stays until a restart. Fix:
+  retry with a growing pause from config, log the provider's status message text, and send one
+  operator alert per episode. Status: proposed.
+- **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
+  day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
+  per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
+  needs a design choice first. Status: proposed.
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
   `schedule.run_started_at` into the run view and `operator_stopped` as "stopped, press Start";
   the trading-days list filtered by session; the "Next session" card with the last trading day shown
