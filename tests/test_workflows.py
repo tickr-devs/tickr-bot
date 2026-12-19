@@ -67,3 +67,12 @@ def test_a_workflow_that_runs_pytest_installs_it():
                 if "uv run --no-sync pytest" in (text := path.read_text(encoding="utf-8"))
                 and "--extra dev" not in text]
     assert not problems, problems
+
+
+def test_only_the_review_holds_the_merge_app():
+    # claude-review approves and queues with the tickr-merge App, and GitHub refuses an approval
+    # from a pull request's own author, so a pull request any other workflow opened with that App
+    # could never get its required approval. Only claude-review.yml may name the App's key or id.
+    holders = [path.name for path in sorted(WORKFLOWS.glob("*.yml"))
+               if re.search(r"TICKR_MERGE_APP_(KEY|ID)", path.read_text(encoding="utf-8"))]
+    assert holders == ["claude-review.yml"], holders

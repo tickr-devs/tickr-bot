@@ -217,7 +217,9 @@ trades), on the phone away from the Mac, with no `tickr demo` running and no net
   changed does it open a pull request, from the fixed
   `demo-recording` branch: while that pull request is open, each later night updates it instead
   of opening another. So the demo day keeps showing what today's bot does without any pull request
-  having to carry it.
+  having to carry it. The pull request is opened with the secret `DEMO_PR_TOKEN` (a fine-grained token on this
+  repository only), never with the tickr-merge App that approves it: GitHub refuses an approval
+  from a pull request's own author.
 
 The bot's API no longer forwards `/demo/` and the `local.tickr.demo` launchd job is gone: the apps
 need neither. `tickr demo` stays for looking at the day served live (above).
