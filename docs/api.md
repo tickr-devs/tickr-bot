@@ -2054,9 +2054,14 @@ restart or a release:
   (fees and net results can be proven days later); only the day's captured bars are indexed by
   symbol once per bars file, so the bars file (hundreds of MB) is not parsed again.
 
-Today is always built live. The API builds the latest past day ahead (`api/warm.py`), so the
-first pick of yesterday is instant. Memory keeps `[api] settled_memory_days` days of answers,
-the disk the `[api] settled_disk_days` newest days (about 17 MB a busy day).
+Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
+the newest one with captured bars on the first request of a New York date (or after a start),
+then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
+the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
+release or a config change makes every kept answer stale, so after one the days are built again
+in the night. A day picked before its turn is built by its own request. Memory keeps `[api]
+settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,
+and an older day that was asked for until another day is built.
 
 ### GET /observers, GET /decisions and GET /skipped (read-only)
 

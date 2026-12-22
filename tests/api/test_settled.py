@@ -6,7 +6,8 @@ import os
 import subprocess
 import threading
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -346,9 +347,80 @@ def test_disk_keeps_the_newest_days_and_one_key_per_route(tmp_path):
         store.put(date(2026, 11, d), "old", {"/flow": b"1"})
     assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-11", "2026-11-12", "notes"]
     store.put(date(2026, 11, 12), "new", {"/flow": b"2"})
-    assert [p.name for p in (tmp_path / "2026-11-12").iterdir()] == ["flow-new.json"]
+    assert [p.name for p in (tmp_path / "2026-11-12").iterdir()] == ["flow-new.json.gz"]
     assert store.get(date(2026, 11, 12), "old", "/flow") is None
     assert store.get(date(2026, 11, 12), "new", "/flow") == b"2"
+
+
+def test_a_day_older_than_the_kept_ones_is_answered_and_deleted_by_the_next_build(tmp_path):
+    """With the disk full of newer days, an older day's answers were deleted by their own
+    write, and the request that built them found nothing."""
+    store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=2)
+    days = [date(2026, 11, d) for d in (10, 11, 12, 13)]
+    for day in (days[2], days[3], days[1]):
+        store.put(day, "k", {"/flow": b"1"})
+    fresh = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=2)
+    assert fresh.get(days[1], "k", "/flow") == b"1"
+    store.put(days[0], "k", {"/flow": b"2"})
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["2026-11-10", "2026-11-12", "2026-11-13"]
+
+
+def test_a_damaged_kept_answer_is_built_again(tmp_path):
+    store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1)
+    store.put(DAY, "k", {"/flow": b"answer"})
+    (path,) = (tmp_path / DAY.isoformat()).iterdir()
+    path.write_bytes(path.read_bytes()[:12])
+    store = settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1)
+    assert store.get(DAY, "k", "/flow") is None
+    store.put(DAY, "k", {"/flow": b"answer"})
+    assert settled.SettledAnswers(tmp_path, memory_days=1, disk_days=1).get(
+        DAY, "k", "/flow") == b"answer"
+
+
+# ---------------------------------------------------------------- days built ahead
+
+
+def test_a_day_counts_as_kept_only_with_every_answer_and_its_bars_index(api, cfg):  # noqa: F811
+    log = _records(cfg)
+    _past(api)
+    assert not api.past_day_kept(DAY, NEXT)
+    _body(api, "/flow")  # every route is kept, the bars index is not
+    assert not api.past_day_kept(DAY, NEXT)
+    api.warm_past_day(DAY, NEXT)
+    assert api.past_day_kept(DAY, NEXT)
+    _write(log, _record(minute=9, symbol="WXYZ"))
+    assert not api.past_day_kept(DAY, NEXT)
+    assert not api.past_day_kept(DAY, DAY)  # today never is
+
+
+def test_the_days_built_ahead_are_the_newest_with_bars(api, cfg):  # noqa: F811
+    _records(cfg)
+    capture = api.settings.history.capture
+    for name in ("2026-11-12", "2026-11-13"):
+        (capture / name).mkdir()
+        (capture / name / "bars.jsonl").write_text("", "utf-8")
+    (capture / "2026-11-15").mkdir()  # a Sunday start: no bars
+    assert api.past_days_to_keep(NEXT) == [DAY, date(2026, 11, 13), date(2026, 11, 12)]
+    assert api.past_days_to_keep(DAY) == [date(2026, 11, 13), date(2026, 11, 12)]
+    api.settings = replace(api.settings, settled_disk_days=1)
+    assert api.past_days_to_keep(NEXT) == [DAY]
+
+
+def test_quiet_hours_are_outside_the_trading_day_with_disk_to_spare(api, monkeypatch):  # noqa: F811
+    api.settings.history.database.parent.mkdir(parents=True, exist_ok=True)
+    assert not api.quiet()  # 10:30 in New York on a trading day
+    for clock in (datetime(2026, 11, 16, 8, 59, tzinfo=UTC),  # 03:59
+                  datetime(2026, 11, 17, 1, 0, tzinfo=UTC),  # 20:00
+                  datetime(2026, 11, 15, 17, 0, tzinfo=UTC)):  # a Sunday
+        api.clock.now = clock
+        assert api.quiet(), clock
+    floor = api.settings.warm_min_free_disk_mb * 1024 * 1024
+    for free, quiet in ((floor, True), (floor - 1, False)):
+        monkeypatch.setattr(server_module.shutil, "disk_usage",
+                            lambda path, free=free: SimpleNamespace(free=free))
+        assert api.quiet() is quiet
+    monkeypatch.setattr(api.history, "_calendar", lambda: None)
+    assert not api.quiet()
 
 
 @pytest.mark.parametrize("key", ["settled_memory_days", "settled_disk_days"])

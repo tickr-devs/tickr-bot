@@ -19,11 +19,12 @@ answers are built once and kept:
 - An answer is kept only when nothing transient decided it (an unreadable file, a calendar that
   could not be read): one built from a failure is answered once and never kept, and a refused
   read (a 503) is never kept at all.
-- Answers are kept as their encoded JSON body, in memory for the `[api] settled_memory_days`
-  most recently used days, and on disk under `[api] settled_cache_dir` (one folder per day, one
-  file per route named by the key) for the `[api] settled_disk_days` newest days, so a restart
-  or a release does not make the first pick slow again. Files are written whole (a temporary
-  file, then a rename); older day folders are deleted when a newer day is written.
+- Answers are kept as their encoded JSON body, in memory for the `[api] settled_memory_days` most
+  recently used days, and gzipped on disk under `[api] settled_cache_dir` (one folder per day, one
+  file per route named by the key) for the `[api] settled_disk_days` newest days, so a restart or a
+  release does not make the first pick slow again. Files are written whole (a temporary file, then
+  a rename); older day folders are deleted when another day is written, never the one being
+  written: a day older than those kept is still answered, and stays until the next build.
 - One past day is built at a time, whichever day (one lock, `build_lock`, shared with
   `DayBarsIndex`): the apps read the six routes of a pick at once, and the first request builds
   all six from one read of the day's records while the others wait for it, instead of six
@@ -32,18 +33,19 @@ answers are built once and kept:
   1.9 GB bot server, past days built side by side ran the API out of memory).
 
 `DayBarsIndex` does the same for the bars GET /days/<date> and /bars read: a past day's captured
-bars by symbol, indexed once per bars file. The API builds the latest past day ahead
-(`ApiServer.warm_past_day`, api/warm.py), so the morning's first pick of yesterday is already
-built. Display only: nothing here is read by the bot.
+bars by symbol, indexed once per bars file. The API builds the days it keeps ahead of the first pick
+(`ApiServer.warm_past_day`, api/warm.py). Display only: nothing here is read by the bot.
 """
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import shutil
 import threading
+import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime
@@ -55,11 +57,11 @@ from tickr.version import CODE_ROOT
 
 # The routes whose past-day answers are kept, by their path.
 ROUTES = ("/flow", "/watching", "/symbols", "/movers", "/observers", "/skipped")
-BODY_SUFFIX = ".json"
+BODY_SUFFIX = ".json.gz"
 TEMPORARY_SUFFIX = ".tmp"
-KEY_SEPARATOR = "-"  # <route>-<key>.json
+KEY_SEPARATOR = "-"  # <route>-<key>.json.gz
 BARS_FOLDER = "day-bars"  # <day>/day-bars-<key>/: the day's bars by symbol (`DayBarsIndex`)
-SYMBOLS_FILE = "symbols.json"  # in a bars folder: the symbols with bars, written last
+SYMBOLS_FILE = f"symbols{BODY_SUFFIX}"  # in a bars folder: the symbols with bars, written last
 PACKAGE = CODE_ROOT / "src" / "tickr"  # the running code, hashed once into `code_key`
 
 _Stamp = tuple[str, int, int]  # file name, size in bytes, modification time in ns
@@ -134,11 +136,15 @@ class SettledAnswers:
                 return held[1][route]
         path = self._file(day, key, route)
         try:
-            body = path.read_bytes()
-        except FileNotFoundError:
+            body = _read_whole(path)
+        except (FileNotFoundError, DamagedFile):  # built again
             return None
         self._remember(day, key, {route: body})
         return body
+
+    def kept(self, day: date, key: str) -> bool:
+        """Whether every route of `day` is kept on disk under `key`; nothing is read."""
+        return all(self._file(day, key, route).is_file() for route in ROUTES)
 
     def put(self, day: date, key: str, bodies: Mapping[str, bytes]) -> None:
         """Keep `bodies` (route -> body) of `day` under `key`, in memory and on disk. OSError
@@ -155,7 +161,7 @@ class SettledAnswers:
             for other in folder.iterdir():  # the route's answers under an older key
                 if other.name.startswith(prefix) and other != target:
                     other.unlink(missing_ok=True)
-        self._trim_disk()
+        self._trim_disk(day)
 
     def _file(self, day: date, key: str, route: str) -> Path:
         name = f"{route_name(route)}{KEY_SEPARATOR}{key}{BODY_SUFFIX}"
@@ -172,15 +178,17 @@ class SettledAnswers:
             while len(self._memory) > self.memory_days:
                 self._memory.popitem(last=False)
 
-    def _trim_disk(self) -> None:
-        """Delete day folders beyond the `disk_days` newest ones."""
+    def _trim_disk(self, written: date) -> None:
+        """Delete day folders beyond the `disk_days` newest ones, except the day just written."""
         days = []
         for entry in self.folder.iterdir():
             try:
                 days.append((date.fromisoformat(entry.name), entry))
             except ValueError:
                 continue  # not a day folder: never ours to delete
-        for _, entry in sorted(days, reverse=True)[self.disk_days:]:
+        for day, entry in sorted(days, reverse=True)[self.disk_days:]:
+            if day == written:  # its reader has not read it yet
+                continue
             shutil.rmtree(entry, ignore_errors=True)
 
 
@@ -213,23 +221,29 @@ class DayBarsIndex:
 
     def symbols(self, day: date, bars_file: Path, build: BuildBars) -> tuple[str, ...]:
         """The symbols with bars on `day`, sorted. Raises what `build` and the disk raise."""
-        names = (self._index(day, bars_file, build) / SYMBOLS_FILE).read_bytes()
+        names = _read_whole(self._index(day, bars_file, build) / SYMBOLS_FILE)
         return tuple(json.loads(names))
 
     def bars(self, day: date, bars_file: Path, build: BuildBars, symbol: str) -> list[BarV1]:
         """`symbol`'s bars on `day`, oldest first; empty when it has none."""
         index = self._index(day, bars_file, build)
         try:
-            rows = json.loads((index / _symbol_file(symbol)).read_bytes())
+            rows = json.loads(_read_whole(index / _symbol_file(symbol)))
         except FileNotFoundError:
             return []
         return [BarV1(datetime.fromisoformat(start), *(Decimal(v) for v in values))
                 for start, *values in rows]
 
+    def kept(self, day: date, bars_file: Path) -> bool:
+        """Whether `day`'s bars in `bars_file` are indexed on disk; nothing is read."""
+        return (self._path(day, bars_file) / SYMBOLS_FILE).is_file()
+
+    def _path(self, day: date, bars_file: Path) -> Path:
+        return self.folder / day.isoformat() / (
+            f"{BARS_FOLDER}{KEY_SEPARATOR}{day_key((self.code, file_stamp(bars_file)))}")
+
     def _index(self, day: date, bars_file: Path, build: BuildBars) -> Path:
-        stamp = file_stamp(bars_file)
-        index = self.folder / day.isoformat() / (
-            f"{BARS_FOLDER}{KEY_SEPARATOR}{day_key((self.code, stamp))}")
+        index = self._path(day, bars_file)
         if (index / SYMBOLS_FILE).is_file():
             return index
         with self.build_lock:
@@ -254,6 +268,10 @@ class DayBarsIndex:
         return index
 
 
+class DamagedFile(OSError):
+    """A kept file that does not decompress (the disk lost part of it)."""
+
+
 def _symbol_file(symbol: str) -> str:
     """A symbol's file name in a bars index: its UTF-8 bytes in hex, so no ticker can name a
     path or clash with `SYMBOLS_FILE`."""
@@ -261,7 +279,18 @@ def _symbol_file(symbol: str) -> str:
 
 
 def _write_whole(target: Path, body: bytes) -> None:
-    """Write `body` to a temporary file next to `target`, then rename it over `target`."""
+    """Write `body` gzipped (the fastest level) to a temporary file next to `target`, then
+    rename it over `target`."""
     temporary = target.with_name(target.name + TEMPORARY_SUFFIX)
-    temporary.write_bytes(body)
+    temporary.write_bytes(gzip.compress(body, compresslevel=1))
     os.replace(temporary, target)
+
+
+def _read_whole(path: Path) -> bytes:
+    """The body `_write_whole` wrote to `path`. OSError when it is missing or unreadable,
+    `DamagedFile` when it does not decompress."""
+    body = path.read_bytes()
+    try:
+        return gzip.decompress(body)
+    except (EOFError, zlib.error, gzip.BadGzipFile) as exc:
+        raise DamagedFile(type(exc).__name__) from exc

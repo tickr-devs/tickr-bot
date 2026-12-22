@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -137,6 +138,7 @@ from tickr.research.errors import RecordFileError
 from tickr.research.records import DecisionRecord
 from tickr.runtime.alert_routing import RefusalCause, RoutingRefused
 from tickr.runtime.alerts import Alerter, AlertKind
+from tickr.runtime.preflight import BYTES_PER_MB
 from tickr.runtime.push_tokens import (
     LOCAL,
     BadRegistration,
@@ -311,6 +313,7 @@ class ApiSettings:
     settled_memory_days: int  # [api] settled_memory_days
     settled_disk_days: int  # [api] settled_disk_days
     past_day_build_timeout_seconds: int  # [api] past_day_build_timeout_seconds
+    warm_min_free_disk_mb: int  # [runtime] disk_clear_free_mb: the floor for building days ahead
 
 
 def read_remote_hosts(path: Path) -> tuple[str, ...]:
@@ -530,6 +533,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         settled_memory_days=api.settled_memory_days,
         settled_disk_days=api.settled_disk_days,
         past_day_build_timeout_seconds=api.past_day_build_timeout_seconds,
+        warm_min_free_disk_mb=cfg.runtime.disk_clear_free_mb,
     )
 
 
@@ -685,9 +689,9 @@ class ApiServer(ThreadingHTTPServer):
             self.discovery_day = symbols.DiscoveryDay()  # GET /symbols and /movers
             self.skipped = SkippedAfter(settings.simulation, settings.after.minutes,
                                         settings.check_places, self.captured_bars)
-            # The latest past day's files, read once per New York date (api/warm.py).
-            self.warmer = PastDayWarmer(self.history.latest_past_day, self.warm_past_day,
-                                        WARM_ERRORS)
+            # Past days built ahead of the first pick (api/warm.py).
+            self.warmer = PastDayWarmer(self.past_days_to_keep, self.past_day_kept,
+                                        self.warm_past_day, self.quiet, WARM_ERRORS)
             # Past days' answers built once and kept (api/settled.py).
             self.settled = settled.SettledAnswers(
                 settings.settled_dir, settings.settled_memory_days, settings.settled_disk_days,
@@ -725,6 +729,32 @@ class ApiServer(ThreadingHTTPServer):
         sys.stderr.write(f"api: auth limit: {text}\n")
         if self.auth_alert is not None:
             self.auth_alert(text)
+
+    def past_days_to_keep(self, today: date) -> list[date]:
+        """The past days built ahead (api/warm.py): the newest with captured bars, as many as
+        the disk keeps."""
+        return self.history.past_days_with_bars(today)[:self.settings.settled_disk_days]
+
+    def past_day_kept(self, day: date, today: date) -> bool:
+        """Whether a pick of past day `day` parses nothing: every answer of `settled.ROUTES`
+        and the day's bars index are on disk under the present key."""
+        key = self.settled_key(day, today)
+        return (key is not None and self.settled.kept(day, key)
+                and self.history.bars_indexed(day, today))
+
+    def quiet(self) -> bool:
+        """Whether past days other than the newest may be built ahead now: outside the bot's
+        trading day (pre-market open to extended close), so the CPU stays the bot's, and with
+        `[runtime] disk_clear_free_mb` free on the data volume, so the cache never brings the
+        bot's disk-low fence. False when the calendar or the disk cannot say."""
+        now = self.clock()
+        try:
+            if self.history.in_trading_day(now):
+                return False
+            free = shutil.disk_usage(self.settings.history.database.parent).free
+        except (HistoryUnavailable, OSError):
+            return False
+        return free // BYTES_PER_MB >= self.settings.warm_min_free_disk_mb
 
     def warm_past_day(self, day: date, today: date) -> None:
         """Builds what a pick of past day `day` reads: its trades (GET /days/<date>, which
@@ -3174,7 +3204,7 @@ def _live_closing(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Cl
 
 def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
                 warm: bool = False) -> ApiServer:
-    """`warm`: read the latest past day into the caches once per New York date (api/warm.py);
+    """`warm`: build the past days the disk keeps ahead of their first pick (api/warm.py);
     `python -m tickr.api serve` turns it on."""
     server = ApiServer(settings, clock)
     if warm:

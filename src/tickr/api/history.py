@@ -783,6 +783,19 @@ class History:
                     return None
             return self._session_calendar
 
+    def in_trading_day(self, now: datetime) -> bool:
+        """Whether `now` is in the hours the bot runs (pre-market open to extended close);
+        False on a weekend or holiday. HistoryUnavailable when the calendar cannot say."""
+        calendar = self._calendar()
+        if calendar is None:
+            raise HistoryUnavailable("session calendar unreadable")
+        try:
+            return calendar.day_at(now).in_trading_day(now)
+        except CalendarRefused as exc:
+            if exc.cause in _NO_SESSION:
+                return False
+            raise HistoryUnavailable(f"session calendar: {exc.cause.value}") from exc
+
     def _clean(self, dates: set[date], today: date) -> dict[date, api.CleanDay]:
         calendar = self._calendar()
         store = self._open()
@@ -796,9 +809,17 @@ class History:
             if store is not None:
                 store.close()
 
-    def latest_past_day(self, today: date) -> date | None:
-        """The newest New York date before `today` with a capture folder, or None."""
-        return max((d for d in self._capture_days() if d < today), default=None)
+    def past_days_with_bars(self, today: date) -> list[date]:
+        """The New York dates before `today` with captured bars, newest first (a weekend day
+        the bot only started on has a capture folder without any)."""
+        return [d for d in sorted(self._capture_days(), reverse=True)
+                if d < today and self._bars_file(d) is not None]
+
+    def bars_indexed(self, day: date, today: date) -> bool:
+        """Whether past `day`'s bars answer from their index on disk."""
+        path = self._indexed(day, today)
+        return path is not None and self.bars_index is not None and (
+            self.bars_index.kept(day, path))
 
     def days(self, today: date) -> api.DaysV1:
         trades, runs = self._read_db()
