@@ -208,6 +208,22 @@ sign-in. `401` (token), `403` (not loopback, or a Host other than this listener'
 unreadable), `503 cleanup_pending` (above), `404` for any other
 route or method.
 
+The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
+Every sign-in records what the device says about itself, display only: at `POST /session` and
+`POST /session/refresh` the app's `Tickr-Device-Model` (`^[A-Za-z]+[0-9]+,[0-9]+$`),
+`Tickr-Device-OS` (`^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$`) and `Tickr-App`, each at most 32
+characters; at `POST /web/session` the browser and system named by its User-Agent, without
+versions. A value out of shape is dropped, never refused; a refresh replaces only values it sends in
+shape. `GET /devices` (on the live socket, a browser page's too when the site lists it as a read route)
+answers `devices-v1`: the sign-ins of the caller's own account, the caller first, then the most
+recently active, each with an opaque `id` stable over refreshes; no device name, token digest,
+address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devices?others=1` every
+one but the caller, each exactly as `DELETE /session` would (sockets closed, push tokens dropped,
+`device-session` alert), in one registry write, `204`. `404` for an id the account does not have,
+`409` for the caller's own row (use `DELETE /session`) or a caller that is not a bound sign-in,
+`400` for any other query. Plain HTTP with the bearer token, like `DELETE /session`; the sign-in
+authority gate applies.
+
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route

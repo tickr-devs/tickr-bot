@@ -42,6 +42,11 @@ NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
 HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # a SHA-256 hex digest
 FAMILY = re.compile(r"^[0-9a-f]{32}$")  # a refresh-token family id: 16 random bytes, hex
 STEP_UP_KEY = "step_up_key"  # optional session field (api/stepup.py)
+# Optional session field: what the device said about itself when it signed in (`About`). A
+# session written before it existed has none and lists as an unknown device.
+ABOUT = "about"
+ABOUT_FIELDS = frozenset({"kind", "model", "os", "app", "signed_in_at"})
+KINDS = frozenset({"app", "web"})  # an app's sign-in (POST /session) or a browser's
 # Optional session fields of a sign-in bound to its account (api/revocation.py); a session
 # written before they existed has none of them and is "unbound".
 BINDING = frozenset({"account", "client", "security_version"})
@@ -80,6 +85,20 @@ class Session:
     account: str | None = None
     client: str | None = None
     security_version: int | None = None
+    about: About | None = None  # display only; never decides access
+
+
+@dataclass(frozen=True)
+class About:
+    """What a signed-in device said about itself, for the owner's device list (GET /devices).
+    Self-reported and display only: nothing here decides access. Each text field is None when
+    the device sent none or sent one out of shape (api/devicelist.py checks the shapes)."""
+
+    kind: str  # one of KINDS
+    model: str | None  # an app's hardware model ("iPhone17,1") or a browser's name ("Safari")
+    os: str | None  # "iOS 26.1", "macOS 26.1"; a browser's system without its version
+    app: str | None  # the app's Tickr-App header ("ios 1.0 (42)"); None for a browser
+    signed_in_at: datetime
 
 
 @dataclass(frozen=True)
@@ -175,13 +194,26 @@ def _row(d: Device) -> dict[str, object]:
             session["account"] = s.account
             session["client"] = s.client
             session["security_version"] = s.security_version
+        if s.about is not None:
+            session[ABOUT] = {"kind": s.about.kind, "model": s.about.model, "os": s.about.os,
+                              "app": s.about.app,
+                              "signed_in_at": contract.format_time(s.about.signed_in_at)}
         row["session"] = session
     return row
 
 
+def _about(raw: object) -> About:
+    if not isinstance(raw, dict) or set(raw) != ABOUT_FIELDS or raw["kind"] not in KINDS:
+        raise ValueError("about fields")
+    texts = (raw["model"], raw["os"], raw["app"])
+    if not all(t is None or (isinstance(t, str) and t) for t in texts):
+        raise ValueError("about text")
+    return About(raw["kind"], *texts, contract.parse_time(raw["signed_in_at"]))
+
+
 def _session(raw: object) -> Session:
-    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY} not in (SESSION_FIELDS,
-                                                                    SESSION_FIELDS | BINDING):
+    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY, ABOUT} not in (
+            SESSION_FIELDS, SESSION_FIELDS | BINDING):
         raise ValueError("session fields")
     account, client, version = raw.get("account"), raw.get("client"), raw.get("security_version")
     if "account" in raw and (not isinstance(account, str) or not account
@@ -200,7 +232,8 @@ def _session(raw: object) -> Session:
         raise ValueError("refresh_sha256")
     return Session(family, refresh, contract.parse_time(raw["access_expires_at"]),
                    contract.parse_time(raw["refresh_expires_at"]),
-                   contract.parse_time(raw["expires_at"]), key, account, client, version)
+                   contract.parse_time(raw["expires_at"]), key, account, client, version,
+                   _about(raw[ABOUT]) if ABOUT in raw else None)
 
 
 def parse(text: str) -> tuple[Device, ...]:

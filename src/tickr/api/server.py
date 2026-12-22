@@ -56,6 +56,7 @@ from tickr.api import (
     authsocket,
     authsync,
     contract,
+    devicelist,
     devices,
     flow,
     live,
@@ -198,6 +199,9 @@ UNBOUND_SESSION = "unbound_session"
 AUTHORITY_SIGNS_OUT = frozenset({authsync.NOT_ELIGIBLE, authsync.UNKNOWN_ACCOUNT,
                                  authsync.VERSION_BEHIND, UNBOUND_SESSION})
 SESSION_ROUTE = "/session"
+# GET: the account's signed-in devices (devices-v1, api/devicelist.py); DELETE ?id=<row id>
+# signs one out, DELETE ?others=1 every one but the caller. Off unless [api] devices_enabled.
+DEVICES_ROUTE = "/devices"
 # On the remote port only: POST with a signed-in device's refresh token buys a new token pair.
 REFRESH_ROUTE = "/session/refresh"
 # POST on the remote port: a one-use live-on challenge for a signed-in device with a step-up key.
@@ -207,7 +211,8 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
-WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts")
+WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts",
+                DEVICES_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
@@ -287,6 +292,7 @@ class ApiSettings:
     observer_trades_max_rows: int  # most simulated trades per observer at GET /observers
     universe: DiscoverySettings  # the universe filter GET /flow applies to captured passes
     journal_rows: int  # GET /journal: latest journal rows served
+    devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
@@ -506,6 +512,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         observer_trades_max_rows=api.observer_trades_max_rows,
         universe=DiscoverySettings.from_config(cfg),
         journal_rows=api.journal_rows,
+        devices_enabled=api.devices_enabled,
         advisor_dir=data / cfg.advisor.proposals_dir,
         advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
@@ -1275,7 +1282,7 @@ GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/d
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
-              LIVE_ACTIVITY, LAB_REPLAY,
+              LIVE_ACTIVITY, LAB_REPLAY, DEVICES_ROUTE,
               "/settings/schema", "/settings/values", "/settings/history", "/alerts")
 MAX_NICENESS = 19  # POSIX nice: 19 is the lowest priority (protocol constant)
 MAX_PORT = 65535  # TCP ports are 16-bit (protocol constant)
@@ -1860,6 +1867,8 @@ class Handler(BaseHTTPRequestHandler):
             elif path == PUSH_TOKEN:
                 self._error("method_not_allowed", "use POST or DELETE",
                             {"Allow": "POST, DELETE"})
+            elif path == DEVICES_ROUTE:
+                self._devices()
             elif path == "/journal":
                 self._json(200, journal_document(self.server.settings.jobs.database,
                                                  self.server.settings.journal_rows))
@@ -2126,6 +2135,9 @@ class Handler(BaseHTTPRequestHandler):
             path = self._path()
             if path == PUSH_TOKEN:
                 self._remove_push_token()
+                return
+            if path == DEVICES_ROUTE:
+                self._sign_out_devices()
                 return
             if path != SESSION_ROUTE or not self.server.remote:
                 self._error("method_not_allowed", "only GET and POST are supported",
@@ -2474,10 +2486,14 @@ class Handler(BaseHTTPRequestHandler):
         else:
             device, issued = websession.new_device(now, web, settings.token_bytes)
             name = device.name
+        about = (devicelist.web_about(self.headers.get("User-Agent"), now) if web is not None
+                 else devicelist.app_about(self.headers.get(devicelist.MODEL_HEADER),
+                                           self.headers.get(devicelist.OS_HEADER),
+                                           self.headers.get(APP_HEADER), APP_HEADER_VALUE, now))
         if device.session is not None:  # a sign-in always has one; the key belongs to it
             device = replace(device, session=replace(
                 device.session, step_up_key=step_up_key, account=checked.account,
-                client=checked.client, security_version=version))
+                client=checked.client, security_version=version, about=about))
         # A challenge issued under the earlier sign-in (and key) of this name never serves this one.
         self.server.challenges.void(name)
         kept, ended = revocation.swept(paired, floors)
@@ -2643,6 +2659,12 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", exc.cause)
             return None, False
         device = next(d for d in renewed if d.sha256 == devices.digest(issued.access_token))
+        if device.session is not None:  # an updated app says so at its next refresh
+            device = replace(device, session=replace(device.session, about=devicelist.refreshed(
+                device.session.about, self.headers.get(devicelist.MODEL_HEADER),
+                self.headers.get(devicelist.OS_HEADER), self.headers.get(APP_HEADER),
+                APP_HEADER_VALUE)))
+            renewed = devices.with_device(renewed, device)
         # Before anything is written: a refusal here leaves the presented refresh token live.
         session = device.session
         if self._authority_refused(session, None if session is None else session.account,
@@ -2873,11 +2895,99 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if kept is not None:
                 _write_private(settings.devices_path, devices.render(kept))
+        self._signed_out(name, f"device {name!r} signed out")
+        self._send(204, b"", "application/json", {})
+
+    def _signed_out(self, name: str, said: str) -> None:
+        """After `name` left the registry: its challenge, sockets and push tokens go, then the
+        alert is recorded (the caller answers after it, so a client never gets ahead of it)."""
         self.server.challenges.void(name)  # no challenge outlives its device's sign-in
         self._end_live(name, live.Closing(live.REVOKED, "this device signed out"))
-        # Tokens are dropped, then the alert is recorded, then the answer.
-        left = drop_push_tokens(settings, name)
-        self._device_session_alert(f"device {name!r} signed out{left}")
+        left = drop_push_tokens(self.server.settings, name)
+        self._device_session_alert(f"{said}{left}")
+
+    def _my_devices(self) -> tuple[tuple[devices.Device, ...], devicelist.Mine] | None:
+        """For GET and DELETE /devices: the registry and the caller's account's sign-ins, or
+        None once answered (off, not a bound sign-in, unreadable registry). Call under the
+        pairing locks for a change."""
+        if self._devices_off():
+            return None
+        try:
+            paired = load_devices(self.server.settings)
+        except (OSError, devices.DeviceFileError) as exc:
+            self._device_list_unreadable(exc)
+            return None
+        # The caller is its own registry entry: the token's hash and sign-in family, as at
+        # every live re-check. A name alone could by now be another sign-in's.
+        me = None if self.device_sha is None else next(
+            (d for d in paired if d.name == self.device_name
+             and hmac.compare_digest(d.sha256, self.device_sha)), None)
+        if me is None or me.session is None or me.session.account is None or (
+                me.session.family != self.device_family):
+            self._error("conflict", "only a device signed in with a tickr.bot account has a "
+                        "device list")
+            return None
+        return paired, devicelist.of_account(paired, me.session.account)
+
+    def _devices_off(self) -> bool:
+        """True once answered 404 because `[api] devices_enabled` is false (checked first, so
+        an off route answers 404 whatever its query)."""
+        if self.server.settings.devices_enabled:
+            return False
+        self._error("not_found", f"{DEVICES_ROUTE} is off: [api] devices_enabled is false")
+        return True
+
+    def _devices(self) -> None:
+        """GET /devices: 200 devices-v1, the caller's account's signed-in devices."""
+        if self._devices_off():
+            return
+        try:
+            _query(urlsplit(self.path).query, frozenset())
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        found = self._my_devices()
+        if found is not None:
+            self._json(200, devicelist.document(found[0], found[1], self.device_name))
+
+    def _sign_out_devices(self) -> None:
+        """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE
+        /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
+        does not have; the caller's own row is refused (DELETE /session signs it out). Each
+        ended device goes exactly as at DELETE /session, in one registry write."""
+        if self._devices_off():
+            return
+        either = frozenset({"id", "others"})
+        try:
+            params = _query(urlsplit(self.path).query, either, optional=either)
+        except BadQuery as exc:
+            self._error("bad_request", safe_cause(exc))
+            return
+        wanted = params.get("id")
+        if len(params) != 1 or (wanted is None and params["others"] != "1") or (
+                wanted is not None and not devicelist.ID.match(wanted)):
+            self._error("bad_request", "use ?id=<device id from GET /devices> or ?others=1")
+            return
+        settings = self.server.settings
+        with self.server.pair_lock, _pairing_lock(settings):
+            found = self._my_devices()
+            if found is None:
+                return
+            paired, mine = found
+            ended = devicelist.names(mine, wanted, self.device_name)
+            if ended is None:
+                self._error("not_found", "no signed-in device of this account has that id")
+                return
+            if self.device_name in ended:
+                self._error("conflict", "this is the calling device; DELETE /session signs it "
+                            "out")
+                return
+            kept = tuple(d for d in paired if d.name not in ended)
+            if ended:
+                _write_private(settings.devices_path, devices.render(kept))
+        for name in ended:
+            self._signed_out(name, f"device {name!r} signed out from another device "
+                             f"({self.device_name!r})")
         self._send(204, b"", "application/json", {})
 
     def _start_lab_replay(self) -> None:
