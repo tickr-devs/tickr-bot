@@ -218,7 +218,8 @@ def test_the_tape_frame_is_the_flat_file_frame(world):
     tape, clock = _tape(today)
     part = _through(bars, today, -1, 340)
     _feed(tape, clock, part)
-    got, before, _ = tape.feature_read(today, 0, 2**62)
+    parts, before, _ = tape.feature_read(today, 0, 2**62)
+    got = incremental.tape_frame(parts)
     key = ["ticker", "window_start"]
     want = part[list(features.BAR_COLUMNS)].sort_values(key).reset_index(drop=True)
     pd.testing.assert_frame_equal(got.sort_values(key).reset_index(drop=True), want,
@@ -252,9 +253,6 @@ def test_a_bar_that_arrives_while_the_chunks_are_read_refuses_the_minute(world):
 
     class Arriving:
         """The tape, with the minute's last bar arriving during the first chunk read."""
-
-        def feature_refusal(self):
-            return tape.feature_refusal()
 
         def feature_read(self, day, first, end, symbols=None):
             got = tape.feature_read(day, first, end, symbols)

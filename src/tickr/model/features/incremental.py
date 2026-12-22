@@ -68,16 +68,47 @@ HASHED = ("ticker", "volume", "open", "close", "high", "low", "window_start")
 
 MS_PER_MINUTE = 60_000  # unit factor
 NS_PER_MS = 10**6  # unit factor
+TAPE_VALUES = ("open", "high", "low", "close", "volume")  # a tape's numbers per bar, in order
+# The flat-file bar columns (features.BAR_COLUMNS between ticker and window_start).
+FRAME_VALUES = ("volume", "open", "close", "high", "low")
 
 
 @runtime_checkable
 class BarTape(Protocol):
     """The bot's own full-market bar tape as the features read it
     (`tickr.runtime.massive_bars.StreamBars`): numbers per symbol, no frame of the whole day.
-    Whether the tape holds every bar of the day is the stream's to say (`live.StreamTape`)."""
+    Whether the tape holds every bar of the day is the stream's to say (`live.StreamTape`).
+    `feature_read` gives tape slices (symbol, starts in Unix ms as array('q'), `TAPE_VALUES` per
+    bar as array('d'), a whole-number mask per bar as array('B') with bit k for value k), the
+    count of bars before `first_ms` and the tape's revision."""
 
     def feature_read(self, day: str, first_ms: int, end_ms: int,
                      symbols: Sequence[str] | None = None) -> tuple[Any, int, int]: ...
+
+
+def tape_frame(parts: Sequence[tuple[str, Any, Any, Any]]) -> Any:
+    """The flat-file frame (`features.BAR_COLUMNS`) of a tape read's slices (`BarTape`). A
+    column holds integers when every value of it came as a whole number, as a frame built from
+    the messages would."""
+    import numpy as np
+    import pandas as pd
+
+    width = len(TAPE_VALUES)
+    count = [len(p[1]) for p in parts]
+    starts = np.concatenate([np.frombuffer(p[1], np.int64) for p in parts]
+                            or [np.zeros(0, np.int64)])
+    values = np.concatenate([np.frombuffer(p[2], np.float64) for p in parts]
+                            or [np.zeros(0)]).reshape(-1, width)
+    whole = np.concatenate([np.frombuffer(p[3], np.uint8) for p in parts]
+                           or [np.zeros(0, np.uint8)])
+    cols: dict[str, Any] = {"ticker": np.repeat(np.array([p[0] for p in parts], dtype=object),
+                                                count)}
+    for name in FRAME_VALUES:
+        k = TAPE_VALUES.index(name)
+        v = values[:, k]
+        cols[name] = v.astype(np.int64) if bool(((whole >> k) & 1).all()) else v
+    cols["window_start"] = starts * NS_PER_MS
+    return pd.DataFrame(cols)
 
 
 def _rank(col: Any) -> Any:
@@ -399,11 +430,12 @@ class DayTable:
         end = edge(minute)
         first = edge(self.closed) if self.closed >= 0 else 0
         self._source("tape")
-        new, before, revision = tape.feature_read(self.day, first, end)
+        parts, before, revision = tape.feature_read(self.day, first, end)
         if self.closed >= 0 and (before, revision) != (self.count, self.digest):
             self._reset()
             self.rebuilds += 1
-            new, before, revision = tape.feature_read(self.day, 0, end)
+            parts, before, revision = tape.feature_read(self.day, 0, end)
+        new = tape_frame(parts)
         frame = base.bars_frame(new, self.day, w.NM)
         self._consume(frame, minute)
         self.count, self.digest = before + len(new), revision
@@ -412,7 +444,7 @@ class DayTable:
 
         def fetch(want: Sequence[str]) -> Any:
             got = tape.feature_read(self.day, 0, end, list(dict.fromkeys([*want, *w.ETF])))[0]
-            return base.bars_frame(got, self.day, w.NM)
+            return base.bars_frame(tape_frame(got), self.day, w.NM)
 
         table = self._table(minute, chunk or w.TOPN, fetch)
         _, after, again = tape.feature_read(self.day, end, end, [])
