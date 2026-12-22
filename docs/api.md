@@ -221,8 +221,9 @@ address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devi
 one but the caller, each exactly as `DELETE /session` would (sockets closed, push tokens dropped,
 `device-session` alert), in one registry write, `204`. `404` for an id the account does not have,
 `409` for the caller's own row (use `DELETE /session`) or a caller that is not a bound sign-in,
-`400` for any other query. Plain HTTP with the bearer token, like `DELETE /session`; the sign-in
-authority gate applies.
+`400` for any other query. The apps send it as plain HTTP with the bearer token, like `DELETE
+/session`; the site's page sends it on its live socket while `/devices` is in `[api]
+web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
