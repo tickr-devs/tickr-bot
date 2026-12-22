@@ -388,6 +388,33 @@ def test_an_app_that_asks_for_patches_gets_only_what_changed(settings, serve):
     assert applied(first["body"], patch["change"]) == now["body"]
 
 
+def test_a_socket_that_turned_patches_off_gets_whole_documents_again(settings, serve):
+    _, server, clock = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        watch_status(ws, "w1", patches=True)
+        frames(ws, "beat")  # the first document was built and sent under "w1"
+        watch_status(ws, "w2", patches=False)
+        clock.now = T0 + timedelta(seconds=int(settings.status_stale_seconds) + 1)
+        seen = []
+        while not any(f["type"] in ("doc", "patch") for f in seen):
+            seen.append(json.loads(ws.recv(timeout=WAIT)))
+    (sent,) = [f for f in seen if f["type"] in ("doc", "patch")]
+    assert sent["type"] == "doc" and sent["rev"] == 2 and sent["body"]["stale"] is True
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (live.Answer(200, b'{"a":1}'), live.Answer(200, b'{"b":2}')),  # no shorter than the answer
+    (live.Answer(200, b'{"a":1,"b":2}'), live.Answer(200, b'{"b": 2, "a": 1}')),  # equal JSON
+    (live.Answer(503, b'{"error":"unavailable","cause":"x"}'),
+     live.Answer(200, b'{"error":"unavailable","cause":"y"}')),
+    (None, live.Answer(200, b'{"a":1}')),
+])
+def test_an_answer_a_patch_would_not_shorten_goes_whole(old, new):
+    assert live._change(old, new) is None
+
+
 def test_an_answer_with_another_status_comes_whole_to_an_app_with_patches(settings, serve):
     _, server, _ = serve(settings)
     token = paired(server, settings)
