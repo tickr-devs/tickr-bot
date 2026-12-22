@@ -26,7 +26,7 @@ import uuid
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from tickr.api.contract import fsync_dir
+from tickr.api.contract import BrokerChangeKind, fsync_dir
 from tickr.config import ACCOUNT_DIGEST, CREDENTIAL_STATE_FORMAT, CREDENTIAL_STATE_KEYS
 from tickr.config import PLAIN_FOLDER as PLAIN_NAME
 
@@ -86,9 +86,12 @@ class KeyState:
 
     def begin(self, change: str, seen: int | None) -> int:
         """Mark `change` pending; returns the generation given out for it, which a removal leaves
-        unused. `seen`: the generation the owner saw; None = no key."""
+        unused. `seen`: the generation the owner saw; None = no key. A removal that waits for a
+        flat account may be turned into one at once; nothing else replaces a pending change."""
         record = self.read()
-        if record.pending is not None:
+        hastened = (record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT
+                    and change == BrokerChangeKind.REMOVE_NOW)
+        if record.pending is not None and not hastened:
             raise KeyStateRefused(f"another key change is under way ({record.pending})")
         if record.generation != (0 if seen is None else seen):
             raise KeyStateRefused("the active key changed since the owner looked")

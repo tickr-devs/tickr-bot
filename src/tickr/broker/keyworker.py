@@ -4,22 +4,28 @@ One `KeyWorker` serves one environment. It trusts nothing about the relay: every
 a broker grant that is checked here, and a grant that changes something acts once. It checks a
 new key through `enrollment.AttemptBook` and, once the owner picked an account, stores the key
 under a generation of its own and names that generation in the key state. The change then stays
-pending, with entries closed, until a restarted bot has shown that it runs the new key.
+pending, with entries closed, until a restarted bot has shown that it runs the new key. A
+removal goes the same way, to no key at all; only then are stored keys deleted.
 
-Not wired: no process runs this, and removing a key is not here yet.
+Not wired: no process runs this.
 """
 
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Protocol
 
 from tickr.api import brokergrant, signin
-from tickr.api.brokergrant import Action, BrokerGrant, BrokerGrantRefused, Rules
+from tickr.api.brokergrant import Action, BrokerGrant, BrokerGrantRefused, RemoveMode, Rules
+from tickr.api.contract import BrokerChangeKind
 from tickr.broker.enrollment import AttemptBook, AttemptView, Candidate, EnrollmentRefused
 from tickr.broker.keyentry import Opener
 from tickr.broker.keystate import KeyState
+
+REMOVALS = {RemoveMode.NOW: BrokerChangeKind.REMOVE_NOW,
+            RemoveMode.WHEN_FLAT: BrokerChangeKind.REMOVE_WHEN_FLAT}
 
 
 class KeyStore(Protocol):
@@ -29,6 +35,11 @@ class KeyStore(Protocol):
         """Keep the key for `generation`, whole or not at all. Never touches the key of another
         generation, so the active one works until the bot restarts. A generation is stored once
         at most: a key whose change failed keeps its number, and no later key gets it."""
+        ...
+
+    def keep_only(self, generation: int) -> None:
+        """Delete every key but that of `generation`; 0 deletes them all. Raises unless they are
+        gone, and may be called again."""
         ...
 
 
@@ -96,6 +107,49 @@ class KeyWorker:
                 self._state.settle()
                 raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
             return self._state.install(grant.owner, chosen.account_digest)
+
+    def remove(self, token: str, now: datetime) -> None:
+        """Start removing the active key, and drop any key being checked. Entries close at once.
+        `now` takes the key out of the key state here; `when_flat` leaves that to
+        `advance_removal`, so exits and stops keep working until the account is flat."""
+        with self._lock:
+            grant = self._grant(token, Action.REMOVE, now)
+            if grant.generation is None or grant.mode is None:
+                raise EnrollmentRefused("no key is connected")
+            self._state.begin(REMOVALS[grant.mode], grant.generation)
+            for owner in self._rules.owners:
+                self._book.supersede(owner, self._environment)
+            if grant.mode is RemoveMode.NOW:
+                self._state.clear()
+
+    def advance_removal(self, flat: Callable[[], bool]) -> None:
+        """Take the key out of the key state once its removal is due; the worker's own loop calls
+        this. `flat` asks the broker and is called only after entries have closed: True means no
+        position, no working order and no order whose outcome is unknown. A removal at once that
+        a crash interrupted is finished without asking."""
+        with self._lock:
+            record = self._state.read()
+            if record.generation == 0:
+                return
+            if record.pending == BrokerChangeKind.REMOVE_NOW or (
+                    record.pending == BrokerChangeKind.REMOVE_WHEN_FLAT and flat()):
+                self._state.clear()
+
+    def adopted(self, generation: int) -> bool:
+        """End the pending change once a bot runs on `generation` (0: it runs without a key) and
+        its account read succeeded; the caller has checked both. Deletes the other stored keys
+        first, so a failed deletion leaves the change pending and is tried again. False: the
+        change is not over. A change a crash interrupted before the key state named its key ends
+        here too, with the key the bot still runs."""
+        with self._lock:
+            record = self._state.read()
+            if record.pending is None or record.generation != generation:
+                return False
+            if record.pending in REMOVALS.values() and generation != 0:
+                return False
+            self._store.keep_only(generation)
+            self._state.settle()
+            return True
 
     def _grant(self, token: str, action: Action, now: datetime) -> BrokerGrant:
         grant = brokergrant.check(token, self._grant_key, self._rules, action, now)

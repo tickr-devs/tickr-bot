@@ -27,7 +27,16 @@ environment, and today's keys come from the bot's env file.
 5. The owner picks the account by a one-use handle, with a grant for that.
 6. The worker writes the change as pending, which stops entries, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
-   store. The change ends once a restarted bot reads the chosen account with the new key.
+   store. The change ends once a restarted bot reads the chosen account with the new key; every
+   other stored key is deleted just before that.
+
+Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
+`remove_now` takes the key out of the key state in the same step: a position that is still open
+keeps only the stops already at the broker. `remove_when_flat` waits until the broker shows no
+position, no working order and no order with an unknown outcome, and can be turned into
+`remove_now` while it waits. Either ends once the bot runs without a key and the stored keys are
+deleted. While another change is under way a removal is refused; the owner can always revoke the
+key at the broker.
 
 ## What each part stops
 
@@ -64,7 +73,6 @@ settled.
 
 ## Not yet done
 
-Removing a key, deleting stored keys no longer in use, the worker process and its socket, where it stores the key and its private key on
-the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
+The worker process and its socket, where it stores the key and its private key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.
