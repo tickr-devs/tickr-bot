@@ -599,7 +599,8 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {days, day}, `no_bot_run` {days, way (`before` or `after`), day}, `operator_stopped`;
 - jobs: `no_database`, `database_unreadable` {error}, `no_backup`, `nightly_never_ran`,
   `nightly_file_unreadable` {error}; the nightly fetch's own refusals `nightly_in_session`,
-  `nightly_low_disk` {free_mb, min_mb}, `nightly_no_pool`, `nightly_pool_empty`,
+  `nightly_low_disk` {free_mb, min_mb}, `nightly_settings_unfit` {setting, value, other, limit},
+  `nightly_no_pool`, `nightly_pool_empty`,
   `nightly_too_many_missing` {count, day, max}, `nightly_no_session_ahead` {days, day},
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`

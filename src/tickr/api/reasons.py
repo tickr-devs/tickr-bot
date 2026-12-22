@@ -571,6 +571,8 @@ _PROSE = _shapes(
     ("nightly_in_session", r"refused during the bot's trading day"),
     ("nightly_low_disk", r"(?P<free_mb>[0-9]+) MB free, below \[backtest\] "
                          r"nightly_min_free_disk_mb (?P<min_mb>[0-9]+)"),
+    ("nightly_settings_unfit", r"\[backtest\] (?P<setting>\w+) (?P<value>[0-9]+) does not fit "
+                               r"(?P<other>\w+) (?P<limit>[0-9]+) of bot\.toml"),
     ("nightly_no_pool", r"no current/pool\.csv yet: pass --seed with a folder made by fetch-all"),
     ("nightly_pool_empty", r".+pool\.csv is empty"),
     ("nightly_too_many_missing",

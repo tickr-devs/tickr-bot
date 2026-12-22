@@ -168,13 +168,12 @@ def refuse_unfit_settings(cfg: Config, settings: BacktestSettings, root: Path,
     start, replay = settings.nightly_start_sessions, cfg.api.lab_replay_sessions
     floor, needed = settings.nightly_min_free_disk_mb, cfg.runtime.min_free_disk_mb
     if start < replay:
-        cause = (f"[backtest] nightly_start_sessions {start} is below [api] lab_replay_sessions "
-                 f"{replay}")
+        pair = ("nightly_start_sessions", start, "lab_replay_sessions", replay)
     elif floor <= needed:
-        cause = (f"[backtest] nightly_min_free_disk_mb {floor} must be above [runtime] "
-                 f"min_free_disk_mb {needed}")
+        pair = ("nightly_min_free_disk_mb", floor, "min_free_disk_mb", needed)
     else:
         return
+    cause = "[backtest] {} {} does not fit {} {} of bot.toml".format(*pair)
     _write_outcome(root, _outcome(now(), (), None, 0, cause))
     raise BacktestError(cause)
 
