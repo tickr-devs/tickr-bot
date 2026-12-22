@@ -13,7 +13,7 @@ longer the one it read (another inode, or shorter than what was read, or a first
 the one it read). The bot only appends to today's file. Reading never writes; the bot never waits
 for it.
 
-Today's records are not all kept: a busy day writes 200,000 or more, and holding every one parsed
+A day's records are not all kept: a busy day writes 200,000 or more, and holding every one parsed
 grew the API by tens of megabytes an hour. Each line is parsed once and kept only when a route of
 the day can read it (`day_records`):
 
@@ -32,8 +32,11 @@ symbol's lines is kept, and its lines are read again from the file.
 A past day's file (plain or archived) is parsed once and kept until another past day is asked
 for or the file changes (another inode, size or modification time): picking a past day in Trades
 asks for its flow, watching, symbols, movers, observers and skipped signals at once, and each
-reparsed the whole file (tens of megabytes on a busy day, seconds each). Only the last past day
-asked for is kept. Requests for it that come while it is being parsed wait for that one parse.
+reparsed the whole file (tens of megabytes on a busy day, seconds each). The same records are kept
+of it as of today, so the records no route reads are dropped as they are parsed. Only the last
+past day asked for is kept. Requests for it that come while it is being parsed wait for that one
+parse. A read of one symbol of a past day (/decisions?symbol=&date=) parses only that symbol's
+lines (`DecisionLog.records`) and keeps nothing.
 """
 
 from __future__ import annotations
@@ -80,16 +83,6 @@ def _shared(value: object, values: Values) -> object:
     return value
 
 
-@dataclass(frozen=True)
-class _PastDay:
-    """A past day's file as parsed: which file (path, device, inode, size, modification time),
-    its records in file order and its malformed lines."""
-
-    file: tuple[str, int, int, int, int]
-    records: tuple[DecisionRecord, ...]
-    bad: tuple[BadLine, ...]
-
-
 def _filtered(path: Path, records: tuple[DecisionRecord, ...] | list[DecisionRecord],
               bad: tuple[BadLine, ...] | list[BadLine], symbol: str | None,
               role: Role | None) -> tuple[DecisionRecord, ...]:
@@ -117,22 +110,22 @@ def _order(record: DecisionRecord) -> tuple[datetime, datetime]:
     return record.bar_start, record.time  # as contract._oldest_first sorts
 
 
-class _Today:
-    """What is kept of today's file (module text): the observer records, the active records the
-    day routes read, and every line's byte offset by symbol."""
+class _DayRecords:
+    """What is kept of a day's records (module text): the observer records, and the active
+    records the day routes read."""
 
     def __init__(self) -> None:
         self.observers: list[DecisionRecord] = []
         self.symbols: dict[str, _Symbol] = {}
         self.enters: list[Kept] = []
         self.quantity: Kept | None = None
-        self.offsets: dict[str, array[int]] = {}
         self._active: tuple[DecisionRecord, ...] | None = None  # built from the above
 
-    def add(self, number: int, offset: int, record: DecisionRecord) -> None:
-        self.offsets.setdefault(record.symbol, array(OFFSETS)).append(offset)
+    def add(self, number: int, record: DecisionRecord, values: Values) -> None:
+        """Keep the record of line `number` when a route reads it. Only the observer records are
+        built from the shared `values`: all of them stay, and few of the active ones."""
         if record.role is not Role.ACTIVE:
-            self.observers.append(record)
+            self.observers.append(cast(DecisionRecord, _shared(record, values)))
             return
         self._active = None
         kept = (number, record)
@@ -163,6 +156,19 @@ class _Today:
             self._active = tuple(kept[n] for n in sorted(kept))
         return self._active
 
+    def of(self, role: Role) -> tuple[DecisionRecord, ...]:
+        return tuple(self.observers) if role is Role.OBSERVER else self.active()
+
+
+@dataclass(frozen=True)
+class _PastDay:
+    """A past day's file as parsed: which file (path, device, inode, size, modification time),
+    what is kept of its records and its malformed lines."""
+
+    file: tuple[str, int, int, int, int]
+    records: _DayRecords
+    bad: tuple[BadLine, ...]
+
 
 class DecisionCache:
     def __init__(self, log: DecisionLog) -> None:
@@ -171,7 +177,8 @@ class DecisionCache:
         self._file: tuple[str, int, int] | None = None  # path, st_dev, st_ino of what was read
         self._offset = 0  # bytes of the file parsed so far: complete lines only
         self._lines = 0  # lines parsed so far, for the line number of a malformed record
-        self._today = _Today()
+        self._today = _DayRecords()
+        self._offsets: dict[str, array[int]] = {}  # today's lines' byte offsets, by symbol
         self._bad: list[BadLine] = []
         self._values: Values = {}  # today's file's kept values (`_shared`)
         self._head = b""  # the file's first line as read; a different one means another file
@@ -181,11 +188,12 @@ class DecisionCache:
     def records(self, day: date, today: date, *, symbol: str | None = None,
                 role: Role | None = None) -> tuple[DecisionRecord, ...]:
         """What `DecisionLog.records(day, symbol=, role=)` returns. Today's plain file is read
-        on incrementally, and a read of one symbol rereads only that symbol's lines; a read of
-        every symbol of today is a whole parse (no route asks for it: the day routes read
-        `day_records`). A malformed line refuses exactly the reads DecisionLog.records refuses
-        for it: those whose filter keys the line's text holds. Raises RecordFileError
-        (malformed line) or OSError like DecisionLog.records."""
+        on incrementally, and a read of one symbol rereads only that symbol's lines. Any other
+        read goes to DecisionLog: one symbol of a past day, whose other lines it skips unparsed,
+        or a whole parse (no route asks for it: the day routes read `day_records`). A malformed
+        line refuses exactly the reads DecisionLog.records refuses for it: those whose filter
+        keys the line's text holds. Raises RecordFileError (malformed line) or OSError like
+        DecisionLog.records."""
         path = self.log.path(day)
         if day == today and symbol is not None:
             with self._lock:
@@ -195,37 +203,28 @@ class DecisionCache:
                     found = None
                 if found is not None:
                     return _filtered(path, found, self._bad, symbol, role)
-            return self.log.records(day, symbol=symbol, role=role)
-        if day == today:
-            return self.log.records(day, symbol=symbol, role=role)
-        return self._past_records(path, symbol, role)
+        return self.log.records(day, symbol=symbol, role=role)
 
     def day_records(self, day: date, today: date, role: Role) -> tuple[DecisionRecord, ...]:
         """The records of `role` the day routes (/flow, /symbols, /movers, /watching, /skipped,
-        /observers) read for `day`: today's as kept (module text), in file order; a past day's
-        all. Raises like `records`."""
+        /observers) read for `day`, as kept (module text), in file order. Raises like
+        `records`."""
         path = self.log.path(day)
         if day != today:
-            return self._past_records(path, None, role)
+            found = existing(path)
+            if found is None:
+                return ()
+            with self._past_lock:
+                past = self._past_day(path, found)
+                return _filtered(path, past.records.of(role), past.bad, None, role)
         with self._lock:
             try:
                 self._read_on(str(path))
             except FileNotFoundError:  # no file yet, or archived meanwhile
                 pass
             else:
-                kept = (tuple(self._today.observers) if role is Role.OBSERVER
-                        else self._today.active())
-                return _filtered(path, kept, self._bad, None, role)
+                return _filtered(path, self._today.of(role), self._bad, None, role)
         return self.log.records(day, role=role)
-
-    def _past_records(self, path: Path, symbol: str | None,
-                      role: Role | None) -> tuple[DecisionRecord, ...]:
-        found = existing(path)
-        if found is None:
-            return ()
-        with self._past_lock:
-            past = self._past_day(path, found)
-        return _filtered(path, past.records, past.bad, symbol, role)
 
     def release_past(self) -> None:
         """Drop the kept past day's records (today's are kept): see `CapturedBarsDays`."""
@@ -240,25 +239,25 @@ class DecisionCache:
         file = (str(found), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
         if self._past is not None and self._past.file == file:
             return self._past
-        records: list[DecisionRecord] = []
         bad: list[BadLine] = []
         values: Values = {}
+        kept = _DayRecords()
         with open_text(path) as handle:
             for number, text in enumerate(handle, start=1):
                 if not text.endswith("\n") or not text.strip():
                     continue
                 try:
-                    records.append(_shared(record_from_mapping(json.loads(text)), values))
+                    kept.add(number, record_from_mapping(json.loads(text)), values)
                 except ValueError as exc:  # JSONDecodeError is a ValueError
                     bad.append((number, text, str(exc)))
-        self._past = _PastDay(file, tuple(records), tuple(bad))
+        self._past = _PastDay(file, kept, tuple(bad))
         return self._past
 
     def _symbol_lines(self, path: str, symbol: str) -> list[DecisionRecord]:
         """Today's records of `symbol` in file order: the file read on, then the symbol's kept
         offsets read again (the file is the one just read on, and it only grows)."""
         self._read_on(path)
-        offsets = self._today.offsets.get(symbol)
+        offsets = self._offsets.get(symbol)
         if not offsets:
             return []
         found = []
@@ -281,7 +280,7 @@ class DecisionCache:
         if (file != self._file or stat.st_size < self._offset
                 or head != self._head):  # a recreated file can reuse the inode
             self._file, self._offset, self._lines, self._head = file, 0, 0, b""
-            self._today, self._bad, self._values = _Today(), [], {}
+            self._today, self._offsets, self._bad, self._values = _DayRecords(), {}, [], {}
         # One complete line at a time (a last line still being written is not read yet), never
         # the whole file at once: the first read of a busy day is tens of megabytes. Each line
         # is kept as soon as it is parsed, with the offset after it: a read that fails part way
@@ -299,7 +298,7 @@ class DecisionCache:
                 except ValueError as exc:  # JSONDecodeError, UnicodeDecodeError: ValueErrors
                     self._bad.append((number, text, str(exc)))
                 else:
-                    self._today.add(number, start, record if record.role is Role.ACTIVE
-                                    else cast(DecisionRecord, _shared(record, self._values)))
+                    self._offsets.setdefault(record.symbol, array(OFFSETS)).append(start)
+                    self._today.add(number, record, self._values)
             self._offset += len(raw)
             self._lines = number

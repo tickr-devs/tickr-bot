@@ -60,9 +60,7 @@ def _same(cache, log, day=DAY, today=DAY):
     for f in FILTERS:
         assert cache.records(day, today, **f) == log.records(day, **f), f
     assert cache.day_records(day, today, Role.OBSERVER) == log.records(day, role=Role.OBSERVER)
-    expected = log.records(day, role=Role.ACTIVE)
-    assert cache.day_records(day, today, Role.ACTIVE) == (expected if day != today
-                                                          else _kept(expected))
+    assert cache.day_records(day, today, Role.ACTIVE) == _kept(log.records(day, role=Role.ACTIVE))
 
 
 def _append(log, *records, tail=""):
@@ -146,15 +144,15 @@ def test_an_archived_todays_file_is_read_by_decision_log(log, monkeypatch):
     assert parsed == []
 
 
-def test_a_past_day_is_parsed_once_for_every_read(log, monkeypatch):
+def test_the_day_routes_reads_of_a_past_day_share_one_parse(log, monkeypatch):
     _append(log, _record(), _observer(minute=1), _record(symbol="WXYZ", minute=2))
     parsed = _counting(monkeypatch)
     cache = DecisionCache(log)
     later = DAY + timedelta(days=1)
-    _same(cache, log, today=later)  # every filter, the answers of DecisionLog.records
-    assert parsed == ["ABCD", "ABCD", "WXYZ"]  # one parse of the file for all of them
-    _same(cache, log, today=later)
-    assert len(parsed) == 3
+    for _ in range(2):
+        for role in Role:
+            assert cache.day_records(DAY, later, role) == log.records(DAY, role=role)
+    assert parsed == ["ABCD", "ABCD", "WXYZ"]  # each line once, for both roles and both rounds
 
 
 def test_a_past_day_is_parsed_again_when_its_file_changes(log, monkeypatch):
@@ -162,9 +160,9 @@ def test_a_past_day_is_parsed_again_when_its_file_changes(log, monkeypatch):
     parsed = _counting(monkeypatch)
     cache = DecisionCache(log)
     later = DAY + timedelta(days=1)
-    assert len(cache.records(DAY, later)) == 1
+    assert len(cache.day_records(DAY, later, Role.ACTIVE)) == 1
     _append(log, _record(symbol="WXYZ", minute=1))  # longer file
-    assert [r.symbol for r in cache.records(DAY, later)] == ["ABCD", "WXYZ"]
+    assert [r.symbol for r in cache.day_records(DAY, later, Role.ACTIVE)] == ["ABCD", "WXYZ"]
     compress(log.path(DAY))  # archived: another file
     _same(cache, log, today=later)
     assert parsed == ["ABCD", "ABCD", "WXYZ", "ABCD", "WXYZ"]
@@ -176,9 +174,8 @@ def test_only_the_last_past_day_asked_for_is_kept(log, monkeypatch):
     parsed = _counting(monkeypatch)
     cache = DecisionCache(log)
     later = DAY + timedelta(days=1)
-    cache.records(DAY, later)
-    cache.records(before, later)
-    cache.records(DAY, later)
+    for day in (DAY, before, DAY):
+        cache.day_records(day, later, Role.ACTIVE)
     assert parsed.count("ABCD") == 2  # read again after another past day was asked for
 
 
@@ -187,15 +184,21 @@ def test_a_malformed_line_of_a_past_day_refuses_what_decision_log_refuses(log):
     _append(log, _record(), _observer(minute=1),
             tail='{"role": "observer", "symbol": "ABCD", broken\n')
     later = DAY + timedelta(days=1)
-    for f in FILTERS:
-        try:
-            expected = log.records(DAY, **f)
-        except RecordFileError as exc:
-            with pytest.raises(RecordFileError) as refused:
-                cache.records(DAY, later, **f)
-            assert (refused.value.line, str(refused.value)) == (exc.line, str(exc))
-        else:
-            assert cache.records(DAY, later, **f) == expected, f
+    with pytest.raises(RecordFileError) as expected:
+        log.records(DAY, role=Role.OBSERVER)
+    with pytest.raises(RecordFileError) as refused:
+        cache.day_records(DAY, later, Role.OBSERVER)
+    assert (refused.value.line, str(refused.value)) == (expected.value.line, str(expected.value))
+    assert cache.day_records(DAY, later, Role.ACTIVE) == log.records(DAY, role=Role.ACTIVE)
+
+
+def test_one_symbol_of_a_past_day_is_read_without_parsing_the_day(log, monkeypatch):
+    _append(log, _record(), _observer(minute=1), _record(symbol="WXYZ", minute=2))
+    parsed = _counting(monkeypatch)
+    cache = DecisionCache(log)
+    later = DAY + timedelta(days=1)
+    assert [r.symbol for r in cache.records(DAY, later, symbol="WXYZ")] == ["WXYZ"]
+    assert parsed == [] and cache._past is None
 
 
 def test_a_malformed_line_refuses_what_decision_log_refuses(log):
@@ -302,10 +305,11 @@ def _random_day(rng: random.Random) -> list[DecisionRecord]:
     return out
 
 
+@pytest.mark.parametrize("today", [DAY, DAY + timedelta(days=1)])
 @pytest.mark.parametrize("seed", range(20))
-def test_every_day_route_answers_from_the_kept_records_as_from_all(log, seed):
+def test_every_day_route_answers_from_the_kept_records_as_from_all(log, seed, today):
     _append(log, *_random_day(random.Random(seed)))
-    kept = DecisionCache(log).day_records(DAY, DAY, Role.ACTIVE)
+    kept = DecisionCache(log).day_records(DAY, today, Role.ACTIVE)
     everything = log.records(DAY, role=Role.ACTIVE)
     assert len(kept) < len(everything) and kept == _kept(everything)
     reconciled = contract.FlowReconcileV1(None, "x", None, None, None, "x")
@@ -321,5 +325,5 @@ def test_every_day_route_answers_from_the_kept_records_as_from_all(log, seed):
                   lambda r: flow.flow_document("sandbox", DAY, (), r, (), reconciled),
                   contract.latest_size):
         assert build(kept) == build(everything)
-    assert DecisionCache(log).day_records(DAY, DAY, Role.OBSERVER) == \
+    assert DecisionCache(log).day_records(DAY, today, Role.OBSERVER) == \
         log.records(DAY, role=Role.OBSERVER)
