@@ -394,7 +394,7 @@ def test_a_socket_that_turned_patches_off_gets_whole_documents_again(settings, s
     token = paired(server, settings)
     with open_live(server, token) as ws:
         watch_status(ws, "w1", patches=True)
-        frames(ws, "beat")  # the first document was built and sent under "w1"
+        frames(ws, "doc")
         watch_status(ws, "w2", patches=False)
         clock.now = T0 + timedelta(seconds=int(settings.status_stale_seconds) + 1)
         seen = []
