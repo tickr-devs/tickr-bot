@@ -3,11 +3,13 @@
 Read-only. Sources (docs/api.md, "GET /flow"):
 - screener chips, the screeners and universe stages: the day's captured `screener.jsonl` (every
   discovery pass, in the regular session and in an extended one the active strategy decides
-  in); the universe filter is applied again to each captured pass with the discovery code itself
-  (`merge`, `universe_cause`) and the configured allowed lists, because the bot records only
-  the pass totals, not each symbol's refusal; a row's exchange code is first read in the
-  allowed lists' words (listing-exchange MICs), since days captured from another list provider
-  name the same exchanges in that provider's codes (`LISTING_MIC`);
+  in); each chip's universe outcome is the one the bot recorded in `discovery.jsonl`
+  (`recorded_outcomes`), so a later change of the allowed lists never rewrites a past day. A
+  symbol no pass record judged (a pass still running, or one that failed before its record) is
+  judged here with the discovery code itself (`merge`, `universe_cause`) and the configured
+  allowed lists; its row's exchange code is first read in the allowed lists' words
+  (listing-exchange MICs), since days captured from another list provider name the same
+  exchanges in that provider's codes (`LISTING_MIC`);
 - strategy and risk stages: the decision file (active strategy);
 - order and stop stages: the bot database (trades, orders, journal), via `History.entries`;
 - reconcile: the bot's account and status files, which hold only the latest state.
@@ -17,7 +19,8 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -223,6 +226,16 @@ def chips(passes: Sequence[Sequence[ScreenerRow]], settings: DiscoverySettings,
     for rows in passes:
         state.fold(rows, settings)
     return state.chips(places)
+
+
+def recorded_outcomes(chip_list: tuple[api.FlowChipV1, ...],
+                      recorded: Mapping[str, str | None]) -> tuple[api.FlowChipV1, ...]:
+    """`chip_list` with the universe outcome the bot recorded that day (`recorded`: symbol ->
+    refusal, None when it passed) in place of the one judged here; a symbol without a record
+    keeps its own."""
+    return tuple(
+        c if recorded.get(c.symbol, c.excluded_cause) == c.excluded_cause
+        else replace(c, excluded_cause=recorded[c.symbol]) for c in chip_list)
 
 
 class ScreenerChips:

@@ -340,3 +340,30 @@ def test_a_discovery_file_it_cannot_stat_is_a_503_without_its_path(api, cfg, mon
     for leaked in (str(cfg.root), "discovery.jsonl", "Permission denied", "Errno"):
         assert leaked not in payload.decode()
     assert "PermissionError" in doc(payload)["cause"]
+
+
+def test_flow_shows_the_universe_outcome_recorded_that_day(api, cfg):
+    """A past day's chips say what the bot decided that day, not what today's allowed lists
+    would: SPY passed then, ABCD was refused then, EFGH has no record and is judged here."""
+    _capture(cfg)
+    _discovery(cfg,
+               _pass(0, listed=("ABCD", "SPY"), candidates=("SPY",)),
+               _pass(5, listed=("SPY",), candidates=("SPY",), rejections=(
+                   _refused("ABCD", "screener", "EXCHANGE_NOT_ALLOWED", "OTC", "NSQ"),
+                   _refused("WXYZ", "snapshot", "QUOTE_STALE", "7.2s", "<= 5.0s"))))
+    api.clock.now += timedelta(days=1)
+    body = _get(api, f"/flow?date={DAY.isoformat()}", "flow-v1")
+    chips = {c["symbol"]: c for c in body["chips"]}
+    assert {s: c["excluded_cause"] for s, c in chips.items()} == {
+        "ABCD": "EXCHANGE_NOT_ALLOWED: OTC", "SPY": None, "EFGH": None, "WXYZ": None}
+    assert chips["ABCD"]["excluded_cause_codes"] == [
+        {"code": "universe_exchange", "params": {"measured": "OTC"}}]
+    universe = next(s for s in body["stages"] if s["stage"] == "universe")
+    assert universe["symbols"] == ["EFGH", "SPY", "WXYZ"]
+
+
+def test_flow_without_pass_records_judges_the_captured_rows(api, cfg):
+    _capture(cfg)
+    body = _get(api, "/flow", "flow-v1")
+    assert {c["symbol"]: c["excluded_cause"] for c in body["chips"]}["SPY"] == (
+        "SECURITY_TYPE_NOT_ALLOWED: ETF")

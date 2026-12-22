@@ -2226,9 +2226,11 @@ and post-market's, whose records also name their `session`), most recently liste
   (otherwise `null`). The provider's own `change_ratio` is not used: its unit is unproven.
 - `excluded_cause`: why the universe filter refused it in the latest pass that listed it, as
   `CAUSE: measured` (`SECURITY_TYPE_NOT_ALLOWED: ETF`,
-  `SECURITY_TYPE_UNKNOWN: missing`, `CONFLICTING_ROWS: ...`); `null` when it passed. The bot
-  journals only each pass's totals, so the API applies the discovery code's own `merge` and
-  `universe_cause` again to every captured pass (the rows of one screener read share a receipt
+  `SECURITY_TYPE_UNKNOWN: missing`, `CONFLICTING_ROWS: ...`); `null` when it passed. It is the
+  outcome the bot recorded in that day's `discovery.jsonl`, so a later change of the allowed
+  lists never changes a past day. Only a symbol no pass record judged (a pass still running, or
+  one that failed before its record) is judged by the API: it applies the discovery code's own
+  `merge` and `universe_cause` to the captured pass (the rows of one screener read share a receipt
   time; a pass reads gainers, losers, top actives in that order), with the allowed lists of
   `[market_data]` as the API loaded them. Those lists name listing-exchange MICs; a row
   captured from the Webull lists (days before the lists came from Massive) names its exchange

@@ -171,6 +171,9 @@ class DiscoveryFolded:
     furthest: dict[str, S] = field(default_factory=dict)
     reached: dict[str, dict[S, datetime]] = field(default_factory=dict)  # first time per stage
     latest: dict[str, _Outcome] = field(default_factory=dict)
+    # The universe filter's answer of the latest pass that judged the symbol: its refusal as
+    # `CAUSE: measured`, None when it passed (GET /flow's chips).
+    universe: dict[str, str | None] = field(default_factory=dict)
     movers: dict[str, _Mover] = field(default_factory=dict)
     checked: dict[str, datetime] = field(default_factory=dict)  # of the latest pass record
     measured: bool | None = None  # of the latest pass
@@ -190,8 +193,11 @@ class DiscoveryFolded:
 
         for instrument in raw["instruments"]:
             reach(instrument["symbol"], S.SCREENERS)
+            self.universe[instrument["symbol"]] = None
         for r in raw["rejections"]:
             stage = _DROPPED_AT[r["stage"]]
+            if stage is S.UNIVERSE:
+                self.universe[r["symbol"]] = f"{r['cause']}: {r['measured']}"
             reach(r["symbol"], stage)
             check = _check(r["check"])
             self.latest[r["symbol"]] = _Outcome(
@@ -226,8 +232,8 @@ class DiscoveryFolded:
         """A copy whose maps a later fold never changes (their values are never mutated)."""
         return DiscoveryFolded(dict(self.first_seen), dict(self.furthest),
                                {k: dict(v) for k, v in self.reached.items()}, dict(self.latest),
-                               dict(self.movers), dict(self.checked), self.measured,
-                               self.as_of)
+                               dict(self.universe), dict(self.movers), dict(self.checked),
+                               self.measured, self.as_of)
 
 
 class DiscoveryDay:
