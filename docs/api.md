@@ -1289,9 +1289,10 @@ a journal row or a database row; applying a draft, its history and rollback are 
   `values[]` (`owner`, `key`, `value`; `null` when the file has no such key), and
   `next_day_opens_at`: when the bot's next trading day after today's New York date opens, which is
   when a `next_session` change made now starts to work. It is worked out under the `[session]`
-  values of that day: the files with every pending change over them (`null` when the calendar or
-  the config does not say). The files are read
-  as they are on disk now: the running bot may still use older values until it restarts.
+  values of that day: the files with every pending change over them (`null` when the calendar
+  or the config does not say, the settings history is unreadable, or its last version is still
+  `writing`). The files are read as they are on disk now: the running bot may still use older
+  values until it restarts.
 - POST /settings/validate: each change is `{"owner", "key", "value"}`, all strings, at least
   one, no owner and key twice; anything else is `400`. `settings-draft-v1` answers `valid`
   (no refusal), `refusals[]` (`owner`, `key`, `cause`, `detail`) and `changes[]`. Causes:

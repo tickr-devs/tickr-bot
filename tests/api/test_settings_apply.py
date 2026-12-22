@@ -591,3 +591,32 @@ def test_a_config_that_does_not_load_gives_no_next_opening(served):
     path.write_text(re.sub(r"(?m)^flatten_minutes_before_close = \d+",
                            "flatten_minutes_before_close = -1", path.read_text("utf-8")), "utf-8")
     assert _next_day_opens(server) is None
+
+
+def test_an_unreadable_history_gives_no_next_opening_and_keeps_the_values(served):
+    server, _ = served
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    before = doc(request(server, "GET", "/settings/values")[1])
+    server.settings.settings_history.write_text("{", "utf-8")
+    resp, payload = request(server, "GET", "/settings/values")
+    assert resp.status == 200
+    assert doc(payload) == {**before, "next_day_opens_at": None}
+
+
+def test_a_history_left_writing_gives_no_next_opening_until_it_is_settled(served):
+    server, _ = served
+    key = "session.premarket_enabled"
+    assert _apply(server, ("platform", key, "false"))[0].status == 200
+    waiting = _next_day_opens(server)
+    # A start that journaled the promotion and stopped before its rename.
+    paths = _paths(server)
+    assert promote(paths, T0 + timedelta(days=1)) is not None
+    *before, version = read_history(paths.history)
+    left = replace(version, state=contract.SettingsVersionState.WRITING)
+    contract.write_atomic(paths.history,
+                          contract.dumps(contract.SettingsHistoryV1((*before, left))))
+    _owner_file(server).unlink()
+    assert _next_day_opens(server) is None
+    # The next writer settles it, and the change waits again.
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    assert _next_day_opens(server) == waiting

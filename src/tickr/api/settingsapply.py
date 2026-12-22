@@ -563,9 +563,15 @@ def promote_at_start(cfg: Config, config_file: Path, now: datetime) -> tuple[str
 
 def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
     """The [session] values of the bot's next trading day: the config on disk now with every
-    pending change over it, as that day's start will write them (`promote`). None when the config
-    does not load."""
-    versions = read_history(paths.history)
+    pending change over it, as that day's start will write them (`promote`). None when that is
+    not known: the config does not load, the history is unreadable, or its last version is still
+    `writing`, so which changes wait is known only once the next writer settles it."""
+    try:
+        versions = read_history(paths.history)
+    except SettingsUnavailable:
+        return None
+    if versions and versions[-1].state is SettingsVersionState.WRITING:
+        return None
     pending = [versions[at[0] - 1].changes[at[1]] for at in _live_pending(versions).values()]
     waiting = {c.key: c.after for c in pending if c.owner == schema.PLATFORM}
     try:
