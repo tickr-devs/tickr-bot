@@ -214,6 +214,9 @@ every release.
 9. Schedule the jobs with systemd timers (below). Stop the bot with
    `docker compose -f /srv/tickr/etc/compose.yaml stop bot`; logs with `... logs -f bot`.
    Before rebooting the server, the same rule as the Mac: wait for the `bot-exit` line.
+   After a reboot everything but the bot starts by itself: its container has no restart policy and
+   `tickr-bot.timer` does not catch up a missed start, so inside the bot's day start it with
+   `systemctl start tickr-bot.service`.
 
 ### Rendered units (`render-systemd`) and the server deploy
 

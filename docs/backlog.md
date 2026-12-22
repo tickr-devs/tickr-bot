@@ -312,12 +312,11 @@ Unattended days:
 - **T24** A watchdog that ended (crash, out-of-memory kill) stayed down until its next weekday timer,
   with no alert. #129: Docker restarts it (`restart: unless-stopped`), `tickr-watchdog.service`
   starts it at boot, and a run marker turns an unclean end into `watchdog-cannot-check` once a New
-  York day. Open: after the next server reboot, check that the watchdog container is up and that
-  the clean reboot left no `watchdog-unclean-end` line (Docker may try to start it before
-  `/run/tickr/env` exists; the unit then starts it). Smaller windows left: a second stop signal
-  inside the stop block ends with a traceback (marker already removed); a stop between
-  `alert_once` recording the day and sending leaves that day's unclean end in the journal only.
-  Status: done (#129), reboot check waiting on the next reboot.
+  York day. Checked on a real reboot (2026-12-22, release 3d12b66): the watchdog and every other
+  container and timer came back, with no `watchdog-unclean-end` line. Smaller windows left: a
+  second stop signal inside the stop block ends with a traceback (marker already removed); a stop
+  between `alert_once` recording the day and sending leaves that day's unclean end in the journal
+  only. Status: done (#129).
 - **T25** A refused Massive stream never retries: `model/stream.py` `_status` raises
   `ModelRefused("stream_refused")` on `auth_failed`, `max_connections` or `error`, and
   `MassiveFeed._run` ends its thread, so the `market-feed-down` fence stays until a restart. Fix:
