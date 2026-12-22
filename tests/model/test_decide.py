@@ -87,12 +87,60 @@ def test_a_missing_score_is_never_filled():
                     SIZING).decisive.note == "head_missing"
 
 
-@pytest.mark.parametrize("text", ["x", "1.5", "-0.1", "NaN"])
-def test_a_level_outside_0_to_1_refuses(text):
+@pytest.mark.parametrize(("key", "text"), [
+    ("exit_level", "x"), ("exit_level", "1.5"), ("exit_level", "-0.1"), ("exit_level", "NaN"),
+    ("entry_level", "inf"), ("entry_stop_fraction", "0"), ("entry_stop_fraction", "1")])
+def test_a_level_outside_its_range_refuses(key, text):
     with pytest.raises(ModelRefused) as e:
-        ModelDecider(dataclasses.replace(SET, exit_level=text), "v")
+        ModelDecider(dataclasses.replace(SET, **{key: text}), "v")
     assert e.value.cause == "level_invalid"
-    with pytest.raises(config.ConfigError):
-        config.check_model_levels(dataclasses.replace(SET, exit_level=text))
-    with pytest.raises(ModelRefused):
-        ModelDecider(dataclasses.replace(SET, entry_stop_fraction="1"), "v")
+    with pytest.raises(config.ConfigError, match=key):
+        config.check_model_levels(dataclasses.replace(SET, **{key: text}))
+
+
+@pytest.mark.parametrize("change", [{"entry_heads": ()}, {"entry_heads": ("enthit", "")},
+                                    {"exit_head": ""}])
+def test_unnamed_heads_refuse(change):
+    with pytest.raises(ModelRefused) as e:
+        ModelDecider(dataclasses.replace(SET, **change), "v")
+    assert e.value.cause == "heads_unset"
+    with pytest.raises(config.ConfigError, match="entry_heads and exit_head"):
+        config.check_model_levels(dataclasses.replace(SET, **change))
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -0.5, 1.5])
+def test_a_probability_that_is_not_in_0_to_1_is_no_score(bad):
+    d = ModelDecider(SET, "v")
+    # two negative heads would multiply to a positive ENT over the level
+    entry = d.decide(Score("AAA", 400, {"enthit": bad, "entup": bad}), QUOTE, None, SIZING)
+    assert entry.verdict is Verdict.IGNORE and entry.decisive.note == "score_invalid"
+    assert not d.crossed  # the crossing is not spent
+    held = d.decide(_score(0.9, 0.9, exdn=bad), QUOTE, HELD, SIZING)
+    assert held.verdict is Verdict.HOLD and held.decisive.note == "score_invalid"
+    assert d.decide(_score(0.9, 0.9), QUOTE, None, SIZING).verdict is Verdict.ENTER
+
+
+def test_the_quantity_is_sized_on_the_stop_rounded_to_the_tick():
+    d = ModelDecider(SET, "v")
+    ask = Quote("AAA", D("3.32"), D("3.33"), D("100"), D("100"), AT, AT)
+    got = d.decide(_score(0.9, 0.9), ask, None, SIZING)
+    # 3.33 x 0.9 = 2.997, sent as 2.99: 50 USD over 0.34 = 147 shares (150 on the unrounded stop)
+    assert got.verdict is Verdict.ENTER and got.stop == D("2.99") and got.quantity == 147
+    assert got.quantity * (got.entry_high - got.stop) <= SIZING.planned_loss_usd
+
+
+def test_an_unset_stop_fraction_or_no_sizing_spends_the_crossing():
+    d = ModelDecider(dataclasses.replace(SET, entry_stop_fraction=""), "v")
+    got = d.decide(_score(0.9, 0.9), QUOTE, None, SIZING)
+    assert got.verdict is Verdict.IGNORE and got.decisive.note == "level_unset"
+    assert d.crossed == {"AAA": 400}
+    d = ModelDecider(SET, "v")
+    got = d.decide(_score(0.9, 0.9), QUOTE, None, None)
+    assert got.verdict is Verdict.IGNORE and got.decisive.note == "sizing_missing"
+    assert d.crossed == {"AAA": 400}
+
+
+def test_the_loss_room_sizes_down_to_a_smaller_position():
+    got = ModelDecider(SET, "v").decide(_score(0.9, 0.9), QUOTE, None, SIZING,
+                                        loss_room_usd=D("20"))
+    assert got.verdict is Verdict.ENTER and got.quantity == 20  # 20 USD over a 1.00 distance

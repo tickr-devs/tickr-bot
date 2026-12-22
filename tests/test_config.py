@@ -302,6 +302,14 @@ def test_live_table_workers_must_be_at_least_one(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
+                                          ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
+def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=r"\[model\]"):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize(("value", "ok"), [('"2.5"', True), ('"0"', True), ('"-1"', False),
                                            ('"soon"', False), ('"NaN"', False)])
 def test_a_set_live_feature_wait_must_be_seconds(tmp_path, value, ok):

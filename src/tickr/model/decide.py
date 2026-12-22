@@ -13,14 +13,17 @@ they are not decided live rules, and the kept models answer the evaluation's obj
   ENT >= `[model] entry_level`; that minute is its crossing, and a later minute never enters it
   again, also when the crossing did not become a position (no quote, too small a size, or the
   platform refused it). The order is a limit at the ask of the decision (entry_low = entry_high
-  = ask), its stop `[model] entry_stop_fraction` below that ask, the quantity from the
-  platform's sizing limits (`SizingLimits`) and the day's loss room.
+  = ask), its stop `[model] entry_stop_fraction` below that ask rounded down to the valid
+  increment (the price the platform sends and checks), the quantity from the platform's sizing
+  limits (`SizingLimits`) and the day's loss room over the distance to that rounded stop.
 - EXIT. A held symbol exits (the whole position) at the first minute with the exit head's
   probability (`[model] exit_head`, in the evaluation p_exdn) >= `[model] exit_level`. Its stop
   and the flatten stay the platform's: at the same instant they win over this exit, and the
   platform never sends a second sell while one is outstanding.
 - A level that is not set yet (empty text: the evaluation has not fixed it) refuses with
   `level_unset`: no symbol enters, and a held one HOLDs under its stop with that reason.
+- A head's probability that is not a finite number in 0..1 is no score for that head
+  (`score_invalid`): IGNORE, or HOLD when held, and the crossing is not spent.
 - A symbol without a score at the minute (the feature path refused its row, or the training's
   row rule gives it none, as in the minutes between sessions) is IGNORE, or HOLD when held, with
   the cause. A score is never filled or carried.
@@ -32,10 +35,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from decimal import ROUND_FLOOR, Decimal, InvalidOperation
+from decimal import ROUND_FLOOR, Decimal
 
-from tickr.config import ModelConfig
+from tickr.config import ModelConfig, model_level
 from tickr.model.errors import ModelRefused
+from tickr.risk.ticks import round_to_tick
 from tickr.strategy.base import Check, Decision, PositionView, SizingLimits, Verdict
 from tickr.types import Quote
 
@@ -43,17 +47,12 @@ STRATEGY = "model-l1"  # the name the model's decisions carry (admission's activ
 
 
 def level(text: str, key: str) -> Decimal | None:
-    """A `[model]` level written as text: None when empty (not fixed yet); a number in 0..1 (a
-    probability or a fraction), else refused."""
-    if text == "":
-        return None
+    """A `[model]` level or fraction (`config.model_level`, the parser `config.load` checks with):
+    None when empty (not fixed yet), else the number; out of its range refused."""
     try:
-        value = Decimal(text)
-    except InvalidOperation as exc:
-        raise ModelRefused("level_invalid", f"[model] {key} = {text!r}") from exc
-    if not value.is_finite() or not Decimal(0) <= value <= Decimal(1):
-        raise ModelRefused("level_invalid", f"[model] {key} = {text!r} is not in 0..1")
-    return value
+        return model_level(text, key)
+    except ValueError as exc:
+        raise ModelRefused("level_invalid", str(exc)) from None
 
 
 @dataclass(frozen=True)
@@ -71,7 +70,7 @@ class ModelDecider:
     """See the module docstring. `version`: the bundles the scores come from (entry and exit)."""
 
     def __init__(self, cfg: ModelConfig, version: str) -> None:
-        if not cfg.entry_heads or not cfg.exit_head:
+        if not cfg.entry_heads or "" in cfg.entry_heads or not cfg.exit_head:
             raise ModelRefused("heads_unset", "[model] entry_heads and exit_head")
         self.version = version
         self.entry_heads = tuple(cfg.entry_heads)
@@ -79,8 +78,6 @@ class ModelDecider:
         self.entry_level = level(cfg.entry_level, "entry_level")
         self.exit_level = level(cfg.exit_level, "exit_level")
         self.stop_fraction = level(cfg.entry_stop_fraction, "entry_stop_fraction")
-        if self.stop_fraction is not None and not Decimal(0) < self.stop_fraction < Decimal(1):
-            raise ModelRefused("level_invalid", "[model] entry_stop_fraction is not in (0, 1)")
         self.crossed: dict[str, int] = {}  # symbol -> the minute of its crossing today
 
     def _decision(self, symbol: str, verdict: Verdict, checks: list[Check],
@@ -101,15 +98,22 @@ class ModelDecider:
             return self._exit(score, position)
         return self._entry(score, quote, sizing, loss_room_usd)
 
-    def _head(self, score: Score, head: str) -> Decimal | None:
+    def _head(self, score: Score, head: str) -> Decimal | str:
+        """The head's probability, or the cause of none: `head_missing`, or `score_invalid` for
+        a value that is not a finite number in 0..1."""
         value = score.p.get(head)
-        return None if value is None else Decimal(repr(float(value)))
+        if value is None:
+            return "head_missing"
+        p = Decimal(repr(float(value)))
+        if not p.is_finite() or not Decimal(0) <= p <= Decimal(1):
+            return "score_invalid"
+        return p
 
     def _exit(self, score: Score, position: PositionView) -> Decision:
         p = self._head(score, self.exit_head)
-        if p is None:
+        if isinstance(p, str):
             return self._decision(score.symbol, Verdict.HOLD, [
-                Check(f"p_{self.exit_head}", None, "present", None, False, "head_missing")])
+                Check(f"p_{self.exit_head}", None, "valid", None, False, p)])
         if self.exit_level is None:
             return self._decision(score.symbol, Verdict.HOLD, [
                 Check(f"p_{self.exit_head}", p, ">=", None, False, "level_unset")])
@@ -122,12 +126,11 @@ class ModelDecider:
                loss_room_usd: Decimal | None) -> Decision:
         symbol = score.symbol
         heads = [self._head(score, h) for h in self.entry_heads]
-        if any(p is None for p in heads):
-            return self._decision(symbol, Verdict.IGNORE, [
-                Check("ent", None, "present", None, False, "head_missing")])
         ent = Decimal(1)
         for p in heads:
-            assert p is not None
+            if isinstance(p, str):
+                return self._decision(symbol, Verdict.IGNORE, [
+                    Check("ent", None, "valid", None, False, p)])
             ent *= p
         checks = []
         if symbol in self.crossed:
@@ -152,7 +155,11 @@ class ModelDecider:
             checks.append(Check("sizing", None, "given", None, False, "sizing_missing"))
             return self._decision(symbol, Verdict.IGNORE, checks)
         ask = quote.ask
-        stop = ask * (Decimal(1) - self.stop_fraction)
+        # the stop the platform sends and sizes from: rounded down to the valid increment
+        stop = round_to_tick(ask * (Decimal(1) - self.stop_fraction))
+        if not Decimal(0) < stop < ask:
+            checks.append(Check("stop", stop, "in (0, ask)", ask, False, "stop_invalid"))
+            return self._decision(symbol, Verdict.IGNORE, checks)
         loss = sizing.planned_loss_usd if loss_room_usd is None else min(
             sizing.planned_loss_usd, loss_room_usd)
         risk_qty = (loss / (ask - stop)).to_integral_value(ROUND_FLOOR)

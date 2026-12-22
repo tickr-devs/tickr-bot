@@ -1206,9 +1206,9 @@ entry_level = ""
 # evaluation reads a frozen benchmark and stop-day quantiles; no level is chosen): a held symbol holds under its stop
 # (level_unset); read by config.load and tickr.model.decide.
 exit_level = ""
-# Fraction of the entry ask below which the model's entry stop sits, 0..1 written as text. Empty = not fixed yet (the
-# evaluation's replay uses the entry row's stored 10% stop path; its reference price is not confirmed): every entry
-# refuses; read by config.load and tickr.model.decide.
+# Fraction of the entry ask below which the model's entry stop sits, in (0, 1) exclusive written as text. Empty =
+# not fixed yet (the evaluation's replay uses the entry row's stored 10% stop path; its reference price is not
+# confirmed): every entry refuses; read by config.load and tickr.model.decide.
 entry_stop_fraction = ""
 
 [confidence_sizing]

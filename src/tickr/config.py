@@ -901,20 +901,42 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+MODEL_LEVELS = ("entry_level", "exit_level")  # [model] probabilities, closed 0..1
+MODEL_FRACTIONS = ("entry_stop_fraction",)  # [model] price fractions, open (0, 1)
+
+
+def model_level(text: str, key: str) -> Decimal | None:
+    """One `[model]` level (`MODEL_LEVELS`, a probability in 0..1) or fraction
+    (`MODEL_FRACTIONS`, in (0, 1) exclusive) written as text: None when empty (not fixed yet),
+    else the number; anything else raises ValueError naming the key. The one parser of these
+    keys: `config.load` and `tickr.model.decide` both read them through it."""
+    if text == "":
+        return None
+    try:
+        value = Decimal(text)
+    except ArithmeticError:
+        value = Decimal("NaN")
+    zero, one = Decimal(0), Decimal(1)
+    if key in MODEL_FRACTIONS:
+        if not (value.is_finite() and zero < value < one):
+            raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in (0, 1) "
+                             "exclusive written as text")
+    elif not (value.is_finite() and zero <= value <= one):
+        raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
+                         "written as text")
+    return value
+
+
 def check_model_levels(model: ModelConfig) -> None:
-    """[model] entry_level, exit_level and entry_stop_fraction: each empty (not fixed yet) or a
-    number in 0..1 written as text."""
-    for key in ("entry_level", "exit_level", "entry_stop_fraction"):
-        text = getattr(model, key)
-        if text == "":
-            continue
+    """[model] heads, levels and fractions: the heads named, each level and fraction empty (not
+    fixed yet) or in its range (`model_level`)."""
+    if not model.entry_heads or any(h == "" for h in model.entry_heads) or model.exit_head == "":
+        raise ConfigError("[model] entry_heads and exit_head must name heads")
+    for key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
         try:
-            value = Decimal(text)
-        except ArithmeticError:
-            value = Decimal("NaN")
-        if not (value.is_finite() and Decimal(0) <= value <= Decimal(1)):
-            raise ConfigError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
-                              "written as text")
+            model_level(getattr(model, key), key)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
 
 
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
