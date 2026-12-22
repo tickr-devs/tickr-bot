@@ -951,7 +951,7 @@ class BrokerKeyState(StrEnum):
     """The active key of one environment, as the bot last used it."""
 
     WORKING = "working"  # the last broker read with it succeeded
-    CHECKING = "checking"  # in use, no read finished with it yet
+    CHECKING = "checking"  # no read has succeeded with it yet, or the latest one failed
     REFUSED = "refused"  # the broker refused it; `cause` says why
 
 
@@ -4430,6 +4430,16 @@ def write_broker_accounts(path: Path | str, accounts: BrokerAccountsV1) -> None:
 def read_broker_accounts(path: Path | str) -> BrokerAccountsV1:
     """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
     return loads(BrokerAccountsV1, Path(path).read_bytes())
+
+
+def write_broker(path: Path | str, broker: BrokerV1) -> None:
+    """Called by the bot when what the broker keys show changed."""
+    write_atomic(Path(path), stored(broker))
+
+
+def read_broker(path: Path | str) -> BrokerV1:
+    """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
+    return loads(BrokerV1, Path(path).read_bytes())
 
 
 def write_command(inbox: Path | str, command: CommandV1) -> Path:

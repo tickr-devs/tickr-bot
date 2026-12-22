@@ -173,6 +173,7 @@ COMMAND_ROUTES = {
     "/commands/choose-account": CommandKind.CHOOSE_ACCOUNT,
 }
 ACCOUNT_HANDLE = re.compile(r"^[0-9a-f]{64}$")  # a broker-accounts-v1 handle
+BROKER = "/broker"  # the broker keys per environment (broker-v1)
 BROKER_ACCOUNTS = "/broker-accounts"  # the broker key's accounts (broker-accounts-v1)
 # Optional on every POST /commands/*: a repeat with the same key returns the first answer.
 IDEMPOTENCY_HEADER = "Idempotency-Key"
@@ -278,6 +279,7 @@ class ApiSettings:
     strategies_root: Path  # holds strategies/<folder>/strategy.toml, read by GET /observers
     account_path: Path  # the bot's account-v1 file, served at GET /account
     broker_accounts_path: Path  # the bot's broker-accounts-v1 file, GET /broker-accounts
+    broker_path: Path  # the bot's broker-v1 file, GET /broker
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
@@ -498,6 +500,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         strategies_root=cfg.root,
         account_path=data / api.account_file,
         broker_accounts_path=data / api.broker_accounts_file,
+        broker_path=data / api.broker_file,
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
@@ -935,6 +938,15 @@ class ApiServer(ThreadingHTTPServer):
         except (ContractError, OSError) as exc:
             return ErrorV1("unavailable", f"broker accounts file is invalid ({safe_cause(exc)})")
 
+    def broker(self) -> contract.BrokerV1 | ErrorV1:
+        """The bot's broker-v1 file; an `unavailable` error when it is missing or invalid."""
+        try:
+            return contract.read_broker(self.settings.broker_path)
+        except FileNotFoundError:
+            return ErrorV1("unavailable", "the bot has not written a broker file")
+        except (ContractError, OSError) as exc:
+            return ErrorV1("unavailable", f"broker file is invalid ({safe_cause(exc)})")
+
     def quotes_response(self) -> QuotesResponseV1 | ErrorV1:
         """The bot's quotes-v1 file; an `unavailable` error when it is missing or invalid."""
         try:
@@ -1270,8 +1282,8 @@ CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
               "/settings", APP_SUPPORT,
-              "/explain", "/observers", "/decisions", "/skipped", "/account", BROKER_ACCOUNTS,
-              "/flow",
+              "/explain", "/observers", "/decisions", "/skipped", "/account", BROKER,
+              BROKER_ACCOUNTS, "/flow",
               "/watching", "/performance", "/chart", CHART_LIVE, "/jobs", "/system", "/journal",
               "/config", "/readiness",
               "/trades/whatif", "/advisor", "/symbols", "/movers", "/quotes", "/events",
@@ -1881,8 +1893,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._recorded_decisions(path)
             elif path == "/account":
                 self._account()
+            elif path == BROKER:
+                self._bot_file(self.server.broker)
             elif path == BROKER_ACCOUNTS:
-                self._broker_accounts()
+                self._bot_file(self.server.broker_accounts)
             elif path == "/quotes":
                 self._quotes()
             elif path == LIVE_ACTIVITY:
@@ -3050,14 +3064,14 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._json(200, result)
 
-    def _broker_accounts(self) -> None:
-        """GET /broker-accounts: the broker key's accounts and whether one may be chosen now."""
+    def _bot_file(self, read: Callable[[], object]) -> None:
+        """GET /broker and GET /broker-accounts: the bot's own file as it wrote it, no query."""
         try:
             _query(urlsplit(self.path).query, frozenset())
         except BadQuery as exc:
             self._error("bad_request", safe_cause(exc))
             return
-        result = self.server.broker_accounts()
+        result = read()
         if isinstance(result, ErrorV1):
             self._error(result.error, result.cause)
         else:

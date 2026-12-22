@@ -21,5 +21,5 @@ def test_the_active_environment_names_its_adapter():
     module = registry.adapter(cfg)
     assert module is importlib.import_module(registry.ADAPTER_PACKAGES[cfg.environment.broker])
     for factory in ("broker_from_config", "bot_adapters", "probe_broker", "check_token",
-                    "trade_events_source_from_config"):
+                    "app_key_endings", "trade_events_source_from_config"):
         assert callable(getattr(module, factory))

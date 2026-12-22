@@ -423,6 +423,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
+| GET | `/broker` | `200` `broker-v1`: the broker keys per environment as clients may see them (see "Broker keys and live trading"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/broker-accounts` | `200` `broker-accounts-v1`: the broker key's accounts and whether one may be chosen now (see "Broker account"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
 | GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired: the apps keep a lost send's `Idempotency-Key` at most this long (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
@@ -2722,11 +2723,12 @@ between the two, a repeat queues the command again, which every command tolerate
 the entry-stop fence and entry cancels are idempotent; a second stop-bot only writes the marker
 again).
 
-### Broker keys and live trading (contract only, not served yet)
+### Broker keys and live trading
 
 The contract for per-environment broker keys entered on the site and for turning live trading
-on from any signed-in app. The schemas exist so the apps can be built against them; the routes
-arrive with the enrollment wiring.
+on from any signed-in app. GET /broker is served now for the keys the bot was started with;
+entering and changing keys, live-on and live-off are not served yet: the schemas exist so the
+apps can be built against them.
 
 - **GET /broker** answers `broker-v1`: per environment (its `[broker]` name) an `active` key and
   a separate pending `change`. Neither carries the key, the secret or the full account id:
@@ -2736,6 +2738,16 @@ arrive with the enrollment wiring.
   outcome) or `remove_now`; `change.state` is `waiting_flat`, `restart_pending`, `applying` or
   `refused`. The active key keeps trading until a change completes. `live_ready` (a checked key
   with a chosen account) and `live_on` are null unless `real_money` is true.
+  Today the bot (`runtime/broker_keys.py`) writes it to `[api] broker_file` when it changes, for
+  the keys in its env file: `change` is always null and `generation` 0 (nothing was activated
+  from the site) with `account_digest` null, unless `credential_state_file` is set. The running
+  environment's key is `working` while the reads of its account list succeed (`checked_at` the
+  latest), `checking` before the first or while they fail; a key refused at the start stops the
+  bot in its preflight, so `refused` is not written yet. Another environment's key is
+  `checking`, never checked, with only the mask as `account_label`; without all of its variables
+  it is disconnected. `live_ready` is a working key of the running environment, `live_on` its
+  open `trading_gate()`. The API holds no credential, so a stopped bot leaves the last file: a
+  reader checks `/status`. A failed write is journaled `broker-write-failed` once per stretch.
 - **Step-up key** (served now). At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a
   P-256 public key (X9.63 uncompressed, 65 bytes) held in the Secure Enclave and usable only
   after Face ID or Touch ID, with no passcode fallback. `session-v1.step_up_key` says whether the
