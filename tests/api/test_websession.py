@@ -247,3 +247,17 @@ def test_a_browser_session_records_its_browser_and_system(settings, serve, provi
     assert resp.status == 200, payload
     about = stored(settings)[doc(payload)["device"]].session.about
     assert (about.kind, about.model, about.os, about.app) == ("web", "Safari", "macOS", None)
+
+
+def test_a_browser_session_reads_its_own_device_list(settings, serve, provider):  # noqa: F811
+    on = replace(settings, devices_enabled=True,
+                 web=replace(settings.web, read_routes=frozenset({"/devices"})))
+    server = serve(on)
+    cookie, _, _ = opened(server, provider)
+    resp, payload = web(server, "GET", "/devices", cookie)
+    assert resp.status == 200, payload
+    (row,) = doc(payload)["devices"]
+    assert (row["kind"], row["this_device"]) == ("web", True)
+    server = serve(replace(on, devices_enabled=False))
+    cookie, _, _ = opened(server, provider)
+    assert web(server, "GET", "/devices", cookie)[0].status == 404

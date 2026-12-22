@@ -211,8 +211,8 @@ route or method.
 The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
 Every sign-in records what the device says about itself, display only: at `POST /session` and
 `POST /session/refresh` the app's `Tickr-Device-Model` (`^[A-Za-z]+[0-9]+,[0-9]+$`),
-`Tickr-Device-OS` (`^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$`, both at most 32 characters) and
-`Tickr-App`; at `POST /web/session` the browser and system named by its User-Agent, without
+`Tickr-Device-OS` (`^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$`) and `Tickr-App`, each at most 32
+characters; at `POST /web/session` the browser and system named by its User-Agent, without
 versions. A value out of shape is dropped, never refused; a refresh replaces only values it sends in
 shape. `GET /devices` (on the live socket, or a browser session's read route when the site lists it)
 answers `devices-v1`: the sign-ins of the caller's own account, the caller first, then the most

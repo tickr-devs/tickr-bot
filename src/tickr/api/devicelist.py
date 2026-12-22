@@ -28,7 +28,7 @@ MODEL_HEADER = "Tickr-Device-Model"
 OS_HEADER = "Tickr-Device-OS"
 MODEL = re.compile(r"^[A-Za-z]+[0-9]+,[0-9]+$")
 OS = re.compile(r"^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$")
-MAX_TEXT = 32  # longest model or system kept, characters (the apps' header limit)
+MAX_TEXT = 32  # longest model, system or app version kept, characters (the apps' header limit)
 ID_TAG = b"tickr-devices-v1\n"  # domain tag of the row id hash
 ID_LENGTH = 32  # hex characters of a row id (128 bits of the hash)
 ID = re.compile(r"^[0-9a-f]{32}$")
@@ -57,7 +57,7 @@ def app_about(model: str | None, system: str | None, app: str | None,
               app_pattern: re.Pattern[str], now: datetime) -> devices.About:
     """What an app's sign-in records from its headers; any value out of shape is dropped."""
     return devices.About("app", _shaped(model, MODEL), _shaped(system, OS),
-                         app if app is not None and app_pattern.match(app) else None, now)
+                         _shaped(app, app_pattern), now)
 
 
 def web_about(user_agent: str | None, now: datetime) -> devices.About:
@@ -75,7 +75,7 @@ def refreshed(about: devices.About | None, model: str | None, system: str | None
         return about
     return replace(about, model=_shaped(model, MODEL) or about.model,
                    os=_shaped(system, OS) or about.os,
-                   app=app if app is not None and app_pattern.match(app) else about.app)
+                   app=_shaped(app, app_pattern) or about.app)
 
 
 def row_id(session: devices.Session) -> str:

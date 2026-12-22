@@ -3,17 +3,20 @@ against grants signed offline with a test key (tests/fixtures/signin/)."""
 
 from __future__ import annotations
 
+import json
 import re
+import socket
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from websockets.sync.client import connect
 
 from tickr.api import devicelist, devices
 from tickr.api.server import APP_HEADER_VALUE
 
-from .live_call import over_live
-from .test_remote import remote
+from .live_call import WAIT, over_live
+from .test_remote import REMOTE, remote
 from .test_server import doc
 from .test_session import alerts, kinds, serve, settings  # noqa: F401 - pytest fixtures
 from .test_signin import GRANTS, ISSUED
@@ -67,6 +70,11 @@ def test_headers_out_of_shape_are_dropped_never_refused(on, serve):  # noqa: F81
     token = sign_in(server, "valid", "Dana iPhone", bad)
     (row,) = listed(server, token)
     assert (row["model"], row["os"], row["app"]) == (None, None, None)
+    long_app = "ios " + ".".join(["1"] * 40) + " (1)"
+    assert APP_HEADER_VALUE.match(long_app) and len(long_app) > devicelist.MAX_TEXT
+    token = sign_in(server, "valid_mac_list_audience", "Dana Mac", {**MAC, "Tickr-App": long_app})
+    row = listed(server, token)[0]
+    assert row["app"] is None and row["model"] == "Mac16,10"
 
 
 def test_another_account_never_appears():
@@ -86,6 +94,9 @@ def test_off_is_404_and_still_records_the_device(settings, serve):  # noqa: F811
     server = serve(settings)
     token = sign_in(server, "valid", "Dana iPhone", PHONE)
     assert over_live(server, "GET", "/devices", token)[0].status == 404
+    assert over_live(server, "GET", "/devices?x=1", token)[0].status == 404
+    for query in ("", "?others=0", "?others=1", "?id=nothex"):
+        assert remote(server, "DELETE", f"/devices{query}", token=token)[0].status == 404, query
     (device,) = devices.parse(settings.devices_path.read_text("utf-8"))
     assert device.session.about.model == "iPhone17,1"
 
@@ -128,13 +139,30 @@ def test_a_refresh_keeps_the_record_and_takes_an_updated_app(on, serve):  # noqa
     resp, payload = remote(server, "POST", "/session", headers=PHONE,
                            body={"grant": GRANTS["tokens"]["valid"], "name": "Dana iPhone"})
     first = doc(payload)
+    (before,) = listed(server, first["access_token"])
     newer = {**PHONE, "Tickr-App": "ios 1.1 (50)", "Tickr-Device-OS": "Android"}
     resp, payload = remote(server, "POST", "/session/refresh", headers=newer,
                            body={"refresh_token": first["refresh_token"]})
     assert resp.status == 200
     (row,) = listed(server, doc(payload)["access_token"])
     assert row["app"] == "ios 1.1 (50)" and row["os"] == "iOS 26.1"
-    assert row["id"] == listed(server, doc(payload)["access_token"])[0]["id"]
+    assert row["id"] == before["id"]
+
+
+def test_a_replaced_sign_in_of_the_same_name_gets_no_list(on, serve):  # noqa: F811
+    server = serve(on)
+    old = sign_in(server, "valid", "Dana iPhone", PHONE)
+    sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
+    with connect(f"ws://{REMOTE}/live", sock=sock, open_timeout=WAIT, close_timeout=1,
+                 additional_headers={"Authorization": f"Bearer {old}"}) as ws:
+        sign_in(server, "valid_mac_list_audience", "Dana iPhone", PHONE)  # a new sign-in
+        ws.send(json.dumps({"type": "request", "id": "r1", "method": "GET",
+                            "path": "/devices", "key": None, "body": None}))
+        frame = json.loads(ws.recv(timeout=WAIT))
+        while frame["type"] != "reply":
+            frame = json.loads(ws.recv(timeout=WAIT))
+        assert frame["status"] == 409, frame
+    assert remote(server, "DELETE", "/devices?others=1", token=old)[0].status == 401
 
 
 def test_a_browser_is_named_from_its_user_agent():

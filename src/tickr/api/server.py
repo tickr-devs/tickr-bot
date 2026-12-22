@@ -2778,23 +2778,37 @@ class Handler(BaseHTTPRequestHandler):
         """For GET and DELETE /devices: the registry and the caller's account's sign-ins, or
         None once answered (off, not a bound sign-in, unreadable registry). Call under the
         pairing locks for a change."""
-        if not self.server.settings.devices_enabled:
-            self._error("not_found", f"{DEVICES_ROUTE} is off: [api] devices_enabled is false")
+        if self._devices_off():
             return None
         try:
             paired = load_devices(self.server.settings)
         except (OSError, devices.DeviceFileError) as exc:
             self._device_list_unreadable(exc)
             return None
-        me = next((d for d in paired if d.name == self.device_name), None)
-        if me is None or me.session is None or me.session.account is None:
+        # The caller is its own registry entry: the token's hash and sign-in family, as at
+        # every live re-check. A name alone could by now be another sign-in's.
+        me = None if self.device_sha is None else next(
+            (d for d in paired if d.name == self.device_name
+             and hmac.compare_digest(d.sha256, self.device_sha)), None)
+        if me is None or me.session is None or me.session.account is None or (
+                me.session.family != self.device_family):
             self._error("conflict", "only a device signed in with a tickr.bot account has a "
                         "device list")
             return None
         return paired, devicelist.of_account(paired, me.session.account)
 
+    def _devices_off(self) -> bool:
+        """True once answered 404 because `[api] devices_enabled` is false (checked first, so
+        an off route answers 404 whatever its query)."""
+        if self.server.settings.devices_enabled:
+            return False
+        self._error("not_found", f"{DEVICES_ROUTE} is off: [api] devices_enabled is false")
+        return True
+
     def _devices(self) -> None:
         """GET /devices: 200 devices-v1, the caller's account's signed-in devices."""
+        if self._devices_off():
+            return
         try:
             _query(urlsplit(self.path).query, frozenset())
         except BadQuery as exc:
@@ -2809,6 +2823,8 @@ class Handler(BaseHTTPRequestHandler):
         /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
         does not have; the caller's own row is refused (DELETE /session signs it out). Each
         ended device goes exactly as at DELETE /session, in one registry write."""
+        if self._devices_off():
+            return
         either = frozenset({"id", "others"})
         try:
             params = _query(urlsplit(self.path).query, either, optional=either)
