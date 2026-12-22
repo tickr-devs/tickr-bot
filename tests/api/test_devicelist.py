@@ -91,6 +91,7 @@ def test_another_account_never_appears():
 
 
 def test_off_is_404_and_still_records_the_device(settings, serve):  # noqa: F811
+    settings = replace(settings, devices_enabled=False)
     server = serve(settings)
     token = sign_in(server, "valid", "Dana iPhone", PHONE)
     assert over_live(server, "GET", "/devices", token)[0].status == 404

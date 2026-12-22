@@ -12,7 +12,8 @@
       "enum": [
         "GET",
         "POST",
-        "PUT"
+        "PUT",
+        "DELETE"
       ]
     },
     "path": {

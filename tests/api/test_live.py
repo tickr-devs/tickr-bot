@@ -658,9 +658,13 @@ def test_an_unknown_frame_type_or_bad_fields_get_a_bad_request_reply(settings, s
     with open_live(server, token) as ws:
         send(ws, type="subscribe", id="x1")
         assert reply(ws, "x1")["status"] == 400
-        send(ws, type="request", id="x2", method="DELETE", path="/session", key=None,
+        send(ws, type="request", id="x2", method="PATCH", path="/session", key=None,
              body=None)
         assert reply(ws, "x2")["status"] == 400
+        # DELETE is a method a frame may name, but the apps sign out over HTTP.
+        send(ws, type="request", id="x3", method="DELETE", path="/session", key=None,
+             body=None)
+        assert reply(ws, "x3")["status"] == 404
 
 
 def test_a_binary_frame_closes_the_socket(settings, serve):

@@ -333,7 +333,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 | Frame | Direction | What it is |
 |---|---|---|
 | `hello` | bot -> app | first frame: protocol, epoch (a new one per API process: every `rev` restarts), server clock, when the socket's access token expires, beat and silence limits |
-| `request` | app -> bot | one route: `method` (GET, POST, PUT), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
+| `request` | app -> bot | one route: `method` (GET, POST, PUT, DELETE; the apps send DELETE over HTTP), `path` with its query, `key` (the route's `Idempotency-Key`, or null), `body` (a command's JSON body, or null) |
 | `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
 | `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
 | `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
@@ -381,9 +381,11 @@ A change (api/livepatch.py) is one of:
 
 **The site's page.** While `[api] web_session_enabled` is true, a page of exactly `[api] web_origin`
 opens the socket with its session cookie, which the browser sends by itself; no `Tickr-App`, no
-bearer token. It may read and watch only `[api] web_read_routes`, and its one write is `POST
+bearer token. It may read and watch only `[api] web_read_routes`, and its writes are `POST
 /web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
-never on its own: it moves the session's idle end. Every other request is a 404 reply. A browser
+never on its own: it moves the session's idle end; and, while `/devices` is among its reads,
+`DELETE /devices` (signing the account's other devices out only gives access up). Every other
+request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
 later). The page's sockets count against the same caps as the apps', but never keep an app out: with

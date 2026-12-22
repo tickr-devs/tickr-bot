@@ -761,12 +761,13 @@ web_activity_write_seconds = 300
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
 web_cors_max_age_seconds = 600
 # GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
-# change) is reachable with the cookie; read by the api server.
-web_read_routes = ["/status", "/account"]
+# change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
+# "/devices" is listed; read by the api server.
+web_read_routes = ["/status", "/account", "/devices"]
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
-devices_enabled = false
+devices_enabled = true
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).

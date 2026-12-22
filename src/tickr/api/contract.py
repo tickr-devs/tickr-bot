@@ -3857,6 +3857,7 @@ class LiveMethod(StrEnum):
     GET = "GET"
     POST = "POST"
     PUT = "PUT"
+    DELETE = "DELETE"
 
 
 @dataclass(frozen=True)
