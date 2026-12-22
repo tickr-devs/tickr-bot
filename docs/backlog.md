@@ -43,7 +43,7 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, X4, R27, T13, T20, T21, T22, A7 and A8 merged and released; T8, T10 and X3 turned on |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8, T10 and X3 turned on |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
 | **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
@@ -75,6 +75,8 @@ The bot, its safety and its server:
   Status: merged (old repo #673, #674); app sign-in (tickr-bot#3, #18) replaces pairing for real devices.
 - **A1** Chart: a click (Mac) or a lifted finger (iOS) holds the crosshair on its candle; pinch to
   zoom on iOS. Status: done (old repo #663, #664, #667).
+- **A2** (W9, W11) "System" card in both apps (old repo #699, #787): watchdog, supervisor restarts,
+  Webull link freshness, the morning check. Status: done; training progress is W13's.
 - **A3** Operator commands are idempotent end to end: one key per
   command until its outcome is known, settled by `GET /commands/receipt`, kept no longer than
   `[api] command_max_age_seconds` (#748).
@@ -83,6 +85,10 @@ The bot, its safety and its server:
 - **A5** Phone pairing stores its token with one confirmed Keychain update (#744); a refused write
   keeps the earlier pairing (#756).
 - **A6** VoiceOver "no data" before statistics arrive; unknown stop codes in local language (#746).
+- **A7** Live Activity, switched on (`[live_activity] enabled = true`): push-to-start, the
+  `bot_silent` alarm (tickr-bot#36, #48; tickr-ios#43), the grey stale look and the server-silent
+  alarm from `[offsite_alarm]` (tickr-ios#153), keep-alives with a stale date set from delays
+  measured on a locked iPhone. Status: done.
 - **A9** Apps after the repo split (2026-11-27/28, tickr-ios): paid Apple signing under one bundle
   id prefix `bot.tickr.*` (old repo #827), the push registration and the Live Activity widget on the
   lock screen and Dynamic Island (#4), native sign-in with the address built
@@ -95,6 +101,12 @@ The bot, its safety and its server:
   (tickr-ios#13) and site W1-W14 of the audit (tickr-web#13-#15); detail in the audit doc
   https://claude.ai/artifact/DqTGrYUoHZcTGKgkVbD5of. Status: done; left: the owner's live look on the
   Mac (audit A4, A10) and on the iPhone after a reinstall.
+- **A11** Home on weekends (mockup p-weekend): no last-session events, entry block or stale marker
+  while the bot rests by its schedule (tickr-ios#32, #209, #210). Status: done.
+- **A12** iPhone pull-to-refresh (mockup p-refresh, variant A): the header stands in the system bar,
+  with our own ring (tickr-ios#34, #51, #64). Status: done.
+- **A14** The iOS `Local.xcconfig` no longer holds `DEVELOPMENT_TEAM`; `Team.xcconfig` is its one
+  source. Status: done.
 - **T2** Planned loss per trade lives only in `config/bot.toml [risk]` (#766).
 - **T3** Position notional cap lives only in `config/bot.toml [risk]` (#766).
 - **T6** Smaller repeats: `output_decimal_places` in `config/research.toml` and `config/replay.toml`.
@@ -117,18 +129,27 @@ The bot, its safety and its server:
   Trading-critical and auth parts: independent review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged, Live Activity shipped off. Follow-ups: T20, T21, T22; the Mac fallback
+  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac fallback
   and Tailscale removal are owner tasks O6 and O7.
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
   Retries every `[run] backup_retry_seconds` with no cap per day; the cap is an owner number.
 - **T19** Operator path for a hard `order-conflict`, `tickr resolve-order` (#751).
+- **T20** Server-move follow-ups: the server restart also stops a bot that is alive but judged down,
+  and the config, the watchdog docstring and `docs/decisions.md` say so; a restart request that is
+  not from the current New York day is refused, and the deploy refuses a service user that is not the
+  image's (tickr-bot#34). Status: done.
 - **X1** Several simultaneous positions, top-up. The cheapest of the three limits; needs the owner's
   risk-sharing design first, and a risk budget per strategy (share of the daily ceiling, position
   limit) before two strategies are active at once. Status: done: 20 positions at once
   (tickr-bot#9, 2026-11-27); the per-strategy budget is obsolete (the bot trades one model). Top-up is
   not built.
+- **X4** Extended hours: entries from 04:00 ET, the bot-watched trailing stop outside the regular
+  session (`docs/decisions.md`, 2026-12-02), LIMIT exits priced from the market, the hand-overs at
+  09:30 and 16:00, every position flat before the extended close (tickr-bot#10, #12, #103 to #123,
+  #173, #183, #239, #252). Both sessions are on since tickr-bot#174 and #175. Half days stay off
+  (`[session] half_days_enabled`). Status: done; only `price-action-v3` decides there until R27.
 - **S1** Settings schema (#763).
 - **S3** The settings version is a fingerprint of the platform settings plus the model version (the
   bundle manifest hash), computed by the bot; the owner only names it. Every decision and trade
@@ -252,25 +273,8 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   Accept or Reject) are this item. Status: decided (boards approved), waits for the model decision
   API from R24 to R26.
 
-All sessions (the thread "Enable premarket and after-hours trading" owns X4):
-- **X4** Extended hours and half days (own thread "Enable premarket and
-  after-hours trading"). No overnight holding: every position is flat before the
-  extended session ends. Needs the PRE/POST stop probe and the owner's decision on protection
-  outside the regular session. Old-tracker answer, reconfirm: limit orders only in PRE/POST, smaller
-  size, no entries on stream or broker loss (old Q118, #020-12). The extended-hours rules are in
-  `docs/decisions.md`. Status: in progress in its own thread. Done: entries from 04:00 ET and
-  positions carried across sessions (tickr-bot#10), the bot-watched extended stop, merged inert
-  (tickr-bot#12). Not started: (2b) LIMIT exits priced from the market and re-priced until flat
-  (owner decision A), a restart exit, a monotonic watch clock; (2c) live quotes to the watch with
-  per-symbol liveness and the watch-blind fence, its alert and app words; (3) the hand-over of
-  protection at 09:30 (broker stop confirmed, else close) and at 16:00, session ALL or CORE per
-  order; (4) the watchdog for an extended position, the app "watched by the bot" badge (mockup
-  first) and lifting the load refusal. Waiting on the owner: probe Q1 in a pre-market (one command
-  any morning 04:00-09:30 ET); decision C (decisions.md 2026-12-02, which
-  also settled normal size, 2 % spread, 2 confirm checks and a trailing watched stop; still open: exit
-  offset steps, watch gap and blind counts measured first); a Sandbox probe of
-  a DAY order with session ALL in each session and across 09:30 and 16:00.
-- **R27** Pre- and post-market. Status: decided, after R26 and X4.
+All sessions:
+- **R27** Pre- and post-market. Status: decided, after R26 (X4 is done).
 - **T13** Profit target and time exit become the exit rules stored per model version (in its
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
   which model fixed-time exits only as targets. Status: decided, not started.
@@ -295,37 +299,8 @@ Built and switched off, turned on in v2 once the owner gives the probe or the nu
   Moved from v1 (built, switched off) on 2026-11-28.
 
 Unattended days:
-- **T20** Server-move follow-ups (review of old repo #863): (1) the server restart
-  (`docker compose up --force-recreate`) also stops a bot that is alive but judged down, unlike the
-  Mac's `launchctl kickstart`; say so where `[runtime] watchdog_restart_command` is set, in the
-  watchdog docstring and in `docs/decisions.md`; (2) `tickr-bot-restart.service` refuses a request
-  whose `requested_at` is not from the current New York day, so a request left over after a failed
-  path unit never restarts a healthy bot the next day; (3) deploy-server.sh refuses when the service
-  user's uid:gid is not the image's. Trading-adjacent: independent review. Status: in progress.
-- **A7** Live Activity before it is switched on (`[live_activity] enabled`, review of
-  tickr-bot#8): (1) the owner tests push-to-start on a real iPhone (the start payload has no `alert`
-  object; Apple forum threads 741939 and 761534 suggest such a start is ignored); (2) an alarm state
-  when the bot goes silent while the activity is live: the watchdog pushes it on a stale status, and
-  a stale-date shows it when the server itself is silent (a new reason code and app text, so a
-  mockup proposal is approved); (3) the owner is
-  told that the activity's content (positions, P&L) goes to Apple. Done: no start without a start
-  token, one lock on the watchdog journal (tickr-bot#14); a device that stopped refreshing is told
-  once (tickr-bot#15). The bot side of (2): after `[runtime] watchdog_status_stale_seconds` without a
-  fresh status the watchdog pushes the alarm `bot_silent`, then `bot_answering` (contract
-  `live_activity_reasons`, tickr-bot#36); the app's look and words (tickr-ios#43); a silent alarm
-  with no device to push to is tried again at the next look (like a start), and a state file
-  without `status_at` counts the silence from `sent_at` (tickr-bot#48). The server silent: every
-  start and update carries `aps.stale-date`, and a priority 5 keep-alive moves it on while the day
-  is calm (`[live_activity] keepalive_seconds`, `stale_after_seconds`; in review), with the app
-  showing the silent look on a stale activity next; the interval is checked against the delivery
-  delay measured in the owner's phone test. In review: the APNs key as one base64 line in the server secret and the
-  `live-activity-test` command (tickr-bot#29, in review); then the owner adds the key and ids to
-  the server secret and runs the test push and test Live Activity on the iPhone (one Mac command).
-  Status: in progress.
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
   name, which needs no translation). Status: proposed.
-- **A14** iOS `Local.xcconfig` repeats `DEVELOPMENT_TEAM`, which `Team.xcconfig` holds; drop it.
-  Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
   out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
 - **T22** The API's own alerts (old repo #874, #875) reach only the server's feed file; send them to
@@ -353,18 +328,11 @@ Unattended days:
   per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
   needs a design choice first. Status: proposed.
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
-  `schedule.run_started_at` into the run view and `operator_stopped` as "stopped, press Start";
-  the trading-days list filtered by session; the "Next session" card with the last trading day shown
-  as history (mockup p-off, approved); Retry-After capped in sign-in renewal like in the connection
-  card (review of tickr-ios#30). Status: proposed (next app PRs).
-- **A11** Home on weekends (mockup p-weekend): no last-session ticker, no "Entries blocked", and
-  "updated 2 d ago" with a grey dot while the bot is off by schedule. Branch
-  `claude/ios-refresh-jank` in tickr-ios. Status: decided, in progress.
-- **A12** iPhone pull-to-refresh (mockup p-refresh): the hidden system navigation bar breaks it (no
-  spinner, jumps of about 35 pt in the Simulator); A = the header moves into the system bar, B = no
-  pull. Status: in progress: A with our spinner, tickr-ios#32.
-- **A2** (W9, W11) "System" card in both apps: watchdog, supervisor restarts, Webull link freshness, the 03:30
-  preflight result, caffeinate, model training progress. Status: proposed, owner not confirmed.
+  done: the rest screen by the bot's schedule and the last trading day as history (tickr-ios#21,
+  #32, #210). Left: (1) `schedule.run_started_at` is decoded but both apps pass `runStartedAt: nil`
+  to `BotRun.make`, so a starting bot is never told from a silent one; (2) sign-in renewal waits
+  the whole Retry-After (`BotSession.renewWait`), without the cap the connection card has
+  (`longestWaitSeconds`). Status: in progress.
 
 Exit: the items above merged and released, and the model trading Sandbox days unattended.
 
@@ -548,12 +516,9 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
-  Left: (1) bot alert titles shown in push and Telegram: `ALERT_TITLE` (api/__main__.py), `TITLE`
-  (runtime/__main__.py), `ENDED_TITLE` (runtime/alerts.py) and the CLI alerter's "Tickr {env}"
-  (cli.py), one source for all of them, with the tests that match on the old title; (2) the site's
-  texts (tickr-web), checked against W18; (3) e-mails, among them the sign-in code mail (W19).
-  Status: decided, apps in progress, (1) in review (the alert titles, the Live Activity start title and
-  the server-silent push and Telegram texts), (2) and (3) proposed.
+  Done: the apps, and (1) the bot's alert titles, from the one `ALERT_TITLE` (runtime/alerts.py).
+  Left: (2) the site's texts (tickr-web), checked against W18; (3) e-mails, among them the sign-in
+  code mail (W19). Status: decided; (2) and (3) proposed.
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of
