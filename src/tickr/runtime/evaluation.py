@@ -25,7 +25,8 @@ with each new bar; a source that says an earlier bar changed (a repaired hole) s
 that base. The context then carries the series and its latest bars, not the whole history. A
 strategy that reads no series gets the history and the session's bars, as a bar list, with the
 history read every minute. A symbol's series is kept for the whole trading day, also while it is
-not a candidate (a few kilobytes: its running values and short tails): one that comes back reads
+not a candidate (about 15 KB for price-action-v3, beside its base: its running values and short
+bar tails), so every symbol evaluated that day keeps both; one that comes back reads
 on from where it was, with only the bars it missed built and folded, not its whole session again.
 A bar list (no series) of a symbol evaluated on neither of the last two minutes is forgotten. As
 with any read, completeness trusts the local clock: a bar the provider publishes late is absent, and
@@ -618,8 +619,8 @@ class Evaluator:
         """Bound what is kept: every symbol of an earlier trading day is dropped, and so is a
         symbol without a base evaluated on neither of the two minutes before `bar_start` (a bar
         list: built again from its history). A symbol with a base keeps it and its series all
-        day (module text): a series holds its running values and short tails, a few kilobytes,
-        and a symbol that comes back reads on from it."""
+        day (module text): a series holds its running values and short bar tails, about 15 KB
+        for price-action-v3 beside the base, and a symbol that comes back reads on from it."""
         since = bar_start - 2 * M1
         today = bar_start.astimezone(NEW_YORK).date()
         for symbol, kept in list(self._kept.items()):
