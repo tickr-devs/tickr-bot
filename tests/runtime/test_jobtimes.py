@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 
+import baseline
 import pytest
 
 from tickr import config as config_module
@@ -57,10 +58,10 @@ def test_engine_drain_must_end_before_supervisor_alert(config_path, drain, match
         jobtimes.check_timings(cfg)
 
 
-def test_the_most_open_positions_an_app_may_set_is_the_most_a_flatten_can_close(config_path):
+def test_the_most_open_positions_an_app_may_set_still_flatten_within_the_day_end_grace():
     from dataclasses import replace
 
-    cfg = config_module.load(config_path)
+    cfg = config_module.load(baseline.SHIPPED)
     settings = settings_schema.load(cfg.root / cfg.api.settings_schema_file)
     most = int(settings_schema.settings_of(
         settings, settings_schema.PLATFORM)["risk.max_open_positions"].maximum)
@@ -69,7 +70,8 @@ def test_the_most_open_positions_an_app_may_set_is_the_most_a_flatten_can_close(
         return replace(cfg, risk=replace(cfg.risk, max_open_positions=count))
 
     jobtimes.check_timings(with_slots(most))
-    with pytest.raises(config_module.ConfigError, match="flatten of every slot"):
+    with pytest.raises(config_module.ConfigError,
+                       match="flatten_grace_seconds .* flatten of every slot"):
         jobtimes.check_timings(with_slots(most + 1))
 
 

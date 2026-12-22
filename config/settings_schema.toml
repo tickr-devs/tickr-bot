@@ -33,9 +33,10 @@ step = 1
 step = 0.1
 
 [platform."risk.max_open_positions"]
-# Most open positions the day-end flatten can still close one by one before its cutoff
-# ([session] flatten minutes and close_order_cutoff_seconds, checked by runtime.jobtimes), count;
-# read by tickr.settings_schema.
+# Most open positions whose day-end flatten still fits, with a reconcile pass, in
+# [session] flatten_grace_seconds: positions x [orders] max_stops_per_trade x 2 x
+# detail_poll_seconds + reconcile_interval_seconds (runtime.jobtimes checks it), count; read by
+# tickr.settings_schema.
 maximum = 20
 # Step of this setting in the app forms, the validator and the config loader, count; read by tickr.settings_schema.
 step = 1
