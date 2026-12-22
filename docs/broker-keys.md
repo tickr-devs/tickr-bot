@@ -57,6 +57,15 @@ key at the broker.
   environment, the active generation the page showed (`none` for the first key).
 - Sent as standard base64. The grant's `envelope` is base64url SHA-256 of that text, unpadded.
 
+## The stored keys
+
+`broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
+worker's account can enter. Each file is sealed with AES-256-GCM for its environment and
+generation, so a file moved to another name does not open. The data key comes from the server's
+secret store into memory and is never on that disk, so a disk or a snapshot of it alone gives no
+key. A file is written once. Older files are deleted only after the key to keep has
+been opened; a removal deletes them all.
+
 ## The key state
 
 `credential_state_file` says which key is active; `config.credential_state` reads it before every
@@ -79,6 +88,6 @@ A pending change closes the gate for every send today, exits and stops included.
 runs the key it was started with; without that, `remove_when_flat` and a replacement leave an open
 position with only the stops already at the broker.
 
-The worker process and its socket, where it stores the key and its private key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
+The worker process and its socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.

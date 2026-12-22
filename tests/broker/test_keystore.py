@@ -1,0 +1,111 @@
+"""The sealed key files (broker/keystore.py) on a real disk."""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from tickr.broker.enrollment import Candidate
+from tickr.broker.keystore import KeyStoreRefused, SealedKeyStore
+
+KEY = bytes(range(32))
+FIRST = Candidate("first-app-key", "first-app-secret")
+SECOND = Candidate("second-app-key", "second-app-secret")
+
+
+@pytest.fixture
+def folder(tmp_path):
+    made = tmp_path / "keys"
+    made.mkdir(mode=0o700)
+    return made
+
+
+@pytest.fixture
+def store(folder):
+    return SealedKeyStore(folder, "paper", KEY)
+
+
+def _names(folder):
+    return sorted(path.name for path in folder.iterdir())
+
+
+def test_a_key_comes_back_as_it_was_put_and_is_sealed_on_disk(store, folder):
+    store.put(1, FIRST, "ACC-1")
+    found = SealedKeyStore(folder, "paper", KEY).get(1)
+    assert (found.candidate, found.account_id) == (FIRST, "ACC-1")
+    assert "ACC-1" not in repr(found) and FIRST.app_key not in repr(found)
+    raw = (folder / "1.key").read_bytes()
+    assert not any(text.encode() in raw for text in (FIRST.app_key, FIRST.app_secret, "ACC-1"))
+    assert (folder / "1.key").stat().st_mode & 0o777 == 0o600
+
+
+def test_a_generation_is_stored_once(store, folder):
+    store.put(1, FIRST, "ACC-1")
+    with pytest.raises(KeyStoreRefused, match="already"):
+        store.put(1, SECOND, "ACC-2")
+    assert store.get(1).candidate == FIRST
+    assert _names(folder) == ["1.key"]
+    with pytest.raises(KeyStoreRefused, match="needs a generation"):
+        store.put(0, FIRST, "ACC-1")
+
+
+def test_a_file_opens_only_as_what_it_was_stored_as(store, folder):
+    store.put(1, FIRST, "ACC-1")
+    raw = (folder / "1.key").read_bytes()
+    (folder / "2.key").write_bytes(raw)  # another generation
+    (folder / "3.key").write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))  # changed
+    (folder / "4.key").write_bytes(b"")
+    for generation in (2, 3, 4):
+        with pytest.raises(KeyStoreRefused, match="does not open"):
+            store.get(generation)
+    for other in (SealedKeyStore(folder, "other", KEY), SealedKeyStore(folder, "paper", KEY[::-1])):
+        with pytest.raises(KeyStoreRefused, match="does not open"):
+            other.get(1)
+    with pytest.raises(KeyStoreRefused, match="no key"):
+        store.get(5)
+
+
+def test_only_the_named_key_is_kept(store, folder):
+    for generation in (1, 2, 10):
+        store.put(generation, FIRST, "ACC-1")
+    (folder / ".half.tmp").write_bytes(b"left by a crash")
+    store.keep_only(10)
+    assert _names(folder) == ["10.key"]
+    store.keep_only(10)
+    store.keep_only(0)
+    assert _names(folder) == []
+
+
+def test_nothing_is_deleted_when_the_key_to_keep_does_not_open(store, folder):
+    store.put(1, FIRST, "ACC-1")
+    with pytest.raises(KeyStoreRefused, match="no key"):
+        store.keep_only(2)
+    (folder / "2.key").write_bytes(b"damaged")
+    with pytest.raises(KeyStoreRefused, match="does not open"):
+        store.keep_only(2)
+    assert store.get(1).candidate == FIRST
+
+
+def test_a_failed_write_leaves_nothing_and_says_nothing_of_the_key(store, folder, monkeypatch):
+    def fails(*_args):
+        raise OSError(f"disk full writing {FIRST.app_secret}")
+
+    monkeypatch.setattr(os, "link", fails)
+    with pytest.raises(KeyStoreRefused, match="could not be written") as refused:
+        store.put(1, FIRST, "ACC-1")
+    assert refused.value.__context__ is None
+    assert _names(folder) == []
+
+
+def test_a_folder_another_account_can_enter_is_refused(folder, tmp_path):
+    folder.chmod(0o750)
+    with pytest.raises(KeyStoreRefused, match="another account"):
+        SealedKeyStore(folder, "paper", KEY)
+    folder.chmod(0o700)
+    (tmp_path / "link").symlink_to(folder)
+    for path in (tmp_path / "link", tmp_path / "missing"):
+        with pytest.raises(KeyStoreRefused, match="not a folder"):
+            SealedKeyStore(path, "paper", KEY)
+    with pytest.raises(KeyStoreRefused, match="32 bytes"):
+        SealedKeyStore(folder, "paper", KEY[:-1])
