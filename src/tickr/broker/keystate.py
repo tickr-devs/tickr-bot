@@ -3,15 +3,17 @@
 
 A change goes in steps, each a whole new file renamed into place:
 
-1. `begin` marks it pending, which closes the trading gate for entries;
-2. `install` names the new key's generation, or `clear` says no key is connected; both stay
+1. `begin` marks it pending, which closes the trading gate for entries, and gives out the number
+   a new key will have;
+2. `install` names that generation as the active one, or `clear` says no key is connected; both stay
    pending, because no process runs the new state yet;
 3. `settle` ends it, once the caller has checked that what is active is what the file says. It
    also ends a change given up before step 2.
 
 A worker that dies in between leaves the change pending, so entries stay closed until someone
-settles it. Generations are never reused, a removed key's included: a process still running
-with an old key must not pass for one that runs the new key.
+settles it. A generation is given out once, even if its change is given up: a process still
+running with an old key must not pass for one that runs the new key, and a key stored for a
+change that failed must not be taken for the next one.
 
 Not wired: no process writes this file yet.
 """
@@ -32,7 +34,7 @@ FILE_MODE = 0o644  # the bot and the API read it under their own users; nothing 
 
 
 class KeyStateRefused(Exception):
-    """A step that does not fit the state on disk; `cause` says why and nothing was written."""
+    """A step that does not fit the state on disk; `cause` says why."""
 
     def __init__(self, cause: str) -> None:
         super().__init__(cause)
@@ -82,22 +84,24 @@ class KeyState:
             raise KeyStateRefused("the key state is malformed")
         return found
 
-    def begin(self, change: str, seen: int | None) -> None:
-        """Mark `change` pending. `seen`: the generation the owner saw; None = no key."""
+    def begin(self, change: str, seen: int | None) -> int:
+        """Mark `change` pending; returns the generation given out for it, which a removal leaves
+        unused. `seen`: the generation the owner saw; None = no key."""
         record = self.read()
         if record.pending is not None:
             raise KeyStateRefused(f"another key change is under way ({record.pending})")
         if record.generation != (0 if seen is None else seen):
             raise KeyStateRefused("the active key changed since the owner looked")
-        self._write(replace(record, pending=change))
+        generation = record.issued + 1
+        self._write(replace(record, pending=change, issued=generation))
+        return generation
 
     def install(self, owner: str, account_digest: str) -> int:
-        """Name the pending key's owner and account; returns the generation it was given."""
+        """Name the pending key's owner and account; returns the generation `begin` gave it."""
         record = self._pending()
-        generation = record.issued + 1
         self._write(replace(record, owner=owner, account_digest=account_digest,
-                            generation=generation, issued=generation))
-        return generation
+                            generation=record.issued))
+        return record.issued
 
     def clear(self) -> None:
         """No key is connected any more."""
@@ -127,9 +131,11 @@ class KeyState:
                 out.flush()
                 os.fsync(out.fileno())
             os.replace(temp, self._path)
+            fsync_dir(self._path.parent)
+        except OSError:
+            raise KeyStateRefused("the key state could not be written") from None
         finally:
             temp.unlink(missing_ok=True)
-        fsync_dir(self._path.parent)
 
 
 def _sound(record: Record) -> bool:
