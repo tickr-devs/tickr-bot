@@ -612,6 +612,18 @@ def test_the_strategy_sizes_into_the_daily_room_only_above_the_minimum(tmp_path,
     assert context.loss_budget_usd == budget
 
 
+def test_a_tightened_loss_per_trade_and_position_cap_size_the_next_evaluation(tmp_path):
+    rig = Rig(tmp_path)
+    rig.symbol("ABC")
+    tighter = replace(CFG.risk, planned_loss_usd=D(20), position_notional_cap_usd=D(400))
+    rig.evaluator.desk.adopt(tighter, None)
+    rig.evaluator.tick(Market(["ABC"]))
+    (context,) = rig.strategy.seen
+    # Sized on the values admission checks, so a tightening makes entries smaller, not refused.
+    assert (context.sizing.planned_loss_usd, context.sizing.notional_cap_usd) == (D(20), D(400))
+    assert rig.evaluator.desk.limits.planned_loss_usd == D(20)
+
+
 def _reads_take(rig: Rig, delay: timedelta, quote_on_the_way: bool) -> None:
     """Make the bar read last `delay`, optionally with an L1 quote arriving during it."""
     read = rig.source.session_bars

@@ -356,6 +356,9 @@ class EntryDesk:
         self.calendar = calendar
         self.last_broker_read_at = last_broker_read_at
         self.log = log
+        # The config new entries are decided and admitted under: the started one, with the [risk]
+        # values a running bot adopted since (`adopt`). The evaluator sizes from it too.
+        self.in_force = config
         self.limits = AdmissionLimits.from_config(config)
         # The latest successful balance read: (day buying power, net liquidation, when).
         self._balance: tuple[Decimal, Decimal, datetime] | None = None
@@ -367,7 +370,8 @@ class EntryDesk:
         version from now on, both together: protection a running bot tightened
         (runtime/liveprotection.py). Nothing already placed is touched: a trade opened before
         keeps the version it was opened under."""
-        self.limits = AdmissionLimits.from_config(replace(self.config, risk=risk))
+        self.in_force = replace(self.config, risk=risk)
+        self.limits = AdmissionLimits.from_config(self.in_force)
         self.settings_version = settings_version
 
     # --- money -----------------------------------------------------------------------------

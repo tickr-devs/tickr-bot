@@ -254,8 +254,8 @@ class Evaluator:
         money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
         sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
         DAILY_CEILING), so the refusal is recorded once, by the platform."""
-        room = daily_loss_room(self.engine, self.config, now)
-        if room is None or room < self.config.risk.min_daily_room_usd:
+        room = daily_loss_room(self.engine, self.desk.in_force, now)
+        if room is None or room < self.desk.in_force.risk.min_daily_room_usd:
             return None
         return room
 
@@ -647,12 +647,12 @@ class Evaluator:
             # An exit goes out on the strategy's word alone, with no admission to check the
             # quote's age, so a held position is decided only on a quote admission would take
             # now; an entry keeps the raw quote and admission refuses a stale one by its cause.
-            risk = self.config.risk
+            risk = self.desk.in_force.risk
             quote = usable_quote(quote, self.now(),
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
         context = SymbolContext(symbol, bars, prior, quote, position, self._budget,
-                                session_open, SizingLimits.of(self.config.risk),
+                                session_open, SizingLimits.of(self.desk.in_force.risk),
                                 extended=self._session is not ScreenerSession.REGULAR,
                                 series=series)
         try:

@@ -171,6 +171,20 @@ def test_loosening_waits_for_the_bots_first_start_on_a_later_date(served):
     assert promote(_paths(server), T0 + timedelta(days=2)) is None
 
 
+def test_turning_a_trading_window_off_waits_for_the_next_day_without_face_id(served):
+    server, root = served
+    key = "session.postmarket_enabled"
+    resp, body = _apply(server, ("platform", key, "false"))
+    assert resp.status == 200 and body["restart_needed"] is False
+    assert body["version"]["changes"][0]["state"] == "pending"
+    path = root / "config/bot.toml"
+    assert config.load(path).session.postmarket_enabled is True
+    assert promote(_paths(server), T0 + timedelta(days=1)) is not None
+    assert config.load(path).session.postmarket_enabled is False
+    resp, body = _apply(server, ("platform", key, "true"))
+    assert resp.status == 403 and body["error"] == "biometric_required"
+
+
 def test_a_later_change_supersedes_a_pending_loosening(served):
     server, root = served
     assert _apply(server, ("platform", QUOTE_AGE, "6"), biometric=True)[0].status == 200
