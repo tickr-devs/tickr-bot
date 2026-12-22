@@ -22,6 +22,9 @@
     },
     "step_up_key": {
       "type": "boolean"
+    },
+    "refresh_bound": {
+      "type": "boolean"
     }
   },
   "required": [

@@ -156,7 +156,29 @@ is refused without an alert: it signs nothing out. Every `401` here counts again
 budget; `400` for any other body. If the app sends a
 refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
-so a stolen token gets no second use either).
+so a stolen token gets no second use either). A sign-in bound to its device (next) has no such case.
+
+Bound sign-ins (`api/dpop.py`, off while `[api] bound_sessions_enabled` is false). A public client's
+refresh token must be rotated or bound to the client (RFC 9700, 4.14.2); a sign-in made with a key is
+bound. The app makes a P-256 key in the Secure Enclave for this sign-in and sends a DPoP proof
+(RFC 9449) with `POST /session`; `session-v1` then says `refresh_bound: true`. The refresh token stays
+the same for the whole sign-in, and every `POST /session/refresh` needs a new proof by that key: it
+gives a new access token and moves the refresh token's end as a rotation would. The access token stays
+a bearer token. No token is retired, so an app that never saw the answer asks again with a new proof.
+- The proof is one JWT in the `DPoP` header: `typ` `dpop+jwt`, `alg` `ES256`, `jwk` the public key;
+  claims `htm` `POST`, `htu` `[api] bound_session_origin` plus the route, `iat`, `jti` (base64url, 16 to
+  128 characters, new each time) and `nonce`. `iat` is required and not used: the nonce tells the time.
+- Without a current nonce the answer is `400 use_dpop_nonce` with one in `DPoP-Nonce`, current for
+  `bound_session_nonce_seconds` and until the API restarts; the app signs it and sends the same body
+  again. Any other fault of the proof is `400 invalid_dpop_proof`, a proof seen before included. Both
+  come before the grant is spent, sign nothing out and count against no budget.
+- The right refresh token without a proof, or with another key's, means a copy exists: the device is
+  signed out with a `device-session` alert, as for a retired token. A token never issued is only `401`.
+- The stored key decides, never the request: a bound sign-in cannot go back to rotation, also once the
+  switch is off, and a proof at a refresh never binds a sign-in made without one. An app that sends no
+  proof, or a device without a Secure Enclave, keeps rotation.
+- A bot version without `bound_sessions_enabled` cannot read a device list with a bound sign-in: do not
+  roll back to one after the switch was on.
 
 `DELETE /session` with a device's access token revokes that device's access and refresh tokens
 together, `204`, and raises `device-session`; the device signs in again to come back. The owner's

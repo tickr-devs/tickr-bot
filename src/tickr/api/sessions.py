@@ -11,6 +11,11 @@ issued. A retired token presented again means a copy exists (or the device lost 
 its own refresh): the whole sign-in is revoked and the owner alerted. Nothing here outlives the
 sign-in's own end (`expires_at`); after it the device signs in again.
 
+A refresh token bound to a key of its device (`Session.refresh_key`, api/dpop.py) is not
+replaced: each refresh proves the key instead, and gives a new access token and a later
+`refresh_expires_at`. No token is ever retired, so a lost answer costs the device nothing. The
+right token without a proof by its key means a copy exists: revoked and alerted the same way.
+
 Only digests are stored (api/devices.py); the tokens leave this module once, in `Issued`, for
 the one answer that carries them. Callers hold the pairing locks around the read-modify-write.
 """
@@ -51,27 +56,33 @@ class RefreshRefused(Exception):
     """A refresh token that buys nothing, with the one cause the app is told. `revoked` names
     the device whose sign-in it ended (a retired token presented again, or an expired sign-in),
     or is None when the token belongs to no device. `reused` tells a retired token presented
-    again (a copy may exist) from a sign-in that simply ran out."""
+    again (a copy may exist) from a sign-in that simply ran out; `unproven` is the same for a
+    bound token presented without its device's key."""
 
-    def __init__(self, cause: str, revoked: str | None = None, reused: bool = False):
+    def __init__(self, cause: str, revoked: str | None = None, reused: bool = False,
+                 unproven: bool = False):
         super().__init__(cause)
+        self.unproven = unproven
         self.cause = cause
         self.revoked = revoked
         self.reused = reused
 
 
-def sign_in(name: str, now: datetime, lifetimes: Lifetimes,
-            token_bytes: int) -> tuple[Device, Issued]:
-    """A new signed-in device `name` with its first token pair."""
+def sign_in(name: str, now: datetime, lifetimes: Lifetimes, token_bytes: int,
+            refresh_key: str | None = None) -> tuple[Device, Issued]:
+    """A new signed-in device `name` with its first token pair, the refresh token bound to
+    `refresh_key` when the device proved one."""
     family = secrets.token_hex(FAMILY_BYTES)
     expires_at = now + timedelta(seconds=lifetimes.session_seconds)
     issued, session = _pair(family, now, expires_at, lifetimes, token_bytes)
-    return Device(name, digest(issued.access_token), now, None, session), issued
+    return Device(name, digest(issued.access_token), now, None,
+                  replace(session, refresh_key=refresh_key)), issued
 
 
 def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetimes: Lifetimes,
-            token_bytes: int) -> tuple[tuple[Device, ...], Issued]:
-    """The registry with the presented refresh token's device given a new pair, and that pair.
+            token_bytes: int, proven: str | None = None) -> tuple[tuple[Device, ...], Issued]:
+    """The registry with the presented refresh token's device given a new pair, and that pair;
+    a bound token stays the same in both. `proven` is the key the request proved, if any.
     Raises RefreshRefused; when it names a revoked device, the caller removes it."""
     family, sep, secret = presented.partition(SEPARATOR)
     if not sep or not FAMILY.match(family) or not secret:
@@ -81,19 +92,31 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     if device is None or device.session is None:
         raise RefreshRefused("this refresh token belongs to no signed-in device; sign in again")
     session = device.session
-    if not hmac.compare_digest(digest(presented), session.refresh_sha256):
+    held = hmac.compare_digest(digest(presented), session.refresh_sha256)
+    if not held and session.refresh_key is not None:
+        # A bound sign-in has had one refresh token only, so this one was never issued: it
+        # shows no copy, and anyone who knows the family could otherwise end the sign-in.
+        raise RefreshRefused("this refresh token was never issued; sign in again")
+    if not held:
         raise RefreshRefused("this refresh token was used already, so a copy of it may exist: "
                              "the device is signed out; sign in again", device.name, reused=True)
     if now >= session.refresh_expires_at or now >= session.expires_at:
         raise RefreshRefused("the sign-in has expired; sign in again", device.name)
+    if session.refresh_key is not None and proven != session.refresh_key:
+        raise RefreshRefused("this refresh token came without the key of its device, so a copy "
+                             "of it exists: the device is signed out; sign in again",
+                             device.name, unproven=True)
     issued, renewed = _pair(family, now, session.expires_at, lifetimes, token_bytes)
+    if session.refresh_key is not None:
+        issued = replace(issued, refresh_token=presented)
+        renewed = replace(renewed, refresh_sha256=session.refresh_sha256)
     # The step-up key, the binding and the device's record belong to the sign-in, not to one
     # token pair: a refresh keeps them.
     fresh = replace(device, sha256=digest(issued.access_token),
                     session=replace(renewed, step_up_key=session.step_up_key,
                                     account=session.account, client=session.client,
                                     security_version=session.security_version,
-                                    about=session.about))
+                                    about=session.about, refresh_key=session.refresh_key))
     return tuple(fresh if d.name == device.name else d for d in devices), issued
 
 

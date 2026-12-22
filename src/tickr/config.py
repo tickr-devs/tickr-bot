@@ -334,6 +334,9 @@ class ApiConfig:
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int
+    bound_sessions_enabled: bool
+    bound_session_origin: str
+    bound_session_nonce_seconds: int
     remote_auth_max_addresses: int
     remote_auth_ipv6_prefix_length: int
     app_min_build_ios: int
