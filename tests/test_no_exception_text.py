@@ -30,6 +30,8 @@ ALLOWED: list[tuple[str, str, str]] = [
     ("decision_cache.py", "bad.append((number, text, str(exc)))",
      "kept inside the cache so it refuses with the text DecisionLog refuses with; it reaches a "
      "response only as a RecordFileError, which safe_cause shows as file name and line"),
+    ("decision_cache.py", "self._bad.append((number, text, str(exc)))",
+     "today's file's malformed lines, kept for the same refusal as a past day's (above)"),
     ("configview.py",
      "error = (str(exc) or type(exc).__name__).replace(str(path), shown)",
      "the owner's own config file: its path is replaced by the repo-relative name before it "

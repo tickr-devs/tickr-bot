@@ -2082,8 +2082,9 @@ class AdvisorRunsV1:
 class NightlyFetchJobV1:
     """The nightly backtest-data refresh's last outcome (its `nightly.json`): `finished_at`;
     `last_day`, where the Lab's data now ends; `new_sessions` added that night (0 = already up to
-    date); `cause` when it was refused or stopped (the data stays as it was). All null with
-    `cause` when it never ran or its file cannot be read."""
+    date); `cause` when it was refused or stopped: steps finished before that are kept, and
+    `last_day` and `new_sessions` say how far the data got (null and 0 when it stays as it was).
+    All null with `cause` when it never ran or its file cannot be read."""
 
     finished_at: datetime | None
     last_day: date | None
@@ -3557,13 +3558,20 @@ def _binding(limits: tuple[SizeLimitV1, ...], quantity: Decimal) -> SizeBinding 
     return next(x.limit for x in limits if x.shares == quantity)
 
 
+def sized_quantity(record: DecisionRecord) -> Check | None:
+    """The record's `quantity` check when it is measured, else None. With a rule recorded more
+    than once the last one decides, as in `latest_size` (api/decision_cache.py keeps by it)."""
+    quantity = {c.rule: c for c in record.decision.checks}.get(QUANTITY_RULE)
+    return None if quantity is None or quantity.measured is None else quantity
+
+
 def latest_size(records: tuple[DecisionRecord, ...]) -> LatestSizeV1 | None:
     """The newest record of `records` with a measured `quantity` check, as LatestSizeV1."""
     for r in reversed(_oldest_first(records)):
-        checks = {c.rule: c for c in r.decision.checks}
-        quantity = checks.get(QUANTITY_RULE)
-        if quantity is None or quantity.measured is None:
+        quantity = sized_quantity(r)
+        if quantity is None:
             continue
+        checks = {c.rule: c for c in r.decision.checks}
         limits = size_limits(checks)
         if limits:
             binding = _binding(limits, quantity.measured)

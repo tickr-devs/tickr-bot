@@ -1390,25 +1390,26 @@ def test_a_restart_mark_never_repeats_after_a_symbol_is_forgotten(tmp_path):
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
     (first,) = rig.evaluator.contexts
-    rig.evaluator._kept.clear()  # forgotten: it left the candidates for minutes
+    rig.evaluator._kept.clear()  # forgotten, as a symbol of an earlier day or without a base
     rig.now = NOW + timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     (back,) = rig.evaluator.contexts
     assert back.first == 0 and back.restarts != first.restarts
 
 
-def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
-    """Away for longer than the two minutes a series is kept, a symbol keeps its base: it comes
-    back with the session's bars folded into a copy of it, the same values as a series built
-    afresh, and no second history read."""
+def test_a_symbol_back_after_minutes_away_reads_on_from_its_series(tmp_path):
+    """Away for minutes, a symbol keeps its base and its series: it comes back with only the
+    bars it missed folded in, the same values as a series built afresh, no second history
+    read, and the observers get those bars on from where they were."""
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
+    first = rig.evaluator.contexts[0]
     for minute in (1, 2, 3, 4):
         rig.now = NOW + timedelta(minutes=minute)
         rig.evaluator.tick(Market([]))
     kept = rig.evaluator._kept["ABC"]
-    assert kept.base is not None and kept.series is None  # only the base while away
+    assert kept.base is not None and kept.series is not None and kept.fresh == ()
     rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"),
                              D("10.5"), D(11), D(5000))])
     rig.now = NOW + timedelta(minutes=5)
@@ -1424,7 +1425,55 @@ def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
     built = fresh.strategy.seen[-1].series
     assert (back.count, back.session_count, back.ema(2), back.atr(3), back.tail()) == (
         built.count, built.session_count, built.ema(2), built.atr(3), built.tail())
-    assert rig.evaluator.contexts[0].first == 0  # the observers take it whole
+    feed = rig.evaluator.contexts[0]
+    assert feed.restarts == first.restarts and feed.first == first.count  # read on
+    assert [b.start for b in feed.fresh] == [b.start for b in back.tail()[-2:]]
+
+
+def test_a_symbol_away_while_its_tape_was_repaired_starts_again_from_its_base(tmp_path):
+    """The kept series is read on only while the source's revision is the one it read: a bar
+    replaced while the symbol was away rebuilds it from the base, and the observers take it
+    whole."""
+    from tickr.strategy.series import SymbolSeries
+
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    (first,) = rig.evaluator.contexts
+    for minute in (1, 2, 3, 4):
+        rig.now = NOW + timedelta(minutes=minute)
+        rig.evaluator.tick(Market([]))
+    held = rig.source._bars["ABC"]
+    held[-3] = replace(held[-3], close=D("10.2"))  # a repair replaced a completed bar
+    rig.now = NOW + timedelta(minutes=5)
+    rig.evaluator.tick(Market(["ABC"]))
+    back = rig.strategy.seen[-1].series
+    session = sorted((b for b in held if b.start.date() == MONDAY and OPEN <= b.start
+                      and b.start <= back.last.start), key=lambda b: b.start)
+    prior = sorted((b for b in held if b.start.date() != MONDAY), key=lambda b: b.start)
+    days = sorted({b.start.date() for b in prior})
+    built = SymbolSeries.of("ABC", prior + session,
+                            tuple(tuple(b for b in prior if b.start.date() == d) for d in days),
+                            rig.evaluator._needs)
+    assert (back.count, back.ema(2), back.atr(3), back.vwap(), back.tail()) == (
+        built.count, built.ema(2), built.atr(3), built.vwap(), built.tail())
+    (feed,) = rig.evaluator.contexts
+    assert feed.first == 0 and feed.restarts != first.restarts
+
+
+def test_a_bar_list_is_still_forgotten_after_two_idle_minutes(tmp_path):
+    """A strategy that reads no series keeps the session's bars as a list: a symbol evaluated
+    on neither of the two minutes before is dropped (its history is read again)."""
+    rig = Rig(tmp_path)  # Scripted reads no series
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    assert rig.evaluator._kept["ABC"].bars
+    rig.now = NOW + timedelta(minutes=2)
+    rig.evaluator.tick(Market([]))
+    assert "ABC" in rig.evaluator._kept  # evaluated one of the two minutes before
+    rig.now = NOW + timedelta(minutes=3)
+    rig.evaluator.tick(Market([]))
+    assert "ABC" not in rig.evaluator._kept
 
 
 def test_the_base_serves_every_window_of_its_trading_day_only(tmp_path):

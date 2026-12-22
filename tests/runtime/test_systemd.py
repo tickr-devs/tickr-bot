@@ -140,6 +140,9 @@ def test_the_api_gets_no_env_file_and_cannot_see_any_token_folder(repo):
     assert ("TICKR_ENV_ONLY: ${TICKR_NIGHTLY_ENV_VARIABLES?run render-systemd and load its "
             "limits.env}\n") in nightly
     assert "TICKR_ENV_FILE: /run/tickr/env\n" in nightly
+    # Out of host memory, the kernel ends this job, never the bot.
+    assert "    oom_score_adj: 1000\n" in nightly
+    assert "oom_score_adj" not in _service_block(repo, "bot")
 
 
 def test_the_chart_feed_reads_the_chart_keys_only_when_charts_are_on(config_path, repo,

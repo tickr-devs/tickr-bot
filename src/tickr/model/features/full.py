@@ -591,6 +591,10 @@ class LiveContext:
                 w.load = _refusal("wm2_l1f", "load")
                 w._CAP.clear()
 
+    def bounds(self, minute: int, cutoff: datetime.datetime) -> int:
+        """`_bounds` for a reader of the minute that is not a frame (the bar tape)."""
+        return self._bounds(minute, cutoff)
+
     def _bounds(self, minute: int, cutoff: datetime.datetime) -> int:
         """The checks every minute of the context passes first: before the day's close, a
         cutoff that is aware and at or after the minute's mark. Returns the cutoff in UTC ns."""
@@ -814,6 +818,16 @@ class HeldReference:
         return SimpleNamespace(**{**vars(pinned), "Ref": ref})
 
 
+# The Benzinga record fields that a reader of the pinned `l1bz.rows` looks at: the news loader
+# (benzinga_id, published, tickers, channels), the earnings loader (benzinga_id, ticker, date,
+# time, last_updated, actual_eps, estimated_eps), the training's cut (published; date, time),
+# `_scheduled` (date, actual_eps) and `_held_lines` (the receipt). `HeldRecords` keeps only these;
+# tests/model/test_features_full.py reads the pinned text to prove no other field is read.
+READ_FIELDS = frozenset({"benzinga_id", "published", "tickers", "channels", "ticker", "date",
+                         "time", "last_updated", "actual_eps", "estimated_eps", RECEIPT_FIELD})
+LINE_DIGEST_BYTES = 32  # BLAKE2b digest of a held line (protocol size, 256 bits)
+
+
 class HeldRecords:
     """The Benzinga records parsed once and reused across the closes of one context. Every
     close reads most lines again: the growing captured file, the received copies, the
@@ -824,13 +838,19 @@ class HeldRecords:
     time is parsed as it streams and nothing of it is kept: the files held whole after the
     first close (the archive months) are never read again, so keeping them would only hold
     memory. The readers (the loaders, the cut, `_held_lines`) never change a record. The lines
-    met at a close are kept for the next one; the rest are dropped when the close ends."""
+    met at a close are kept for the next one; the rest are dropped when the close ends.
+
+    A kept line is held as the BLAKE2b digest of its text and its record reduced to
+    `READ_FIELDS`, the only fields any reader looks at (an article's title, teaser and body
+    are most of its bytes and nothing reads them). A reader therefore sees a record with
+    fewer fields than the file holds; every field it reads, and whether that field is present,
+    is the same."""
 
     def __init__(self, pinned: Any) -> None:
         self._pinned = pinned
         self._names: set[str] = set()
-        self._now: dict[str, Any] = {}
-        self._before: dict[str, Any] = {}
+        self._now: dict[bytes, Any] = {}
+        self._before: dict[bytes, Any] = {}
 
     def next_close(self) -> None:
         self._before, self._now = self._now, {}
@@ -848,12 +868,13 @@ class HeldRecords:
             for line in f:
                 if not line.strip():
                     continue
-                record = self._now.get(line)
+                key = hashlib.blake2b(line.encode("utf-8"), digest_size=LINE_DIGEST_BYTES).digest()
+                record = self._now.get(key)
                 if record is None:
-                    record = self._before.get(line)
+                    record = self._before.get(key)
                     if record is None:
-                        record = json.loads(line)
-                    self._now[line] = record
+                        record = {k: v for k, v in json.loads(line).items() if k in READ_FIELDS}
+                    self._now[key] = record
                 yield record
 
 

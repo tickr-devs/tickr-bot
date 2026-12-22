@@ -809,3 +809,14 @@ def test_the_unlisted_holders_are_the_apis_names():
     from tickr.api import devices
     from tickr.runtime.push_tokens import UNLISTED_HOLDERS
     assert {devices.LOCAL, devices.SIMULATOR} == UNLISTED_HOLDERS
+
+
+def test_the_watchdog_relays_the_api_s_authority_alerts_too(tmp_path):
+    line = {"title": "Tickr Sandbox: auth-authority", "text": "sign-ins refused", "at": "t"}
+    raw = json.dumps(line).encode()
+    assert watchdog._relayed_text(raw, AlertKind.AUTH_AUTHORITY) == ("sign-ins refused (at t)",
+                                                                     None)
+    assert watchdog._relayed_text(raw) is None  # not a device-session line
+    copy = dict(line, text=f"{watchdog.RELAYED} sign-ins refused")
+    assert watchdog._relayed_text(json.dumps(copy).encode(), AlertKind.AUTH_AUTHORITY) is None
+    assert AlertKind.AUTH_AUTHORITY in watchdog.RELAYED_KINDS

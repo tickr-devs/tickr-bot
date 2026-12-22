@@ -292,7 +292,7 @@ never touches the publisher's state file. On the server, like the test alert:
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session` and `auth-authority` (feed only, see
 deploy-server.md, "The API holds no Webull credential") and `remote-auth-blocked` (an address used up its
 failed-authentication budget on the remote port, docs/api.md; feed only), and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
@@ -363,6 +363,25 @@ a later sign-in under the same name, and Telegram still get it. The push sender 
 the same kind of line when a signed-in device stopped refreshing and its push tokens are dropped
 ("signed out: it stopped refreshing"): that device gets no alerts until it signs in again; it is
 expected for a device you no longer use, and needs nothing else.
+
+### `auth-authority`
+
+Only while `[api] auth_sync_enabled` is true. The API raises one each time its standing with
+tickr-auth's authority as a whole changes (api/authpoll.py, after each snapshot poll). It names
+causes and counts, never an account:
+- *no authority checkpoint is set up* (`uninitialized`): every tickr.bot sign-in is refused
+  until the first enrollment (docs/auth.md, `auth-sync-enroll`);
+- *cannot be read or written* (`checkpoint_unreadable`): check the file and its folder, then
+  restart the API;
+- *distrusted* (`generation_changed`, `snapshot_conflict`): tickr-auth now speaks for another
+  store or contradicts what it said, so every account is refused until an operator recovery;
+- *no snapshot applied recently* (`snapshot_stale`): tickr-auth is down, slow or refused; it
+  clears by itself once a snapshot applies;
+- *accounts blocked*, by cause and count (`account_missing`, `version_lower`): only those
+  accounts are refused, until an operator clears them;
+- *reconciled again*: the earlier refusal ended.
+A restart of the API repeats a standing refusal once. It cannot be switched off and goes to the
+alerts feed; the watchdog relays it to Telegram and push like `device-session`.
 
 ### `broker-reads-failing`
 

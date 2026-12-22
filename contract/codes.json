@@ -1087,6 +1087,14 @@
     "detail"
    ]
   ],
+  "nightly_settings_unfit": [
+   [
+    "limit",
+    "other",
+    "setting",
+    "value"
+   ]
+  ],
   "nightly_stopped_before_open": [
    []
   ],

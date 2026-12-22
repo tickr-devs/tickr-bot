@@ -1,4 +1,5 @@
-"""The apps' live socket: one WebSocket on the remote port, `GET /live` (docs/api.md "Live socket").
+"""The live socket of the apps and the site's Bot page: one WebSocket on the remote port,
+`GET /live` (docs/api.md "Live socket").
 
 The socket carries the API's own routes, not documents of its own. An app sends a `request`
 frame (method, path with its query, optional Idempotency-Key, optional JSON body) and gets a
@@ -13,6 +14,8 @@ socket is open, `authorize` (the same checks with the upgrade's headers) runs be
 command and every `[api] live_auth_recheck_seconds` while it only reads; a refusal closes the
 socket. The socket closes with 4401 when the access token it was opened with expires: the app
 renews over HTTP and opens a new one. No credential is ever read from a frame.
+The tickr.bot site's page opens the same socket with its session cookie (api/websession.py); it is
+served fewer routes and has no access token, so its session's end is found by that recheck.
 
 Every watched route is built again at its pace whatever its files say, so an answer that depends
 on the clock (a stale status) changes on time, and a failed build is sent too (a `doc` with the
@@ -133,7 +136,9 @@ class Peer:
 
     `call(method, target, key, body)` runs one route as the handler would; `authorize()` runs
     the handler's checks again with the upgrade's headers (None: still allowed);
-    `readable(target)` / `writable(method, path)` say whether the socket serves a route."""
+    `readable(target)` / `writable(method, path)` say whether the socket serves a route;
+    `yields`: it gives its place to an app's socket when every place is taken (the site's page,
+    which only reads, while an app commands the bot over its socket)."""
 
     device: str
     access_expires_at: datetime | None
@@ -141,6 +146,7 @@ class Peer:
     authorize: Callable[[], Closing | None]
     readable: Callable[[str], bool]
     writable: Callable[[str, str], bool]
+    yields: bool = False
 
 
 class Registry:
@@ -153,13 +159,19 @@ class Registry:
 
     def admit(self, connection: Connection) -> str | None:
         """Count `connection` in (None), or the cause it is refused: every socket is in use.
-        Over the per-device cap the device's oldest socket is closed (4409) to make room."""
+        Over the per-device cap the device's oldest socket is closed (4409) to make room; with
+        every place taken, the oldest socket that yields is, for one that does not."""
         with self._lock:
             mine = [c for c in self._open if c.device == connection.device]
             while mine and len(mine) >= self._settings.max_sockets_per_device:
                 oldest = mine.pop(0)
                 self._open.remove(oldest)
                 oldest.close_soon(Closing(REPLACED, "replaced by a newer socket of this device"))
+            if len(self._open) >= self._settings.max_sockets and not connection.peer.yields:
+                page = next((c for c in self._open if c.peer.yields), None)
+                if page is not None:
+                    self._open.remove(page)
+                    page.close_soon(Closing(REPLACED, "its place went to an app's socket"))
             if len(self._open) >= self._settings.max_sockets:
                 return "every live socket is in use; try again later"
             self._open.append(connection)

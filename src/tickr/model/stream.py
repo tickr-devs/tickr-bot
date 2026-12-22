@@ -65,8 +65,15 @@ WebSocket connection?").
 
 Decision side: `bars_refusal(cutoff)` and `tick_snapshot(cutoff)` + `tick_refusal(snapshot,
 symbol)` give one cause or None. A consumer that failed (an unreadable message) refuses its own
-channel only (`stream_consumer_failed`); a stream-level refusal (auth, max_connections, an
-error status, an unreadable frame) stops the stream as `MinuteStream` does.
+channel only (`stream_consumer_failed`); an unreadable frame stops the stream as `MinuteStream`
+does. A refusal status (`auth_failed`, `max_connections`, `error`) ends only its connection: the
+status and Massive's message text are logged, and the stream connects again after a pause that
+starts at `[massive] stream_refused_retry_seconds` and doubles after each refused connection up
+to `stream_refused_retry_max_seconds` (never below the release pause). Only a connection that
+logged in and ended without a refusal resets it: a refusal after a login (`max_connections`
+when another client takes the key) keeps growing it. A refusal is judged against the latest
+connection even when its socket already closed (the status can still wait in the router), and
+only a connection of the current try counts: a try whose connect fails is a plain drop.
 """
 
 from __future__ import annotations
@@ -277,6 +284,14 @@ class Lane:
                 self._items[0][1] if self._items else None)
             return head is None or head > cutoff_ns
 
+    def wait_caught_up(self, cutoff_ns: int, timeout_seconds: float) -> bool:
+        """Wait up to `timeout_seconds` until `caught_up(cutoff_ns)`, the consumer failed or
+        the lane closed; whether it caught up."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self.failed is not None or self._closed
+                                       or self.caught_up(cutoff_ns), timeout_seconds) and (
+                self.caught_up(cutoff_ns))
+
     def close(self) -> None:
         with self._cond:
             self._closed = True
@@ -334,6 +349,10 @@ class SharedStream:
         self._conn = 0  # the number of the latest connection
         self._live: tuple[int, Any] | None = None  # (connection, socket) while it is open
         self._ws: Any = None  # the socket once logged in
+        # (connection, status, message) of the refusal that ended the latest connection
+        self.refused: tuple[int, str, str] | None = None
+        self._refused_in_row = 0  # refused connections since the last good one (retry pause)
+        self._authed = 0  # the latest connection that logged in
         self._lock = threading.RLock()
         self.router = Lane("router", self._route, mono)
         self.lanes = {
@@ -588,17 +607,40 @@ class SharedStream:
                 recv_mono: int) -> None:
         status, text = str(message.get("status")), str(message.get("message"))
         self.statuses.append((recv_ns, status, text))
-        if status in STREAM_REFUSALS:
-            raise ModelRefused("stream_refused", status)
-        if not self._current(conn):
+        if status in STREAM_REFUSALS and conn == self._conn:
+            self._refuse(conn, status, text)  # also when its socket has just closed
+        elif not self._current(conn):
             self.counts["stale_status"] += 1  # of a connection that has ended
         elif status == "auth_success":
             with self._lock:
+                self._authed = conn
                 self._ws = self._live[1] if self._live else None
                 if self._ws is not None:
                     self._login(self._ws)
         elif status == "success" and text.startswith(ACK_PREFIX):
             self._acked(text[len(ACK_PREFIX):], recv_ns, recv_mono)
+
+    def _refuse(self, conn: int, status: str, text: str) -> None:
+        """Massive refused connection `conn`: record it, log its text and close the socket so
+        the reader ends the connection (`run` then waits the refusal pause). The close runs on
+        a thread of its own, as in `_caller_send`."""
+        with self._lock:
+            self.refused = (conn, status, text)
+            self.counts[f"refused_{status}"] += 1
+            ws = self._live[1] if self._live else None
+        log.error("stream: Massive refused connection %d: %s (%s)", conn, status, text)
+        if ws is not None:
+            threading.Thread(target=self._close_quietly, args=(ws,), name="stream-close",
+                             daemon=True).start()
+
+    def _refusal_pause(self) -> float:
+        """Seconds before the next connection after a refused one: the retry pause doubled for
+        each refused connection in a row before this one, capped, never below the release
+        pause."""
+        first = self.m.stream_refused_retry_seconds
+        pause = min(first * (2 ** self._refused_in_row), self.m.stream_refused_retry_max_seconds)
+        self._refused_in_row += 1
+        return float(max(pause, self.m.stream_release_pause_seconds))
 
     def silent_seconds(self) -> float | None:
         """Seconds since the current connection's newest message of any kind (or its opening),
@@ -640,6 +682,8 @@ class SharedStream:
                 while not stop.is_set():
                     if self.router.failed is not None:
                         raise self.router.failed
+                    if self.refused is not None and self.refused[0] == conn:
+                        return
                     try:
                         raw = ws.recv(timeout=float(self.m.stream_reconnect_seconds))
                     except TimeoutError:
@@ -658,13 +702,15 @@ class SharedStream:
                                                                            self.mono())
 
     def run(self, stop: threading.Event) -> None:
-        """Connect, and connect again after a drop until `stop`; every drop gaps both channel
-        sets at once and waits Massive's release pause before the next connection."""
+        """Connect, and connect again after a drop or a refusal until `stop`; every drop gaps
+        both channel sets at once and waits Massive's release pause before the next connection,
+        a refusal the growing refusal pause (module text)."""
         for lane in (self.router, *self.lanes.values()):
             lane.thread.start()
         try:
             while not stop.is_set():
                 cause = "closed"
+                tried = self._conn  # a connection of this try is numbered above it
                 try:
                     self.session(stop)
                 except ModelRefused:
@@ -673,14 +719,32 @@ class SharedStream:
                     cause = ACK_TIMEOUT
                 except Exception as exc:  # noqa: BLE001 - any transport end is a gap
                     cause = type(exc).__name__
+                # A refusal status can still wait in the router when Massive closed the socket
+                # right after it: route what this connection received before judging the end.
+                if not self.router.wait_caught_up(self.clock(),
+                                                  float(self.m.stream_reconnect_seconds)):
+                    log.warning("stream: the router is still behind %.0f s after connection %d "
+                                "ended; the end is judged as a drop", float(
+                                    self.m.stream_reconnect_seconds), self._conn)
                 if self.router.failed is not None:
                     raise self.router.failed
-                if self.links:
+                ours = self._conn > tried
+                refused = ours and self.refused is not None and self.refused[0] == self._conn
+                if refused:
+                    cause = self.refused[1]  # type: ignore[index]
+                elif ours and self._authed == self._conn:
+                    self._refused_in_row = 0  # logged in and ended without a refusal
+                if ours:  # a try whose connect failed opened no link of its own
                     self.links[-1].cause = "stopped" if stop.is_set() else cause
                 if stop.is_set():
                     return
                 self._dropped(self.clock(), self.mono(), cause)
-                stop.wait(float(self.m.stream_release_pause_seconds))
+                if refused:
+                    pause = self._refusal_pause()
+                    log.warning("stream: connecting again in %.0f s after %s", pause, cause)
+                else:
+                    pause = float(self.m.stream_release_pause_seconds)
+                stop.wait(pause)
         finally:
             for lane in (self.router, *self.lanes.values()):
                 lane.close()
@@ -694,6 +758,16 @@ class SharedStream:
         if not (self.router.caught_up(cutoff_ns) and lane.caught_up(cutoff_ns)):
             return "stream_backlog"
         return None
+
+    def bars_live_since(self, cutoff_ns: int) -> int | None:
+        """When the bars subscription that is live at `cutoff_ns` was acknowledged (receipt
+        ns): every bar sent from then to the cutoff was delivered on one connection. None when
+        no acknowledgment is live at the cutoff."""
+        with self._lock:
+            live = [e.acked_ns for e in self.acks.get(BARS_PARAM, [])
+                    if e.acked_ns is not None and e.acked_ns <= cutoff_ns
+                    and (e.dropped_ns is None or e.dropped_ns > cutoff_ns)]
+        return max(live) if live else None
 
     def bars_refusal(self, cutoff_ns: int) -> str | None:
         """Why the bars received by `cutoff_ns` cannot be decided on (one cause), or None."""

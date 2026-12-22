@@ -145,3 +145,23 @@ def test_a_pinned_name_imported_from_elsewhere_is_refused(monkeypatch, tmp_path)
     with pytest.raises(ModelRefused) as exc:
         features.table_code()
     assert exc.value.cause == "table_code_shadowed"
+
+
+def test_history_holds_one_day_s_frame_at_a_time(days):
+    """Read from a generator, a history day's frame is gone before the next one is made."""
+    import weakref
+
+    today = days[-1][0]
+    held: list[weakref.ref] = []
+
+    def read():
+        for day, bars in days[:-1]:
+            assert all(r() is None for r in held), "an earlier day's frame is still alive"
+            frame = bars.copy()
+            held.append(weakref.ref(frame))
+            yield day, frame
+            del frame
+
+    state = features.history(read(), {}, today, None)
+    want = features.history(days[:-1], {}, today, None)
+    assert len(held) == len(days) - 1 and state.prev == want.prev

@@ -750,7 +750,7 @@ web_signin_clients = ["tickr-web"]
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"
-# A browser session ends after this long without owner activity (a request with X-Tickr-Activity), seconds: 12 hours;
+# A browser session ends after this long without owner activity (POST /web/session/active on its live socket), seconds: 12 hours;
 # read by the api server.
 web_idle_seconds = 43200
 # A browser session ends this long after sign-in whatever happens, seconds: 7 days; read by the api server.
@@ -760,8 +760,8 @@ web_absolute_seconds = 604800
 web_activity_write_seconds = 300
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
 web_cors_max_age_seconds = 600
-# GET paths a browser session may read; nothing else (no command, no Live, no settings change) is reachable with the
-# cookie; read by the api server.
+# GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
+# change) is reachable with the cookie; read by the api server.
 web_read_routes = ["/status", "/account"]
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
@@ -844,11 +844,12 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
-# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
-# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+# The live socket of the apps and of the site's page, GET /live on the remote port (api/live.py, docs/api.md "Live
+# socket"); every key read by the api server. Most sockets open at once over every device; one more is refused with
+# 503 before the upgrade, but an app's takes the place of the oldest page's (close 4409).
 live_max_sockets = 8
 # Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
-# is never locked out by its own dead socket.
+# is never locked out by its own dead socket. The windows of one browser share its session, so they are one device.
 live_max_sockets_per_device = 2
 # Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
 live_beat_seconds = 5
@@ -978,7 +979,8 @@ settled_cache_dir = "api-settled"
 # server (api/settled.py).
 settled_memory_days = 10
 # Past days whose built answers (and trades' bar index) the API keeps on disk under settled_cache_dir (the newest by
-# date; older day folders are deleted when a newer one is written), count; read by the api server (api/settled.py).
+# date; older day folders are deleted when another day is written), count; also how many days it builds ahead of their
+# first pick, outside the bot's trading day (api/warm.py); read by the api server (api/settled.py).
 settled_disk_days = 30
 # Seconds the child process that builds a past day's answers and bars index (python -m tickr.api build-day: the parse
 # runs outside the serving process, so its memory goes back to the system when it ends) may run; a hang safety only (on
@@ -1029,8 +1031,9 @@ history_max_lookback_days = 14
 history_sessions = 5
 # Most symbols' prior-session histories the history reader keeps in memory, the most recently asked; the others are
 # read again from their cache file under history_dir, with no request (one 5-session history is about 1.5 MB). The
-# active strategy's evaluation reads a symbol's history once a session, to build its running series (about 12 KB,
-# kept instead), and the pre-open preload reads several hundred, which wait on disk; so this bounds memory and does not
+# active strategy's evaluation reads a symbol's history once a session, to build its base and running series (each
+# about 15 KB, both kept all trading day for every symbol evaluated that day, runtime.evaluation), and the pre-open
+# preload reads several hundred, which wait on disk; so this bounds memory and does not
 # limit which symbols are evaluated. A minute that reads histories back from disk is journaled as history-reloaded;
 # count; read by data.history.
 history_memory_symbols = 100
@@ -1194,6 +1197,26 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
+# Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
+# evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
+# tickr.model.decide.
+entry_heads = ["enthit", "entup"]
+# Exit head of the model (tickr.model.decide): a held symbol exits when this head's probability reaches exit_level (the
+# evaluation's p_exdn: the bid falls 10% before it gains 2%, by 19:55); a head name of the exit bundle; read by
+# tickr.model.decide.
+exit_head = "exdn"
+# ENT level at or above which a symbol enters at its first crossing of the day, a probability 0..1 written as text.
+# Empty = not fixed yet (the evaluation fixes it from the stop days): every entry refuses (level_unset); read by
+# config.load and tickr.model.decide.
+entry_level = ""
+# Exit head probability at or above which a held symbol exits, 0..1 written as text. Empty = not fixed yet (the exit
+# evaluation reads a frozen benchmark and stop-day quantiles; no level is chosen): a held symbol holds under its stop
+# (level_unset); read by config.load and tickr.model.decide.
+exit_level = ""
+# Fraction of the entry ask below which the model's entry stop sits, in (0, 1) exclusive written as text. Empty =
+# not fixed yet (the evaluation's replay uses the entry row's stored 10% stop path; its reference price is not
+# confirmed): every entry refuses; read by config.load and tickr.model.decide.
+entry_stop_fraction = ""
 
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from
@@ -1285,6 +1308,17 @@ stream_reconnect_seconds = 5
 # and a client that retries at once can be refused for the allowance it just lost (max_connections); 30 is the top of
 # that window. Every second of it is inside the gap the decisions see; read by tickr.model.stream.
 stream_release_pause_seconds = 30
+# Seconds the shared stream (tickr.model.stream) waits before it connects again after Massive refused a connection
+# (status auth_failed, max_connections or error: a lapsed plan, a key without the stocks stream, a second connection).
+# The pause doubles after each refused connection in a row, up to stream_refused_retry_max_seconds, and is never below
+# stream_release_pause_seconds; only a connection that logged in and ended without a refusal resets it (a refusal
+# after a login, such as max_connections, keeps it growing). A convenience pause, not a measured value: a refusal does
+# not clear by itself, so the retry only has to notice a renewed plan or key without a restart, while one login try a
+# few minutes apart costs nothing; read by tickr.model.stream.
+stream_refused_retry_seconds = 60
+# Longest pause, seconds, between connections Massive keeps refusing (see stream_refused_retry_seconds); at least that
+# key (config check). A convenience bound: a renewed plan is picked up within this long; read by tickr.model.stream.
+stream_refused_retry_max_seconds = 900
 # Seconds the shared stream (tickr.model.stream) waits for Massive's acknowledgment of a subscribe parameter before it
 # re-sends that parameter once on the same connection (logged), and again after the re-send before it closes the
 # connection and reconnects with every subscription (a controlled reconnect: the gap is recorded like any drop).
@@ -1491,7 +1525,8 @@ previous_closes_resend_seconds = 5
 # while it closes; read by runtime.preflight and runtime.service.
 min_free_disk_mb = 2048
 # Free disk space on the data_dir volume, megabytes, at or above which the running bot clears its disk-low fence again;
-# above min_free_disk_mb so the fence does not flap while free space hovers at the floor; read by runtime.service.
+# above min_free_disk_mb so the fence does not flap while free space hovers at the floor; below it the API builds no
+# past day but the newest ahead of its first pick (api/warm.py); read by runtime.service and the api server.
 disk_clear_free_mb = 3072
 # Free disk space on the data_dir volume, megabytes, below which the watchdog alerts disk-low (once, and once more
 # below min_free_disk_mb) at any hour, long before a full disk stops the bot (2026-11-19 it crashed at 0 bytes free);

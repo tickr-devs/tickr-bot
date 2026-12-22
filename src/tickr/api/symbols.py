@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -27,6 +27,7 @@ from typing import Any
 
 from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
+from tickr.api.flow import UniverseOutcome
 from tickr.api.reasons import TENTH_EXPONENT
 from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_text
 from tickr.data.capture import DISCOVERY_FILE, CaptureError
@@ -230,9 +231,21 @@ class DiscoveryFolded:
                                self.as_of)
 
 
+def _universe(raw: dict[str, Any]) -> dict[str, UniverseOutcome]:
+    """What one pass record says of the universe filter, per symbol it names."""
+    at = _time(raw["finished_at"], "finished_at")
+    found = {i["symbol"]: UniverseOutcome(None, at) for i in raw["instruments"]}
+    found.update((r["symbol"], UniverseOutcome(f"{r['cause']}: {r['measured']}", at))
+                 for r in raw["rejections"] if _DROPPED_AT[r["stage"]] is S.UNIVERSE)
+    return found
+
+
 class DiscoveryDay:
     """The fold of one day's `discovery.jsonl`, read incrementally (see the module docstring).
-    A file that is replaced, shrinks or is archived is read anew. Raises CaptureError."""
+    A file that is replaced, shrinks or is archived is read anew. Raises CaptureError.
+
+    The universe outcomes (`universe`, GET /flow) are folded apart from the rest (`read`), so a
+    field only GET /symbols and /movers need never takes GET /flow down."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -243,6 +256,8 @@ class DiscoveryDay:
         self._offset = 0
         self._lines = 0
         self._day = DiscoveryFolded()
+        self._refused: str | None = None  # why `_day` cannot be served
+        self._universe: dict[str, UniverseOutcome] = {}  # of the latest pass naming the symbol
 
     def release_past(self) -> None:
         """Drop the fold of a past day's file (one read without `open_tail`); today's is kept."""
@@ -254,19 +269,33 @@ class DiscoveryDay:
         if path is None:
             return DiscoveryFolded()
         with self._lock:
-            try:
-                path = existing(path) or path
-                stat = path.stat()
-                identity = (str(path), stat.st_dev, stat.st_ino, open_tail)
-                if identity != self._identity or stat.st_size < self._offset:
-                    self._reset(identity)
-                self._read(path, open_tail)
-            except OSError as exc:
-                raise CaptureError(f"capture file unreadable ({type(exc).__name__})") from exc
-            except CaptureError:
-                self._reset(None)
-                raise
+            self._refresh(path, open_tail)
+            if self._refused is not None:
+                raise CaptureError(self._refused)
             return self._day.snapshot()  # requests run on threads: never hand out the live fold
+
+    def universe(self, path: Path | None, open_tail: bool) -> Mapping[str, UniverseOutcome]:
+        """The universe filter's answer of the latest pass that named each symbol."""
+        if path is None:
+            return {}
+        with self._lock:
+            self._refresh(path, open_tail)
+            return dict(self._universe)
+
+    def _refresh(self, path: Path, open_tail: bool) -> None:
+        """Fold what the file gained since the last read. Called with the lock held."""
+        try:
+            path = existing(path) or path
+            stat = path.stat()
+            identity = (str(path), stat.st_dev, stat.st_ino, open_tail)
+            if identity != self._identity or stat.st_size < self._offset:
+                self._reset(identity)
+            self._read(path, open_tail)
+        except OSError as exc:
+            raise CaptureError(f"capture file unreadable ({type(exc).__name__})") from exc
+        except CaptureError:
+            self._reset(None)
+            raise
 
     def _read(self, path: Path, open_tail: bool) -> None:
         if path.name.endswith(GZ_SUFFIX):  # archived: read once, never appended to
@@ -291,9 +320,16 @@ class DiscoveryDay:
         if not text.strip():
             return
         try:
-            self._day.fold(json.loads(text))
+            raw = json.loads(text)
+            self._universe.update(_universe(raw))
         except (ValueError, TypeError, KeyError) as exc:
             raise CaptureError(f"line {self._lines}: {safe_cause(exc)}") from exc
+        if self._refused is not None:
+            return
+        try:
+            self._day.fold(raw)
+        except (ValueError, TypeError, KeyError) as exc:
+            self._refused = f"line {self._lines}: {safe_cause(exc)}"
 
 
 def _decision_state(record: DecisionRecord, places: int) -> _Outcome:

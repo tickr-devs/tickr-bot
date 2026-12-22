@@ -24,7 +24,11 @@ price-action-v1/v3) gets one `SymbolSeries` per symbol, built once from the prio
 with each new bar; a source that says an earlier bar changed (a repaired hole) starts it again from
 that base. The context then carries the series and its latest bars, not the whole history. A
 strategy that reads no series gets the history and the session's bars, as a bar list, with the
-history read every minute. Symbols evaluated on neither of the last two minutes are forgotten. As
+history read every minute. A symbol's series is kept for the whole trading day, also while it is
+not a candidate (about 15 KB for price-action-v3, beside its base: its running values and short
+bar tails), so every symbol evaluated that day keeps both; one that comes back reads
+on from where it was, with only the bars it missed built and folded, not its whole session again.
+A bar list (no series) of a symbol evaluated on neither of the last two minutes is forgotten. As
 with any read, completeness trusts the local clock: a bar the provider publishes late is absent, and
 the strategy decides on the previous bar. The symbols go in groups of `[market_data]
 symbols_per_pass` (positions first), each group's reads before its decisions, so a position never
@@ -155,8 +159,9 @@ class _Kept:
     (`base`: built once from the prior-session history and never appended; `series`: the base
     with the session's bars) or, for a strategy that reads no series, the session's bars.
     `waiting` holds the session's bars read before the base exists (its history not read yet).
-    The base serves every window of its trading day: a symbol idle for two minutes keeps only
-    it, so history is read and folded once a day per symbol, however often it comes back."""
+    The base serves every window of its trading day and the series every minute of its window:
+    a symbol away for minutes keeps both, so history is read and folded once a day per symbol
+    and each session bar once, however often it comes back."""
 
     session_open: datetime
     revision: int = -1
@@ -611,11 +616,11 @@ class Evaluator:
         return type(read.error).__name__, None
 
     def _forget_series(self, bar_start: datetime) -> None:
-        """Bound what a symbol evaluated on neither of the two minutes before `bar_start`
-        keeps: its base only (a few kilobytes, built from history it never reads again this
-        trading day; a symbol that comes back folds the session's bars into a copy of it), or
-        nothing when it has none (a bar list: built again from its history). Every symbol of
-        an earlier trading day is dropped."""
+        """Bound what is kept: every symbol of an earlier trading day is dropped, and so is a
+        symbol without a base evaluated on neither of the two minutes before `bar_start` (a bar
+        list: built again from its history). A symbol with a base keeps it and its series all
+        day (module text): a series holds its running values and short bar tails, about 15 KB
+        for price-action-v3 beside the base, and a symbol that comes back reads on from it."""
         since = bar_start - 2 * M1
         today = bar_start.astimezone(NEW_YORK).date()
         for symbol, kept in list(self._kept.items()):
@@ -625,8 +630,8 @@ class Evaluator:
                 continue
             elif kept.base is None:
                 del self._kept[symbol]
-            elif kept.series is not None:
-                self._kept[symbol] = _Kept(kept.session_open, base=kept.base)
+            else:
+                kept.fresh = ()  # the bars of its last read: the observers had them
 
     def _evaluate(self, symbol: str, kept: _Kept, history: SessionHistory | None,
                   position: PositionView | None, now: datetime,
