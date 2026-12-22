@@ -51,7 +51,7 @@ Minute index m counts from 04:00 New York, as in the training.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol
 
 from tickr.model import features as base
 from tickr.model.errors import ModelRefused
@@ -73,7 +73,6 @@ TAPE_VALUES = ("open", "high", "low", "close", "volume")  # a tape's numbers per
 FRAME_VALUES = ("volume", "open", "close", "high", "low")
 
 
-@runtime_checkable
 class BarTape(Protocol):
     """The bot's own full-market bar tape as the features read it
     (`tickr.runtime.massive_bars.StreamBars`): numbers per symbol, no frame of the whole day.
