@@ -163,8 +163,9 @@ def test_two_bars_stamped_in_one_evening_are_both_kept_for_the_chart_to_refuse()
      SETTLED),
     # stamped two days back, not in the day before
     ([*SETTLED, datetime(2026, 12, 5, 2, 0, tzinfo=UTC)], END, SETTLED),
-    # not the newest bar: today's own bar at midnight came after it
+    # a settled midnight bar of the same date wins over the evening stamp, in either order
     ([SETTLED[0], OPEN_DAY, MONDAY_MIDNIGHT], END, [SETTLED[0], MONDAY_MIDNIGHT]),
+    ([SETTLED[0], MONDAY_MIDNIGHT, OPEN_DAY], END, [SETTLED[0], MONDAY_MIDNIGHT]),
 ])
 def test_a_daily_bar_not_at_new_york_midnight_is_otherwise_left_out(rows, end, kept):
     assert daily([row(d) for d in rows], end) == kept
