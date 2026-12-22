@@ -184,6 +184,11 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     # the regular session alone and flattens it before 16:00.
     text = _set_line(text, "premarket_enabled", "false")
     text = _set_line(text, "postmarket_enabled", "false")
+    # The copied environment keeps a choice file and handle key of its own: the config refuses
+    # two environments sharing one.
+    table = re.sub(r'^(account_choice_file|account_handle_key_file) = "[^"]*"',
+                   lambda m: f'{m[1]} = "{scenario.environment}-{DEMO_ACCOUNT_FILES[m[1]]}"',
+                   table, flags=re.MULTILINE)
     text += (f"\n# Copy for `tickr demo`.\n[environments.{scenario.environment}]\n"
              f"{table.split(chr(10), 1)[1]}"
              f"\n# Copy for `tickr demo`.\n[brokers.{broker}.{scenario.environment}]\n"
@@ -193,6 +198,11 @@ def build_folder(repo: Path, scenario: Scenario) -> Path:
     if not (cfg.root / cfg.run.data_dir).resolve().is_relative_to(root):
         raise DemoRefused("the demo data_dir is outside the demo folder")
     return path
+
+
+# The demo environment's own account files, named after it like the real ones in bot.toml.
+DEMO_ACCOUNT_FILES = {"account_choice_file": "account-choice.json",
+                      "account_handle_key_file": "account-handle.key"}
 
 
 def _unreachable(text: str) -> str:

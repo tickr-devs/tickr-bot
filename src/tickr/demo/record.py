@@ -82,6 +82,8 @@ XZ_PRESET = 9  # xz compression level of the file (the most; it is written once 
 SECONDS_PER_MINUTE = 60
 OK = 200
 ACCEPTED = 202
+# The handle of a choose-account the demo sends: no account is listed there, so it is refused.
+DEMO_ACCOUNT = "0" * 64
 # Chart ranges and their intervals the apps offer (TickrKit ChartRange.intervals).
 CHART_PAIRS = (
     (ChartRange.D1, (ChartInterval.M1, ChartInterval.M5, ChartInterval.M30, ChartInterval.H1)),
@@ -406,8 +408,8 @@ class Sampler:
                      step: timedelta) -> list[tuple[datetime, str, dict[str, str]]]:
         """When to send each command the apps can send (TickrKit OperatorCommand), so each meets
         the state it is shown in: from the cycle's start (flat) the entry stop, cancel, the
-        flatten of each symbol the cycle never holds and a sold-by-hand of the first of them
-        (refused); the flatten of each held symbol a step after
+        flatten of each symbol the cycle never holds, a sold-by-hand of the first of them and a
+        choose-account (both refused); the flatten of each held symbol a step after
         it is first held (as in the recorded run, which this one repeats until then); in the
         next cycle, once its first position is held, flatten all, emergency and stop-bot last."""
         flatten = next(p for p, k in COMMAND_ROUTES.items() if k is CommandKind.FLATTEN)
@@ -421,6 +423,8 @@ class Sampler:
                 late.insert(0, (path, {}))
             elif kind is CommandKind.SOLD_BY_HAND:  # refused: nothing is sold by hand here
                 early += [(path, {"symbol": s}) for s in self.symbols if s not in held][:1]
+            elif kind is CommandKind.CHOOSE_ACCOUNT:  # refused: the demo lists no accounts
+                early.append((path, {"account": DEMO_ACCOUNT}))
             elif kind is CommandKind.STOP_BOT:
                 late.append((path, {}))
             elif kind is CommandKind.EMERGENCY:

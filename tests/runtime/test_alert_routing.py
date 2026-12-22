@@ -39,7 +39,7 @@ def test_every_alert_at_once_fence_and_order_conflict_is_locked():
 
 def test_security_and_risk_alerts_are_locked():
     assert {AlertKind.API_CREDENTIALS_UNEXPECTED, AlertKind.REMOTE_AUTH_BLOCKED,
-            AlertKind.RISK_COMMAND_USED} <= LOCKED
+            AlertKind.RISK_COMMAND_USED, AlertKind.AUTH_AUTHORITY} <= LOCKED
 
 
 def test_every_kind_has_a_group_and_only_locked_kinds_are_critical():

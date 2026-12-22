@@ -1,17 +1,21 @@
-"""The apps' live socket: one WebSocket on the remote port, `GET /live` (docs/api.md "Live socket").
+"""The live socket of the apps and the site's Bot page: one WebSocket on the remote port,
+`GET /live` (docs/api.md "Live socket").
 
 The socket carries the API's own routes, not documents of its own. An app sends a `request`
 frame (method, path with its query, optional Idempotency-Key, optional JSON body) and gets a
 `reply` with the status and the JSON body the route would have answered over HTTP; it sends a
 `watch` frame naming GET routes, and gets a `doc` with a route's answer whenever that answer
-changed. Each route runs through the request handler's own code (api/server.py
-`_live_call`), so validation, idempotency and documents have one implementation.
+changed, or, when it asked for patches, a `patch` with only what changed in it. Each route runs
+through the request handler's own code (api/server.py `_live_call`), so validation, idempotency
+and documents have one implementation.
 
 Authentication happens once, on the upgrade, through the handler's own checks. While the
 socket is open, `authorize` (the same checks with the upgrade's headers) runs before every
 command and every `[api] live_auth_recheck_seconds` while it only reads; a refusal closes the
 socket. The socket closes with 4401 when the access token it was opened with expires: the app
 renews over HTTP and opens a new one. No credential is ever read from a frame.
+The tickr.bot site's page opens the same socket with its session cookie (api/websession.py); it is
+served fewer routes and has no access token, so its session's end is found by that recheck.
 
 Every watched route is built again at its pace whatever its files say, so an answer that depends
 on the clock (a stale status) changes on time, and a failed build is sent too (a `doc` with the
@@ -51,7 +55,7 @@ from websockets.http11 import Request
 from websockets.protocol import State
 from websockets.server import ServerProtocol
 
-from tickr.api import contract
+from tickr.api import contract, livepatch
 from tickr.api.causes import safe_cause
 from tickr.api.contract import ContractError, LiveMethod
 
@@ -132,7 +136,9 @@ class Peer:
 
     `call(method, target, key, body)` runs one route as the handler would; `authorize()` runs
     the handler's checks again with the upgrade's headers (None: still allowed);
-    `readable(target)` / `writable(method, path)` say whether the socket serves a route."""
+    `readable(target)` / `writable(method, path)` say whether the socket serves a route;
+    `yields`: it gives its place to an app's socket when every place is taken (the site's page,
+    which only reads, while an app commands the bot over its socket)."""
 
     device: str
     access_expires_at: datetime | None
@@ -140,6 +146,7 @@ class Peer:
     authorize: Callable[[], Closing | None]
     readable: Callable[[str], bool]
     writable: Callable[[str, str], bool]
+    yields: bool = False
 
 
 class Registry:
@@ -152,13 +159,19 @@ class Registry:
 
     def admit(self, connection: Connection) -> str | None:
         """Count `connection` in (None), or the cause it is refused: every socket is in use.
-        Over the per-device cap the device's oldest socket is closed (4409) to make room."""
+        Over the per-device cap the device's oldest socket is closed (4409) to make room; with
+        every place taken, the oldest socket that yields is, for one that does not."""
         with self._lock:
             mine = [c for c in self._open if c.device == connection.device]
             while mine and len(mine) >= self._settings.max_sockets_per_device:
                 oldest = mine.pop(0)
                 self._open.remove(oldest)
                 oldest.close_soon(Closing(REPLACED, "replaced by a newer socket of this device"))
+            if len(self._open) >= self._settings.max_sockets and not connection.peer.yields:
+                page = next((c for c in self._open if c.peer.yields), None)
+                if page is not None:
+                    self._open.remove(page)
+                    page.close_soon(Closing(REPLACED, "its place went to an app's socket"))
             if len(self._open) >= self._settings.max_sockets:
                 return "every live socket is in use; try again later"
             self._open.append(connection)
@@ -187,6 +200,7 @@ class _Watch:
     name: str
     path: str
     sha256: str | None = None  # of the last answer sent (or the app's `have`)
+    sent: Answer | None = None  # the last answer sent, kept to patch it (only with patches on)
     rev: int = 0
     built_at: datetime | None = None  # end of the last completed build, whatever its status
     due: float = 0.0  # monotonic time of the next build
@@ -197,12 +211,22 @@ def _sha(answer: Answer) -> str:
     return hashlib.sha256(str(answer.status).encode() + b"\n" + answer.body).hexdigest()
 
 
-def _frame(head: dict[str, Any], body: bytes | None = None) -> str:
-    """One JSON frame; `body`, a route's JSON answer, goes in as it is under "body"."""
+def _change(old: Answer | None, new: Answer) -> bytes | None:
+    """What changed from `old` to `new` (api/livepatch.py), or None when the whole answer is to
+    be sent: no answer to change, another status, or a change no shorter than the answer."""
+    if old is None or old.status != new.status:
+        return None
+    change = livepatch.difference(json.loads(old.body), json.loads(new.body))
+    text = json.dumps(change, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return text if change is not None and len(text) < len(new.body) else None
+
+
+def _frame(head: dict[str, Any], body: bytes | None = None, key: str = "body") -> str:
+    """One JSON frame; `body`, a route's JSON answer, goes in as it is under `key`."""
     text = json.dumps(head, ensure_ascii=False, separators=(",", ":"))
     if body is None:
         return text
-    return f'{text[:-1]},"body":{body.decode("utf-8")}}}'
+    return f'{text[:-1]},"{key}":{body.decode("utf-8")}}}'
 
 
 class Connection:
@@ -222,6 +246,7 @@ class Connection:
         self._write_lock = threading.Lock()  # the protocol object and the socket's writes
         self._state_lock = threading.Lock()  # the watches
         self._watches: dict[str, _Watch] = {}
+        self._patches = False  # whether the last watch frame asked for patches
         self._closing: Closing | None = None
         self._closed = False
         self._ended: str | None = None  # why the socket ended, for its one log line
@@ -274,6 +299,14 @@ class Connection:
         except OSError:
             pass
 
+    def _authorize(self) -> Closing | None:
+        """The device checked again (None: still allowed). A check that ran while the server
+        ended the socket's token (a refresh, a sign-out) sees that change only as a token that
+        is no longer the device's; the close the server asked for names the actual cause, so
+        it wins."""
+        refused = self.peer.authorize()
+        return None if refused is None else (self._closing or refused)
+
     def _close(self, closing: Closing) -> None:
         self._end(f"bot closed {closing.code}: {closing.reason}")
         with self._write_lock:
@@ -299,7 +332,7 @@ class Connection:
             "access_expires_at": (None if self.peer.access_expires_at is None
                                   else contract.format_time(self.peer.access_expires_at)),
             "beat_seconds": format(self.settings.beat_seconds, "f"),
-            "silent_seconds": format(self.settings.silent_seconds, "f")}))
+            "silent_seconds": format(self.settings.silent_seconds, "f"), "patches": True}))
         try:
             while not self._closed:
                 if self._closing is not None:
@@ -316,7 +349,7 @@ class Connection:
                     break
                 if now >= next_check:
                     next_check = now + float(self.settings.auth_recheck_seconds)
-                    refused = self.peer.authorize()
+                    refused = self._authorize()
                     if refused is not None:
                         self._close(refused)
                         break
@@ -443,7 +476,7 @@ class Connection:
             self._reply(request.id, Answer(404, _error(
                 "not_found", f"{request.method.value} {route} is not served on the live socket")))
             return None
-        refused = self.peer.authorize()  # every command is checked at the moment it arrives
+        refused = self._authorize()  # every command is checked at the moment it arrives
         if refused is not None:
             return refused
         self._reply(request.id, self.peer.call(request.method.value, request.path, request.key,
@@ -488,6 +521,10 @@ class Connection:
                     watch.sha256 = item.have.sha256
                 kept[item.watch] = watch
             self._watches = kept
+            self._patches = frame.patches
+            if not frame.patches:
+                for watch in kept.values():
+                    watch.sent = None  # nothing is patched, so no answer is kept
         self._reply(frame.id, Answer(200, b"{}"))
         self._wake()
 
@@ -514,21 +551,28 @@ class Connection:
             answer = Answer(500, _error("internal", type(exc).__name__))
         digest = _sha(answer)
         with self._state_lock:
-            watch.running = False
             watch.built_at = self.clock()
             watch.due = self.monotonic() + self.settings.pace(watch.path)
             if self._watches.get(watch.name) is not watch:
                 return  # dropped from the watch set while it was being built
             changed = digest != watch.sha256
+            base, before = watch.sha256, watch.sent  # `sent` is None while patches are off
             if changed:
                 watch.sha256 = digest
+                watch.sent = answer if self._patches else None
                 watch.rev += 1
             head = {"type": "doc", "watch": watch.name, "rev": watch.rev,
                     "status": answer.status, "built_at": contract.format_time(watch.built_at),
                     "sha256": digest}
         if changed:
             self._failed("build", watch.path, answer)
-            self.send_text(_frame(head, answer.body))
+            change = _change(before, answer)
+            if change is None:
+                self.send_text(_frame(head, answer.body))
+            else:
+                self.send_text(_frame({**head, "type": "patch", "base": base}, change, "change"))
+        with self._state_lock:
+            watch.running = False  # only now: the next answer is sent after this one, its base
         self._wake()  # the loop's next wait depends on this watch's new due time
 
     def _beat(self) -> None:

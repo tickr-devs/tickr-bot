@@ -25,6 +25,7 @@ SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
+PLAIN_FILE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$")  # one file name, no folder
 
 
 class ConfigError(ValueError):
@@ -138,9 +139,11 @@ class SessionConfig:
     extended_stop_confirm_checks: int
     extended_stop_trails: bool
     extended_watch_max_gap_seconds: Decimal
+    handover_max_unwatched_seconds: Decimal
     extended_blind_seconds: Decimal
     extended_stream_down_blind_seconds: Decimal
     extended_liveness_seconds: Decimal
+    extended_exit_max_spread_ratio: Decimal
     watch_prints_max: int
     extended_exit_offset_percent: Decimal
     extended_exit_offset_step_percent: Decimal
@@ -338,6 +341,7 @@ class ApiConfig:
     demo_port: int
     status_file: str
     account_file: str
+    broker_accounts_file: str  # broker-accounts-v1, relative to data_dir
     account_stale_seconds: Decimal
     commands_dir: str
     status_stale_seconds: Decimal
@@ -550,6 +554,8 @@ class MassiveConfig:
     stream_max_message_bytes: int
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
+    stream_refused_retry_seconds: Decimal
+    stream_refused_retry_max_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
     bars_before_lookback_days: int
@@ -631,6 +637,7 @@ class RuntimeConfig:
     server_restart_request_file: str
     server_start_request_file: str
     evaluation_budget_seconds: Decimal
+    evaluation_slice_seconds: Decimal
     discovery_stop_seconds: Decimal
     stop_marker_file: str
     preflight_result_file: str
@@ -708,6 +715,12 @@ class EnvironmentConfig:
     # Name of the env variable holding the credential generation this process was started with
     # (a counter, not a credential); read by the trading gate when credential_state_file is set.
     generation_variable: str
+    # The broker account the operator chose in the app (broker/choice.py): a keyed digest of
+    # it, never its id, relative to [run] data_dir; written by the bot, read at its start.
+    account_choice_file: str
+    # This bot's random key the account digests are keyed by (broker/choice.py), relative to
+    # [run] data_dir; made once by the broker adapter at the start.
+    account_handle_key_file: str
 
 
 @dataclass(frozen=True)
@@ -729,6 +742,8 @@ class WebullConnectionConfig:
     http_read_timeout_seconds: int
     token_check_duration_seconds: int
     token_check_interval_seconds: int
+    follow_account_class: bool
+    account_relist_seconds: int
     open_orders_max_pages: int
     history_max_pages: int
     cash_activities_max_pages: int
@@ -915,6 +930,9 @@ def build_brokers(raw: Any, environments: dict[str, EnvironmentConfig],
                                   f"[environments.{env_name}] trades with {name}")
             connections[env_name] = build_section(f"brokers.{name}.{env_name}",
                                                   rest.pop(env_name), WebullConnectionConfig)
+            if connections[env_name].account_relist_seconds < 1:
+                raise ConfigError(f"[brokers.{name}.{env_name}] account_relist_seconds must "
+                                  "be at least 1")
         if stray := sorted(k for k in rest if isinstance(rest[k], dict)):
             raise ConfigError(f"[brokers.{name}] has tables for no environment trading with "
                               f"it: {', '.join(stray)}")
@@ -980,12 +998,18 @@ def check_extended_sessions(session: SessionConfig) -> None:
     if not 0 < session.extended_watch_max_gap_seconds < session.extended_blind_seconds:
         raise ConfigError("[session] needs 0 < extended_watch_max_gap_seconds < "
                           "extended_blind_seconds")
+    if not 0 < session.handover_max_unwatched_seconds:
+        raise ConfigError("[session] handover_max_unwatched_seconds must be above 0")
     if not (0 < session.extended_exit_offset_percent <= session.extended_exit_max_offset_percent
             < 100):
         raise ConfigError("[session] needs 0 < extended_exit_offset_percent <= "
                           "extended_exit_max_offset_percent < 100")
     if session.extended_liveness_seconds <= 0:
         raise ConfigError("[session] extended_liveness_seconds must be above 0")
+    if not (max(session.premarket_max_spread_ratio, session.postmarket_max_spread_ratio)
+            <= session.extended_exit_max_spread_ratio < 1):
+        raise ConfigError("[session] extended_exit_max_spread_ratio must be at least both "
+                          "windows' max_spread_ratio and below 1")
     if session.watch_prints_max < 1:
         raise ConfigError("[session] watch_prints_max must be at least 1")
     if session.regular_trail_min_step_percent <= 0:
@@ -1056,9 +1080,18 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     }
 
     for name, env in environments.items():
+        for key in ("account_choice_file", "account_handle_key_file"):
+            if not PLAIN_FILE.match(getattr(env, key)):
+                raise ConfigError(f"[environments.{name}] {key} must be one plain file name in "
+                                  "the data folder")
         if env.broker not in BROKER_PROBES:
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
                               f"{', '.join(BROKER_PROBES)}")
+    files = [f for env in environments.values()
+             for f in (env.account_choice_file, env.account_handle_key_file)]
+    if len(set(files)) != len(files):
+        raise ConfigError("[environments.*] account_choice_file and account_handle_key_file must "
+                          "name a file of their own for each environment")
     brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:
@@ -1150,6 +1183,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if (massive.http_timeout_seconds < 1 or massive.page_limit < 1 or massive.max_pages < 1
             or massive.stream_max_message_bytes < 1 or massive.stream_reconnect_seconds <= 0
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
+            or massive.stream_refused_retry_seconds <= 0
+            or massive.stream_refused_retry_max_seconds < massive.stream_refused_retry_seconds
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
@@ -1168,7 +1203,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
-                          "stream_ack_timeout_seconds not below 0, stock_types not empty, "
+                          "stream_ack_timeout_seconds not below 0, stream_refused_retry_seconds "
+                          "above 0 and stream_refused_retry_max_seconds not below it, "
+                          "stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
@@ -1244,6 +1281,14 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if risk.max_working_entries < 1:
         raise ConfigError("[risk] max_working_entries must be at least 1")
     check_extended_sessions(built["session"])
+    run, session = built["runtime"], built["session"]
+    if not 0 < run.evaluation_slice_seconds:
+        raise ConfigError("[runtime] evaluation_slice_seconds must be above 0")
+    if (run.evaluation_slice_seconds + built["orders"].detail_poll_seconds
+            >= session.extended_watch_max_gap_seconds):
+        raise ConfigError("[runtime] evaluation_slice_seconds plus [orders] detail_poll_seconds "
+                          "must be below [session] extended_watch_max_gap_seconds (a watched "
+                          "trade is checked once per loop pass)")
     if risk.max_entry_rest_bars < 1:
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
     if risk.entry_snapshot_interval_seconds <= 0:

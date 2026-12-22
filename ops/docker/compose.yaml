@@ -248,3 +248,6 @@ services:
               "--out", "/app/${TICKR_NIGHTLY_OUT:?run render-systemd and load its limits.env}",
               "--seed", "/app/${TICKR_NIGHTLY_SEED:?run render-systemd and load its limits.env}"]
     restart: "no"
+    # When the host runs out of memory the kernel kills this job before the bot, like the API: it
+    # keeps its finished steps and goes on the next night.
+    oom_score_adj: 1000

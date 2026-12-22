@@ -24,7 +24,7 @@ from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData, QuoteSource
 from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
-from tickr.engine.core import ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
+from tickr.engine.core import GONE_CLOSED, ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
     ManualRefused,
@@ -155,7 +155,7 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
     def token_pending() -> None:
         print(f"waiting: {token_pending_text(cfg)}", file=sys.stderr, flush=True)
 
-    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=token_pending)
+    return registry.adapter(cfg).chosen_broker(cfg, token_pending)
 
 
 @dataclass(frozen=True)
@@ -591,12 +591,13 @@ def _probe_tradability(args: argparse.Namespace) -> int:
     return code
 
 
-def _configured_trade_events_source(cfg: config_module.Config) -> Any:
-    return registry.adapter(cfg).trade_events_source_from_config(cfg)
+def _configured_trade_events_source(cfg: config_module.Config, broker: Any = None) -> Any:
+    return registry.adapter(cfg).trade_events_source_from_config(cfg, broker)
 
 
-# Replaced in tests with a fake event source.
-TRADE_EVENTS_SOURCE: Callable[[config_module.Config], Any] = _configured_trade_events_source
+# Replaced in tests with a fake event source. The run passes its broker (whose account the
+# events then name); the events probe passes none.
+TRADE_EVENTS_SOURCE: Callable[..., Any] = _configured_trade_events_source
 
 
 def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventWakes | None:
@@ -605,7 +606,7 @@ def _trade_event_wakes(cfg: config_module.Config, engine: Engine) -> TradeEventW
     credential leaves the bot to polling alone."""
     if not cfg.orders.trade_event_wakes:
         return None
-    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg), engine.wake_detail,
+    return TradeEventWakes(lambda: TRADE_EVENTS_SOURCE(cfg, engine.broker), engine.wake_detail,
                            connect_seconds=float(cfg.orders.event_wake_connect_seconds),
                            reconnect_seconds=float(cfg.orders.event_wake_reconnect_seconds))
 
@@ -879,6 +880,23 @@ def _resolve_order(args: argparse.Namespace) -> int:
     return 0
 
 
+def _close_gone(args: argparse.Namespace) -> int:
+    # No recovery first, as resolve-order: its step would protect the shares the records
+    # still expect.
+    with _engine(args.config, opens_trades=False, recover=False) as engine:
+        code = 0
+        for trade_id in args.trade_ids:
+            refused = engine.close_gone(trade_id)
+            if refused is not None:
+                print(f"refused {trade_id}: {refused}", file=sys.stderr)
+                code = 1
+                continue
+            print(f"closed {trade_id} as {GONE_CLOSED}")
+        for name, cause in sorted(engine.fences().items()):
+            print(f"fence {name}: {cause}")
+    return code
+
+
 def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                inbox: StreamInbox, calendar: SessionCalendar | None,
                last_broker_read_at: Callable[[], datetime | None],
@@ -913,7 +931,8 @@ def _evaluator(cfg: config_module.Config, engine: Engine, source: MarketData,
                      versions=lambda c: settings_version.for_active(c, loaded.values))
     evaluator = Evaluator(engine, cfg, source, strategy=loaded.strategy, desk=desk,
                           history=HistoryReader.from_config(cfg, source, calendar),
-                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN)
+                          inbox=inbox, calendar=calendar, now=NOW, spawn=DISCOVERY_SPAWN,
+                          monotonic=MONOTONIC)
     try:
         shadows = load_observers(cfg)
     except ObserverError as exc:
@@ -1295,6 +1314,10 @@ def main(argv: list[str] | None = None) -> int:
                              "read can settle and close its trade (docs/operations.md)")
     resolve.add_argument("order_id", help="the client order id the order-conflict, "
                          "order-missing or status-unknown fence names")
+    gone = sub.add_parser("close-gone", help="with the bot stopped: close open trades whose "
+                          "shares and orders the broker's traded account does not hold or know "
+                          "(a paper account's reset) (docs/operations.md)")
+    gone.add_argument("trade_ids", nargs="+", help="the open trades to close, e.g. t232")
     sub.add_parser("clear-stop", help="allow starts again after an operator stop-bot command")
     sub.add_parser("probe-news-delay", help="read-only, runs until Ctrl-C: polls Massive news, "
                    "Benzinga news and earnings and records each record's receipt time "
@@ -1357,6 +1380,8 @@ def main(argv: list[str] | None = None) -> int:
             return _clear_fence(args)
         if args.command == "resolve-order":
             return _resolve_order(args)
+        if args.command == "close-gone":
+            return _close_gone(args)
         if args.command == "clear-stop":
             return _clear_stop(args.config)
         if args.command == "check-config":

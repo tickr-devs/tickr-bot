@@ -14,8 +14,20 @@ from tickr import config
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData, MarketDataError, ScreenerKind, ScreenerRow
-from tickr.data.history import HistoryRead, HistoryReader, HistorySettings, HistoryUnavailable
+from tickr.data.base import (
+    FakeMarketData,
+    MarketDataError,
+    ScreenerKind,
+    ScreenerRow,
+    SymbolReadsRefused,
+)
+from tickr.data.history import (
+    HistoryCause,
+    HistoryRead,
+    HistoryReader,
+    HistorySettings,
+    HistoryUnavailable,
+)
 from tickr.engine.core import Engine
 from tickr.observers.log import DecisionLog
 from tickr.research.records import Admission as RecordAdmission
@@ -320,12 +332,17 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
     rig.evaluator = restarted(rig)  # the budget comes back from the journal row too
     rig.evaluator.strategy = rig.strategy
     rig.now += timedelta(seconds=20)
+    # After the restart the minute's positions' phase runs first (today's room), then the
+    # remainder with its own minute's room.
     rig.evaluator.tick(Market(list(BREAKOUT)))
-    assert [c.loss_budget_usd for c in rig.strategy.seen] == [D(50), D(50), D(50)]
+    rig.evaluator.tick(Market(list(BREAKOUT)))
+    assert [(c.symbol, c.loss_budget_usd) for c in rig.strategy.seen] == [
+        ("ABC", D(50)), ("ABC", D(20)), ("DEF", D(50)), ("GHI", D(50))]
     assert evaluation.daily_loss_room(rig.engine, CFG, rig.now) == D(20)  # not used late
     rig.evaluator.desk.log.close()
     late = load_records([rig.dir / MONDAY.isoformat() / "decisions.jsonl"])
-    assert [(r.symbol, r.decision.quantity, r.admission) for r in late] == [
+    assert [(r.symbol, r.decision.quantity, r.admission) for r in late if r.symbol != "ABC"
+            or r.admission == "taken"] == [
         ("ABC", D(10), "taken"), ("DEF", D(10), "not_evaluated"),
         ("GHI", D(10), "not_evaluated")]
 
@@ -334,14 +351,15 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
 def test_a_remainder_freed_after_the_next_bar_still_uses_its_own_bar(tmp_path):
     rig = breakout(tmp_path)
     protect(rig)
-    rig.now += timedelta(minutes=2)  # 09:37:20: the 09:35 bar has completed meanwhile
-    rig.evaluator.tick(Market(list(BREAKOUT)))
-    assert [c.bars[-1].start.strftime("%H:%M") for c in rig.strategy.seen[1:]] == [
-        "09:34", "09:34"]
-    rig.evaluator.tick(Market(list(BREAKOUT)))  # the next pass evaluates the current minute
+    rig.now += timedelta(minutes=2)  # 09:37:20: later bars have completed meanwhile
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # the new minute's position first
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the remainder, on its own bar
+    assert [(c.symbol, c.bars[-1].start.strftime("%H:%M")) for c in rig.strategy.seen[1:]] == [
+        ("ABC", "09:35"), ("DEF", "09:34"), ("GHI", "09:34")]
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the current minute's candidates
     assert records(rig) == [
-        ("ABC", "09:34", "taken"), ("DEF", "09:34", "not_evaluated"),
-        ("GHI", "09:34", "not_evaluated"), ("ABC", "09:35", "refused"),
+        ("ABC", "09:34", "taken"), ("ABC", "09:35", "refused"),
+        ("DEF", "09:34", "not_evaluated"), ("GHI", "09:34", "not_evaluated"),
         ("DEF", "09:35", "refused"), ("GHI", "09:35", "refused")]
 
 
@@ -351,12 +369,13 @@ def test_a_remainder_is_recorded_once_across_restarts(tmp_path):
     protect(rig)
     rig.evaluator = restarted(rig)  # restart before the remainder ran: it is not lost
     rig.now += timedelta(seconds=20)
-    rig.evaluator.tick(Market(list(BREAKOUT)))
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # the restarted minute's position first
+    rig.evaluator.tick(Market(list(BREAKOUT)))  # then the remainder
     rig.evaluator = restarted(rig)  # restart after: it is not run again
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(list(BREAKOUT)))
     assert [r[:2] for r in records(rig)] == [
-        ("ABC", "09:34"), ("DEF", "09:34"), ("GHI", "09:34"),
+        ("ABC", "09:34"), ("ABC", "09:34"), ("DEF", "09:34"), ("GHI", "09:34"),
         ("ABC", "09:35"), ("DEF", "09:35"), ("GHI", "09:35")]
 
 
@@ -397,7 +416,8 @@ class RefusingHistory:
 
 
 def test_history_refusal_is_recorded_once_a_day_and_the_strategy_still_decides(tmp_path):
-    history = RefusingHistory(HistoryUnavailable("ABC", "LOOKBACK", "no sessions in range"))
+    history = RefusingHistory(HistoryUnavailable("ABC", HistoryCause.LOOKBACK,
+                                                 "no sessions in range"))
     rig = Rig(tmp_path, history=history)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
@@ -458,6 +478,122 @@ def test_a_failed_history_read_stops_the_minute_and_is_retried(tmp_path, error):
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     assert [c.symbol for c in rig.strategy.seen] == ["ABC"]
+
+
+def test_one_symbols_refused_bars_read_never_stops_the_minute(tmp_path):
+    """The source refuses one symbol's own history answer: that symbol is decided without
+    prior sessions (its refusal journaled once), every other symbol of the minute is decided
+    with its history, and the next minute asks the refused symbol again."""
+    rig = Rig(tmp_path)
+    rig.evaluator.history = HistoryReader(rig.source, CALENDAR,
+                                          HistorySettings.from_config(CFG), tmp_path / "history")
+    symbols = [f"S{i:02d}" for i in range(25)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    healthy = rig.source.bars_before
+    asked: list[list[str]] = []
+
+    def one_refused(names, end, count):
+        asked.append(list(names))
+        rows = healthy([s for s in names if s != "S03"], end, count)
+        if "S03" not in names:
+            return rows
+        raise SymbolReadsRefused(rows, {"S03": "bars_backfill_failed: S03: http_failed"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    rig.evaluator.tick(Market(symbols))
+    assert rig.store.journal(EVALUATION_STOPPED) == []
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    seen = {c.symbol: len(c.prior_sessions) for c in rig.strategy.seen}
+    assert seen["S03"] == 0 and all(n > 0 for s, n in seen.items() if s != "S03")
+    (refused,) = rig.store.journal(HISTORY_REFUSED)
+    assert refused.body["symbol"] == "S03" and refused.body["cause"] == "BARS_REFUSED"
+    rig.source.bars_before = healthy  # type: ignore[method-assign]
+    rig.strategy.seen.clear()
+    rig.now += timedelta(minutes=1)
+    rig.evaluator.tick(Market(symbols))
+    assert [c.symbol for c in rig.strategy.seen] == symbols
+    assert all(len(c.prior_sessions) > 0 for c in rig.strategy.seen)  # S03 asked again
+    assert len(rig.store.journal(HISTORY_REFUSED)) == 1
+
+
+def test_a_lasting_refusal_after_a_refused_read_still_gets_its_row(tmp_path):
+    """BARS_REFUSED on one minute, a refusal kept all day on the next: two rows; the
+    lasting one is then not written again."""
+    answers = [HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.BARS_REFUSED, "http_status: 429"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13"),
+               HistoryUnavailable("ABC", HistoryCause.EMPTY_SESSION, "no bars on 2026-11-13")]
+
+    class Changing:
+        def prior_sessions(self, symbols, before, sessions):
+            return HistoryRead({}, {s: answers.pop(0) for s in symbols}, None, 1)
+
+    rig = Rig(tmp_path, history=Changing())
+    rig.symbol("ABC")
+    for _ in range(4):
+        rig.evaluator.tick(Market(["ABC"]))
+        rig.now += timedelta(minutes=1)
+    assert [r.body["cause"] for r in rig.store.journal(HISTORY_REFUSED)] == [
+        "BARS_REFUSED", "EMPTY_SESSION"]
+    assert len(rig.strategy.seen) == 4 and rig.store.journal(EVALUATION_STOPPED) == []
+
+
+def test_preload_keeps_a_symbol_whose_read_was_refused_queued_and_pauses(tmp_path):
+    rig = Rig(tmp_path)
+    for symbol in ("AAA", "BBB"):
+        rig.source.add_bars(prior_bars(symbol))
+    screener(rig, ["AAA", "BBB"])
+    healthy = rig.source.bars_before
+    refusing = [True]
+
+    def one_refused(names, end, count):
+        if not refusing[0] or "BBB" not in names:
+            return healthy(names, end, count)
+        rows = healthy([s for s in names if s != "BBB"], end, count)
+        raise SymbolReadsRefused(rows, {"BBB": "bars_backfill_failed: BBB: http_status 429"})
+
+    rig.source.bars_before = one_refused  # type: ignore[method-assign]
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)  # AAA loaded, BBB refused this read: kept queued, a pause
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 2, "loaded": 1, "refused": 0, "requests": 1, "queued": 1, "retry": 1}]
+    refusing[0] = False
+    rig.now += timedelta(seconds=float(CFG.market_data.history_preload_retry_seconds))
+    rig.evaluator.tick(market)  # the recorder's next round takes this pass
+    rig.evaluator.tick(market)
+    assert rig.store.journal(PRELOAD)[-1].body == {
+        "symbols": 1, "loaded": 1, "refused": 0, "requests": 1, "queued": 0}
+
+
+def test_preload_settles_a_cache_refusal_without_a_pause(tmp_path):
+    """An unreadable cache file is refused as CACHE on every ask (never fetched over): the
+    preload counts it refused, drops it from the queue and does not pause."""
+    rig = Rig(tmp_path)
+    rig.source.add_bars(prior_bars("AAA"))
+    screener(rig, ["AAA"])
+    reader = HistoryReader(rig.source, CALENDAR, HistorySettings.from_config(CFG),
+                           tmp_path / "history")
+    rig.evaluator.history = rig.evaluator.preload.history = reader
+    bad = reader._path(MONDAY, "AAA", CFG.market_data.history_sessions)  # noqa: SLF001
+    assert bad is not None
+    bad.parent.mkdir(parents=True, exist_ok=True)
+    bad.write_text("not a bar\n")
+    market = Market([], recorder=ScreenerRecorder(CFG, rig.source, None))
+    rig.now = datetime(2026, 11, 16, 9, 10, tzinfo=NEW_YORK)
+    rig.evaluator.tick(market)  # screeners
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    rig.now += timedelta(seconds=1)
+    rig.evaluator.tick(market)
+    assert [r.body for r in rig.store.journal(PRELOAD)] == [
+        {"symbols": 1, "loaded": 0, "refused": 1, "requests": 0, "queued": 0}]
+    assert rig.evaluator.preload._paused_until is None  # noqa: SLF001
 
 
 @pytest.mark.parametrize(("room", "budget"), [
@@ -539,6 +675,198 @@ def test_history_for_new_symbols_goes_twenty_per_request(tmp_path):
     rig.now += timedelta(minutes=1)
     rig.evaluator.tick(Market(symbols))
     assert len(bars_calls(rig, "bars_before")) == 4  # the next minute: history from memory
+
+
+class Ticking(Scripted):
+    """Each evaluation takes `cost` seconds of the rig's monotonic clock."""
+
+    def __init__(self, clock: list[float], cost: float) -> None:
+        super().__init__()
+        self.clock, self.cost = clock, cost
+
+    def evaluate(self, context: SymbolContext) -> Decision:
+        self.clock[0] += self.cost
+        return super().evaluate(context)
+
+
+def sliced(rig: Rig, cost: float) -> list[float]:
+    """The rig's evaluator timed by a clock each evaluation moves by `cost` seconds (a hair
+    more, so a whole group reaches the slice's end whatever the float sums)."""
+    clock = [0.0]
+    rig.strategy = Ticking(clock, cost * (1 + 1e-9))
+    rig.evaluator.strategy = rig.strategy
+    rig.evaluator.monotonic = lambda: clock[0]
+    return clock
+
+
+def test_candidates_go_in_slices_over_the_passes_of_their_minute(tmp_path):
+    rig = Rig(tmp_path)
+    symbols = [f"S{i:02d}" for i in range(45)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    # One group (symbols_per_pass, 20) fills the 2 s slice: each pass starts one group.
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    rig.evaluator.watch = {"S44"}
+    market = Market(symbols)
+    rig.evaluator.tick(market)
+    assert [c.symbol for c in rig.strategy.seen] == ["S44", *symbols[:20]]
+    rig.now += timedelta(seconds=3)  # the next pass, same minute
+    rig.evaluator.tick(market)
+    assert len(rig.strategy.seen) == 41
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(market)
+    # Every candidate once, in order; the WATCH symbol only in its own phase.
+    assert [c.symbol for c in rig.strategy.seen] == ["S44", *symbols[:44]]
+    assert rig.store.journal(EVALUATION_STOPPED) == []
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(market)  # nothing left this minute
+    assert len(rig.strategy.seen) == 45
+
+
+def test_candidates_a_minute_has_no_time_for_are_late_never_on_the_next_bar(tmp_path):
+    rig = Rig(tmp_path)
+    symbols = [f"S{i:02d}" for i in range(45)]
+    for symbol in symbols:
+        rig.symbol(symbol)
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    market = Market(symbols)
+    rig.evaluator.tick(market)
+    assert len(rig.strategy.seen) == 20
+    rig.now += timedelta(minutes=1)  # the next bar: its own list from the start
+    rig.evaluator.tick(market)
+    (late,) = rig.store.journal(EVALUATION_STOPPED)
+    assert late.body["stage"] == "candidates-late" and late.body["left"] == 25
+    assert [c.symbol for c in rig.strategy.seen[20:]] == symbols[:20]
+    assert {c.bars[-1].start.minute for c in rig.strategy.seen[:20]} == {34}
+    assert {c.bars[-1].start.minute for c in rig.strategy.seen[20:]} == {35}
+
+
+FORTY_FIVE = [f"S{i:02d}" for i in range(45)]
+
+
+def slicing(tmp_path: Path) -> Rig:
+    """45 candidates, one group (symbols_per_pass, 20) per 2 s slice; the first pass is done."""
+    rig = Rig(tmp_path)
+    for symbol in FORTY_FIVE:
+        rig.symbol(symbol)
+    sliced(rig, float(CFG.runtime.evaluation_slice_seconds) / CFG.market_data.symbols_per_pass)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert len(rig.strategy.seen) == 20
+    return rig
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_an_entry_in_a_later_slice_puts_aside_exactly_the_candidates_not_evaluated(tmp_path):
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen[20:]] == ["S20"]
+    (aside,) = rig.store.journal(EVALUATION_STOPPED)
+    assert (aside.body["stage"], aside.body["remaining"]) == ("protect-first", FORTY_FIVE[21:])
+    protect(rig)
+    # The remainder goes in slices too (S21..S40, then S41..S44); the candidates' own slices
+    # never resume.
+    for _ in range(3):
+        rig.now += timedelta(seconds=3)
+        rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen] == FORTY_FIVE  # each once, none lost
+    assert len(rig.engine.trades()) == 1
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+    stages = [(r.body["stage"], r.body.get("remaining")) for r in
+              rig.store.journal(EVALUATION_STOPPED)]
+    assert stages == [("protect-first", FORTY_FIVE[21:]), ("remainder-sliced", FORTY_FIVE[41:])]
+    assert [r[0] for r in records(rig)] == FORTY_FIVE
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_sliced_remainder_left_at_a_restart_is_still_recorded_once(tmp_path):
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    protect(rig)
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # the remainder's first slice: S21..S40
+    clock = rig.evaluator.monotonic
+    rig.evaluator = restarted(rig)
+    rig.evaluator.monotonic = clock
+    rig.evaluator._last_bar = NOW.replace(second=0) - timedelta(minutes=1)  # noqa: SLF001
+    rig.now += timedelta(seconds=3)  # (its minute's positions' phase is done)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # S41..S44 from the saved row
+    assert [r[0] for r in records(rig)] == FORTY_FIVE
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+
+
+def remainder_in_slices(tmp_path: Path) -> Rig:
+    """S20 is entered on the second pass; its remainder (S21..S44) has done one slice."""
+    rig = slicing(tmp_path)
+    rig.strategy.verdicts["S20"] = Verdict.ENTER
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    protect(rig)
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    assert [c.symbol for c in rig.strategy.seen[21:]] == FORTY_FIVE[21:41]
+    return rig
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_new_minutes_position_goes_before_a_remainder_still_in_slices(tmp_path):
+    rig = remainder_in_slices(tmp_path)
+    rig.now += timedelta(minutes=1)  # 09:36:26: the 09:35 minute is due
+    market = Market(FORTY_FIVE)
+    rig.evaluator.tick(market)
+    assert market.discovered == 1  # the minute's first pass starts its discovery
+    (position,) = rig.strategy.seen[41:]
+    assert position.symbol == "S20" and position.position is not None
+    assert position.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M") == "09:35"
+    rig.evaluator.tick(market)  # the remainder's last slice, on its own bar
+    assert [c.symbol for c in rig.strategy.seen[42:]] == FORTY_FIVE[41:]
+    assert {c.bars[-1].start.astimezone(NEW_YORK).strftime("%H:%M")
+            for c in rig.strategy.seen[42:]} == {"09:34"}
+    market.symbols = list(reversed(FORTY_FIVE))  # the list that minute's discovery found
+    rig.evaluator.tick(market)  # then the 09:35 candidates, in slices
+    assert [c.symbol for c in rig.strategy.seen[46:]] == [
+        s for s in reversed(FORTY_FIVE) if s != "S20"][:20]
+    taken = [r for r in records(rig) if r[1] == "09:34"]
+    assert [r[0] for r in taken] == FORTY_FIVE  # each once
+    assert [r.body["symbols"] for r in rig.store.journal(REMAINDER)] == [
+        FORTY_FIVE[21:], FORTY_FIVE[41:]]
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_a_new_put_aside_supersedes_a_remainder_still_in_slices_journaled(tmp_path,
+                                                                       monkeypatch):
+    rig = remainder_in_slices(tmp_path)
+    # The new minute's first decision (the position's) leaves an order working.
+    rig.now += timedelta(minutes=1)
+    calls = iter(["entry working"])
+    monkeypatch.setattr(evaluation, "busy", lambda engine: next(calls, None))
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    rows = [r for r in rig.store.journal(EVALUATION_STOPPED)]
+    assert [r.body["stage"] for r in rows] == [
+        "protect-first", "remainder-sliced", "protect-first", "remainder-superseded"]
+    assert rows[-1].body["symbols"] == FORTY_FIVE[41:]
+    assert rig.store.journal(REMAINDER, rows[1].key)  # answered: never taken up again
+    rig.evaluator = restarted(rig)
+    assert rig.evaluator._remainder is not None  # noqa: SLF001
+    assert rig.evaluator._remainder[0] == rows[2].key  # noqa: SLF001
+
+
+def test_a_failed_read_in_a_later_slice_stops_the_minute(tmp_path):
+    rig = slicing(tmp_path)
+    rig.source.delay_bars(D(15))
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))
+    (stop,) = rig.store.journal(EVALUATION_STOPPED)
+    assert stop.body["stage"] == "bars"
+    rig.now += timedelta(seconds=3)
+    rig.evaluator.tick(Market(FORTY_FIVE))  # no later pass goes on with the list
+    stages = [r.body["stage"] for r in rig.store.journal(EVALUATION_STOPPED)]
+    assert stages == ["bars"] and len(rig.strategy.seen) == 20
 
 
 def test_a_failed_history_read_evaluates_the_symbols_found_before_it_in_order(tmp_path):
@@ -885,7 +1213,8 @@ def test_outside_every_deciding_session_nothing_is_evaluated(tmp_path):
 def test_a_remainder_of_a_bar_in_no_deciding_session_is_journaled_not_evaluated(tmp_path):
     rig = Rig(tmp_path)  # the extended windows off: 17:00 is in no deciding session
     bar_start = datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK)
-    rig.evaluator._remainder = (bar_start, {"ABC": None}, None)  # noqa: SLF001
+    rig.evaluator._remainder = (bar_start.isoformat(), bar_start, {"ABC": None},  # noqa: SLF001
+                               None)
     rig.evaluator._finish_remainder(bar_start + timedelta(minutes=1))  # noqa: SLF001
     row = rig.store.journal(EVALUATION_STOPPED)[-1]
     assert (row.body["stage"], row.body["symbols"], row.body["error"]) == (
@@ -1028,7 +1357,7 @@ def test_a_cache_refusal_keeps_no_base_and_the_history_is_asked_again(tmp_path):
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     reader = rig.evaluator.history
-    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", "CACHE", "unreadable")},
+    answers = [HistoryRead({}, {"ABC": HistoryUnavailable("ABC", HistoryCause.CACHE, "unreadable")},
                            None, 0)]
 
     def prior_sessions(symbols, before, sessions):
@@ -1049,25 +1378,26 @@ def test_a_restart_mark_never_repeats_after_a_symbol_is_forgotten(tmp_path):
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
     (first,) = rig.evaluator.contexts
-    rig.evaluator._kept.clear()  # forgotten: it left the candidates for minutes
+    rig.evaluator._kept.clear()  # forgotten, as a symbol of an earlier day or without a base
     rig.now = NOW + timedelta(minutes=1)
     rig.evaluator.tick(Market(["ABC"]))
     (back,) = rig.evaluator.contexts
     assert back.first == 0 and back.restarts != first.restarts
 
 
-def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
-    """Away for longer than the two minutes a series is kept, a symbol keeps its base: it comes
-    back with the session's bars folded into a copy of it, the same values as a series built
-    afresh, and no second history read."""
+def test_a_symbol_back_after_minutes_away_reads_on_from_its_series(tmp_path):
+    """Away for minutes, a symbol keeps its base and its series: it comes back with only the
+    bars it missed folded in, the same values as a series built afresh, no second history
+    read, and the observers get those bars on from where they were."""
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
+    first = rig.evaluator.contexts[0]
     for minute in (1, 2, 3, 4):
         rig.now = NOW + timedelta(minutes=minute)
         rig.evaluator.tick(Market([]))
     kept = rig.evaluator._kept["ABC"]
-    assert kept.base is not None and kept.series is None  # only the base while away
+    assert kept.base is not None and kept.series is not None and kept.fresh == ()
     rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"),
                              D("10.5"), D(11), D(5000))])
     rig.now = NOW + timedelta(minutes=5)
@@ -1083,7 +1413,55 @@ def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
     built = fresh.strategy.seen[-1].series
     assert (back.count, back.session_count, back.ema(2), back.atr(3), back.tail()) == (
         built.count, built.session_count, built.ema(2), built.atr(3), built.tail())
-    assert rig.evaluator.contexts[0].first == 0  # the observers take it whole
+    feed = rig.evaluator.contexts[0]
+    assert feed.restarts == first.restarts and feed.first == first.count  # read on
+    assert [b.start for b in feed.fresh] == [b.start for b in back.tail()[-2:]]
+
+
+def test_a_symbol_away_while_its_tape_was_repaired_starts_again_from_its_base(tmp_path):
+    """The kept series is read on only while the source's revision is the one it read: a bar
+    replaced while the symbol was away rebuilds it from the base, and the observers take it
+    whole."""
+    from tickr.strategy.series import SymbolSeries
+
+    rig = _series_rig(tmp_path)
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    (first,) = rig.evaluator.contexts
+    for minute in (1, 2, 3, 4):
+        rig.now = NOW + timedelta(minutes=minute)
+        rig.evaluator.tick(Market([]))
+    held = rig.source._bars["ABC"]
+    held[-3] = replace(held[-3], close=D("10.2"))  # a repair replaced a completed bar
+    rig.now = NOW + timedelta(minutes=5)
+    rig.evaluator.tick(Market(["ABC"]))
+    back = rig.strategy.seen[-1].series
+    session = sorted((b for b in held if b.start.date() == MONDAY and OPEN <= b.start
+                      and b.start <= back.last.start), key=lambda b: b.start)
+    prior = sorted((b for b in held if b.start.date() != MONDAY), key=lambda b: b.start)
+    days = sorted({b.start.date() for b in prior})
+    built = SymbolSeries.of("ABC", prior + session,
+                            tuple(tuple(b for b in prior if b.start.date() == d) for d in days),
+                            rig.evaluator._needs)
+    assert (back.count, back.ema(2), back.atr(3), back.vwap(), back.tail()) == (
+        built.count, built.ema(2), built.atr(3), built.vwap(), built.tail())
+    (feed,) = rig.evaluator.contexts
+    assert feed.first == 0 and feed.restarts != first.restarts
+
+
+def test_a_bar_list_is_still_forgotten_after_two_idle_minutes(tmp_path):
+    """A strategy that reads no series keeps the session's bars as a list: a symbol evaluated
+    on neither of the two minutes before is dropped (its history is read again)."""
+    rig = Rig(tmp_path)  # Scripted reads no series
+    rig.symbol("ABC")
+    rig.evaluator.tick(Market(["ABC"]))
+    assert rig.evaluator._kept["ABC"].bars
+    rig.now = NOW + timedelta(minutes=2)
+    rig.evaluator.tick(Market([]))
+    assert "ABC" in rig.evaluator._kept  # evaluated one of the two minutes before
+    rig.now = NOW + timedelta(minutes=3)
+    rig.evaluator.tick(Market([]))
+    assert "ABC" not in rig.evaluator._kept
 
 
 def test_the_base_serves_every_window_of_its_trading_day_only(tmp_path):

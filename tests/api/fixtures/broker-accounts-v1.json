@@ -1,0 +1,26 @@
+{
+  "written_at": "2026-11-16T15:00:03.123Z",
+  "read_at": "2026-11-16T15:00:00.123Z",
+  "accounts": [
+    {
+      "handle": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "label": "Individual Margin",
+      "number_last4": "4821",
+      "tradable": true,
+      "in_use": true,
+      "chosen": true
+    },
+    {
+      "handle": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "label": "Individual Cash",
+      "number_last4": "7310",
+      "tradable": false,
+      "in_use": false,
+      "chosen": false
+    }
+  ],
+  "chosen_missing": false,
+  "switch_blocked": "trades_open",
+  "switch_blocked_cause": "the bot has 1 open trade(s) and 2 live order(s): choose another account once it is flat",
+  "schema_version": 1
+}

@@ -203,6 +203,12 @@ _FENCE = {
          r"there is room"),
         ("disk_unknown", r"free space on the data disk unreadable \((?P<error>\w+)\): no new "
          r"entry until it reads")),
+    "broker-account": _shapes(
+        ("account_chosen_missing", r"the chosen (?P<broker>.+?) account is not listed for this "
+         r"key: no new entry until an account is chosen in the app")),
+    "account-changing": _shapes(
+        ("account_change_pending", r"the (?P<broker>.+?) account changes at the restart its "
+         r"choice asked for: no new entry until then")),
     "market-closed": _shapes(
         ("close_not_sent", r"(?P<quantity>" + _NUM + r") of (?P<expected>" + _NUM + r") "
          r"(?P<symbol>\S+) not sent: " + _CLOSE_REFUSAL + r"; the stop stays\. Close the "
@@ -560,10 +566,13 @@ _PROSE = _shapes(
     ("restart_command_failed", r"restart command failed \((?P<error>\w+)\)"),
     ("restart_refused_operator_stop",
      r".+; the watchdog never starts a bot the operator stopped"),
-    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`
+    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
+    # nightly_no_pool and nightly_too_many_missing are read from the nightly.json of older releases.
     ("nightly_in_session", r"refused during the bot's trading day"),
     ("nightly_low_disk", r"(?P<free_mb>[0-9]+) MB free, below \[backtest\] "
                          r"nightly_min_free_disk_mb (?P<min_mb>[0-9]+)"),
+    ("nightly_settings_unfit", r"\[backtest\] (?P<setting>\w+) (?P<value>[0-9]+) does not fit "
+                               r"(?P<other>\w+) (?P<limit>[0-9]+) of bot\.toml"),
     ("nightly_no_pool", r"no current/pool\.csv yet: pass --seed with a folder made by fetch-all"),
     ("nightly_pool_empty", r".+pool\.csv is empty"),
     ("nightly_too_many_missing",
@@ -714,6 +723,27 @@ _PROSE = _shapes(
      r"in the regular session"),
     ("close_not_sent_now", r"no closing order is sent now: " + _CLOSE_REFUSAL + r"; the stops "
                            r"stay\. Close the position in the (?P<broker>.+?) app"),
+    ("close_outside_window", r"no closing order is sent now for (?P<trades>.+) outside their "
+                             r"trading window\. Close the position in the (?P<broker>.+?) app"),
+    # a choose-account command the bot refused (runtime/account_choice.py)
+    ("account_authorized_environment", r"this environment trades under the owner's "
+                                       r"authorization, which names its key and account: the "
+                                       r"account changes with the key"),
+    ("account_list_not_read", r"the broker's account list has not been read yet"),
+    ("bot_stopping", r"the bot is stopping"),
+    ("account_trades_open", r"the bot has (?P<trades>[0-9]+) open trade\(s\) and "
+                            r"(?P<orders>[0-9]+) live order\(s\): choose another account once "
+                            r"it is flat"),
+    ("account_not_listed", r"the account is not in the latest read of the broker's account "
+                           r"list"),
+    ("account_not_tradable", r"the bot does not trade this kind of account \((?P<label>.+)\)"),
+    ("account_choice_not_written", r"the choice could not be recorded \((?P<error>" + _ERROR
+                                   + r")\)"),
+    ("account_restart_not_asked", r"the restart that applies the choice could not be asked for "
+                                  r"\((?P<cause>[a-z-]+)\)"),
+    ("account_choice_kept", r"the old choice could not be put back \((?P<error>" + _ERROR
+                            + r")\), so it applies at the next start and no new entry goes out "
+                            r"until then"),
     ("nothing_open", r"nothing open"),
     ("entry_cancels_requested", r"(?P<count>[0-9]+) entry cancel\(s\) requested"),
     ("step_done", r"done"),

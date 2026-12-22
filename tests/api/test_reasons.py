@@ -445,6 +445,8 @@ FIELD_SAMPLES = {
         "nightly.json unreadable (JSONDecodeError)",
         "refused during the bot's trading day",
         "1200 MB free, below [backtest] nightly_min_free_disk_mb 5000",
+        "[backtest] nightly_start_sessions 10 does not fit lab_replay_sessions 20 of bot.toml",
+        "[backtest] nightly_min_free_disk_mb 2048 does not fit min_free_disk_mb 2048 of bot.toml",
         "no current/pool.csv yet: pass --seed with a folder made by fetch-all",
         "/data/backtest/current/pool.csv is empty",
         "12 sessions missing after 2026-10-30, more than [backtest] nightly_max_new_sessions 5: "
@@ -539,6 +541,10 @@ FIELD_SAMPLES = {
         "regular session",
         "no closing order is sent now: before the regular open 09:30 ET; the stops stay. Close "
         "the position in the Webull app",
+        "no closing order is sent now for t1, t2 outside their trading window. Close the "
+        "position in the Webull app",
+        "flatten: no closing order is sent now for t1 outside their trading window. Close the "
+        "position in the Webull app",
         "nothing open",
         "entry-stop-on: done; cancel-own-orders: 2 entry cancel(s) requested; flatten: nothing "
         "open",
@@ -548,6 +554,18 @@ FIELD_SAMPLES = {
         "flatten: no closing order is sent now: at or after 15:58:00 ET, 120 s before the "
         "regular close 16:00 ET of 2026-11-16; the stops stay. Close the position in the Webull "
         "app",
+        "this environment trades under the owner's authorization, which names its key and "
+        "account: the account changes with the key",
+        "the broker's account list has not been read yet",
+        "the bot is stopping",
+        "the bot has 1 open trade(s) and 2 live order(s): choose another account once it is flat",
+        "the account is not in the latest read of the broker's account list",
+        "the bot does not trade this kind of account (Individual Cash)",
+        "the choice could not be recorded (PermissionError)",
+        "the restart that applies the choice could not be asked for (control-folder-missing)",
+        "the restart that applies the choice could not be asked for (write-failed); the old "
+        "choice could not be put back (OSError), so it applies at the next start and no new "
+        "entry goes out until then",
     ),
 }
 SAMPLES = tuple(s for samples in FIELD_SAMPLES.values() for s in samples)
@@ -592,9 +610,11 @@ CAUSE_WRITERS = (
     ("api/jobs.py", "_session", ()), ("api/jobs.py", "_nightly", ("NightlyFetchJobV1",)),
     ("api/jobs.py", "_from_database", ("BackupJobV1",)),
     ("backtest/nightly.py", "run_nightly", ("BacktestError",)),
-    ("backtest/nightly.py", "_night", ("BacktestError",)),
+    ("backtest/nightly.py", "refuse_unfit_settings", ("=pair", "=cause")),
+    ("backtest/nightly.py", "_check_disk", ("BacktestError",)),
+    ("backtest/nightly.py", "_pool_end", ("BacktestError",)),
     ("backtest/nightly.py", "next_open", ("BacktestError",)),
-    ("backtest/nightly.py", "check", ("BacktestError",)),
+    ("backtest/nightly.py", "check", ("DeadlineReached",)),
     ("api/server.py", "status_response", ()),
     ("api/flow.py", "PAST_DAY", ()), ("api/flow.py", "CONFLICTING", ()),
     ("api/flow.py", "change_pct", ()), ("api/flow.py", "reconcile", ()),
@@ -628,6 +648,10 @@ CAUSE_WRITERS = (
     ("runtime/service.py", "_stop_bot", ("_record",)),
     ("runtime/service.py", "_emergency", ("_record", "step")),
     ("api/contract.py", "read_commands", ("InboxItem",)),
+    ("runtime/account_choice.py", "AUTHORIZED", ()), ("runtime/account_choice.py", "NOT_READ", ()),
+    ("runtime/account_choice.py", "STOPPING", ()),
+    ("runtime/account_choice.py", "NOT_LISTED", ()),
+    ("runtime/account_choice.py", "choose", ("return",)),
 )
 _LETTER = re.compile(r"[A-Za-z]")
 

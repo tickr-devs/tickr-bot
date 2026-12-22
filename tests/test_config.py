@@ -341,6 +341,19 @@ def test_api_memory_limit_must_be_positive(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("value", "cause"), [
+    ("0", "evaluation_slice_seconds must be above 0"),
+    ("7", "must be below \\[session\\] extended_watch_max_gap_seconds"),
+])
+def test_evaluation_slice_leaves_room_for_the_watched_stop(tmp_path, value, cause):
+    # A pass sleeps detail_poll_seconds (3) and evaluates up to the slice: with 7 the watched
+    # stop's checks could be 10 s apart, its blind limit.
+    text = re.sub(r"(?m)^evaluation_slice_seconds = \S+", f"evaluation_slice_seconds = {value}",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=cause):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("value", ["0", "-5"])
 def test_stop_held_proof_interval_must_be_positive(tmp_path, value):
     text = re.sub(r"(?m)^stop_held_proof_seconds = \S+", f"stop_held_proof_seconds = {value}",
@@ -723,6 +736,15 @@ def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
         config.load(_copy_in(tmp_path, "zero", zero))
 
 
+@pytest.mark.parametrize("retry,top", [("0", "900"), ("60", "59")])
+def test_the_refused_stream_pause_is_positive_and_bounded_above_itself(tmp_path, retry, top):
+    text = BOT.read_text("utf-8").replace(
+        "stream_refused_retry_seconds = 60", f"stream_refused_retry_seconds = {retry}", 1).replace(
+        "stream_refused_retry_max_seconds = 900", f"stream_refused_retry_max_seconds = {top}", 1)
+    with pytest.raises(config.ConfigError, match="stream_refused_retry_seconds above 0"):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
     text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',
@@ -778,7 +800,10 @@ def test_current_bot_toml_uses_no_old_key_names():
     ("premarket_max_spread_ratio", "1", "premarket_max_spread_ratio"),
     ("extended_stop_confirm_checks", "0", "extended_stop_confirm_checks"),
     ("extended_watch_max_gap_seconds", "0", "extended_watch_max_gap_seconds"),
+    ("handover_max_unwatched_seconds", "0", "handover_max_unwatched_seconds"),
     ("extended_blind_seconds", "10", "extended_blind_seconds"),
+    ("extended_exit_max_spread_ratio", "0.01", "extended_exit_max_spread_ratio"),
+    ("extended_exit_max_spread_ratio", "1", "extended_exit_max_spread_ratio"),
 ])
 def test_extended_sessions_refused_at_load(tmp_path, key, value, match):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
@@ -994,3 +1019,10 @@ def test_the_chart_live_settings_are_checked(tmp_path, old, new, match):
     assert old in text
     with pytest.raises(config.ConfigError, match=match):
         config.load(_copy_in(tmp_path, "live", text.replace(old, new, 1)))
+
+
+def test_the_account_list_is_re_read_at_most_once_a_second(tmp_path):
+    text = re.sub(r"(?m)^account_relist_seconds = \S+", "account_relist_seconds = 0",
+                  BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match="account_relist_seconds must be at least 1"):
+        config.load(_copy(tmp_path, text))

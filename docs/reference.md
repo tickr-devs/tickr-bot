@@ -121,6 +121,8 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `detail-unreadable` | An order's detail keeps failing to read, so its state is unknown. | Nothing; it clears on the next good read. |
 | `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | You: clear it when ready. |
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
+| `broker-account` | The account chosen in the app is not listed for the broker key (a reset paper account gets a new id, or the key no longer reaches it); the bot trades nothing new. | Choose an account in the app (Settings, broker account); the bot restarts on it. Alert `broker-reads-failing`. |
+| `account-changing` | Another broker account was chosen; the bot asked for its own restart, which applies it. | Nothing: the restart clears it. |
 | `order-conflict` | A broker row disagrees with the order as the bot sent it. | If it never ends, see operations (same section as `order-missing`). |
 | `watch-blind` | Outside the regular session the bot could not see a usable price above a position's stop, so it is selling that position (Webull holds no stop then). | Nothing; it clears when the position is closed. Look in the Webull app if it lasts. |
 | `market-feed-down` | The Massive market stream (book and trades for the bot-watched stop) is not connected; no new entry until it is back. | Nothing if short; outside the regular session a position whose book does not return in time is sold (see `watch-blind`). The `market-feed-down` alert follows if it lasts. |
@@ -203,7 +205,8 @@ The same reason as above, as the apps show it for a symbol that was not judged. 
 ### Price history: `tickr.data.history.HistoryCause`
 
 Why the bot could not build the earlier sessions' price history for a symbol. That symbol is not
-traded that day.
+traded while the refusal lasts: all day for every cause except `BARS_REFUSED` and `CACHE`, which
+are asked again on the next read.
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -215,6 +218,7 @@ traded that day.
 | `OUTSIDE_SESSION` | Bars arrived outside the regular session. | Nothing. |
 | `CONFLICT` | Cached and fresh data disagree. | Clear the cache if it repeats. |
 | `SYMBOL_REFUSED` | The symbol is not in a form the bot accepts. | Nothing. |
+| `BARS_REFUSED` | The data provider refused this symbol's bars (a failed read, or its request limit); asked again next minute. | Check the data subscription if it repeats for many symbols. |
 | `CACHE` | The history cache is unreadable. | Clear the cache. |
 | `INVALID_REQUEST` | The request was malformed. | Report it. |
 
@@ -280,4 +284,5 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `api-credentials-unexpected` | Today | The API holds a credential variable it must not have. See [deploy-server.md](deploy-server.md#the-api-holds-no-webull-credential). |
 | `protection-change-ignored` | Today | The bot saw a settings file change while running and did not adopt it (a looser value, an invalid file, or a change of a non-protection setting). The protection in force stays as it is; the file is read again at the next start, so check it now if you did not expect the change. |
 | `risk-command-used` | Today | A paired device (or the local port) turned entries back on or started the bot. If you did not do this, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#risk-command-used). |
+| `auth-authority` | Today | The API's standing with tickr-auth's authority changed: tickr.bot sign-ins are refused (not set up, unreadable, distrusted, stale, or some accounts blocked) or reconciled again. Only while auth sync is on. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#auth-authority). |
 | `device-session` | Today | A device signed in with tickr.bot, signed out, or was signed out by the bot (a used refresh token came back, or its sign-in expired). If you did not sign in, revoke that device. Always sent on every channel: it cannot be switched off. See [operations.md](operations.md#device-session). |

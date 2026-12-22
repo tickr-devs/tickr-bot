@@ -17,7 +17,7 @@ import json
 import threading
 import time
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from decimal import ROUND_DOWN, Decimal
 from enum import StrEnum
@@ -161,6 +161,14 @@ class Fence(StrEnum):
     # unknown): the bot could not record its orders durably much longer, so no new entry until
     # there is room. Clears itself; protection, exits and the flatten go on.
     DISK_LOW = "disk-low"
+    # The operator's chosen broker account was not listed for the key at the start
+    # (runtime/service.py): the requests name the configured account, which the operator did
+    # not choose. Set or cleared by the runtime at each start; protection, exits and the
+    # flatten go on.
+    BROKER_ACCOUNT = "broker-account"
+    # A new broker account was chosen and the restart that applies it was asked for: no entry
+    # on the old account meanwhile. Cleared by the runtime at the next start.
+    ACCOUNT_CHANGING = "account-changing"
     # A broker row of one of our orders disagrees with the order as sent (`_read_conflict`):
     # a fill above what we sent (nothing from that row is recorded), a quantity or price
     # changed at the broker, or an order last seen working missing from the open-orders list.
@@ -254,6 +262,10 @@ LISTED_KEY = "/listed"
 # An order no broker read can settle, resolved by the operator (`Engine.resolve_order`): the
 # journal row (key: the order; body: the evidence) and the close cause of its trade.
 ORDER_RESOLVED = "order-resolved-by-operator"
+# Close cause of a trade whose shares the broker's traded account no longer holds and whose
+# orders it does not know (`Engine.close_gone`, `tickr close-gone`), such as after a paper
+# account's reset gave the account a new id.
+GONE_CLOSED = "gone-at-broker-closed-by-operator"
 # Shares of a trade sold by hand at the broker (`Engine.hand_sale`, `close_sold_by_hand_row`):
 # the journal row of each adopted broker fill (key: its client order id) and the trade's close
 # cause.
@@ -536,10 +548,12 @@ class Engine:
         # Extended trades open when this process started (`recover`): their first watch check
         # counts the time nobody watched (risk.watched_stop.WatchState.after_outage).
         self._open_at_start: set[str] = set()
-        # Per regular trade: when this run last passed it with the regular session open
-        # (monotonic). A hand-over to an extended window within the watch's max gap of it, with
-        # a protecting stop, is no outage (`_hand_over`).
-        self._regular_seen: dict[str, float] = {}
+        # The regular trades the previous pass of this run passed with the regular session open,
+        # and when (monotonic); empty after any pass without it. A hand-over of one to an
+        # extended window in the next pass, within `[session] handover_max_unwatched_seconds`,
+        # with a stop that protects it, is no outage (`_hand_over`).
+        self._regular_seen: tuple[float, frozenset[str]] = (0.0, frozenset())
+        self._regular_last: tuple[float, frozenset[str]] = (0.0, frozenset())
         # Per extended trade: the last usable bid seen and its provider time (exit pricing).
         self._last_usable: dict[str, tuple[Decimal, datetime]] = {}
         # Per extended exit order: when it was sent, or first seen after a start (monotonic).
@@ -863,6 +877,79 @@ class Engine:
         if rejected is not None and mismatch is not None and rejected >= mismatch:
             self._unfence_row(Fence.STOP_REJECTED, trade_id)
 
+    def close_gone(self, trade_id: str) -> str | None:
+        """Operator command, bot stopped (`tickr close-gone`): close an open trade whose
+        shares the broker's traded account does not hold and whose orders it does not know,
+        such as after a paper account's reset gave the account a new id, which leaves neither
+        the position nor its history to settle it (`sold-by-hand` needs both). None when done,
+        else why it was refused (nothing changed).
+
+        Refused unless the broker shows the symbol flat with no open order in it, ours or not,
+        and every live order of the trade is useless to a fresh Detail read the way
+        `resolve_order` requires (not found, a row that cannot be ours, an unmapped status);
+        one that Detail describes is the bot's to settle. It runs before any loop step, so it
+        sends nothing. Each useless order is marked resolved, the fences only a read could
+        clear are cleared for it (as `resolve_order` clears them), and the trade closes as
+        GONE_CLOSED, which clears the fences `_close_row` clears. If our records show bought
+        shares not sold (`expected_quantity` above zero), how they left is not known, so the
+        filled entry orders are marked resolved too: the trade's money is then unknown
+        (api.history.trade_net, runtime.entries), the daily loss refuses entries for the rest
+        of that New York day and, with `[risk] max_weekly_loss_usd` on, the weekly loss for
+        the rest of that week. A trade keeps known money only when no order of it is resolved:
+        none was live, and our records show its shares sold or its entry never filled.
+        Operator fences (a stop the broker refused, a replace or cancel not confirmed, a
+        resurrected order) stay for `tickr clear-fence`: they point at the broker refusing our
+        orders, which the next trade could meet too."""
+        if not self.store.query("SELECT 1 FROM trades WHERE trade_id = ?", (trade_id,)):
+            return f"{trade_id}: not a trade of ours"
+        trade = self.trade(trade_id)
+        if trade.state is TradeState.CLOSED:
+            return f"{trade_id}: already closed"
+        evidence: dict[str, str] = {}
+        for order in (o for o in self.orders(trade_id) if o.live):
+            try:
+                _, useless = self._unsettled_by_detail(order)
+            except BrokerError as exc:
+                return f"{order.client_order_id}: Detail read failed ({type(exc).__name__})"
+            if useless is None:
+                return (f"{order.client_order_id}: Detail describes it; the bot settles it "
+                        "itself (`tickr resume`)")
+            evidence[order.client_order_id] = useless
+        orders = self.orders(trade_id)
+        unsold = self.expected_quantity(orders)
+        try:
+            held = sum((p.quantity for p in self.broker.positions() if p.symbol == trade.symbol),
+                       ZERO)
+            listed = sorted(o.client_order_id for o in self.broker.open_orders()
+                            if o.symbol == trade.symbol)
+        except BrokerError as exc:
+            return f"broker read failed ({type(exc).__name__})"
+        if held != 0:
+            return (f"the broker holds {held} {trade.symbol}: close it in the "
+                    f"{self.broker_name} app first")
+        if listed:
+            return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
+                    f"cancel them in the {self.broker_name} app first")
+        if unsold > 0:
+            for order in orders:
+                if order.leg is Leg.ENTRY and order.filled_quantity > 0:
+                    evidence.setdefault(order.client_order_id, (
+                        f"{unsold} bought shares the broker's account no longer holds, "
+                        "with no sale in our records"))
+        with self.store.transaction():
+            for cid, why in evidence.items():
+                self.store.execute("UPDATE orders SET operator_resolved_at = ? "
+                                   "WHERE client_order_id = ?", (self.store.stamp(), cid))
+                self.store.append(ORDER_RESOLVED, {"trade_id": trade_id, "evidence": why,
+                                                   "symbol": trade.symbol},
+                                  key=cid, run_id=self.run_id)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid)
+                self._unfence_row(Fence.ORDER_CONFLICT, cid + LISTED_KEY)
+                for fence in _RESOLVED_FENCES:
+                    self._unfence_row(fence, cid)
+            self._close_row(trade, GONE_CLOSED)
+        return None
+
     def _unsettled_by_detail(self, row: OrderRow) -> tuple[OrderDetail | None, str | None]:
         """A fresh Detail read of this order (None: not found) and why it still cannot settle
         the order (None when it describes it: working, or ended as sent). BrokerError other
@@ -888,6 +975,17 @@ class Engine:
                 self._clear_fence(Fence.DISK_LOW)
         elif not self._has_fence(Fence.DISK_LOW):
             self._set_fence(Fence.DISK_LOW, "", cause)
+
+    def account_fence(self, fence: Fence, cause: str | None) -> None:
+        """The runtime's broker-account fences (BROKER_ACCOUNT, ACCOUNT_CHANGING): `cause`
+        sets `fence` (once), None clears it."""
+        if fence not in (Fence.BROKER_ACCOUNT, Fence.ACCOUNT_CHANGING):
+            raise ValueError(f"{fence} is not a broker-account fence")
+        if cause is None:
+            if self._has_fence(fence):
+                self._clear_fence(fence)
+        elif not self._has_fence(fence):
+            self._set_fence(fence, "", cause)
 
     def watchdog_started_fence(self, cause: str) -> None:
         """Block new entries after an early watchdog start; only the operator clears it."""
@@ -1212,7 +1310,7 @@ class Engine:
     def _send(self, cid: str) -> None:
         row = self.order(cid)
         trade = self.trade(row.trade_id)
-        outside = self._window_refusal(trade)
+        outside = self.window_refusal(trade)
         if outside is not None:
             # The last line behind `_outside_window`: nothing reaches Webull for an extended
             # trade outside its own window. Not a broker rejection; it counts nothing.
@@ -1520,7 +1618,7 @@ class Engine:
         if trade.state is TradeState.EXITING:
             return False
         if trade.trading_window is not WindowKind.REGULAR:
-            return self._window_refusal(trade) is None
+            return self.window_refusal(trade) is None
         return trade.trade_id in self._watched_until_stop
 
     def _apply_detail(self, row: OrderRow, detail: OrderDetail, *, resurrected: bool) -> None:
@@ -1783,10 +1881,14 @@ class Engine:
         # not kept.
         open_now = self._window_open_now()
         extended_open = open_now in (WindowKind.PRE, WindowKind.POST)
-        if open_now is WindowKind.REGULAR:
-            mono = self.monotonic()
-            self._regular_seen = {t.trade_id: mono for t in trades
-                                  if t.trading_window is WindowKind.REGULAR}
+        # This pass's hand-overs read what the previous pass saw; only a direct change from the
+        # regular session between two consecutive passes counts (a pass with no window open
+        # leaves nothing for the next one).
+        self._regular_seen = self._regular_last
+        self._regular_last = (
+            (self.monotonic(), frozenset(t.trade_id for t in trades
+                                         if t.trading_window is WindowKind.REGULAR))
+            if open_now is WindowKind.REGULAR else (0.0, frozenset()))
         watched = [t.symbol for t in trades if t.trading_window is not WindowKind.REGULAR
                    or t.trade_id in self._watched_until_stop or extended_open]
         self.watch_refresh(watched,
@@ -2278,19 +2380,22 @@ class Engine:
         with the limits of the window it leaves until a broker stop is verified
         (`_watched_until_protected`). A new window's exit is never priced from the bids seen
         before the change (`_exit_base`). The first check needs a usable book above the stop, as
-        after an outage, unless this run passed the trade in the open regular session within
-        the watch's max gap and a stop of it protects now: then the broker stop protected it
-        until this change and its blind clock starts here."""
+        after an outage, unless this run's previous pass saw the trade in the open regular
+        session at most `[session] handover_max_unwatched_seconds` ago and a stop of it
+        protects now (verified working then, not ended since): the broker stop protected it up
+        to the regular close, so its blind clock starts here. A pass across 16:00 longer than
+        the watch's max gap is no restart; one longer than that bound, or a hand-over after
+        passes with no window open, is an outage."""
         tid = trade.trade_id
         watch_window = (target if target is not WindowKind.REGULAR
                         else trade.trading_window if trade.trading_window is not WindowKind.REGULAR
                         else None)
         if watch_window is not None and trade.state is not TradeState.EXITING:
             if tid not in self._watches and target is not WindowKind.REGULAR:
-                seen = self._regular_seen.get(tid)
-                gap = watched_stop.watch_limits(target, self.config).max_gap_seconds
-                protected = (trade.trading_window is WindowKind.REGULAR and seen is not None
-                             and Decimal(str(self.monotonic() - seen)) <= gap
+                seen_at, seen = self._regular_seen
+                bound = self.config.session.handover_max_unwatched_seconds
+                protected = (trade.trading_window is WindowKind.REGULAR and tid in seen
+                             and Decimal(str(self.monotonic() - seen_at)) <= bound
                              and any(self.protects(s) for s in stops))
                 if not protected:
                     self._open_at_start.add(tid)  # first check: a usable book above the stop
@@ -2347,7 +2452,7 @@ class Engine:
         came_from = self.store.journal(WINDOW_HANDED_OVER, tid)[-1].body["from"]
         self._watch_stop(trade, expected, window=WindowKind(came_from))
 
-    def _window_refusal(self, trade: TradeRow) -> str | None:
+    def window_refusal(self, trade: TradeRow) -> str | None:
         """Why nothing may be sent for an extended trade now, or None. Only PRE and POST
         trades are guarded: a regular trade's stop and close are never held back here."""
         if self.window_now is None or trade.trading_window is WindowKind.REGULAR:
@@ -2369,7 +2474,7 @@ class Engine:
         one open now. Journaled once per trade and cause; with shares held and no window
         open at all, the `held-outside-sessions` fence is set (cleared once a window is)."""
         tid = trade.trade_id
-        cause = self._window_refusal(trade)
+        cause = self.window_refusal(trade)
         if cause is None:
             self._outside_noted.pop(tid, None)
             if self._has_fence(Fence.HELD_OUTSIDE_SESSIONS, tid):  # also one set before a start
@@ -2655,7 +2760,12 @@ class Engine:
         """What an exit attempt is priced from, newest evidence first: the current usable
         book's bid; else the symbol's newest extended trade when it is at most
         `[session] extended_liveness_seconds` old (the book is broken but the symbol trades);
-        else the last usable bid this process saw for the trade, else the one its watch verdict
+        else the current book's bid when its spread is over the window's ceiling but within
+        `[session] extended_exit_max_spread_ratio` (a wide book is no evidence for the stop,
+        but its bid is what a buyer pays now: a symbol that trades rarely must not hold its
+        exit until a print comes; a stub book wider than that prices nothing); else the last
+        usable bid
+        this process saw for the trade, else the one its watch verdict
         recorded (their age is journaled with the attempt; one priced too high does not fill,
         and the next attempt prices from whatever is newer). None when there is none: the exit
         holds and tries again on the next pass."""
@@ -2673,6 +2783,10 @@ class Engine:
                 if (-age <= self.config.risk.max_clock_skew_seconds
                         and age <= self.config.session.extended_liveness_seconds):
                     return price, "last-trade", at
+            wide = replace(lim, max_spread_ratio=self.config.session.extended_exit_max_spread_ratio)
+            if watched_stop.book_refusal(seen.quote, now, wide) is None:
+                assert seen.quote is not None
+                return seen.quote.bid, "wide-bid", seen.quote.provider_time
         last = self._last_usable.get(trade.trade_id)
         if last is not None:
             return last[0], "last-usable-bid", last[1]
@@ -3451,7 +3565,7 @@ class Engine:
         """Call once at startup before anything else. Fences entries until reconciled."""
         self._open_at_start = {t.trade_id for t in self.trades()
                                if t.trading_window is not WindowKind.REGULAR}
-        self._regular_seen = {}  # a start saw nothing in the regular session yet
+        self._regular_seen = self._regular_last = (0.0, frozenset())  # a start saw none yet
         for t in self.trades():
             handed = self.store.journal(WINDOW_HANDED_OVER, t.trade_id)
             ended = self.store.journal(HANDED_WATCH_ENDED, t.trade_id)

@@ -225,8 +225,9 @@ def test_record_runs_the_real_bot_and_writes_what_the_apps_read(tmp_path):
     commands = {k: v for k, v in index["posts"].items() if not k.startswith(
         "/commands/start-bot") and k.startswith("/commands/")}
     # entry stop on/off, cancel, flatten all, stop, emergency, flatten AAA and BBB, and the
-    # sold-by-hand of a symbol never held (refused)
-    assert len(commands) == 6 + 2 + 1
+    # sold-by-hand of a symbol never held and the choose-account of an account the demo does
+    # not list (both refused)
+    assert len(commands) == 6 + 2 + 1 + 1
     sold = [k for k in commands if k.startswith("/commands/sold-by-hand ")]
     assert len(sold) == 1 and commands[sold[0]][0] == 202
     for key, (status, answer_piece, outcome) in commands.items():
@@ -239,5 +240,7 @@ def test_record_runs_the_real_bot_and_writes_what_the_apps_read(tmp_path):
     outcome = {k: json.loads(pieces[v[2]]) for k, v in commands.items()}
     assert outcome['/commands/flatten {"symbol":"BBB"}']["outcome"] == "done"
     assert outcome['/commands/flatten {"symbol":"AAA"}']["outcome"] == "refused"
+    chosen = [v for k, v in outcome.items() if k.startswith("/commands/choose-account ")]
+    assert [c["outcome"] for c in chosen] == ["refused"]
     assert outcome["/commands/flatten {}"]["outcome"] == "done"
     assert not (root / (scenario.root_dir + rec.RECORD_SUFFIX)).exists()

@@ -16,6 +16,7 @@ from decimal import Decimal
 
 import pytest
 from websockets.exceptions import ConnectionClosed
+from websockets.protocol import Protocol, Side, State
 from websockets.sync.client import connect
 
 from tickr import config
@@ -30,8 +31,9 @@ from tickr.api.server import (
     settings_from_config,
 )
 
-from .samples import T0, status
+from .samples import T0, account, status
 from .schema_check import errors
+from .test_livepatch import applied
 from .test_remote import REMOTE, _serve, paired, remote, with_remote_hosts
 from .test_server import ROOT, Clock, doc, request, schema
 from .test_session import refresh, sign_in
@@ -360,6 +362,73 @@ def test_a_have_from_this_epoch_skips_the_first_doc(settings, serve):
     assert beats[-1]["fresh"][0]["watch"] == "s"
 
 
+def watch_status(ws, frame_id, patches):
+    send(ws, type="watch", id=frame_id, patches=patches,
+         watches=[{"watch": "status", "path": "/status", "have": None}])
+    assert reply(ws, frame_id)["status"] == 200
+
+
+def test_an_app_that_asks_for_patches_gets_only_what_changed(settings, serve):
+    """The first answer whole, a later one as a patch of it; the patched document is the one the
+    route answers."""
+    _, server, clock = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        (hello,) = frames(ws, "hello")
+        assert hello["patches"] is True
+        watch_status(ws, "w1", patches=True)
+        (first,) = frames(ws, "doc")
+        clock.now = T0 + timedelta(seconds=int(settings.status_stale_seconds) + 1)
+        (patch,) = frames(ws, "patch")
+        now = ask(ws, "r1", "GET", "/status")
+    assert patch["base"] == first["sha256"] and patch["rev"] == 2 and patch["status"] == 200
+    assert patch["change"]["keys"]["stale"] == {"set": True}
+    assert "status" not in patch["change"]["keys"]  # the unchanged part is not sent
+    assert applied(first["body"], patch["change"]) == now["body"]
+
+
+def test_a_socket_that_turned_patches_off_gets_whole_documents_again(settings, serve):
+    _, server, clock = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        watch_status(ws, "w1", patches=True)
+        frames(ws, "doc")
+        watch_status(ws, "w2", patches=False)
+        clock.now = T0 + timedelta(seconds=int(settings.status_stale_seconds) + 1)
+        seen = []
+        while not any(f["type"] in ("doc", "patch") for f in seen):
+            seen.append(json.loads(ws.recv(timeout=WAIT)))
+    (sent,) = [f for f in seen if f["type"] in ("doc", "patch")]
+    assert sent["type"] == "doc" and sent["rev"] == 2 and sent["body"]["stale"] is True
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (live.Answer(200, b'{"a":1}'), live.Answer(200, b'{"b":2}')),  # no shorter than the answer
+    (live.Answer(200, b'{"a":1,"b":2}'), live.Answer(200, b'{"b": 2, "a": 1}')),  # equal JSON
+    (live.Answer(503, b'{"error":"unavailable","cause":"x"}'),
+     live.Answer(200, b'{"error":"unavailable","cause":"y"}')),
+    (None, live.Answer(200, b'{"a":1}')),
+])
+def test_an_answer_a_patch_would_not_shorten_goes_whole(old, new):
+    assert live._change(old, new) is None
+
+
+def test_an_answer_with_another_status_comes_whole_to_an_app_with_patches(settings, serve):
+    _, server, _ = serve(settings)
+    token = paired(server, settings)
+    contract.write_status(settings.status_path, status())
+    with open_live(server, token) as ws:
+        send(ws, type="watch", id="w1", patches=True,
+             watches=[{"watch": "account", "path": "/account", "have": None}])
+        (failed,) = frames(ws, "doc")
+        assert failed["status"] == 503
+        contract.write_account(settings.account_path, account())
+        (whole,) = frames(ws, "doc")
+    assert whole["status"] == 200 and whole["rev"] == 2
+
+
 def test_a_failed_build_is_sent_with_its_error(settings, serve):
     _, server, _ = serve(settings)
     token = paired(server, settings)
@@ -480,6 +549,61 @@ def test_a_refresh_closes_the_old_tokens_socket_without_a_counted_failure(settin
     assert code == live.ACCESS_EXPIRED and failures(server) == 0
     with open_live(server, doc(payload)["access_token"]) as ws:
         frames(ws, "hello")
+
+
+def raced_close(settings, request=None):
+    """Run one socket, past its upgrade, whose device check finds the token retired while the
+    server has just asked it to close with 4401 (a refresh). `request`, if given, is a frame the
+    app sends first. The close code the app receives, and the routes the socket ran."""
+    server_end, app_end = socket.socketpair()
+    protocol = Protocol(Side.SERVER, state=State.OPEN)  # a socket past its upgrade
+    holder, ran = {}, []
+
+    def authorize():
+        holder["connection"].close_soon(live.Closing(live.ACCESS_EXPIRED, "renewed"))
+        return live.Closing(live.REVOKED, "this socket's token is no longer the device's")
+
+    def call(method, target, key, body):
+        ran.append((method, target))
+        return live.Answer(200, b"{}")
+
+    peer = live.Peer("iPhone", None, call, authorize, lambda _: False, lambda *_: True)
+    connection = live.Connection(server_end, protocol, peer, settings.live, lambda: T0, "e1")
+    holder["connection"] = connection
+    app = Protocol(Side.CLIENT, state=State.OPEN)
+    if request is not None:
+        app.send_text(json.dumps(request).encode())
+        app_end.sendall(b"".join(app.data_to_send()))
+    with redirect_stderr(io.StringIO()):
+        runner = threading.Thread(target=connection.run)
+        runner.start()
+        runner.join(WAIT)
+    assert not runner.is_alive()
+    app_end.settimeout(WAIT)
+    while app.close_rcvd is None:
+        data = app_end.recv(65536)
+        assert data, "the socket ended without a close frame"
+        app.receive_data(data)
+    server_end.close()
+    app_end.close()
+    return app.close_rcvd.code, ran
+
+
+def test_a_recheck_racing_the_servers_own_close_gives_the_servers_cause(settings):
+    """A refresh retires the old token, then asks its sockets to close with 4401; a re-check
+    that read the device list in between sees only a token that is no longer the device's
+    (4403). The close the server asked for names the real cause, so it is the one sent."""
+    code, ran = raced_close(settings)
+    assert code == live.ACCESS_EXPIRED and ran == []
+
+
+def test_a_command_checked_during_the_servers_own_close_gives_its_cause_and_never_runs(settings):
+    """The same race at the check before a command: the command is refused, never run, and
+    the socket closes with the cause the server asked for."""
+    settings = fast(settings, auth_recheck_seconds=Decimal("60"))  # only the command checks
+    code, ran = raced_close(settings, dict(type="request", id="c1", method="POST",
+                                           path="/commands/flatten", key="k1", body={}))
+    assert code == live.ACCESS_EXPIRED and ran == []
 
 
 def test_the_socket_closes_when_its_access_token_expires(settings, signed_in):

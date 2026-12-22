@@ -63,6 +63,7 @@ ACCOUNT_SCHEMA_VERSION = 1
 QUOTES_SCHEMA_VERSION = 1
 CHART_LIVE_SCHEMA_VERSION = 1
 RUN_FACTS_SCHEMA_VERSION = 1
+BROKER_ACCOUNTS_SCHEMA_VERSION = 1
 
 INBOX = "inbox"
 PROCESSED = "processed"
@@ -197,6 +198,10 @@ class CommandKind(StrEnum):
     # The open position in `symbol` was sold by hand at the broker: the bot closes its trade
     # from the broker's own fills (`Engine.hand_sale`), or refuses and says why. Sends nothing.
     SOLD_BY_HAND = "sold-by-hand"
+    # Trade the broker account `account` names (a handle from broker-accounts-v1) from the next
+    # start: refused unless the bot holds no open trade (runtime/service.py); the bot then
+    # restarts itself. Sends nothing to the broker.
+    CHOOSE_ACCOUNT = "choose-account"
 
 
 class CommandOutcome(StrEnum):
@@ -730,6 +735,47 @@ class AccountV1:
     schema_version: int = _const(ACCOUNT_SCHEMA_VERSION)
 
 
+class AccountSwitchBlock(StrEnum):
+    """Why a choose-account command would be refused now (broker-accounts-v1)."""
+
+    TRADES_OPEN = "trades_open"  # the bot has open trades (positions or working orders)
+    # The environment needs the owner's authorization, which is bound to the key and its
+    # account: its account changes with its key, never here.
+    AUTHORIZED_ENVIRONMENT = "authorized_environment"
+    LIST_NOT_READ = "list_not_read"  # the broker's account list has not been read yet
+    STOPPING = "stopping"  # the bot is stopping (stop-bot, or a choice waiting for its restart)
+
+
+@dataclass(frozen=True)
+class BrokerAccount:
+    """One account the broker key reaches. `handle` names it in choose-account; it is a keyed
+    digest of the broker's account id, never the id."""
+
+    handle: str
+    label: str  # the broker's name for the account kind ("Individual Margin")
+    number_last4: str | None  # last four characters of the account number; null if unlisted
+    tradable: bool  # the bot can trade this account; false: shown, never chosen
+    in_use: bool  # the account the bot's requests name now
+    chosen: bool  # the account the operator chose (the choice file names it)
+
+
+@dataclass(frozen=True)
+class BrokerAccountsV1:
+    """The broker key's accounts and whether the operator may choose another now. Written by
+    the bot after each read of the account list (`read_at`) and whenever the answer to "may
+    the account change" does; served at GET /broker-accounts. No account ids."""
+
+    written_at: datetime
+    read_at: datetime | None  # the latest successful list read; null: none yet this run
+    accounts: tuple[BrokerAccount, ...]
+    # The operator chose an account that the list at the bot's start did not name (a reset
+    # paper account gets a new id): no new entries until another is chosen.
+    chosen_missing: bool
+    switch_blocked: AccountSwitchBlock | None  # null: choose-account is accepted now
+    switch_blocked_cause: str | None  # the same in plain words; null with switch_blocked
+    schema_version: int = _const(BROKER_ACCOUNTS_SCHEMA_VERSION)
+
+
 # ---------------------------------------------------------------- commands
 
 
@@ -751,6 +797,9 @@ class CommandV1:
     # every other kind. Added after v1 shipped.
     environment: str | None = _added_later(None)
     generation: int | None = _added_later(None)
+    # choose-account only: the chosen account's handle (broker-accounts-v1); null for every
+    # other kind. Added after v1 shipped.
+    account: str | None = _added_later(None)
     schema_version: int = _const(COMMAND_SCHEMA_VERSION)
 
 
@@ -2027,8 +2076,9 @@ class AdvisorRunsV1:
 class NightlyFetchJobV1:
     """The nightly backtest-data refresh's last outcome (its `nightly.json`): `finished_at`;
     `last_day`, where the Lab's data now ends; `new_sessions` added that night (0 = already up to
-    date); `cause` when it was refused or stopped (the data stays as it was). All null with
-    `cause` when it never ran or its file cannot be read."""
+    date); `cause` when it was refused or stopped: steps finished before that are kept, and
+    `last_day` and `new_sessions` say how far the data got (null and 0 when it stays as it was).
+    All null with `cause` when it never ran or its file cannot be read."""
 
     finished_at: datetime | None
     last_day: date | None
@@ -3807,17 +3857,21 @@ class LiveWatchItemV1:
 
 @dataclass(frozen=True)
 class LiveWatchV1:
-    """App to bot: the whole set of watched routes (it replaces the previous set)."""
+    """App to bot: the whole set of watched routes (it replaces the previous set). `patches`:
+    the app takes live-patch-v1 frames; without it every change is a whole live-doc-v1."""
 
     id: str
     watches: tuple[LiveWatchItemV1, ...]
     type: str = _const("watch")
+    patches: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
 class LiveHelloV1:
     """Bot to app, first frame: the protocol, this API process's epoch, its clock, when the
-    socket's access token expires (the socket closes then) and the beat and silence limits."""
+    socket's access token expires (the socket closes then) and the beat and silence limits.
+    `patches`: this bot sends live-patch-v1 frames to an app that asks for them (an app names
+    `patches` in a watch frame only then: an older bot refuses the key)."""
 
     protocol: int
     epoch: str
@@ -3826,6 +3880,7 @@ class LiveHelloV1:
     beat_seconds: Decimal
     silent_seconds: Decimal
     type: str = _const("hello")
+    patches: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
@@ -3856,6 +3911,22 @@ class LiveDocV1:
 
 
 @dataclass(frozen=True)
+class LivePatchV1:
+    """Bot to app, instead of a live-doc-v1, when the app asked for patches: `change` turns the
+    watch's document `base` (its sha256) into the current answer `sha256` (docs/api.md, "Live
+    socket"). The other keys are a doc's; the status is the one of `base`."""
+
+    watch: str
+    rev: int
+    status: int
+    built_at: datetime
+    base: str
+    sha256: str
+    change: JsonObject
+    type: str = _const("patch")
+
+
+@dataclass(frozen=True)
 class LiveFreshV1:
     """When one watch was last built, whether or not its answer changed."""
 
@@ -3879,6 +3950,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "live-hello-v1": LiveHelloV1,
     "live-reply-v1": LiveReplyV1,
     "live-doc-v1": LiveDocV1,
+    "live-patch-v1": LivePatchV1,
     "live-beat-v1": LiveBeatV1,
     "run-facts-v1": RunFactsV1,
     "command-v1": CommandV1,
@@ -3929,6 +4001,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "performance-v1": PerformanceV1,
     "account-v1": AccountV1,
     "account-response-v1": AccountResponseV1,
+    "broker-accounts-v1": BrokerAccountsV1,
     "quotes-v1": QuotesV1,
     "quotes-response-v1": QuotesResponseV1,
 }
@@ -4326,9 +4399,20 @@ def read_account(path: Path | str) -> AccountV1:
 
 
 def new_command(kind: CommandKind, now: datetime, source: str,
-                symbol: str | None = None, mode: StopMode | None = None) -> CommandV1:
+                symbol: str | None = None, mode: StopMode | None = None,
+                account: str | None = None) -> CommandV1:
     return CommandV1(command_id=str(uuid.uuid4()), kind=kind, requested_at=now, source=source,
-                     symbol=symbol, mode=mode)
+                     symbol=symbol, mode=mode, account=account)
+
+
+def write_broker_accounts(path: Path | str, accounts: BrokerAccountsV1) -> None:
+    """Called by the bot after each account-list read and each change of `switch_blocked`."""
+    write_atomic(Path(path), stored(accounts))
+
+
+def read_broker_accounts(path: Path | str) -> BrokerAccountsV1:
+    """Raises FileNotFoundError when the bot has not written one yet, else ContractError."""
+    return loads(BrokerAccountsV1, Path(path).read_bytes())
 
 
 def write_command(inbox: Path | str, command: CommandV1) -> Path:

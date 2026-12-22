@@ -97,6 +97,8 @@
   "weekly_money_unknown"
  ],
  "fence_kinds": [
+  "account_changing",
+  "broker_account",
   "broker_read_failed",
   "cancel_failed",
   "cancel_not_sent",
@@ -132,6 +134,16 @@
   "watchdog_started"
  ],
  "fence_reasons": {
+  "account_change_pending": [
+   [
+    "broker"
+   ]
+  ],
+  "account_chosen_missing": [
+   [
+    "broker"
+   ]
+  ],
   "broker_fill_contradicts": [
    [
     "broker",
@@ -478,9 +490,44 @@
   "DELAYED_DATA"
  ],
  "prose_reasons": {
+  "account_authorized_environment": [
+   []
+  ],
+  "account_choice_kept": [
+   [
+    "error"
+   ]
+  ],
+  "account_choice_not_written": [
+   [
+    "error"
+   ]
+  ],
   "account_file_invalid": [
    [
     "detail"
+   ]
+  ],
+  "account_list_not_read": [
+   []
+  ],
+  "account_not_listed": [
+   []
+  ],
+  "account_not_tradable": [
+   [
+    "label"
+   ]
+  ],
+  "account_restart_not_asked": [
+   [
+    "cause"
+   ]
+  ],
+  "account_trades_open": [
+   [
+    "orders",
+    "trades"
    ]
   ],
   "advisor_refused": [
@@ -531,6 +578,9 @@
    [
     "state"
    ]
+  ],
+  "bot_stopping": [
+   []
   ],
   "broker_read_other_day": [
    [
@@ -818,6 +868,12 @@
     "session"
    ]
   ],
+  "close_outside_window": [
+   [
+    "broker",
+    "trades"
+   ]
+  ],
   "close_refused_before": [
    [
     "broker",
@@ -1029,6 +1085,14 @@
   "nightly_refused": [
    [
     "detail"
+   ]
+  ],
+  "nightly_settings_unfit": [
+   [
+    "limit",
+    "other",
+    "setting",
+    "value"
    ]
   ],
   "nightly_stopped_before_open": [

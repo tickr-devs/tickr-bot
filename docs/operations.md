@@ -292,7 +292,7 @@ never touches the publisher's state file. On the server, like the test alert:
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used` and `device-session` (feed only, see
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session` and `auth-authority` (feed only, see
 deploy-server.md, "The API holds no Webull credential") and `remote-auth-blocked` (an address used up its
 failed-authentication budget on the remote port, docs/api.md; feed only), and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
@@ -364,6 +364,25 @@ the same kind of line when a signed-in device stopped refreshing and its push to
 ("signed out: it stopped refreshing"): that device gets no alerts until it signs in again; it is
 expected for a device you no longer use, and needs nothing else.
 
+### `auth-authority`
+
+Only while `[api] auth_sync_enabled` is true. The API raises one each time its standing with
+tickr-auth's authority as a whole changes (api/authpoll.py, after each snapshot poll). It names
+causes and counts, never an account:
+- *no authority checkpoint is set up* (`uninitialized`): every tickr.bot sign-in is refused
+  until the first enrollment (docs/auth.md, `auth-sync-enroll`);
+- *cannot be read or written* (`checkpoint_unreadable`): check the file and its folder, then
+  restart the API;
+- *distrusted* (`generation_changed`, `snapshot_conflict`): tickr-auth now speaks for another
+  store or contradicts what it said, so every account is refused until an operator recovery;
+- *no snapshot applied recently* (`snapshot_stale`): tickr-auth is down, slow or refused; it
+  clears by itself once a snapshot applies;
+- *accounts blocked*, by cause and count (`account_missing`, `version_lower`): only those
+  accounts are refused, until an operator clears them;
+- *reconciled again*: the earlier refusal ended.
+A restart of the API repeats a standing refusal once. It cannot be switched off and goes to the
+alerts feed; the watchdog relays it to Telegram and push like `device-session`.
+
 ### `broker-reads-failing`
 
 Entries are refused while a positions or open-orders read fails (`broker-read-failed`, or
@@ -405,9 +424,37 @@ order, every other live order of the trade is unsettled the same way or shown en
 shown), and the account holds no shares and no open order in the symbol. Then it marks those orders resolved (the evidence is in
 the journal as `order-resolved-by-operator`), clears the fences only a read could clear, and
 closes the trade as "resolved by the operator". What the trade made or lost is unknown, so the
-daily loss rule refuses new entries for the rest of that New York day; run it after the day's
-trading when you can. If the broker later shows the order working again, the bot takes it back
+daily loss rule refuses new entries for the rest of that New York day and, with
+`[risk] max_weekly_loss_usd` on, the weekly loss rule for the rest of that New York week; run it
+after the day's trading when you can. If the broker later shows the order working again, the bot takes it back
 as its own and fences `resurrected`.
+
+### Open trades the broker's account no longer has (a paper account reset)
+
+A reset of the Sandbox account in the Webull app gives it a new id: the bot then trades the new
+account (`follow_account_class`), which holds neither the old positions nor their orders or
+history. Their trades stay open (`quantity-mismatch:<trade>`, `watch-blind:<trade>`), entries
+stay blocked, `sold-by-hand` refuses (it needs the sale in the history), and the server deploy
+refuses because the database holds open trades. To end them:
+
+1. Stop the bot (`docker compose stop bot` on the server).
+2. `tickr close-gone <trade> [<trade> ...]` with the image the next release runs.
+3. Start the bot again (or deploy).
+
+The command does not reconcile or step first, so it sends no order. For each trade it refuses
+(exit 1, the cause printed, nothing changed for that trade) unless the traded account holds no
+shares and no open order in the symbol and every live order of the trade is one a fresh Detail
+read cannot settle (in a reset account: not found). Then it marks those orders resolved (journal
+`order-resolved-by-operator`), clears the fences only a read could clear for them and the
+trade's own fences a close clears (`quantity-mismatch`, `watch-blind`, `extended-exit-slow`,
+...), and closes the trade as `gone-at-broker-closed-by-operator`. A trade that held shares our
+records do not show sold has its filled entry marked resolved too: how the shares left is not
+known. Every closed trade that held shares therefore makes that New York day's money unknown,
+so the daily loss refuses entries for the rest of that day and, with `[risk]
+max_weekly_loss_usd` on, the weekly loss for the rest of that week: run it on the day of the
+reset, before midnight New York time. Operator fences (`stop-rejected`, `exit-refused`,
+`replace-unresolved`, ...) stay: the command prints the fences left, and `tickr clear-fence`
+clears one once you have looked.
 
 ### `refused: the database holds runs of environment ...`
 
@@ -429,9 +476,13 @@ The row splits the pass into `market_seconds` (upkeep), `evaluation_seconds` (th
 Discovery runs on its own thread, one pass at a time, so a slow pass never delays Detail
 polling, stops or commands. Each `discovery` row has the pass's duration in `seconds`; a pass
 that takes longer than a minute skips the next minute's start. The candidates of a minute are
-evaluated once its pass is collected (or at once when none started that minute); when the
-minute ends first, an `evaluation-stopped` row with stage `candidates-late` and the minute's
-`bar_start` says its candidates were not evaluated. On stop, a pass in flight ends before its
+evaluated once its pass is collected (or at once when none started that minute), in slices: a
+loop pass starts groups of `[market_data] symbols_per_pass` only for `[runtime]
+evaluation_slice_seconds` (a group already started finishes), and the next passes of the same
+minute go on from there, so a bot-watched stop is checked between slices. When the minute ends
+first, an `evaluation-stopped` row with stage `candidates-late` and the minute's `bar_start`
+says its candidates were not evaluated; with `left`, the slices evaluated some and `left` of
+them were not reached. On stop, a pass in flight ends before its
 next request and is waited for at most `[runtime] discovery_stop_seconds`.
 
 Before the open (from `[market_data] history_preload_minutes_before_open`, 9:00 ET) the bot
@@ -441,8 +492,10 @@ history route), and builds each loaded symbol's running-series base there, so th
 the open neither reads nor folds that history. Each batch that settled symbols writes a `history-preload` row
 (`symbols`, `loaded`, `refused`, `requests`, `queued`); a failed history read, or a base that
 could not be built after the read answered, writes one with `error` and the preload pauses
-`history_preload_retry_seconds`. History refusals of the strategy's symbols are `history-refused` rows, once a
-symbol a day.
+`history_preload_retry_seconds`. A symbol whose own read the data provider refused (`BARS_REFUSED`)
+stays queued, is counted in `retry`, and pauses the preload the same way. History refusals of the
+strategy's symbols are `history-refused` rows, once a symbol a day for a refusal kept all day, and
+once a symbol, day and cause for one that is not (`BARS_REFUSED`, `CACHE`).
 
 The evaluation keeps at most `[market_data] history_memory_symbols` prior-session histories in
 memory; one pushed out is read again from its cache file. A minute that read any back writes one
@@ -481,7 +534,14 @@ When a decision sends an entry (or asks an exit) in the middle of a minute, the 
 that minute are put aside (`evaluation-stopped`, stage `protect-first`, with `remaining` and
 their quotes at that moment). On the first pass the strategy may run again they are evaluated
 on that same bar and those quotes, for the record only: their ENTERs are recorded
-`not_evaluated` and nothing is sent. An `evaluation-remainder` row marks that this was done
+`not_evaluated` and nothing is sent, in slices like the candidates: what a slice does not
+reach is put aside again (`evaluation-stopped`, stage `remainder-sliced`, keyed
+`<bar_start>/<count left>`, with `remaining`, the saved quotes and budget) and evaluated on the
+next passes. A newly completed minute's positions and WATCH symbols are decided before the
+remainder's next slice; that minute's candidates follow once the remainder ends (or are
+`candidates-late`). A remainder that a newer put-aside replaces while still in slices is
+journaled `remainder-superseded` with the symbols left without a record. An
+`evaluation-remainder` row, keyed like the put-aside row it answers, marks that this was done
 (once, also across a restart). If their bars or history cannot be read, an
 `evaluation-stopped` row with stage `remainder-...` names the symbols left without a record.
 
@@ -571,8 +631,10 @@ the next open with nobody deciding. So the bot sends no closing order: the trade
 `exiting`, its broker stop stays resting (never cancelled for this), entries are blocked, and
 the operator fence `market-closed:<trade>` carries the one cause. The usual way here is a bot
 that started late, after the close (a manual start, or a restart by a supervisor), with a trade
-still open. An operator `flatten` or `emergency` in that time is refused the same way (the
-command record says "no closing order is sent now"); `tickr exit` and `tickr resume`
+still open. An operator `flatten` or `emergency` in that time is refused the same way when a
+regular trade is among those to close (the command record says "no closing order is sent
+now"); a pre-market or post-market trade closes by LIMIT in its own window and is refused only
+while that window is not open; `tickr exit` and `tickr resume`
 stop with exit 4 and print the fence.
 
 1. Open the Webull app: the position and its stop. The stop is a DAY order and expires at the

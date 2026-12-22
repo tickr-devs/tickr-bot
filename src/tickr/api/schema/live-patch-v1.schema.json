@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:live-patch-v1",
+  "title": "LivePatchV1",
+  "type": "object",
+  "properties": {
+    "watch": {
+      "type": "string"
+    },
+    "rev": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "built_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+    },
+    "base": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "change": {
+      "type": "object"
+    },
+    "type": {
+      "type": "string",
+      "const": "patch"
+    }
+  },
+  "required": [
+    "watch",
+    "rev",
+    "status",
+    "built_at",
+    "base",
+    "sha256",
+    "change",
+    "type"
+  ],
+  "additionalProperties": false
+}

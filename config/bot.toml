@@ -266,6 +266,13 @@ regular_trail_max_spread_ratio = 0.02
 # Bot-watched stop: seconds between two completed watch checks of a trade above which the watch is blind (a hung read or
 # a stuck pass). Not measured yet: revisit with recorded extended-hours data; read by risk.watched_stop.
 extended_watch_max_gap_seconds = 10
+# Hand-over of a regular trade to the post-market (16:00): most seconds from this run's last pass with the regular session
+# open (its broker stop then verified working) to the hand-over pass for that stop to count as having protected the
+# trade until the change, so its watch starts with a fresh blind clock; a longer gap (a loop stuck across the close) is
+# an outage and the first check needs a usable book above the stop. Above extended_watch_max_gap_seconds because one
+# loop pass across 16:00 took 16.5 s on the server and evaluation passes reached 25 s that afternoon. A chosen setting,
+# not measured beyond that; read by Engine._hand_over.
+handover_max_unwatched_seconds = 60
 # Bot-watched stop: seconds without a usable book above the stop (usable: both sides, not crossed, spread within the
 # window's max_spread_ratio, provider time not ahead by more than [risk] max_clock_skew_seconds; no age limit: the book
 # is served only from a live subscription on an up, caught-up stream, and Massive sends a quote only when the NBBO
@@ -278,15 +285,22 @@ extended_blind_seconds = 30
 # (market-feed-down fence). Not measured yet: revisit with recorded drop and reconnect times; read by risk.watched_stop.
 extended_stream_down_blind_seconds = 60
 # Exit of a bot-watched trade with no usable book: the symbol's own newest trade of the trade's session (Massive) prices
-# the exit when it is at most this many seconds old; older, the last usable bid does. Not measured yet: revisit with
-# recorded pre-market and post-market data; read by Engine._exit_base.
+# the exit when it is at most this many seconds old; older, a wide book's bid does (extended_exit_max_spread_ratio),
+# else the last usable bid. Not measured yet: revisit with recorded pre-market and post-market data; read by
+# Engine._exit_base.
 extended_liveness_seconds = 10
+# Exit of a bot-watched trade with no usable book and no recent trade: widest book, (ask - bid) / mid, whose bid still
+# prices the exit; a wider one (a stub quote) prices nothing and the last usable bid does, else the exit waits. Above
+# the windows' max_spread_ratio: a post-market book stayed near 6% wide for minutes on a symbol that rarely traded. A
+# chosen setting, not measured beyond that; read by Engine._exit_base.
+extended_exit_max_spread_ratio = 0.10
 # Bot-watched stop: most Massive trades kept for one watched symbol between two loop passes, count; more are lost and
 # journaled (watch-prints-lost), and a lost print is never evidence. Not measured yet: revisit with the recorded
 # losses; read by runtime.massive_feed.
 watch_prints_max = 20000
 # Exit of an extended-hours trade (design v2.1 section 5): every attempt is a SELL LIMIT, session ALL, priced this many
-# percent under the base (the current usable bid, else the last usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
+# percent under the base (Engine._exit_base: the current usable bid, a recent trade, a wide book's bid, else the last
+# usable bid seen); percent. Not measured yet: revisit with recorded extended-hours data;
 # read by risk.extended_exit.
 extended_exit_offset_percent = 0.5
 # Exit of an extended-hours trade: each further attempt is priced this many percent further under its base, so an exit
@@ -736,7 +750,7 @@ web_signin_clients = ["tickr-web"]
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"
-# A browser session ends after this long without owner activity (a request with X-Tickr-Activity), seconds: 12 hours;
+# A browser session ends after this long without owner activity (POST /web/session/active on its live socket), seconds: 12 hours;
 # read by the api server.
 web_idle_seconds = 43200
 # A browser session ends this long after sign-in whatever happens, seconds: 7 days; read by the api server.
@@ -746,8 +760,8 @@ web_absolute_seconds = 604800
 web_activity_write_seconds = 300
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
 web_cors_max_age_seconds = 600
-# GET paths a browser session may read; nothing else (no command, no Live, no settings change) is reachable with the
-# cookie; read by the api server.
+# GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
+# change) is reachable with the cookie; read by the api server.
 web_read_routes = ["/status", "/account"]
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
@@ -795,6 +809,10 @@ app_min_build_macos = 0
 status_file = "status.json"
 # Account file the bot writes after each successful broker read of positions and open orders (reconciliation) and the API serves at GET /account, relative to data_dir; read by the bot's account writer and the api server.
 account_file = "account.json"
+# The broker key's accounts the operator may choose from (broker-accounts-v1), relative to data_dir; written by the
+# bot after each read of the account list ([orders] balance_read_seconds) and each change of whether a choice is
+# accepted; served at GET /broker-accounts by the api server.
+broker_accounts_file = "broker-accounts.json"
 # Account document older than this many seconds is shown as stale; keep it above [orders] reconcile_interval_seconds; read by the api server.
 account_stale_seconds = 30
 # Command folder, relative to data_dir; the API writes into <commands_dir>/inbox, the bot consumes from there; read by the api server and the bot.
@@ -826,11 +844,12 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
-# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
-# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+# The live socket of the apps and of the site's page, GET /live on the remote port (api/live.py, docs/api.md "Live
+# socket"); every key read by the api server. Most sockets open at once over every device; one more is refused with
+# 503 before the upgrade, but an app's takes the place of the oldest page's (close 4409).
 live_max_sockets = 8
 # Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
-# is never locked out by its own dead socket.
+# is never locked out by its own dead socket. The windows of one browser share its session, so they are one device.
 live_max_sockets_per_device = 2
 # Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
 live_beat_seconds = 5
@@ -956,7 +975,8 @@ settled_cache_dir = "api-settled"
 # server (api/settled.py).
 settled_memory_days = 10
 # Past days whose built answers (and trades' bar index) the API keeps on disk under settled_cache_dir (the newest by
-# date; older day folders are deleted when a newer one is written), count; read by the api server (api/settled.py).
+# date; older day folders are deleted when another day is written), count; also how many days it builds ahead of their
+# first pick, outside the bot's trading day (api/warm.py); read by the api server (api/settled.py).
 settled_disk_days = 30
 # Seconds the child process that builds a past day's answers and bars index (python -m tickr.api build-day: the parse
 # runs outside the serving process, so its memory goes back to the system when it ends) may run; a hang safety only (on
@@ -1007,8 +1027,9 @@ history_max_lookback_days = 14
 history_sessions = 5
 # Most symbols' prior-session histories the history reader keeps in memory, the most recently asked; the others are
 # read again from their cache file under history_dir, with no request (one 5-session history is about 1.5 MB). The
-# active strategy's evaluation reads a symbol's history once a session, to build its running series (about 12 KB,
-# kept instead), and the pre-open preload reads several hundred, which wait on disk; so this bounds memory and does not
+# active strategy's evaluation reads a symbol's history once a session, to build its base and running series (each
+# about 15 KB, both kept all trading day for every symbol evaluated that day, runtime.evaluation), and the pre-open
+# preload reads several hundred, which wait on disk; so this bounds memory and does not
 # limit which symbols are evaluated. A minute that reads histories back from disk is journaled as history-reloaded;
 # count; read by data.history.
 history_memory_symbols = 100
@@ -1263,6 +1284,17 @@ stream_reconnect_seconds = 5
 # and a client that retries at once can be refused for the allowance it just lost (max_connections); 30 is the top of
 # that window. Every second of it is inside the gap the decisions see; read by tickr.model.stream.
 stream_release_pause_seconds = 30
+# Seconds the shared stream (tickr.model.stream) waits before it connects again after Massive refused a connection
+# (status auth_failed, max_connections or error: a lapsed plan, a key without the stocks stream, a second connection).
+# The pause doubles after each refused connection in a row, up to stream_refused_retry_max_seconds, and is never below
+# stream_release_pause_seconds; only a connection that logged in and ended without a refusal resets it (a refusal
+# after a login, such as max_connections, keeps it growing). A convenience pause, not a measured value: a refusal does
+# not clear by itself, so the retry only has to notice a renewed plan or key without a restart, while one login try a
+# few minutes apart costs nothing; read by tickr.model.stream.
+stream_refused_retry_seconds = 60
+# Longest pause, seconds, between connections Massive keeps refusing (see stream_refused_retry_seconds); at least that
+# key (config check). A convenience bound: a renewed plan is picked up within this long; read by tickr.model.stream.
+stream_refused_retry_max_seconds = 900
 # Seconds the shared stream (tickr.model.stream) waits for Massive's acknowledgment of a subscribe parameter before it
 # re-sends that parameter once on the same connection (logged), and again after the re-send before it closes the
 # connection and reconnects with every subscription (a controlled reconnect: the gap is recorded like any drop).
@@ -1469,7 +1501,8 @@ previous_closes_resend_seconds = 5
 # while it closes; read by runtime.preflight and runtime.service.
 min_free_disk_mb = 2048
 # Free disk space on the data_dir volume, megabytes, at or above which the running bot clears its disk-low fence again;
-# above min_free_disk_mb so the fence does not flap while free space hovers at the floor; read by runtime.service.
+# above min_free_disk_mb so the fence does not flap while free space hovers at the floor; below it the API builds no
+# past day but the newest ahead of its first pick (api/warm.py); read by runtime.service and the api server.
 disk_clear_free_mb = 3072
 # Free disk space on the data_dir volume, megabytes, below which the watchdog alerts disk-low (once, and once more
 # below min_free_disk_mb) at any hour, long before a full disk stops the bot (2026-11-19 it crashed at 0 bytes free);
@@ -1588,6 +1621,13 @@ server_start_request_file = "control/start-request"
 # Detail read waits for it; keep it near [orders] detail_poll_seconds). Discovery runs on its own thread and is not part
 # of it: its duration is the `seconds` of each discovery journal row; read by runtime.service.
 evaluation_budget_seconds = 3
+# Seconds of strategy evaluation one loop pass starts groups of symbols in ([market_data] symbols_per_pass each): past it,
+# the candidates left wait for the next passes of the same minute, and the rest of a protect-first remainder (record only)
+# for the next passes, so the loop's broker work and the bot-watched stop's checks come between them. A group already
+# started finishes, so a pass can run over by one group. Plus [orders]
+# detail_poll_seconds it must stay below [session] extended_watch_max_gap_seconds (start-time check). A chosen bound,
+# not measured; read by runtime.evaluation.
+evaluation_slice_seconds = 2
 # At the end of a run, seconds to wait for a discovery pass in flight, which stops before its next request (one market
 # data request takes about 0.3 s); after that it is abandoned (a daemon thread) and the capture files close; read by
 # cli (run) through runtime.market.
@@ -1678,10 +1718,10 @@ app_bundle_id = "bot.tickr.ios"
 attributes_type = "TickrActivityAttributes"
 # Least seconds since the last push before a push that only refreshes prices and P&L (sent only when they changed, at
 # routine_priority); 0 = events only (start, fill, stop confirmed, pause, alarm, close, end), which leaves the card's
-# P&L as of the last event. A third of keepalive_seconds: at most three routine pushes per device per keep-alive span,
-# so a moving price shows within 5 s while the iOS push budget is spent at a bounded rate; read by
-# runtime.live_activity.
-pnl_refresh_seconds = 5
+# P&L as of the last event. At most one price-only push per 10 s per device, between the keep-alives: at 5 s (up to
+# ~9 pushes a minute) iOS held pushes back, so the card's countdown sat at 0:00 and an end could be lost among later
+# updates; events still go at once; read by runtime.live_activity.
+pnl_refresh_seconds = 10
 # Most seconds between two pushes: the watchdog pushes the unchanged content again, at routine_priority, at the first
 # look at least this minus [api] poll_seconds after the last push (one look early, so it is sent by the content's
 # refresh_at = push time plus this, which the app's "Refresh" countdown counts to), and the stale date (below) moves
@@ -1909,6 +1949,14 @@ credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret);
 # read by the trading gate when credential_state_file is set.
 generation_variable = "WEBULL_SANDBOX_GENERATION"
+# The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
+# its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
+# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+account_choice_file = "sandbox-account-choice.json"
+# This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
+# after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
+# made and read by the broker adapter at the bot's start.
+account_handle_key_file = "sandbox-account-handle.key"
 
 [environments.production]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
@@ -1927,6 +1975,14 @@ credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret);
 # read by the trading gate when credential_state_file is set.
 generation_variable = "WEBULL_GENERATION"
+# The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
+# its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
+# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+account_choice_file = "production-account-choice.json"
+# This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
+# after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
+# made and read by the broker adapter at the bot's start.
+account_handle_key_file = "production-account-handle.key"
 
 [brokers.webull.sandbox]
 # How the Webull adapter connects in [environments.sandbox]: hosts, credential variable names, token folder,
@@ -1961,6 +2017,13 @@ http_read_timeout_seconds = 10
 token_check_duration_seconds = 300
 # Seconds between token approval checks while waiting; read by the broker adapter.
 token_check_interval_seconds = 5
+# true: when the configured account is not listed for the App Key (a paper account's reset
+# gives it a new id), trade the one listed individual margin account instead, chosen at start
+# and again after a read refused for its account; false: that is refused. Read by the broker adapter.
+follow_account_class = true
+# Seconds between two reads of the App Key's account list after a read is refused for its
+# account (only with follow_account_class); read by the broker adapter.
+account_relist_seconds = 60
 # Maximum pages read when listing open orders; more pages = refuse as incomplete; read by the broker adapter.
 open_orders_max_pages = 20
 # Maximum pages of the order history read for today's fills (a display read on its own thread); more pages =
@@ -2006,6 +2069,13 @@ http_read_timeout_seconds = 10
 token_check_duration_seconds = 300
 # Seconds between token approval checks while waiting; read by the broker adapter.
 token_check_interval_seconds = 5
+# true: when the configured account is not listed for the App Key (a paper account's reset
+# gives it a new id), trade the one listed individual margin account instead, chosen at start
+# and again after a read refused for its account; false: that is refused. Read by the broker adapter.
+follow_account_class = false
+# Seconds between two reads of the App Key's account list after a read is refused for its
+# account (only with follow_account_class); read by the broker adapter.
+account_relist_seconds = 60
 # Maximum pages read when listing open orders; more pages = refuse as incomplete; read by the broker adapter.
 open_orders_max_pages = 20
 # Maximum pages of the order history read for today's fills (a display read on its own thread); more pages =

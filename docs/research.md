@@ -118,10 +118,13 @@ expected to use the same writer when it records decisions; until then `decide` p
   `not_applicable` (every other verdict). `taken` is only valid for role `active`.
 - Exactly these keys; anything else is refused with file, line and cause.
 - A late remainder is evaluated with the quotes and daily loss budget saved when its minute
-  was put aside. Its `evaluation-remainder` journal row (keyed by the bar) is written before
-  its records, so a restart never records it twice. An `evaluation-remainder` row with no
-  matching records for that `bar_start` and those symbols means those records were lost: the
-  process died between writing the row and writing the records.
+  was put aside. Its `evaluation-remainder` journal row (keyed like the put-aside row: the bar,
+  or `<bar>/<count left>` for the part a slice left) is written before its records, so a restart
+  never records it twice. Symbols of that row also named in a later `remainder-sliced` row of
+  the same bar were not reached by its slice and are recorded under that row. Otherwise an
+  `evaluation-remainder` row with no matching records for that `bar_start` and those symbols
+  means those records were lost: the process died between writing the row and writing the
+  records.
 
 ## outcomes
 

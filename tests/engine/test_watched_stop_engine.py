@@ -400,6 +400,58 @@ def test_an_old_trade_is_not_a_price(rig: Rig, monkeypatch: pytest.MonkeyPatch) 
     assert rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body["source"] == "last-usable-bid"
 
 
+def test_a_stub_book_never_prices_an_exit_and_the_last_usable_bid_does(
+        rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    t = rig.open(monkeypatch)  # a usable bid of 10.00 seen
+    rig.bid, rig.ask_gap = D("0.01"), D("19.99")  # a stub quote: 0.01 x 20.00
+    rig.run(int(BLIND // POLL) + 3)
+    rows = [r.body for r in rig.store.journal(EXTENDED_EXIT_PRICE, t)]
+    assert rows and all(r["source"] != "wide-bid" for r in rows)
+    assert rows[0]["source"] == "last-usable-bid"
+
+
+@pytest.mark.parametrize("bid, gap", [(D("9.90"), D("-0.05")), (D("0"), D("9.90"))])
+def test_a_crossed_or_one_sided_book_never_prices_an_exit(rig: Rig, bid: D, gap: D) -> None:
+    """Handed over at 16:00 with no usable bid remembered: such a book prices nothing, so
+    the exit waits."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = bid, gap
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t) == []
+
+
+def test_a_stub_book_with_no_usable_bid_remembered_prices_nothing(rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = D("0.01"), D("19.99")
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert rig.store.journal(EXTENDED_EXIT_PRICE, t) == []
+
+
+def test_a_wide_book_with_no_recent_trade_and_no_usable_bid_prices_from_its_bid(
+        rig: Rig) -> None:
+    """A trade handed over at 16:00 whose post-market book is too wide and whose symbol does
+    not trade: its exit is offered under the current bid instead of waiting for a print."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.bid, rig.ask_gap = D("9.90"), D("0.60")
+    rig.run(int(BLIND // POLL) + 4)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    sell = [s for s in exit_sells(rig) if s.order_type is OrderType.LIMIT][0]
+    assert sell.limit_price == D("9.85")  # 9.90 less 0.5 %, down to the cent
+    row = rig.store.journal(EXTENDED_EXIT_PRICE, t)[0].body
+    assert row["source"] == "wide-bid"
+
+
 def test_only_the_first_check_after_a_start_counts_the_outage(
         rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     t = rig.open(monkeypatch)
@@ -689,6 +741,65 @@ def test_at_1600_no_book_is_blind_only_after_the_blind_time(rig: Rig) -> None:
     assert rig.engine.trade(t).exit_requested is None
     rig.run(int(BLIND / POLL) + 2)
     assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+
+
+def test_a_slow_pass_across_1600_with_a_wide_book_is_no_outage(rig: Rig) -> None:
+    """The last regular pass ended longer than the watch's max gap before the hand-over (a
+    slow loop pass across 16:00, the process alive): the broker stop still protected the
+    trade until the change, so a book too wide to use holds for the blind time, as when no
+    book is there, instead of exiting at the first check."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")  # spread about 6%, over the post-market ceiling
+    rig.run(every=GAP + 6.5)
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).exit_requested is None
+    rig.ask_gap = D("0.01")
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.verdicts(t) == []
+    assert rig.engine.trade(t).trading_window is WindowKind.POST
+    assert rig.engine.trade(t).exit_requested is None
+
+
+def test_a_book_still_too_wide_after_a_slow_pass_across_1600_exits_after_the_blind_time(
+        rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")
+    rig.run(every=GAP + 6.5)
+    assert rig.engine.trade(t).exit_requested is None
+    rig.run(int(BLIND / POLL) + 2)
+    assert rig.engine.trade(t).exit_requested == "watched-stop-blind"
+    assert "no usable book above the stop" in rig.verdicts(t)[0]["cause"]
+
+
+def test_a_hand_over_pass_longer_than_the_unwatched_bound_is_an_outage(rig: Rig) -> None:
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = WindowKind.POST
+    rig.ask_gap = D("0.60")
+    rig.run(every=float(CFG.session.handover_max_unwatched_seconds) + 1)
+    assert "first check after a start" in rig.verdicts(t)[0]["cause"]
+
+
+def test_a_regular_trade_held_through_no_window_and_handed_to_pre_is_an_outage(
+        rig: Rig) -> None:
+    """Passes with no window open between the regular session and the pre-market: no stop
+    acted meanwhile, even with a stop row that protects at the change."""
+    t = open_regular(rig)
+    box = guard(rig, WindowKind.REGULAR)
+    rig.run()
+    box[0] = None
+    rig.run(3)
+    box[0] = WindowKind.PRE
+    rig.bid = None
+    rig.run()
+    assert rig.verdicts(t) and "first check after a start" in rig.verdicts(t)[0]["cause"]
 
 
 def test_a_start_after_1600_with_a_regular_trade_and_no_book_is_blind_at_once(

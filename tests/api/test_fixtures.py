@@ -401,7 +401,7 @@ def documents() -> dict[str, object]:
         "live-hello-v1": contract.LiveHelloV1(
             protocol=1, epoch="5f0c2a9e71d4b836", server_now=T0,
             access_expires_at=T0 + timedelta(minutes=15), beat_seconds=Decimal("5"),
-            silent_seconds=Decimal("30")),
+            silent_seconds=Decimal("30"), patches=True),
         "live-request-v1": contract.LiveRequestV1(
             id="r-41", method=contract.LiveMethod.POST, path="/commands/flatten",
             key="press-2026-11-16-1", body=contract.JsonBody({"symbol": "ABCD"})),
@@ -411,7 +411,7 @@ def documents() -> dict[str, object]:
         "live-watch-v1": contract.LiveWatchV1(id="w-7", watches=(
             contract.LiveWatchItemV1("status", "/status", None),
             contract.LiveWatchItemV1("flow", "/flow?date=2026-11-16", contract.LiveHaveV1(
-                "5f0c2a9e71d4b836", "9" * 64)))),
+                "5f0c2a9e71d4b836", "9" * 64))), patches=True),
         "live-reply-v1": contract.LiveReplyV1(
             id="r-41", status=202, retry_after_seconds=None,
             body=contract.JsonObject(contract.to_jsonable(CommandAcceptedV1(
@@ -424,6 +424,14 @@ def documents() -> dict[str, object]:
             watch="pending", rev=3, status=200, built_at=T0, sha256="a" * 64,
             body=contract.JsonObject(contract.to_jsonable(PendingCommandsV1(
                 commands=(command,))))),
+        # Changes live-doc-v1's document: another command waits before the one it holds.
+        "live-patch-v1": contract.LivePatchV1(
+            watch="pending", rev=4, status=200, built_at=T0 + timedelta(seconds=5),
+            base="a" * 64, sha256="b" * 64,
+            change=contract.JsonObject({"keys": {"commands": {"items": [
+                {"add": [contract.to_jsonable(replace(
+                    command, command_id="8d1e4b20-6c3f-4a7d-b2e9-5f6a7b8c9d01"))]},
+                [0, {"keys": {"source": {"set": "Mac"}}}]]}}})),
         "live-beat-v1": contract.LiveBeatV1(server_now=T0, fresh=(
             contract.LiveFreshV1("status", T0), contract.LiveFreshV1("flow", T0))),
         "error-v1": ErrorV1("forbidden_host", "Host 'evil.example:8766' is not allowed"),
@@ -895,6 +903,21 @@ def documents() -> dict[str, object]:
             stream_received_at=T0 + timedelta(milliseconds=1200),
             stream_connected_at=T0 - timedelta(minutes=10))),
         "account-v1.mismatch": mismatch,
+        # Two of the key's five accounts shown; the margin one is traded and chosen.
+        "broker-accounts-v1": contract.BrokerAccountsV1(
+            T0 + timedelta(seconds=3), T0, (
+                contract.BrokerAccount("a" * 64, "Individual Margin", "4821", True, True, True),
+                contract.BrokerAccount("b" * 64, "Individual Cash", "7310", False, False,
+                                       False)),
+            False, contract.AccountSwitchBlock.TRADES_OPEN,
+            "the bot has 1 open trade(s) and 2 live order(s): choose another "
+            "account once it is flat"),
+        # A reset paper account: the chosen one is gone; nothing blocks choosing another.
+        "broker-accounts-v1.chosen-missing": contract.BrokerAccountsV1(
+            T0 + timedelta(seconds=3), T0, (
+                contract.BrokerAccount("c" * 64, "Individual Margin", "5502", True, False,
+                                       False),),
+            True, None, None),
         "account-response-v1": AccountResponseV1(T0 + timedelta(seconds=4), account(),
                                                  Decimal("4.000"), False),
         "account-response-v1.stale": AccountResponseV1(T0 + timedelta(seconds=40), mismatch,

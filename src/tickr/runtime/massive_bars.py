@@ -49,7 +49,13 @@ from typing import Any
 
 from tickr.calendar import CalendarRefused, MarketDay, SessionCalendar, ny_date_of
 from tickr.config import Config
-from tickr.data.base import MarketDataError, ScreenerSession, SessionRead, SymbolsRefused
+from tickr.data.base import (
+    MarketDataError,
+    ScreenerSession,
+    SessionRead,
+    SymbolReadsRefused,
+    SymbolsRefused,
+)
 from tickr.model.errors import ModelRefused
 from tickr.model.massive import Reference
 from tickr.types import Bar
@@ -429,7 +435,9 @@ class StreamBars:
         """Up to `count` regular-session bars per symbol starting strictly before the aware
         `end`, oldest first per symbol, from REST aggregates over the
         `[massive] bars_before_lookback_days` calendar days before `end`, `[massive]
-        rest_read_workers` symbols read at once."""
+        rest_read_workers` symbols read at once. A symbol whose aggregates are refused
+        (`BarsRefused`: a failed or unreadable REST answer) is refused alone: the read raises
+        `SymbolReadsRefused` with the other symbols' bars and each refused symbol's cause."""
         if end.tzinfo is None or end.utcoffset() is None:
             raise ValueError(f"naive end time {end!r}")
         self._check_known(symbols)
@@ -446,10 +454,12 @@ class StreamBars:
                 return exc
 
         answers = self._parallel(read, list(symbols))  # `rest_read_workers` at once
-        for answer in answers:  # the first refusal in the symbols' order, as one by one
-            if isinstance(answer, BarsRefused):
-                raise answer
+        # One symbol's refused answer refuses that symbol alone; the others are kept.
+        refused = {s: str(a) for s, a in zip(symbols, answers, strict=True)
+                   if isinstance(a, BarsRefused)}
         for fetched in answers:
+            if isinstance(fetched, BarsRefused):
+                continue
             own = []
             for bar in fetched:
                 day = ny_date_of(bar.start)
@@ -465,4 +475,6 @@ class StreamBars:
                 if market is not None and market.in_regular_session(bar.start):
                     own.append(bar)
             out.extend(own[-count:] if count > 0 else [])
+        if refused:
+            raise SymbolReadsRefused(out, refused)
         return out

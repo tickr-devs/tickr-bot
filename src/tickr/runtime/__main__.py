@@ -290,7 +290,7 @@ def _run_bot(config_path: Path, command: list[str]) -> int:
 
 def _configured_broker(cfg: config_module.Config,
                        on_token_pending: Callable[[], None]) -> Broker:
-    return registry.adapter(cfg).broker_from_config(cfg, on_token_pending=on_token_pending)
+    return registry.adapter(cfg).chosen_broker(cfg, on_token_pending)
 
 
 def _utc_now() -> datetime:

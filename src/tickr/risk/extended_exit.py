@@ -1,8 +1,10 @@
 """Prices and spacing of an extended-hours trade's exit (design v2.1 section 5).
 
 Webull takes no stop and no MARKET order is sent outside the regular session, so such a trade
-is closed by SELL LIMIT orders, session ALL. Each attempt is priced from a base (the current
-usable bid, else the last usable bid seen) less an offset that starts at
+is closed by SELL LIMIT orders, session ALL. Each attempt is priced from a base
+(`Engine._exit_base`: the current usable bid, a recent trade, a wide book's bid within
+`[session] extended_exit_max_spread_ratio`, else the last usable bid seen) less an offset
+that starts at
 `[session] extended_exit_offset_percent`, grows by `extended_exit_offset_step_percent` per
 attempt and never exceeds `extended_exit_max_offset_percent`. There is no floor: an exit that
 does not fill follows the market down, attempt after attempt, until the trade is flat.

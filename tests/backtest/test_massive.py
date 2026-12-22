@@ -118,6 +118,21 @@ def test_daily_bars_read_each_session_once_for_the_whole_market(creds):
     assert [r["date"] for r in records] == ["2026-11-12", "2026-11-13"]
 
 
+def test_daily_bars_of_an_older_window_are_not_kept(creds):
+    days = [date(2026, 11, 11), date(2026, 11, 12), date(2026, 11, 13)]
+    paths = [f"/v2/aggs/grouped/locale/us/market/stocks/{d.isoformat()}" for d in days]
+    wire = Wire({path: {"status": "OK", "results": [
+        {"T": "AAA", "o": 1, "h": 1, "l": 1, "c": 1, "v": 1,
+         "t": ms(datetime.combine(d, time(0), NY))}]} for path, d in zip(paths, days, strict=True)})
+    history = source(wire)
+    for last in days[1:]:
+        for symbols in (["AAA"], ["ZZZ"]):  # two chunks of symbols per window
+            history.daily_bars(symbols, datetime.combine(last + timedelta(days=1), time(0), NY), 2)
+    # The day both windows share is read once; only the newer window's days stay in memory.
+    assert [r.path for r in wire.requests] == paths
+    assert sorted(history._grouped) == days[1:]
+
+
 def test_a_daily_bar_labelled_on_another_day_is_refused(creds):
     day = date(2026, 11, 13)
     wire = Wire({f"/v2/aggs/grouped/locale/us/market/stocks/{day.isoformat()}": {

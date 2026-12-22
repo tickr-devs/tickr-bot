@@ -261,6 +261,7 @@ def test_invalid_status_file_is_reported_not_guessed(api, settings):
     ("/commands/stop-bot", {"mode": "leave_open"}, CommandKind.STOP_BOT),
     ("/commands/emergency", {}, CommandKind.EMERGENCY),
     ("/commands/sold-by-hand", {"symbol": "ABCD"}, CommandKind.SOLD_BY_HAND),
+    ("/commands/choose-account", {"account": "0f" * 32}, CommandKind.CHOOSE_ACCOUNT),
 ])
 def test_command_is_queued_for_the_bot(api, settings, path, body, kind):
     server, clock = api
@@ -279,6 +280,8 @@ def test_command_is_queued_for_the_bot(api, settings, path, body, kind):
     assert answer["command"]["symbol"] == body.get("symbol")
     assert item.command.mode == body.get("mode")
     assert answer["command"]["mode"] == body.get("mode")
+    assert item.command.account == body.get("account")
+    assert answer["command"]["account"] == body.get("account")
     pending = doc(request(server, "GET", "/commands/pending")[1])
     assert errors(schema("pending-commands-v1"), pending) == []
     assert [c["command_id"] for c in pending["commands"]] == [answer["command"]["command_id"]]
@@ -321,6 +324,13 @@ def test_command_warns_when_bot_looks_down(api, settings):
     ("/commands/sold-by-hand", {"symbol": "abcd"}),
     ("/commands/sold-by-hand", {"symbol": 5}),
     ("/commands/sold-by-hand", {"symbol": "ABCD", "x": 1}),
+    ("/commands/choose-account", {}),  # the account is required
+    ("/commands/choose-account", {"account": None}),
+    ("/commands/choose-account", {"account": "0F" * 32}),  # a handle is lower-case hex
+    ("/commands/choose-account", {"account": "0f" * 31}),
+    ("/commands/choose-account", {"account": "CANARY-ACCOUNT-1"}),  # never an id
+    ("/commands/choose-account", {"account": "0f" * 32, "x": 1}),
+    ("/commands/flatten", {"account": "0f" * 32}),
 ])
 def test_bad_command_body_refused(api, settings, path, body):
     server, _ = api
@@ -636,3 +646,16 @@ def test_body_shorter_than_its_length_is_dropped_and_queues_nothing(settings):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_broker_accounts_are_served_as_the_bot_wrote_them(api, settings):
+    server, _ = api
+    resp, payload = request(server, "GET", "/broker-accounts")
+    assert resp.status == 503 and doc(payload)["error"] == "unavailable"
+    written = contract.BrokerAccountsV1(T0, T0, (contract.BrokerAccount(
+        "0f" * 32, "Individual Margin", "4821", True, True, True),), False, None, None)
+    contract.write_broker_accounts(settings.broker_accounts_path, written)
+    resp, payload = request(server, "GET", "/broker-accounts")
+    answer = doc(payload)
+    assert resp.status == 200 and errors(schema("broker-accounts-v1"), answer) == []
+    assert contract.from_jsonable(contract.BrokerAccountsV1, answer) == written

@@ -216,11 +216,11 @@ refuses an app's), at `POST /web/session {"grant"}`: spent once and floors first
 answers `200 {"device", "idle_seconds", "expires_in"}` with a `__Host-` cookie (Secure, HttpOnly,
 SameSite=Strict, Path=/) holding the session secret; the device list keeps only its SHA-256. The
 value is never rotated within a session and the session ends `web_absolute_seconds` after sign-in
-or `web_idle_seconds` after the last request carrying `X-Tickr-Activity: 1` (moved at most once
-per `web_activity_write_seconds`). Every request with `Origin: [api] web_origin` must carry
-`X-Tickr-Web: 1` and no Authorization header, and may reach only GET `[api] web_read_routes`,
-POST /web/session and POST /web/session/end (204, cookie cleared); anything else is `403
-forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
+or `web_idle_seconds` after the owner's last action (moved at most once per
+`web_activity_write_seconds`). The page reads over the live socket (see "Live socket", "The
+site's page"). Over HTTP every request with `Origin: [api] web_origin` must carry `X-Tickr-Web: 1`
+and no Authorization header, and may reach only POST /web/session and POST /web/session/end (204,
+cookie cleared, its sockets closed); anything else is `403 forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
 `Access-Control-Allow-Credentials: true`; an OPTIONS preflight to an open route answers 204 without
 reading a credential. A web session's secret is refused as a bearer token, an app may not take a
 `web-` name, and revocation ends a browser session like an app's. A request with no cookie is refused
@@ -235,7 +235,7 @@ Turning sign-in on: tickr.bot's grant key (RSA 3072, RS256) is shipped at `remot
 `https://tickr.bot/api/app/grant-key.pem` (there is no JWKS); `tests/api/test_signin.py` checks
 that its RFC 7638 thumbprint is the `kid` of tickr.bot's grants. A new key on the site means a new
 file here, its thumbprint in that test, and a restart. Make sure the watchdog runs:
-it relays every `device-session` alert from the alerts feed to Telegram (the API holds no
+it relays every `device-session` and `auth-authority` alert from the alerts feed to Telegram (the API holds no
 credential variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
 account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
 is read from the checkout the running code is loaded from (`tickr.version.CODE_ROOT`, `/app` in the
@@ -299,11 +299,11 @@ forbidden_host`. So a copy of the Simulator's file opens nothing from the tailne
 ## Live socket
 
 The apps hold one WebSocket to the remote port while they are in the foreground: `GET /live`
-with `Upgrade: websocket` (api/live.py). It carries the API's own routes: no document is defined
+with `Upgrade: websocket` (api/live.py); the tickr.bot site's Bot page holds one the same way. It carries the API's own routes: no document is defined
 for the socket alone.
 
 **Opening.** Only on the remote port (the local port answers 404), never with an `Origin` header
-(403: an app sends none, a browser always does), and only with what any request there needs:
+(403: an app sends none, a browser always does) but the site's own, and only with what any request there needs:
 the device's bearer token and the `Tickr-App` header, checked by the same code and counted by the
 same failed-token limit. A refusal is the usual JSON error before any upgrade (401, 403, 409,
 429 with `Retry-After`, 503). A plain `GET /live` without the upgrade is 400. Over
@@ -321,6 +321,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 | `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
 | `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
 | `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
+| `patch` | bot -> app | in place of a `doc`, to an app that asked for patches: the same keys, with `base` (the sha256 of the document it changes) and `change` instead of `body` |
 | `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
 
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
@@ -347,6 +348,36 @@ on the clock (a stale status) changes on time. Only a changed answer (status and
 failed build is sent with its error status. A `beat` names every watch's last build, so an app
 can tell a route that is no longer built from one that did not change.
 
+**Patches.** A day's `/symbols` is a few MB and a minute changes a few prices in it, so an app may
+ask for changes only: `"patches": true` in its `watch` frame, sent only when the `hello` said
+`"patches": true` (an older bot refuses the key; without it every change is a whole `doc`). A
+watch's first answer on a socket is always a `doc`; a later one is a `patch` unless its status
+changed or the change is no shorter than the answer. The app applies `change` to the document it
+holds only when that document's sha256 is `base`, and then holds the result under the patch's
+`sha256`; otherwise it drops the watch and sets it again without `have`, and gets a `doc`.
+A change (api/livepatch.py) is one of:
+
+| Change | Meaning |
+|---|---|
+| `{"set": value}` | the value is replaced |
+| `{"keys": {key: change}, "gone": [key]}` | an object: each key that is new or changed, and the keys it lost (`gone` only when there are any) |
+| `{"items": [part]}` | an array written anew from its parts in order: `[from, count]` takes `count` items of the old array from index `from`, `[from, change]` takes the old item at `from` with that change, `{"add": [value]}` puts new items |
+
+**The site's page.** While `[api] web_session_enabled` is true, a page of exactly `[api] web_origin`
+opens the socket with its session cookie, which the browser sends by itself; no `Tickr-App`, no
+bearer token. It may read and watch only `[api] web_read_routes`, and its one write is `POST
+/web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
+never on its own: it moves the session's idle end. Every other request is a 404 reply. A browser
+does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
+a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
+later). The page's sockets count against the same caps as the apps', but never keep an app out: with
+all `live_max_sockets` taken, an app's upgrade closes the oldest page's socket (4409). The windows of
+one browser share a session and so are one device: only a shown window holds a socket, and one more
+than `live_max_sockets_per_device` closes the oldest (4409). A page takes 4409 as any lost socket: it
+opens a new one, at once after a socket that worked for over a minute, else a minute later. The
+session is checked again like a device below: past its idle or absolute end it closes
+with 4401, signed out or revoked with 4403.
+
 **Closing.** The device is checked again (same device entry and sign-in, revocation floor,
 access expiry, sign-in authority, app floor) before every write and every
 `live_auth_recheck_seconds`; these checks present no new credential and count nothing against the
@@ -354,7 +385,7 @@ failed-token limit. Close codes: 4401 the access token expired or was renewed (`
 /session/refresh` closes the device's sockets at once; the app opens a new one with the new
 token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
 the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
-4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+4409 replaced by a newer socket of the device or, a page's, by an app's, 4429 too many frames. A restart of the API drops
 the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
 
 ## Wire rules
@@ -392,6 +423,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/chart/live?symbol=<ticker>` | `200` `chart-live-response-v1`: the symbol's newest minutes from the bot's stream (see "GET /chart/live" below); `400`; `503` `unavailable` while the bot has not written them, they are older than `[chart] live_stale_seconds`, or `live_max_symbols` other symbols are charted. |
 | GET | `/performance?from=<YYYY-MM-DD>&to=<YYYY-MM-DD>` | `200` `performance-v1`: gross results in R and USD of the trades closed from `from` to `to` (New York dates, both included): counts, win rate, expectancy, averages, profit factor, max drawdown, a per-day series. |
 | GET | `/account` | `200` `account-response-v1`: positions and open orders from the bot's latest successful broker read, whether they matched its records, and the latest balances. `503 unavailable` when the file is missing, invalid or dated in the future. |
+| GET | `/broker-accounts` | `200` `broker-accounts-v1`: the broker key's accounts and whether one may be chosen now (see "Broker account"); `503 unavailable` when the file is missing or invalid. |
 | GET | `/quotes` | `200` `quotes-response-v1`: the newest valid quote of every symbol on the bot's quote stream (Massive) (`quotes-v1`, see "GET /quotes" below); `503` `unavailable` while the bot has written no quotes file or it is invalid. |
 | GET | `/settings` | `200` `settings-v1`: risk limits, session times, active strategy and observers from `config/bot.toml`, as the API process loaded them at its start (read-only; change the file and restart). `broker_read_max_age_seconds` is the age of `status.freshness.last_broker_read_at` past which entries are blocked; `broker_read_warn_seconds` (always below it) is where clients start showing a warning. `live_quote_max_age_seconds` is how long after the stream's last delivery (`/quotes` `stream_received_at`) clients still show its quotes as live prices, and `quotes_poll_seconds` how often they read `/quotes`; both `null` from an older API, and then nothing is live. `command_max_age_seconds` is the age past which the bot refuses a command as expired: the apps keep a lost send's `Idempotency-Key` at most this long (`null` from an older API, and then they keep none). `risk.max_weekly_loss_usd` and `risk.stop_out_streak_limit` are the loss locks (0 = off; `null` from an older API). `decider` / `decider_cause`: see Decider below. |
 | GET | `/config` | `200` `config-v1`: the configuration file the API was started with, as it is on disk now, read-only. Every `[section]` in file order, each key with its value as written (TOML text) and the comment above it. `valid`/`error`: whether the file loads now, as the next start would. `changed_since_start`: the file differs from the one this API loaded (running processes keep the old values until restarted). The file holds credential variable names only, never values. `503 unavailable` when the API was started without a file path (the demo) or the file is unreadable. |
@@ -428,6 +460,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | POST | `/commands/stop-bot` | Body `{}`, `{"mode": "close_and_stop"}` or `{"mode": "leave_open"}` (what to do with open positions, see stop-bot below). Graceful stop that sticks. `202` `command-accepted-v1`. |
 | POST | `/commands/emergency` | Body `{}`. Entry-stop on, cancel own orders, flatten all. The apps' "Close all" button. `202` `command-accepted-v1`. |
 | POST | `/commands/sold-by-hand` | Body `{"symbol": "<TICKER>"}` (required). The position was sold by hand in the broker's app: the bot closes its trade from the broker's fills (see sold-by-hand below). `202` `command-accepted-v1`. |
+| POST | `/commands/choose-account` | Body `{"account": "<handle>"}` (required, a handle from `GET /broker-accounts`). Trade that broker account from the bot's next start (see "Broker account"). `202` `command-accepted-v1`. |
 | POST | `/commands/start-bot` | Body `{}`. Starts the bot job through the start request on the server (not a bot command, see "Start-bot"). `202` `bot-start-v1`; `409 conflict` while a fresh status says the bot is starting, running or stopping, or a live process holds the bot's lock; `503 unavailable` when no start command is configured, the stop marker cannot be removed, or the command fails. |
 
 Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_codes": [...]}`
@@ -597,7 +630,8 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {days, day}, `no_bot_run` {days, way (`before` or `after`), day}, `operator_stopped`;
 - jobs: `no_database`, `database_unreadable` {error}, `no_backup`, `nightly_never_ran`,
   `nightly_file_unreadable` {error}; the nightly fetch's own refusals `nightly_in_session`,
-  `nightly_low_disk` {free_mb, min_mb}, `nightly_no_pool`, `nightly_pool_empty`,
+  `nightly_low_disk` {free_mb, min_mb}, `nightly_settings_unfit` {setting, value, other, limit},
+  `nightly_no_pool`, `nightly_pool_empty`,
   `nightly_too_many_missing` {count, day, max}, `nightly_no_session_ahead` {days, day},
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`
@@ -643,6 +677,13 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {trades}, `stop_close_failed` {trades, fences}, `stop_close_kept`, `stop_new_trade` {trades},
   `stop_interrupted`, `no_open_position` {symbol}, `close_refused_before` {trades},
   `close_held_outside_session` {trades}, `close_not_sent_now` (with the close refusal's values),
+  `close_outside_window` {trades, broker},
+  a refused choose-account's `account_authorized_environment`, `account_list_not_read`,
+  `bot_stopping`, `account_trades_open` {trades, orders}, `account_not_listed`,
+  `account_not_tradable` {label}, `account_choice_not_written` {error},
+  `account_restart_not_asked` {cause} (the restart request's refusal: `cause-invalid`,
+  `control-folder-missing`, `write-failed`, ...), and after it, when the old choice could not be
+  put back, a second reason `account_choice_kept` {error},
   `nothing_open`, `entry_cancels_requested` {count}, `step_done`, `steps_done` {steps},
   `steps_not_run` {steps}, `every_step_ran`, a refused command file's
   `command_file_unreadable` {detail}, `command_file_misnamed`, `command_from_future`
@@ -812,6 +853,56 @@ quote's `quoted_at`) is at most `settings.live_quote_max_age_seconds` old on the
 otherwise, or without a quote, nothing is shown as live (an open position then shows its captured one-minute bars, dated). From the stream
 to the screen this takes at most about `quotes_write_seconds` + `quotes_poll_seconds` plus the
 request.
+
+### Broker account: GET /broker-accounts and choose-account
+
+The broker key may reach several accounts (Webull lists cash, margin, futures, crypto and
+event accounts for one key). The bot reads the list with the display reads (every `[orders]
+balance_read_seconds`, journal `accounts-read-failed` once per stretch of failures) and writes
+`broker-accounts-v1` to `[api] broker_accounts_file` after each read and whenever the answer to
+"may the account change now" does (journal `broker-accounts-write-failed` once per stretch).
+`GET /broker-accounts` serves it; a missing or invalid file is `503 unavailable`. The document
+has no staleness flag: `written_at` moves only when its content changes, so after the bot stops
+the file keeps its last `in_use` and `switch_blocked`; a reader checks `/status` to know the bot
+is running.
+
+Each account carries a `handle`: a keyed digest of the broker's account id (HMAC-SHA256 under
+this bot's own random key, `[environments.<name>] account_handle_key_file`, made once with mode
+0600), never the id. The key is not a broker credential, so a handle names the same account
+after the broker key is rotated. Only the label, the last four characters of the number and
+`tradable` (the kind the bot trades: Webull's `INDIVIDUAL_MARGIN`) are shown with it. `in_use` is
+the account the bot's requests name now, `chosen` the one the choice file names.
+
+`switch_blocked` (with `switch_blocked_cause`) says why a choose-account would be refused now:
+`authorized_environment` (the environment needs the owner's authorization, which is bound to its
+key and account), `stopping` (a stop-bot or close-and-stop, or a choice waiting for its
+restart), `list_not_read`, `trades_open` (the bot has an open trade or a live order of its
+own). Null: a choice is accepted. Apps show their own words per code, never the cause text.
+
+**choose-account** is refused with that cause, or when the handle is not in the latest list, or
+its account is not `tradable`. Otherwise the bot writes the choice file (`[environments.<name>]
+account_choice_file`, the handle only, mode 0600). When the account is already in use nothing
+more happens. Else the bot sets the fence `account-changing` (no new entry on the old account)
+and writes its own restart request (`runtime/restartrequest.py`, cause `account-chosen`); the
+next start reads the list and names the chosen account in every request, so nothing read or
+decided on the old account carries over. A restart request that cannot be written puts the old
+choice back and refuses the command. Journal `account-chosen`. Every accepted choose-account
+raises a `risk-command-used` alert.
+
+At each start with a choice file the adapter reads the list: the chosen account is traded; a
+list that cannot be read refuses the start (the chosen account is not confirmed); a list
+without it (a reset paper account gets a new id, or the key no longer reaches it) keeps the
+configured account and the fence `broker-account` blocks new entries until another account is
+chosen (`chosen_missing` true, alert `broker-reads-failing`). If the bot's records then hold an
+open trade or a live order, those are on the chosen account, which no request can name now: the
+start is refused, never carried on against the configured account. The operator then puts the
+key that reaches that account back, or closes the position in the broker's app and deletes the
+choice file. The bot never moves to another account by itself while a choice
+exists. Without a choice file the account is the one the connection's `account_variable` names.
+
+The watchdog, `require-flat` and the manual commands resolve the same account as the run. A
+chosen account missing from the list, or a list that cannot be read, is a failed read for them
+("unknown"), never flat.
 
 ### GET /account
 
@@ -1327,8 +1418,10 @@ reads and writes nothing for it.
   as null.
 - `nightly_fetch`: the nightly backtest-data refresh's last outcome, from its `nightly.json`
   (docs/backtest.md, "Nightly"): `finished_at`, `last_day` (where the Lab's data now ends),
-  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped (the
-  data then stays as it was). All null with `cause` when it never ran or the file is unreadable.
+  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped.
+  A cause can come with finished steps, which are kept: `last_day` and `new_sessions` then say how
+  far the data got, and are null and 0 when the data stays as it was. All null with `cause` when
+  it never ran or the file is unreadable.
   `launchd` lists it as `nightly-fetch`.
 
 ### GET /system (read-only)
@@ -1596,7 +1689,7 @@ reading the file, since no publisher runs to update or end it. On
   `apns-push-type: liveactivity`, priority `10` for the start, a change of state (open, paused, alarm), an alarm and the end, `5` for the rest (prices, rows, stop confirmations, the keep-alive). Start
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
-  token. An update no device took (no `activity_update` token yet, as right after a push-to-start before the app registers the new activity's token, or each token answered `410` or `BadDeviceToken` and was dropped) is not marked sent: the next look sends the change once a token is registered. Any other failure (an outage, `429`, a bad key) keeps it marked sent, never pushed again. Each push is one `live-activity` line in the watchdog journal.
+  token, and every `end` (flat outside the bot's day, a clean stop, a renewal) drops the `activity_update` tokens it was sent to, whether or not APNs accepted it, so no later update reaches the ended card; updates and keep-alives then wait until the new activity's token is registered. An update no device took (no `activity_update` token yet, as right after an end or a push-to-start before the app registers the new activity's token, or each token answered `410` or `BadDeviceToken` and was dropped) is not marked sent: the next look sends the change once a token is registered. Any other failure (an outage, `429`, a bad key) keeps it marked sent, never pushed again. Each push is one `live-activity` line in the watchdog journal.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
   (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
   (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`
@@ -1857,7 +1950,8 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
   (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
   per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
-  daily bars. A failed read of any session refuses the answer (`503 unavailable`, no chart with
+  daily bars, each on the UTC date of its stamp (a fresh day's bar comes stamped 21:00 ET of the
+  evening before, and may keep that stamp into the next day). A failed read of any session refuses the answer (`503 unavailable`, no chart with
   a gap); the sessions read before it stay cached. Nothing is queued or retried.
 - Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
   Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
@@ -1995,9 +2089,16 @@ restart or a release:
   (fees and net results can be proven days later); only the day's captured bars are indexed by
   symbol once per bars file, so the bars file (hundreds of MB) is not parsed again.
 
-Today is always built live. The API builds the latest past day ahead (`api/warm.py`), so the
-first pick of yesterday is instant. Memory keeps `[api] settled_memory_days` days of answers,
-the disk the `[api] settled_disk_days` newest days (about 17 MB a busy day).
+Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
+the newest one with captured bars on the first request of a New York date (or after a start),
+then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
+the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
+release or a config change makes every kept answer stale, so after one the days are built again
+in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+again until one of its inputs changes. A day picked before its turn is built by its own request.
+A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
+settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,
+and an older day that was asked for until another day is built.
 
 ### GET /observers, GET /decisions and GET /skipped (read-only)
 
@@ -2167,9 +2268,12 @@ and post-market's, whose records also name their `session`), most recently liste
   (otherwise `null`). The provider's own `change_ratio` is not used: its unit is unproven.
 - `excluded_cause`: why the universe filter refused it in the latest pass that listed it, as
   `CAUSE: measured` (`SECURITY_TYPE_NOT_ALLOWED: ETF`,
-  `SECURITY_TYPE_UNKNOWN: missing`, `CONFLICTING_ROWS: ...`); `null` when it passed. The bot
-  journals only each pass's totals, so the API applies the discovery code's own `merge` and
-  `universe_cause` again to every captured pass (the rows of one screener read share a receipt
+  `SECURITY_TYPE_UNKNOWN: missing`, `CONFLICTING_ROWS: ...`); `null` when it passed. It is the
+  outcome the bot recorded in that day's `discovery.jsonl`, so a later change of the allowed
+  lists never changes a past day. Only a symbol that no record made since its latest row names
+  (its pass is still running or failed before its record, or it is the second symbol of an
+  instrument with conflicting rows) is judged by the API: it applies the discovery code's own
+  `merge` and `universe_cause` to the captured pass (the rows of one screener read share a receipt
   time; a pass reads gainers, losers, top actives in that order), with the allowed lists of
   `[market_data]` as the API loaded them. Those lists name listing-exchange MICs; a row
   captured from the Webull lists (days before the lists came from Massive) names its exchange
@@ -2368,6 +2472,7 @@ only): the remote port needs the paired token for every request, and the bot app
 preconditions to every command.
 
 `command.symbol` is the ticker of a flatten of one position or of a sold-by-hand, otherwise
+`null`. `command.account` (added after version 1 shipped) is a choose-account's handle, otherwise
 `null`. `command.mode`
 (added after version 1 shipped) is a stop-bot's mode, `close_and_stop` or `leave_open`, otherwise
 `null`; a reader takes a command without the key as `null`.
@@ -2385,11 +2490,15 @@ preconditions to every command.
   XYZ"), while a closing order of a chosen trade was refused before (fence
   `exit-refused:<trade>`: look in the Webull app first), while a chosen trade holds the fence
   `market-closed:<trade>` ("a close of <trade> was due outside the regular session and was not
-  sent ..."), and with a
-  trade to close outside the regular session ("no closing order is sent now: at or after
-  15:59:00 ET, ...": no MARKET order is sent from `[session] close_order_cutoff_seconds`
-  before the regular close until the next open; the stops stay; close in the Webull app).
-  The emergency's flatten step is refused the same way. `{"symbol": null}`, a lower-case ticker
+  sent ..."), with a
+  regular trade to close outside the regular session ("no closing order is sent now: at or
+  after 15:59:00 ET, ...": no MARKET order is sent from `[session] close_order_cutoff_seconds`
+  before the regular close until the next open; the stops stay; close in the Webull app), and
+  with a pre-market or post-market trade whose window is not the one open now ("no closing
+  order is sent now for <trades> outside their trading window"). A pre-market or post-market trade in its open
+  window gets its exit request and closes by LIMIT (risk.extended_exit), also after the regular
+  close. The emergency's flatten step and a `close_and_stop` are refused or carried out the
+  same way. `{"symbol": null}`, a lower-case ticker
   or any other key is `400`: a client bug never widens a one-symbol flatten to everything.
 - **sold-by-hand**: the holder sold the bot's position in `symbol` in the broker's own app.
   Nothing is sent. The bot closes the symbol's one open trade (exit cause `sold-by-hand`) from

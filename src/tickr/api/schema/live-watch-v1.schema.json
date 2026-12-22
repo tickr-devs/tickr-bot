@@ -53,6 +53,9 @@
     "type": {
       "type": "string",
       "const": "watch"
+    },
+    "patches": {
+      "type": "boolean"
     }
   },
   "required": [

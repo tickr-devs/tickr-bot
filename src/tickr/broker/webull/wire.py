@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 from tickr.broker.base import (
     AccountBalance,
@@ -111,6 +111,15 @@ class Route(Enum):
         return self.value[2]
 
 
+# The account class the bot trades (account-list `account_class`): when the configured account
+# is not listed (a paper account's reset gives it a new id), the one listed account of this
+# class is traded instead.
+TRADED_ACCOUNT_CLASS = "INDIVIDUAL_MARGIN"
+# The error code of a request naming an account the App Key cannot use (HTTP 403): with
+# `follow_account_class` on, the adapter then re-reads the account list
+# (`WebullBroker._relist_if_due`).
+ACCOUNT_DENIED_CODE = "ACCOUNT_ACCESS_DENIED"
+
 # Routes that are not account-scoped: the transport never adds the account id to them.
 ACCOUNT_FREE_ROUTES = frozenset({Route.ACCOUNTS, Route.PROFILES, Route.TRADE_INSTRUMENT})
 
@@ -205,8 +214,81 @@ class Transport(Protocol):
         ...
 
     def is_own_account(self, account_id: str) -> bool:
-        """True if `account_id` is the configured account. The value is never stored."""
+        """True if `account_id` is the account the requests name now (the configured one until
+        an adapter chooses another). The value is never stored."""
         ...
+
+
+@runtime_checkable
+class AccountTransport(Transport, Protocol):
+    """A transport whose account the adapter may choose from the App Key's account list."""
+
+    @property
+    def account_id(self) -> str: ...
+
+    @property
+    def configured_account(self) -> str: ...
+
+    def use_account(self, account_id: str) -> None: ...
+
+
+def listed_accounts(body: Any) -> list[tuple[str, str]]:
+    """(account id, account class) of every row of an account-list body. A row without an id
+    is malformed; a row without a class keeps an empty class (never chosen by class)."""
+    listed = []
+    for row in _unwrap_list(body, "accounts"):
+        if not isinstance(row, Mapping) or not row.get("account_id"):
+            raise MalformedResponse("accounts: a row without account_id")
+        listed.append((str(row["account_id"]), str(row.get("account_class") or "")))
+    return listed
+
+
+@dataclass(frozen=True)
+class ListedAccount:
+    """One account-list row as the operator may see it; the id and number stay in repr-less
+    fields and never leave the adapter (only the number's last four characters do)."""
+
+    account_id: str = field(repr=False)
+    number: str = field(repr=False)
+    label: str
+    account_class: str
+
+
+def account_rows(body: Any) -> list[ListedAccount]:
+    """Every row of an account-list body with its number, label and class (empty when the row
+    has none: never traded by class). A row without an id is malformed."""
+    rows = []
+    for row in _unwrap_list(body, "accounts"):
+        if not isinstance(row, Mapping) or not row.get("account_id"):
+            raise MalformedResponse("accounts: a row without account_id")
+        rows.append(ListedAccount(str(row["account_id"]), str(row.get("account_number") or ""),
+                                  str(row.get("account_label") or ""),
+                                  str(row.get("account_class") or "")))
+    return rows
+
+
+# How `choose_account` chose: the account named in the requests now, the configured one, or
+# the one listed account of TRADED_ACCOUNT_CLASS.
+CHOSE_IN_USE = "in use"
+CHOSE_CONFIGURED = "configured"
+CHOSE_BY_CLASS = "by class"
+
+
+def choose_account(listed: Sequence[tuple[str, str]], in_use: str, configured: str,
+                   by_class: bool) -> tuple[str, str] | None:
+    """(account, how) the App Key trades: the account in use while listed, else the configured
+    one while listed, else (only when `by_class`) the one listed account of the traded class.
+    None when none of these exists or several accounts of that class are listed: refused,
+    never guessed."""
+    ids = {account_id for account_id, _ in listed}
+    if in_use in ids:
+        return in_use, CHOSE_IN_USE
+    if configured in ids:
+        return configured, CHOSE_CONFIGURED
+    of_class = [account_id for account_id, kind in listed if kind == TRADED_ACCOUNT_CLASS]
+    if by_class and len(of_class) == 1:
+        return of_class[0], CHOSE_BY_CLASS
+    return None
 
 
 def parse_json(raw: bytes | str) -> Any:
