@@ -16,7 +16,7 @@ import pytest
 
 from tickr import config, overrides
 from tickr import settings_schema as schema
-from tickr.api import contract, settingsapply
+from tickr.api import contract
 from tickr.api.contract import BotState
 from tickr.api.server import make_server, settings_from_config
 from tickr.api.settingsapply import (
@@ -436,23 +436,10 @@ def test_rollback_refuses_values_the_config_loader_rejects(served, monkeypatch):
 
 def test_apply_refuses_a_pending_raise_the_bot_could_never_start_on(served):
     server, root = served
-    assert _apply(server, ("platform", SLOTS, "10"))[0].status == 200  # tightens: at once
-    path = root / "config/bot.toml"
-    # The flatten of 20 slots no longer fits a slower poll; 10 still does.
-    path.write_text(re.sub(r"(?m)^detail_poll_seconds = \d+", "detail_poll_seconds = 4",
-                           path.read_text("utf-8")), "utf-8")
-    before = _untouched(server, root)
-    resp, body = _apply(server, ("platform", SLOTS, "20"), biometric=True)
-    assert resp.status == 400 and "would not load" in body["cause"]
-    assert "detail_poll_seconds (640 s)" in body["cause"]
-    assert _untouched(server, root) == before
-
-
-def test_apply_refuses_more_open_positions_than_the_schema_allows(served):
-    server, root = served
     before = _untouched(server, root)
     resp, body = _apply(server, ("platform", SLOTS, "21"), biometric=True)
-    assert resp.status == 400 and "ABOVE_MAXIMUM" in body["cause"]
+    assert resp.status == 400 and "would not load" in body["cause"]
+    assert "flatten of every slot" in body["cause"]
     assert _untouched(server, root) == before
 
 
@@ -498,15 +485,3 @@ def test_apply_refuses_a_closed_or_unclassified_key_and_writes_nothing(served, k
     assert ("CLOSED_KEY" if key != "no_such_table.key" else "UNKNOWN_KEY") in body["cause"]
     assert (root / "config/bot.toml").read_bytes() == before
     assert _history(server) == []
-
-
-def test_a_change_from_a_signed_in_device_keeps_its_name(served):
-    server, _ = served
-    base = {b["owner"]: b["digest"] for b in _base(server)}
-    settingsapply.apply(
-        _paths(server), settingsapply.Request((("platform", SLOTS, "5"),), None, base, False),
-        contract.SettingsDevice.PHONE, T0, lambda: None, "iPhone")
-    (version,) = _history(server)
-    assert (version["device"], version["device_name"]) == ("phone", "iPhone")
-    resp, body = _apply(server, ("platform", SLOTS, "4"))
-    assert resp.status == 200 and body["version"]["device_name"] is None  # the local port

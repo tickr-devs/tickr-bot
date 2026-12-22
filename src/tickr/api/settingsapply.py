@@ -13,6 +13,8 @@ Apply rules (backlog S5), per changed key, from
 - a change that loosens protection (`next_session`) needs `biometric_confirmed` and waits: it is
   journaled `pending`, and the bot writes it at its first start on a later New York date
   (`promote_at_start`), so a restart on the same day never picks it up;
+- a change of a setting recorded `next_session` (the `[session]` windows) that does not loosen
+  waits the same way, without `biometric_confirmed`: a running day keeps its hours;
 - a model or strategy setting (`when_flat`) is written only while the bot is flat (its status
   shows no position and no open reservation); it reaches the bot through a safe restart (stop-bot,
   start-bot: normal startup and reconciliation). Nothing is reloaded in a running bot;
@@ -454,7 +456,7 @@ def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> t
 
 
 def apply(paths: SettingsPaths, request: Request, device: SettingsDevice, now: datetime,
-          flat: Callable[[], str | None], device_name: str | None = None) -> SettingsVersionV1:
+          flat: Callable[[], str | None]) -> SettingsVersionV1:
     """Apply a draft or a rollback under the S5 rules, or raise ApplyRefused /
     SettingsUnavailable with nothing changed."""
     with _locked(paths):
@@ -507,8 +509,7 @@ def apply(paths: SettingsPaths, request: Request, device: SettingsDevice, now: d
                 else SettingsVersionKind.ROLLBACK)
         version = SettingsVersionV1(len(versions) + 1, kind, now, device,
                                     request.biometric_confirmed, request.rollback_to,
-                                    SettingsVersionState.WRITING, (), tuple(entries),
-                                    device_name)
+                                    SettingsVersionState.WRITING, (), tuple(entries))
         _check_promoted(paths, versions, entries, settles)
         return _commit(paths, versions, version, _writes(paths, entries), settles)
 

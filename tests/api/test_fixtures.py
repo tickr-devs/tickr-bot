@@ -223,7 +223,7 @@ _settings_version_1 = contract.SettingsVersionV1(
                                          Applies.AT_ONCE, SettingChangeState.WRITTEN, None, None),
         contract.SettingsVersionChangeV1("platform", "risk.max_daily_loss_usd", "50", "60",
                                          Applies.NEXT_SESSION, SettingChangeState.PROMOTED,
-                                         T0.date(), 2)), "iPhone")
+                                         T0.date(), 2)))
 
 
 def _broker() -> dict[str, object]:
@@ -557,8 +557,7 @@ def documents() -> dict[str, object]:
             contract.SettingValueV1("platform", "risk.max_entry_rest_bars", None),
             contract.SettingValueV1("price-action-v3",
                                     "indicators.refuse_when_relative_volume_unavailable",
-                                    "true")),
-            datetime(2026, 11, 17, 9, 0, tzinfo=UTC)),
+                                    "true"))),
         # A loosening raise (next session, Face ID) and a tightening cut (at once).
         "settings-draft-v1": contract.SettingsDraftV1(True, (), (
             contract.SettingChangeV1("platform", "risk.max_daily_loss_usd", "50", "60", True,

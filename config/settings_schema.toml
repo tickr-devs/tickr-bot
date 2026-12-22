@@ -1,6 +1,6 @@
 # Settings schema numbers that are product choices (backlog S1): per owner setting, the step an
-# app form offers and, where one is known, the largest value allowed (key `maximum`, same unit as
-# the setting). One table per setting, named
+# app form offers and, where a product decision sets one, the largest value allowed (key
+# `maximum`, same unit as the setting; none is set yet). One table per setting, named
 # <owner>."<table.key>": owner `platform` = config/bot.toml, any other owner =
 # strategies/<owner>/strategy.toml. On/off settings have no entry. Every shipped value sits on
 # its step (tests/test_settings_schema.py). Loaded by tickr.settings_schema (load) for two readers:
@@ -41,10 +41,6 @@ step = 1
 step = 0.1
 
 [platform."risk.max_open_positions"]
-# Most open positions the day-end flatten can still close one by one before its cutoff
-# ([session] flatten minutes and close_order_cutoff_seconds, checked by runtime.jobtimes), count;
-# read by tickr.settings_schema.
-maximum = 20
 # Step of this setting in the app forms, the validator and the config loader, count; read by tickr.settings_schema.
 step = 1
 

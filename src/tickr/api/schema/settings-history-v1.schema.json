@@ -150,16 +150,6 @@
               ],
               "additionalProperties": false
             }
-          },
-          "device_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [

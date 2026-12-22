@@ -16,9 +16,11 @@ another key is reported once: a later version that differs from it in protection
 settings API's next tightening) is adopted, while the other key keeps its started value until the
 next start, so the apply answer's `restart_needed` holds for that change only.
 
-What is adopted feeds entry admission only (`EntryDesk.adopt`): a tightening affects new
-entries, never the protection of a trade already open (its broker stop stays as placed) and
-never a working entry. The bot's status shows the values in force.
+What is adopted feeds new entries only (`EntryDesk.adopt`): their admission, the sizing limits and
+the daily room the active strategy sizes them with. A tightening affects new entries, never the
+protection of a trade already open (its broker stop stays as placed) and never a working entry; the
+quote a held position is decided on keeps the started age limit. Observers keep the started sizing
+limits, which their recorded settings version names. The bot's status shows the values in force.
 """
 
 from __future__ import annotations

@@ -1270,9 +1270,7 @@ a journal row or a database row; applying a draft, its history and rollback are 
   rule's words. A rule's `right` key may be a key of the file outside the schema.
 - `settings-values-v1`: `files[]` (`owner`, `file` relative to the bot's folder, `digest`
   SHA-256 of the file now, so a later apply can refuse a draft made against an older file) and
-  `values[]` (`owner`, `key`, `value`; `null` when the file has no such key), and
-  `next_day_opens_at`: when the bot's next trading day after today's New York date opens, which is
-  when a `next_session` change made now starts to work (`null` when the calendar does not say). The files are read
+  `values[]` (`owner`, `key`, `value`; `null` when the file has no such key). The files are read
   as they are on disk now: the running bot may still use older values until it restarts.
 - POST /settings/validate: each change is `{"owner", "key", "value"}`, all strings, at least
   one, no owner and key twice; anything else is `400`. `settings-draft-v1` answers `valid`
@@ -1288,8 +1286,8 @@ a journal row or a database row; applying a draft, its history and rollback are 
   of the right kind with a present value: `current` and `draft` (TOML text), `changed` (false
   when the draft repeats the present value), `applies`, `needs_face_id` and
   `requires_retraining`. A change that loosens protection applies at `next_session` and needs
-  Face ID; any other change follows the setting's `applies` (backlog
-  S5).
+  Face ID; any other change follows the setting's `applies` without Face ID (backlog S5), which
+  for the `[session]` windows is `next_session` as well.
 
 ### Owner settings: apply, history, rollback
 
@@ -1316,6 +1314,10 @@ a `settings-history-v1` document.
     (else `403 biometric_required`) and is journaled `pending` with `effective_after` (today's
     New York date): the bot writes it at its first start on a later date, before it loads its
     config, so a restart on the same day never takes it;
+  - a setting whose own `applies` is `next_session` (`session.premarket_enabled`,
+    `session.postmarket_enabled`) waits the same way in both directions: turning a window off is
+    journaled `pending` too, but needs no Face ID. So a pending change does not by itself mean
+    Face ID: `needs_face_id` of the draft says it;
   - a model or strategy setting (`when_flat`) is written only while the bot is shown flat:
     its status lists no position and no open reservation (a working entry reserves its planned
     loss), and it is fresh, or the bot is stopped with no process holding its lock. Otherwise
@@ -1374,8 +1376,7 @@ a `settings-history-v1` document.
 - `settings-history-v1`: `versions[]`, oldest first, each with `version` (1, 2, ...), `kind`
   (`apply`, `rollback`, `promote`: the bot's start wrote pending changes), `at`, `device`
   (`local`, `phone`, `simulator`, `bot`: decided by the listener and the paired token's Host,
-  never by the request), `device_name` (the signed-in device's own name, for `phone`; null
-  otherwise and for versions journaled before the field), `biometric_confirmed`, `rollback_to`, `state`, `files[]` (`owner`,
+  never by the request), `biometric_confirmed`, `rollback_to`, `state`, `files[]` (`owner`,
   `file`, `digest_before`, `digest_after`) and `changes[]` (`owner`, `key`, `before`, `after`,
   `applies`, `state`: `written`, `pending`, `promoted`, `superseded`; `effective_after`;
   `settled_by`: the version that promoted or superseded a pending change).

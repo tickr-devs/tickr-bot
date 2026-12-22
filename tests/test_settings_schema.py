@@ -179,7 +179,8 @@ def test_the_schema_file_is_refused_when_it_does_not_match_the_records(tmp_path,
 
 def test_a_maximum_comes_from_the_schema_file(tmp_path):
     text = SCHEMA_FILE.read_text("utf-8").replace(
-        "\nmaximum = 20\n", "\nmaximum = 8\n")
+        '[platform."risk.max_open_positions"]\n',
+        '[platform."risk.max_open_positions"]\nmaximum = 8\n')
     settings = schema.load(_schema_file(tmp_path, text))
     assert schema.settings_of(settings, P)["risk.max_open_positions"].maximum == Decimal(8)
     refusals = schema.validate(settings, P, {"risk.max_open_positions": 9}, _current(P))

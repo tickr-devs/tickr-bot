@@ -58,7 +58,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
@@ -652,7 +652,7 @@ class Evaluator:
             # An exit goes out on the strategy's word alone, with no admission to check the
             # quote's age, so a held position is decided only on a quote admission would take
             # now; an entry keeps the raw quote and admission refuses a stale one by its cause.
-            risk = self.desk.in_force.risk
+            risk = self.config.risk
             quote = usable_quote(quote, self.now(),
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
@@ -679,8 +679,10 @@ class Evaluator:
         self.desk.on_decision(decision, bar_start=last.start, quote=quote,
                               now=self.now(), last_bar=last,
                               previous_quote=previous)
+        # Observers size on the values their recorded settings version names: the started ones.
         self.contexts.append(ObserverFeed(
-            context, kept.first, kept.count, kept.fresh, kept.restarts,
+            replace(context, sizing=SizingLimits.of(self.config.risk)),
+            kept.first, kept.count, kept.fresh, kept.restarts,
             self._whole(symbol, kept.session_open, last.start) if series is not None
             else lambda whole=(bars, prior, kept.count): whole))
 

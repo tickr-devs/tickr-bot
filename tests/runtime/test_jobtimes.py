@@ -8,7 +8,6 @@ import re
 import pytest
 
 from tickr import config as config_module
-from tickr import settings_schema
 from tickr.runtime import jobtimes
 
 
@@ -55,22 +54,6 @@ def test_engine_drain_must_end_before_supervisor_alert(config_path, drain, match
     cfg = config_module.load(config_path)
     with pytest.raises(config_module.ConfigError, match=match):
         jobtimes.check_timings(cfg)
-
-
-def test_the_most_open_positions_an_app_may_set_is_the_most_a_flatten_can_close(config_path):
-    from dataclasses import replace
-
-    cfg = config_module.load(config_path)
-    settings = settings_schema.load(cfg.root / cfg.api.settings_schema_file)
-    most = int(settings_schema.settings_of(
-        settings, settings_schema.PLATFORM)["risk.max_open_positions"].maximum)
-
-    def with_slots(count):
-        return replace(cfg, risk=replace(cfg.risk, max_open_positions=count))
-
-    jobtimes.check_timings(with_slots(most))
-    with pytest.raises(config_module.ConfigError, match="flatten of every slot"):
-        jobtimes.check_timings(with_slots(most + 1))
 
 
 def test_repository_deadlines_are_ordered(config_path):

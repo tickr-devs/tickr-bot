@@ -8,16 +8,14 @@ import shutil
 import threading
 import tomllib
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pytest
 
 from tickr import config
 from tickr import settings_schema as schema
-from tickr.api import contract
 from tickr.api.server import make_server, settings_from_config
 from tickr.api.settingsview import draft_document
 
@@ -96,9 +94,6 @@ def test_values_are_the_files_on_disk_now(served):
          "digest": hashlib.sha256((root / "config/bot.toml").read_bytes()).hexdigest()},
         {"owner": PA3, "file": STRATEGY.as_posix(),
          "digest": hashlib.sha256((root / STRATEGY).read_bytes()).hexdigest()}]
-    # Monday's change that waits works from Tuesday's pre-market open, 04:00 in New York.
-    assert body["next_day_opens_at"] == contract.format_time(
-        datetime(2026, 11, 17, 4, 0, tzinfo=ZoneInfo("America/New_York")))
     for value in body["values"]:
         expected = _current(root, value["owner"])[value["key"]]
         assert tomllib.loads(f"v = {value['value']}", parse_float=Decimal)["v"] == expected

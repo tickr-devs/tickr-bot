@@ -97,8 +97,8 @@ def _contract_problem(observer: LoadedStrategy, symbol: str, decision: object) -
 def freeze(context: SymbolContext, at: datetime, max_quote_age: timedelta,
            max_clock_skew: timedelta) -> SymbolContext:
     """An immutable copy for the worker: tuples of bars, no position, no daily loss budget
-    (that room is the active strategy's; an observer sizes as if it traded alone, on the same
-    platform sizing limits as the active strategy, `context.sizing`), and no
+    (that room is the active strategy's; an observer sizes as if it traded alone, on the
+    platform sizing limits the bot started with, `context.sizing`), and no
     quote whose times entry admission would refuse at `at` (stale, from the future, naive)."""
     quote = usable_quote(context.quote, at, max_quote_age, max_clock_skew)
     return replace(

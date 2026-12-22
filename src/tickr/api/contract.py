@@ -1587,9 +1587,6 @@ class SettingsValuesV1:
 
     files: tuple[SettingsFileV1, ...]
     values: tuple[SettingValueV1, ...]
-    # When the bot's next trading day after today's date opens: a change that waits for the next
-    # session, made now, works from then. Null when the calendar does not say.
-    next_day_opens_at: datetime | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
@@ -1704,9 +1701,6 @@ class SettingsVersionV1:
     state: SettingsVersionState
     files: tuple[SettingsVersionFileV1, ...]
     changes: tuple[SettingsVersionChangeV1, ...]
-    # The signed-in device's own name, as the bot's device list has it ("iPhone"). Null for the
-    # local port, the simulator, the bot itself and versions journaled before this field.
-    device_name: str | None = _added_later(None)
 
 
 @dataclass(frozen=True)

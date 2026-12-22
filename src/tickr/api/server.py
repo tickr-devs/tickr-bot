@@ -97,7 +97,7 @@ from tickr.api.contract import (
 )
 from tickr.api.decision_cache import DecisionCache
 from tickr.api.history import SYMBOL_PATTERN, History, HistoryPaths, HistoryUnavailable
-from tickr.api.jobs import JobsSettings, jobs_document, next_day_opens
+from tickr.api.jobs import JobsSettings, jobs_document
 from tickr.api.journal import day_events, journal_document
 from tickr.api.lab_replay import LabReplay, LabReplayRefused, LabReplaySettings
 from tickr.api.observer_results import ObserverResults, SimulationPaths
@@ -2972,9 +2972,7 @@ class Handler(BaseHTTPRequestHandler):
             if settings.config_file is None:
                 self._error("unavailable", "this API was started without a config file path")
                 return
-            self._json(200, values_document(
-                specs, settings.config_file, settings.config_root,
-                next_day_opens(settings.jobs, self.server.clock())))
+            self._json(200, values_document(specs, settings.config_file, settings.config_root))
         except SettingsUnavailable as exc:
             self._error("unavailable", safe_cause(exc))
 
@@ -3027,11 +3025,9 @@ class Handler(BaseHTTPRequestHandler):
         paths = SettingsPaths(settings.settings_schema_file, settings.config_file,
                               settings.config_root, settings.settings_history)
         lock = settings.start.lock_file
-        device = self._device()
         try:
-            version = apply_settings(paths, request, device, self.server.clock(),
-                                     lambda: not_flat(self.server.status_response(), lock),
-                                     self.device_name if device is SettingsDevice.PHONE else None)
+            version = apply_settings(paths, request, self._device(), self.server.clock(),
+                                     lambda: not_flat(self.server.status_response(), lock))
         except ApplyRefused as exc:
             self._error(exc.error, exc.cause)
             return
