@@ -212,7 +212,7 @@ BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
 # Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
 # names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
-WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts",
+WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/events", "/alerts",
                 DEVICES_ROUTE)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
