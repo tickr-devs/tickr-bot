@@ -2667,7 +2667,7 @@ class Handler(BaseHTTPRequestHandler):
                          access_expires_at=self.device_access_expires_at,
                          call=self._live_call, authorize=self._live_check,
                          readable=_web_readable(web) if page and web else _live_readable,
-                         writable=_web_writable if page else _live_writable)
+                         writable=_web_writable if page else _live_writable, yields=page)
         connection = live.Connection(self.connection, protocol, peer, settings,
                                      self.server.clock, self.server.live_epoch)
         refused = self.server.live.admit(connection)
@@ -2686,7 +2686,8 @@ class Handler(BaseHTTPRequestHandler):
         """`_guard` for the site's page. A browser hides a refused upgrade's status from its
         page, so a refusal the page must act on (sign in, or try later) accepts the upgrade and
         closes it at once with a code; any other is answered as plain HTTP. The refused socket
-        is never registered and reads nothing."""
+        is never registered and reads nothing. The access line holds the refusal's own status,
+        not the 101 the browser was sent."""
         self._live_out = []
         try:
             allowed = self._guard()
@@ -2704,8 +2705,8 @@ class Handler(BaseHTTPRequestHandler):
             return False
         switching, protocol = accepted
         protocol.send_close(closing, self._last_error or "")
+        self.log_request(code)
         self.connection.sendall(b"".join([switching, *protocol.data_to_send()]))
-        self.log_request(HTTPStatus.SWITCHING_PROTOCOLS)
         self.close_connection = True
         return False
 
@@ -2753,8 +2754,9 @@ class Handler(BaseHTTPRequestHandler):
     def _live_check(self) -> live.Closing | None:
         """The socket's device checked again with the upgrade's token, before every command and
         every `[api] live_auth_recheck_seconds`: still the same device entry and sign-in, not
-        revoked, its access token not expired, the sign-in authority and the app floor still
-        allowing it. None: allowed. Nothing here counts against the failed-token budget: the
+        revoked, its access token not expired (for the site's page: its session not past its
+        idle or absolute end), the sign-in authority and the app floor still allowing it.
+        None: allowed. Nothing here counts against the failed-token budget: the
         socket presents no new credential, it only learns whether the one it was opened with
         still holds."""
         inner = self._live_inner_handler("GET", live.ROUTE, None, None)
@@ -2781,8 +2783,10 @@ class Handler(BaseHTTPRequestHandler):
             if ended is not None:
                 return live.Closing(live.REVOKED, ended)
             if sessions.access_expired(device, self.server.clock()):
-                return live.Closing(live.ACCESS_EXPIRED, "the access token has expired; renew "
-                                    "it and open a new socket")
+                return live.Closing(live.ACCESS_EXPIRED, (
+                    "the browser session has ended; sign in on the site"
+                    if websession.is_web(device) else
+                    "the access token has expired; renew it and open a new socket"))
             if inner._authority_refused(session, session.account, session.security_version):
                 return _live_closing(inner._live_out or [])
         if websession.is_web(device):

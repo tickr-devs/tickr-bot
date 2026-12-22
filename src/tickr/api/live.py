@@ -136,7 +136,9 @@ class Peer:
 
     `call(method, target, key, body)` runs one route as the handler would; `authorize()` runs
     the handler's checks again with the upgrade's headers (None: still allowed);
-    `readable(target)` / `writable(method, path)` say whether the socket serves a route."""
+    `readable(target)` / `writable(method, path)` say whether the socket serves a route;
+    `yields`: it gives its place to an app's socket when every place is taken (the site's page,
+    which only reads, while an app commands the bot over its socket)."""
 
     device: str
     access_expires_at: datetime | None
@@ -144,6 +146,7 @@ class Peer:
     authorize: Callable[[], Closing | None]
     readable: Callable[[str], bool]
     writable: Callable[[str, str], bool]
+    yields: bool = False
 
 
 class Registry:
@@ -156,13 +159,19 @@ class Registry:
 
     def admit(self, connection: Connection) -> str | None:
         """Count `connection` in (None), or the cause it is refused: every socket is in use.
-        Over the per-device cap the device's oldest socket is closed (4409) to make room."""
+        Over the per-device cap the device's oldest socket is closed (4409) to make room; with
+        every place taken, the oldest socket that yields is, for one that does not."""
         with self._lock:
             mine = [c for c in self._open if c.device == connection.device]
             while mine and len(mine) >= self._settings.max_sockets_per_device:
                 oldest = mine.pop(0)
                 self._open.remove(oldest)
                 oldest.close_soon(Closing(REPLACED, "replaced by a newer socket of this device"))
+            if len(self._open) >= self._settings.max_sockets and not connection.peer.yields:
+                page = next((c for c in self._open if c.peer.yields), None)
+                if page is not None:
+                    self._open.remove(page)
+                    page.close_soon(Closing(REPLACED, "its place went to an app's socket"))
             if len(self._open) >= self._settings.max_sockets:
                 return "every live socket is in use; try again later"
             self._open.append(connection)

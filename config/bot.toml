@@ -844,11 +844,12 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
-# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
-# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+# The live socket of the apps and of the site's page, GET /live on the remote port (api/live.py, docs/api.md "Live
+# socket"); every key read by the api server. Most sockets open at once over every device; one more is refused with
+# 503 before the upgrade, but an app's takes the place of the oldest page's (close 4409).
 live_max_sockets = 8
 # Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
-# is never locked out by its own dead socket.
+# is never locked out by its own dead socket. The windows of one browser share its session, so they are one device.
 live_max_sockets_per_device = 2
 # Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
 live_beat_seconds = 5

@@ -370,7 +370,12 @@ bearer token. It may read and watch only `[api] web_read_routes`, and its one wr
 never on its own: it moves the session's idle end. Every other request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
-later). The session is checked again like a device below: past its idle or absolute end it closes
+later). The page's sockets count against the same caps as the apps', but never keep an app out: with
+all `live_max_sockets` taken, an app's upgrade closes the oldest page's socket (4409). The windows of
+one browser share a session and so are one device: only a shown window holds a socket, and one more
+than `live_max_sockets_per_device` closes the oldest (4409). A page takes 4409 as any lost socket: it
+opens a new one, at once after a socket that worked for over a minute, else a minute later. The
+session is checked again like a device below: past its idle or absolute end it closes
 with 4401, signed out or revoked with 4403.
 
 **Closing.** The device is checked again (same device entry and sign-in, revocation floor,
@@ -380,7 +385,7 @@ failed-token limit. Close codes: 4401 the access token expired or was renewed (`
 /session/refresh` closes the device's sockets at once; the app opens a new one with the new
 token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
 the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
-4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+4409 replaced by a newer socket of the device or, a page's, by an app's, 4429 too many frames. A restart of the API drops
 the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
 
 ## Wire rules

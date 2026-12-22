@@ -18,7 +18,7 @@ from .samples import status
 from .test_authgate import snapshot
 from .test_authsync import FRESH
 from .test_authsync import Clock as MonoClock
-from .test_live import FAST, WAIT, ask, closed_with, frames, reply, send
+from .test_live import FAST, WAIT, ask, closed_with, frames, open_live, reply, send
 from .test_remote import REMOTE, remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
@@ -222,8 +222,47 @@ def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, se
         server.clock.now = first + timedelta(seconds=1)  # past the end the socket opened with
         assert ask(ws, "a2", "GET", "/status")["status"] == 200
         server.clock.now = moved + timedelta(seconds=1)
-        assert closed_with(ws)[0] == live.ACCESS_EXPIRED
+        assert closed_with(ws) == (live.ACCESS_EXPIRED,
+                                   "the browser session has ended; sign in on the site")
     assert turned_away(server, cookie) == live.ACCESS_EXPIRED
+
+
+def test_a_page_gives_its_place_to_an_app_and_takes_none_from_one(settings, serve, provider):  # noqa: F811
+    server = serve(replace(settings, live=replace(settings.live, max_sockets=1)))
+    cookie, _, _ = opened(server, provider)
+    token = doc(sign_in(server, grant(provider, sv=0))[1])["access_token"]
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        with open_live(server, token) as app:
+            frames(app, "hello")
+            assert closed_with(ws)[0] == live.REPLACED
+            sent = {**UPGRADE, "Cookie": cookie, "Origin": SITE}
+            assert remote(server, "GET", "/live", headers=sent)[0].status == 503
+            assert ask(app, "r1", "GET", "/settings")["status"] == 200
+
+
+def test_one_window_too_many_closes_the_browsers_oldest(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as first, page(server, cookie) as second:
+        frames(first, "hello")
+        frames(second, "hello")
+        with page(server, cookie) as third:
+            frames(third, "hello")
+            assert closed_with(first)[0] == live.REPLACED
+            assert ask(second, "r1", "GET", "/status")["status"] == 200
+
+
+def test_a_page_turned_away_is_logged_as_refused(settings, serve, provider, capsys):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    capsys.readouterr()
+    assert turned_away(server, "__Host-tickr_session=forged") == live.ACCESS_EXPIRED
+    refused = capsys.readouterr().err
+    assert '"GET /live HTTP/1.1" 401 ' in refused and f"host={REMOTE!r}" in refused
+    assert " 101 " not in refused and "forged" not in refused
+    assert reads(server, cookie)
+    assert '"GET /live HTTP/1.1" 101 ' in capsys.readouterr().err
 
 
 def test_a_preflight_answers_the_site_only_and_reads_no_credential(settings, serve):  # noqa: F811
