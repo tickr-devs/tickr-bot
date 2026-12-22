@@ -12,7 +12,15 @@ import pytest
 
 from tickr import config
 from tickr.api import contract
-from tickr.api.jobs import NIGHTLY_NEVER_RAN, NO_BACKUP, NO_DATABASE, _nightly, jobs_document
+from tickr.api.jobs import (
+    NIGHTLY_NEVER_RAN,
+    NO_BACKUP,
+    NO_DATABASE,
+    JobsSettings,
+    _nightly,
+    jobs_document,
+    next_day_opens,
+)
 from tickr.api.server import make_server, settings_from_config
 from tickr.calendar import NEW_YORK
 from tickr.runtime.watch import BACKUP, BACKUP_FAILED
@@ -295,3 +303,22 @@ def test_no_day_boundary_when_the_calendar_cannot_answer(cfg, tmp_path):
     assert jobs.day_boundary_cause == "no regular session within 1 days after 2026-11-20"
     assert contract.to_jsonable(jobs)["day_boundary_cause_codes"] == [
         {"code": "no_next_session", "params": {"days": "1", "day": "2026-11-20"}}]
+
+
+@pytest.mark.parametrize(("today", "changes", "search_days", "opens"), [
+    (date(2026, 11, 16), {}, 7, datetime(2026, 11, 17, 4)),  # the next weekday
+    (date(2026, 11, 20), {}, 7, datetime(2026, 11, 23, 4)),  # Friday: the weekend has no session
+    # Thanksgiving is a holiday and the Friday after it a half day.
+    (date(2026, 11, 25), {"half_days_enabled": False}, 7, datetime(2026, 11, 30, 4)),
+    (date(2026, 11, 25), {"half_days_enabled": True}, 7, datetime(2026, 11, 27, 4)),
+    (date(2026, 11, 16), {"premarket_enabled": False}, 7, datetime(2026, 11, 17, 9, 30)),
+    (date(2026, 11, 20), {}, 2, None),  # nothing within the days looked at
+    (date(2027, 12, 31), {}, 7, None),  # the calendar has no such year
+])
+def test_the_next_trading_days_opening(cfg, today, changes, search_days, opens):
+    settings = replace(JobsSettings.from_config(cfg), next_session_search_days=search_days)
+    session = replace(cfg.session, **changes)
+    for hour in (0, 10, 23):  # any time of the New York date
+        now = datetime(today.year, today.month, today.day, hour, tzinfo=NEW_YORK)
+        found = next_day_opens(settings, session, now)
+        assert found == (None if opens is None else opens.replace(tzinfo=NEW_YORK))
