@@ -31,8 +31,9 @@ from tickr.api.server import (
     settings_from_config,
 )
 
-from .samples import T0, status
+from .samples import T0, account, status
 from .schema_check import errors
+from .test_livepatch import applied
 from .test_remote import REMOTE, _serve, paired, remote, with_remote_hosts
 from .test_server import ROOT, Clock, doc, request, schema
 from .test_session import refresh, sign_in
@@ -359,6 +360,46 @@ def test_a_have_from_this_epoch_skips_the_first_doc(settings, serve):
             "have": {"epoch": hello["epoch"], "sha256": first["sha256"]}}])
         beats = frames(ws, "beat", 3)
     assert beats[-1]["fresh"][0]["watch"] == "s"
+
+
+def watch_status(ws, frame_id, patches):
+    send(ws, type="watch", id=frame_id, patches=patches,
+         watches=[{"watch": "status", "path": "/status", "have": None}])
+    assert reply(ws, frame_id)["status"] == 200
+
+
+def test_an_app_that_asks_for_patches_gets_only_what_changed(settings, serve):
+    """The first answer whole, a later one as a patch of it; the patched document is the one the
+    route answers."""
+    _, server, clock = serve(settings)
+    contract.write_status(settings.status_path, status())
+    token = paired(server, settings)
+    with open_live(server, token) as ws:
+        (hello,) = frames(ws, "hello")
+        assert hello["patches"] is True
+        watch_status(ws, "w1", patches=True)
+        (first,) = frames(ws, "doc")
+        clock.now = T0 + timedelta(seconds=int(settings.status_stale_seconds) + 1)
+        (patch,) = frames(ws, "patch")
+        now = ask(ws, "r1", "GET", "/status")
+    assert patch["base"] == first["sha256"] and patch["rev"] == 2 and patch["status"] == 200
+    assert patch["change"]["keys"]["stale"] == {"set": True}
+    assert "status" not in patch["change"]["keys"]  # the unchanged part is not sent
+    assert applied(first["body"], patch["change"]) == now["body"]
+
+
+def test_an_answer_with_another_status_comes_whole_to_an_app_with_patches(settings, serve):
+    _, server, _ = serve(settings)
+    token = paired(server, settings)
+    contract.write_status(settings.status_path, status())
+    with open_live(server, token) as ws:
+        send(ws, type="watch", id="w1", patches=True,
+             watches=[{"watch": "account", "path": "/account", "have": None}])
+        (failed,) = frames(ws, "doc")
+        assert failed["status"] == 503
+        contract.write_account(settings.account_path, account())
+        (whole,) = frames(ws, "doc")
+    assert whole["status"] == 200 and whole["rev"] == 2
 
 
 def test_a_failed_build_is_sent_with_its_error(settings, serve):

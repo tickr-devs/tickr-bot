@@ -4,8 +4,9 @@ The socket carries the API's own routes, not documents of its own. An app sends 
 frame (method, path with its query, optional Idempotency-Key, optional JSON body) and gets a
 `reply` with the status and the JSON body the route would have answered over HTTP; it sends a
 `watch` frame naming GET routes, and gets a `doc` with a route's answer whenever that answer
-changed. Each route runs through the request handler's own code (api/server.py
-`_live_call`), so validation, idempotency and documents have one implementation.
+changed, or, when it asked for patches, a `patch` with only what changed in it. Each route runs
+through the request handler's own code (api/server.py `_live_call`), so validation, idempotency
+and documents have one implementation.
 
 Authentication happens once, on the upgrade, through the handler's own checks. While the
 socket is open, `authorize` (the same checks with the upgrade's headers) runs before every
@@ -51,7 +52,7 @@ from websockets.http11 import Request
 from websockets.protocol import State
 from websockets.server import ServerProtocol
 
-from tickr.api import contract
+from tickr.api import contract, livepatch
 from tickr.api.causes import safe_cause
 from tickr.api.contract import ContractError, LiveMethod
 
@@ -187,6 +188,7 @@ class _Watch:
     name: str
     path: str
     sha256: str | None = None  # of the last answer sent (or the app's `have`)
+    sent: Answer | None = None  # the last answer sent, kept to patch it (only with patches on)
     rev: int = 0
     built_at: datetime | None = None  # end of the last completed build, whatever its status
     due: float = 0.0  # monotonic time of the next build
@@ -197,12 +199,22 @@ def _sha(answer: Answer) -> str:
     return hashlib.sha256(str(answer.status).encode() + b"\n" + answer.body).hexdigest()
 
 
-def _frame(head: dict[str, Any], body: bytes | None = None) -> str:
-    """One JSON frame; `body`, a route's JSON answer, goes in as it is under "body"."""
+def _change(old: Answer | None, new: Answer) -> bytes | None:
+    """What changed from `old` to `new` (api/livepatch.py), or None when the whole answer is to
+    be sent: no answer to change, another status, or a change no shorter than the answer."""
+    if old is None or old.status != new.status:
+        return None
+    change = livepatch.difference(json.loads(old.body), json.loads(new.body))
+    text = json.dumps(change, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return text if change is not None and len(text) < len(new.body) else None
+
+
+def _frame(head: dict[str, Any], body: bytes | None = None, key: str = "body") -> str:
+    """One JSON frame; `body`, a route's JSON answer, goes in as it is under `key`."""
     text = json.dumps(head, ensure_ascii=False, separators=(",", ":"))
     if body is None:
         return text
-    return f'{text[:-1]},"body":{body.decode("utf-8")}}}'
+    return f'{text[:-1]},"{key}":{body.decode("utf-8")}}}'
 
 
 class Connection:
@@ -222,6 +234,7 @@ class Connection:
         self._write_lock = threading.Lock()  # the protocol object and the socket's writes
         self._state_lock = threading.Lock()  # the watches
         self._watches: dict[str, _Watch] = {}
+        self._patches = False  # whether the last watch frame asked for patches
         self._closing: Closing | None = None
         self._closed = False
         self._ended: str | None = None  # why the socket ended, for its one log line
@@ -307,7 +320,7 @@ class Connection:
             "access_expires_at": (None if self.peer.access_expires_at is None
                                   else contract.format_time(self.peer.access_expires_at)),
             "beat_seconds": format(self.settings.beat_seconds, "f"),
-            "silent_seconds": format(self.settings.silent_seconds, "f")}))
+            "silent_seconds": format(self.settings.silent_seconds, "f"), "patches": True}))
         try:
             while not self._closed:
                 if self._closing is not None:
@@ -496,6 +509,7 @@ class Connection:
                     watch.sha256 = item.have.sha256
                 kept[item.watch] = watch
             self._watches = kept
+            self._patches = frame.patches
         self._reply(frame.id, Answer(200, b"{}"))
         self._wake()
 
@@ -522,21 +536,28 @@ class Connection:
             answer = Answer(500, _error("internal", type(exc).__name__))
         digest = _sha(answer)
         with self._state_lock:
-            watch.running = False
             watch.built_at = self.clock()
             watch.due = self.monotonic() + self.settings.pace(watch.path)
             if self._watches.get(watch.name) is not watch:
                 return  # dropped from the watch set while it was being built
             changed = digest != watch.sha256
+            base, before = watch.sha256, watch.sent
             if changed:
                 watch.sha256 = digest
+                watch.sent = answer if self._patches else None
                 watch.rev += 1
             head = {"type": "doc", "watch": watch.name, "rev": watch.rev,
                     "status": answer.status, "built_at": contract.format_time(watch.built_at),
                     "sha256": digest}
         if changed:
             self._failed("build", watch.path, answer)
-            self.send_text(_frame(head, answer.body))
+            change = _change(before, answer)
+            if change is None:
+                self.send_text(_frame(head, answer.body))
+            else:
+                self.send_text(_frame({**head, "type": "patch", "base": base}, change, "change"))
+        with self._state_lock:
+            watch.running = False  # only now: the next answer is sent after this one, its base
         self._wake()  # the loop's next wait depends on this watch's new due time
 
     def _beat(self) -> None:

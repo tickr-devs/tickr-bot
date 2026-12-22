@@ -15,5 +15,6 @@
       }
     }
   ],
-  "type": "watch"
+  "type": "watch",
+  "patches": true
 }

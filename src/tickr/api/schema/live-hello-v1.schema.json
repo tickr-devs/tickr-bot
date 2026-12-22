@@ -36,6 +36,9 @@
     "type": {
       "type": "string",
       "const": "hello"
+    },
+    "patches": {
+      "type": "boolean"
     }
   },
   "required": [

@@ -3849,17 +3849,21 @@ class LiveWatchItemV1:
 
 @dataclass(frozen=True)
 class LiveWatchV1:
-    """App to bot: the whole set of watched routes (it replaces the previous set)."""
+    """App to bot: the whole set of watched routes (it replaces the previous set). `patches`:
+    the app takes live-patch-v1 frames; without it every change is a whole live-doc-v1."""
 
     id: str
     watches: tuple[LiveWatchItemV1, ...]
     type: str = _const("watch")
+    patches: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
 class LiveHelloV1:
     """Bot to app, first frame: the protocol, this API process's epoch, its clock, when the
-    socket's access token expires (the socket closes then) and the beat and silence limits."""
+    socket's access token expires (the socket closes then) and the beat and silence limits.
+    `patches`: this bot sends live-patch-v1 frames to an app that asks for them (an app names
+    `patches` in a watch frame only then: an older bot refuses the key)."""
 
     protocol: int
     epoch: str
@@ -3868,6 +3872,7 @@ class LiveHelloV1:
     beat_seconds: Decimal
     silent_seconds: Decimal
     type: str = _const("hello")
+    patches: bool = _added_later(False)
 
 
 @dataclass(frozen=True)
@@ -3898,6 +3903,22 @@ class LiveDocV1:
 
 
 @dataclass(frozen=True)
+class LivePatchV1:
+    """Bot to app, instead of a live-doc-v1, when the app asked for patches: `change` turns the
+    watch's document `base` (its sha256) into the current answer `sha256` (docs/api.md, "Live
+    socket"). The other keys are a doc's; the status is the one of `base`."""
+
+    watch: str
+    rev: int
+    status: int
+    built_at: datetime
+    base: str
+    sha256: str
+    change: JsonObject
+    type: str = _const("patch")
+
+
+@dataclass(frozen=True)
 class LiveFreshV1:
     """When one watch was last built, whether or not its answer changed."""
 
@@ -3921,6 +3942,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "live-hello-v1": LiveHelloV1,
     "live-reply-v1": LiveReplyV1,
     "live-doc-v1": LiveDocV1,
+    "live-patch-v1": LivePatchV1,
     "live-beat-v1": LiveBeatV1,
     "run-facts-v1": RunFactsV1,
     "command-v1": CommandV1,

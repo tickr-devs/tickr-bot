@@ -321,6 +321,7 @@ deflated: a day's `/symbols` or `/flow` is a few MB of JSON that deflates about 
 | `reply` | bot -> app | the route's answer to a `request` (or to a `watch`): `status`, `retry_after_seconds`, `body` |
 | `watch` | app -> bot | the whole set of GET routes to push, each under the app's name, with an optional `have` (`epoch`, `sha256`) for a document the app already holds |
 | `doc` | bot -> app | a watched route's answer when it changed: `rev` (+1 per doc of the watch), `sha256`, `built_at`, `status`, `body` |
+| `patch` | bot -> app | in place of a `doc`, to an app that asked for patches: the same keys, with `base` (the sha256 of the document it changes) and `change` instead of `body` |
 | `beat` | bot -> app | every `live_beat_seconds`: server clock and each watch's last build time, plus a WebSocket ping |
 
 Reads served: every GET route but `/` and `/app-support`. Writes served: every command route,
@@ -346,6 +347,21 @@ slow read (a past day built for the first time) never holds back the status and 
 on the clock (a stale status) changes on time. Only a changed answer (status and body) is sent; a
 failed build is sent with its error status. A `beat` names every watch's last build, so an app
 can tell a route that is no longer built from one that did not change.
+
+**Patches.** A day's `/symbols` is a few MB and a minute changes a few prices in it, so an app may
+ask for changes only: `"patches": true` in its `watch` frame, sent only when the `hello` said
+`"patches": true` (an older bot refuses the key; without it every change is a whole `doc`). A
+watch's first answer on a socket is always a `doc`; a later one is a `patch` unless its status
+changed or the change is no shorter than the answer. The app applies `change` to the document it
+holds only when that document's sha256 is `base`, and then holds the result under the patch's
+`sha256`; otherwise it drops the watch and sets it again without `have`, and gets a `doc`.
+A change (api/livepatch.py) is one of:
+
+| Change | Meaning |
+|---|---|
+| `{"set": value}` | the value is replaced |
+| `{"keys": {key: change}, "gone": [key]}` | an object: each key that is new or changed, and the keys it lost (`gone` only when there are any) |
+| `{"items": [part]}` | an array written anew from its parts in order: `[from, count]` takes `count` items of the old array from index `from`, `[from, change]` takes the old item at `from` with that change, `{"add": [value]}` puts new items |
 
 **Closing.** The device is checked again (same device entry and sign-in, revocation floor,
 access expiry, sign-in authority, app floor) before every write and every
