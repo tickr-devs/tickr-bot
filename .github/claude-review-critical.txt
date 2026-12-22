@@ -22,6 +22,10 @@ src/tickr/api/*
 # The Production barrier and the limits it reads.
 src/tickr/config.py
 config/bot.toml
+# The owner's settings over that file, and the bounds the loader holds them to.
+src/tickr/overrides.py
+src/tickr/settings_schema.py
+config/settings_schema.toml
 # Sign-in and its configuration.
 src/tickr/auth/*
 config/auth.toml
@@ -35,6 +39,8 @@ ops/auth/*
 # and the command line.
 tests/test_invariants.py
 tests/test_config.py
+tests/test_overrides.py
+tests/test_settings_schema.py
 # The tests and recorded broker responses of the code above: weakening them weakens its protection.
 tests/broker/*
 tests/engine/*

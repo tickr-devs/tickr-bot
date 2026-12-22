@@ -38,6 +38,7 @@ PA3 = schema.PA3
 STRATEGY = Path("strategies") / PA3 / "strategy.toml"
 SLOTS = "risk.max_open_positions"  # 20 in config/bot.toml; lower tightens (applies at once)
 QUOTE_AGE = "risk.max_quote_age_seconds"  # 5; raise loosens (next session, Face ID)
+STREAK = "risk.stop_out_streak_limit"  # 0 = off
 ATR = "indicators.atr_period"  # 14; a strategy setting, applies when flat
 
 
@@ -118,7 +119,7 @@ def test_tightening_is_written_at_once_and_journaled_with_time_and_device(served
     resp, body = _apply(server, ("platform", SLOTS, "5"))
     # The release's file is never written: the value stands over it, in the owner's own file.
     assert (root / "config/bot.toml").read_text("utf-8") == before
-    assert overrides.parse(_owner_file(server).read_bytes(), "f") == {SLOTS: "5"}
+    assert overrides.parse(_owner_file(server).read_bytes(), "f", schema.RECORDS) == {SLOTS: "5"}
     assert resp.status == 200
     version = body["version"]
     assert (version["version"], version["kind"], version["device"], version["state"]) == (
@@ -304,6 +305,29 @@ def test_a_writer_that_stopped_after_journaling_is_settled_from_the_digests(serv
     assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
     first, second = _history(server)
     assert first["state"] == "not_written" and second["changes"][0]["before"] == "20"
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["first", "later"])
+def test_a_writer_that_stopped_after_its_rename_is_settled_done(served, earlier):
+    server, _ = served
+    if earlier:
+        assert _apply(server, ("platform", QUOTE_AGE, "3"))[0].status == 200
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    paths = _paths(server)
+    *before, version = read_history(paths.history)
+    left = replace(version, state=contract.SettingsVersionState.WRITING)
+    contract.write_atomic(paths.history,
+                          contract.dumps(contract.SettingsHistoryV1((*before, left))))
+    assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
+    assert [v["state"] for v in _history(server)] == ["done"] * (3 if earlier else 2)
+
+
+def test_the_journaled_digest_is_the_readers_whatever_the_spelling(served):
+    server, _ = served
+    resp, body = _apply(server, ("platform", STREAK, "-0"), ("platform", SLOTS, "5"))
+    assert resp.status == 200
+    after = {f["owner"]: f["digest_after"] for f in _history(server)[-1]["files"]}
+    assert after == {b["owner"]: b["digest"] for b in _base(server) if b["owner"] == "platform"}
 
 
 def test_a_deploy_that_replaces_the_config_file_keeps_the_owners_settings(served):

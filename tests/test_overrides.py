@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import re
+import shutil
 from decimal import Decimal
 from pathlib import Path
 
@@ -13,10 +15,13 @@ from tickr import config, overrides
 ROOT = Path(__file__).resolve().parents[1]
 BOT = ROOT / "config" / "bot.toml"
 SLOTS = "risk.max_open_positions"
+QUOTE_AGE = "risk.max_quote_age_seconds"
 
 
 @pytest.fixture
 def owner(tmp_path):
+    (tmp_path / "config").mkdir()
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     path = overrides.location(BOT.read_bytes(), tmp_path)
     assert path is not None
     path.parent.mkdir(parents=True)
@@ -29,11 +34,11 @@ def test_without_the_file_the_config_is_the_shipped_one_byte_for_byte(tmp_path):
 
 def test_the_values_stand_over_the_file_and_the_digest_covers_both(owner, tmp_path):
     owner.write_text(overrides.text_of({
-        SLOTS: "7", "risk.max_daily_loss_usd": "412.50",
+        SLOTS: "7", QUOTE_AGE: "4.50",
         "risk.symbol_cooldown_after_loss_enabled": "false"}), "utf-8")
     cfg = config.load(BOT, tmp_path)
     assert cfg.risk.max_open_positions == 7
-    assert cfg.risk.max_daily_loss_usd == Decimal("412.5")
+    assert cfg.risk.max_quote_age_seconds == Decimal("4.5")
     assert cfg.risk.symbol_cooldown_after_loss_enabled is False
     assert cfg.digest == hashlib.sha256(config.effective(BOT, tmp_path)).hexdigest()
     assert cfg.digest != hashlib.sha256(BOT.read_bytes()).hexdigest()
@@ -50,6 +55,7 @@ def test_the_values_stand_over_the_file_and_the_digest_covers_both(owner, tmp_pa
     (f'[platform]\n"{SLOTS}" = "7"\n', "expected int"),
     (f'[platform]\n"{SLOTS}" = 7.5\n', "expected int"),
     ('[platform]\n"risk.max_daily_loss_usd" = nan\n', "expected decimal"),
+    (f'[platform]\n"{QUOTE_AGE}" = 4.95\n', "not a multiple of 0.1"),
     ('[platform\n', "owner-settings.toml: "),
 ])
 def test_anything_but_a_usable_owner_setting_refuses_the_whole_config(owner, tmp_path, text, cause):
@@ -57,6 +63,35 @@ def test_anything_but_a_usable_owner_setting_refuses_the_whole_config(owner, tmp
     with pytest.raises(config.ConfigError) as refused:
         config.load(BOT, tmp_path)
     assert cause in str(refused.value)
+
+
+def test_a_value_above_the_schema_files_maximum_is_refused(owner, tmp_path):
+    numbers = tmp_path / "config" / "settings_schema.toml"
+    text, found = re.subn(rf'(\[platform\."{re.escape(SLOTS)}"\]\n)', r"\1maximum = 6\n",
+                          re.sub(r"(?m)^maximum = .*\n", "", numbers.read_text("utf-8")))
+    assert found == 1
+    numbers.write_text(text, "utf-8")
+    owner.write_text(overrides.text_of({SLOTS: "6"}), "utf-8")
+    assert config.load(BOT, tmp_path).risk.max_open_positions == 6
+    owner.write_text(overrides.text_of({SLOTS: "7"}), "utf-8")
+    with pytest.raises(config.ConfigError, match="7 must be <= 6"):
+        config.load(BOT, tmp_path)
+
+
+def test_without_the_schema_the_owners_values_are_refused(owner, tmp_path):
+    owner.write_text(overrides.text_of({SLOTS: "7"}), "utf-8")
+    (tmp_path / "config" / "settings_schema.toml").unlink()
+    with pytest.raises(config.ConfigError, match="settings schema unreadable"):
+        config.load(BOT, tmp_path)
+
+
+def test_a_config_file_that_is_not_utf8_comes_back_as_it_is(owner, tmp_path):
+    """Its own validation then refuses it, as without the owner's settings."""
+    owner.write_text(overrides.text_of({SLOTS: "7"}), "utf-8")
+    base = tmp_path / "bot.toml"
+    base.write_bytes(BOT.read_bytes() + b"# \xff\n")
+    read = overrides.Effective(tmp_path)
+    assert read(base) == base.read_bytes()
 
 
 def test_a_value_the_loader_refuses_stays_refused(owner, tmp_path):

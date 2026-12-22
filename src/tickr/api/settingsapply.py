@@ -234,8 +234,12 @@ def _locked(paths: SettingsPaths) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _digest(paths: SettingsPaths, owner: str) -> str:
+    """The digest of the owner's values now, as `read_owner` gives it (for the platform: the
+    config file with the owner's settings over it)."""
+    path = owner_path(owner, paths.config_file, paths.root)
+    raw = (config.effective(path, paths.root) if owner == schema.PLATFORM else path.read_bytes())
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _settle(paths: SettingsPaths,
@@ -247,10 +251,10 @@ def _settle(paths: SettingsPaths,
     found = set()
     for f in last.files:
         try:
-            now = _digest(owner_path(f.owner, paths.config_file, paths.root))
-        except OSError as exc:
-            raise SettingsUnavailable(f"settings file of {f.owner} unreadable: "
-                                      f"{type(exc).__name__}") from exc
+            now = _digest(paths, f.owner)
+        except (OSError, config.ConfigError) as exc:
+            cause = safe_cause(exc) if isinstance(exc, config.ConfigError) else type(exc).__name__
+            raise SettingsUnavailable(f"settings file of {f.owner} unreadable: {cause}") from exc
         found.add(SettingsVersionState.DONE if now == f.digest_after else
                   SettingsVersionState.NOT_WRITTEN if now == f.digest_before else
                   SettingsVersionState.UNKNOWN)
@@ -339,28 +343,36 @@ def _edited(paths: SettingsPaths, changes: list[SettingsVersionChangeV1]) -> lis
     for owner in dict.fromkeys(c.owner for c in changes):
         found = read_owner(owner, paths.config_file, paths.root)
         mine = {c.key: c.after for c in changes if c.owner == owner}
-        text = found.text
-        for key, value in mine.items():
-            text = edited(text, key, value)
-        path, stored = found.path, text
         if owner == schema.PLATFORM:
-            path, stored = _over_config(paths, mine)
+            path, text, stored = _over_config(paths, mine)
+        else:
+            path, text = found.path, found.text
+            for key, value in mine.items():
+                text = edited(text, key, value)
+            stored = text
         writes.append(_Write(owner, path, found.shown, found.digest, text, stored))
     return writes
 
 
-def _over_config(paths: SettingsPaths, changes: Mapping[str, str]) -> tuple[Path, str]:
-    """Where a platform change is written, and that file with `changes` in: the owner's settings
-    over the config file (tickr.overrides), never the config file itself, which a deploy
-    replaces and the server mounts read-only."""
+def _over_config(paths: SettingsPaths, changes: Mapping[str, str]) -> tuple[Path, str, str]:
+    """Where a platform change is written, the config text every reader will then build, and what
+    goes into that file: the owner's settings over the config file (tickr.overrides), never the
+    config file itself, which a deploy replaces and the server mounts read-only. The text is
+    built from the file as it is read back, so its digest is the readers' whatever spelling a
+    value came in (`-0` reads back as `0`)."""
     try:
-        path = overrides.location(paths.config_file.read_bytes(), paths.root)
+        base = paths.config_file.read_bytes()
+        path = overrides.location(base, paths.root)
         if path is None:
             raise SettingsUnavailable("the config file names no settings_overrides_file")
-        present = overrides.parse(overrides.read(path), path.name)
+        settings = overrides.bounds(base, paths.root)
+        present = overrides.parse(overrides.read(path), path.name, settings)
+        stored = overrides.text_of({**present, **changes})
+        text = overrides.overlaid(base.decode("utf-8"),
+                                  overrides.parse(stored.encode(), path.name, settings))
     except (OSError, overrides.OverridesRefused) as exc:
         raise SettingsUnavailable(f"owner settings unreadable: {safe_cause(exc)}") from exc
-    return path, overrides.text_of({**present, **changes})
+    return path, text, stored
 
 
 def _check_promoted(paths: SettingsPaths, versions: tuple[SettingsVersionV1, ...],

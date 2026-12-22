@@ -6,6 +6,7 @@ written is never read half old, half new."""
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from dataclasses import replace
 from datetime import timedelta
@@ -267,6 +268,7 @@ def test_an_apps_tightening_is_adopted_and_refused_owner_settings_are_reported_o
     before = rig.path.read_bytes()
     owner = overrides.location(before, tmp_path)
     owner.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     protection = LiveProtection(replace(rig.cfg, root=tmp_path), rig.path)
     owner.write_text(overrides.text_of({SLOTS: "2"}), "utf-8")
     assert isinstance(protection.check(NOW), Adoption)
@@ -276,6 +278,11 @@ def test_an_apps_tightening_is_adopted_and_refused_owner_settings_are_reported_o
     assert isinstance(found, Ignored)
     assert (found.digest, found.cause) == (None, IgnoredCause.INVALID)
     assert protection.check(NOW) is None
+    assert protection.risk.max_open_positions == 2
+    owner.write_text(overrides.text_of({SLOTS: "2"}), "utf-8")
+    rig.path.write_bytes(before + b"# \xff\n")  # not UTF-8: invalid, never an error in the loop
+    found = protection.check(NOW)
+    assert isinstance(found, Ignored) and found.cause is IgnoredCause.INVALID
     assert protection.risk.max_open_positions == 2
 
 
