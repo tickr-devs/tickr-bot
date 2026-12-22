@@ -36,7 +36,8 @@
         "effective_after": "2026-11-16",
         "settled_by": null
       }
-    ]
+    ],
+    "device_name": "iPhone"
   },
   "restart_needed": true,
   "api_version": 1
