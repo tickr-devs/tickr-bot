@@ -11,11 +11,12 @@ they are not decided live rules, and the kept models answer the evaluation's obj
 - ENTRY. ENT = the product of the entry heads' probabilities (`[model] entry_heads`, in the
   evaluation p_enthit x p_entup). A symbol enters at its FIRST minute of the day with
   ENT >= `[model] entry_level`; that minute is its crossing, and a later minute never enters it
-  again, also when the crossing did not become a position (no quote, too small a size, or the
-  platform refused it). The order is a limit at the ask of the decision (entry_low = entry_high
-  = ask), its stop `[model] entry_stop_fraction` below that ask rounded down to the valid
-  increment (the price the platform sends and checks), the quantity from the platform's sizing
-  limits (`SizingLimits`) and the day's loss room over the distance to that rounded stop.
+  again, also when the crossing did not become a position (no quote, a stop that rounds to 0
+  or above the ask: `stop_invalid`, too small a size, or the platform refused it). The order
+  is a limit at the ask of the decision (entry_low = entry_high = ask), its stop
+  `[model] entry_stop_fraction` below that ask rounded down to the valid increment (the price
+  the platform sends and checks), the quantity from the platform's sizing limits
+  (`SizingLimits`) and the day's loss room over the distance to that rounded stop.
 - EXIT. A held symbol exits (the whole position) at the first minute with the exit head's
   probability (`[model] exit_head`, in the evaluation p_exdn) >= `[model] exit_level`. Its stop
   and the flatten stay the platform's: at the same instant they win over this exit, and the

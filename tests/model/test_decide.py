@@ -144,3 +144,11 @@ def test_the_loss_room_sizes_down_to_a_smaller_position():
     got = ModelDecider(SET, "v").decide(_score(0.9, 0.9), QUOTE, None, SIZING,
                                         loss_room_usd=D("20"))
     assert got.verdict is Verdict.ENTER and got.quantity == 20  # 20 USD over a 1.00 distance
+
+
+def test_a_stop_that_rounds_to_nothing_refuses_and_spends_the_crossing():
+    d = ModelDecider(SET, "v")
+    tiny = Quote("AAA", D("0.0001"), D("0.0001"), D("100"), D("100"), AT, AT)
+    got = d.decide(_score(0.9, 0.9), tiny, None, SIZING)  # 0.00009 rounds down to 0.0000
+    assert got.verdict is Verdict.IGNORE and got.decisive.note == "stop_invalid"
+    assert d.crossed == {"AAA": 400}
