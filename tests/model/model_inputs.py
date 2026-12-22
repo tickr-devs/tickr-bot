@@ -115,6 +115,13 @@ def reference(folder: Path, day: str, symbols: list[str], minutes: list[int]) ->
     return folder
 
 
+def _unread(k: int) -> dict:
+    """Fields a real article carries and no feature reads (the held records drop them)."""
+    return {"title": f"Article {k}", "teaser": "t" * (k % 7),
+            "body": "<p>" + "b" * (40 * k) + "</p>", "author": "Desk",
+            "url": f"https://example.invalid/{k}"}
+
+
 def benzinga(folder: Path, day: str, symbols: list[str], minutes: list[int],
              first: str) -> Path:
     """news-<first>_<day>.jsonl.gz and earnings-<first>_<day>.jsonl.gz: articles at the given
@@ -126,7 +133,7 @@ def benzinga(folder: Path, day: str, symbols: list[str], minutes: list[int],
     for k, m in enumerate(minutes):
         tk = [symbols[k % len(symbols)]] + ([symbols[(k + 1) % len(symbols)]] if k % 3 else [])
         arts.append({"benzinga_id": f"a{k}", "published": _ny_utc(day, m, 30), "tickers": tk,
-                     "channels": chans[k % len(chans)]})
+                     "channels": chans[k % len(chans)], **_unread(k)})
     for k in range(1, 15):
         old = (d - datetime.timedelta(days=k)).isoformat()
         arts.append({"benzinga_id": f"o{k}", "published": _ny_utc(old, 300 + k),
@@ -137,7 +144,8 @@ def benzinga(folder: Path, day: str, symbols: list[str], minutes: list[int],
             rd = (d - datetime.timedelta(days=91 * q + 5 + i)).isoformat()
             reports.append({"benzinga_id": f"e{i}-{q}", "ticker": s, "date": rd,
                             "time": "16:05:00", "last_updated": _ny_utc(rd, 900),
-                            "actual_eps": 0.1 * (q + 1), "estimated_eps": 0.1 * q - 0.05})
+                            "actual_eps": 0.1 * (q + 1), "estimated_eps": 0.1 * q - 0.05,
+                            "name": f"{s} Inc", "importance": q})
     for kind, rws in (("news", arts), ("earnings", reports)):
         with gzip.open(folder / f"{kind}-{first}_{day}.jsonl.gz", "wt") as f:
             f.write("".join(json.dumps(r) + "\n" for r in rws))

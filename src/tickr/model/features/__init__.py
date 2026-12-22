@@ -228,11 +228,12 @@ def apply_splits(state: DayState, factors: Iterable[tuple[str, float]]) -> None:
                     summary[key][j] *= factor
 
 
-def history(days: Sequence[tuple[str, Any]], splits: Mapping[str, Sequence[tuple[str, float]]],
+def history(days: Iterable[tuple[str, Any]], splits: Mapping[str, Sequence[tuple[str, float]]],
             today: str, types: set[str] | None) -> DayState:
     """The state today's table needs from the earlier trading days, oldest first (the training
     reads the 45 calendar days before, of which the last 20 trading days are kept; the caller
-    passes them). `days`: (date, raw bar frame). The splits of every day and of today are
+    passes them). `days`: (date, raw bar frame), read one at a time (a generator keeps only one
+    day's whole-market frame in memory). The splits of every day and of today are
     applied on their execution dates."""
     w = table_code()
     state = DayState(hist=collections.deque(maxlen=w.NDAYS))

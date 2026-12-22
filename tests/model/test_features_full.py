@@ -751,17 +751,50 @@ def test_held_records_are_the_pinned_rows_parsed_once_per_line(setup, monkeypatc
     monkeypatch.setattr(full.json, "loads",
                         lambda text, **kw: parsed.append(text) or loads(text, **kw))
     n = len(pinned)
+    read = [{k: v for k, v in r.items() if k in full.READ_FIELDS} for r in pinned]
+    assert any(r != p for r, p in zip(read, pinned, strict=True))  # the file has unread fields
     held.next_close()  # a name met the first time: parsed as it streams, nothing kept
     assert list(held.rows(path)) == pinned and len(parsed) == n
-    assert list(held.rows(path)) == pinned and len(parsed) == 2 * n  # now kept
+    assert list(held.rows(path)) == read and len(parsed) == 2 * n  # now kept, read fields only
     held.end_close()
     held.next_close()
-    assert list(held.rows(path)) == pinned and len(parsed) == 2 * n  # reused
+    assert list(held.rows(path)) == read and len(parsed) == 2 * n  # reused
     held.end_close()
     held.next_close()
     held.end_close()
     held.next_close()  # a close that did not meet them dropped them
-    assert list(held.rows(path)) == pinned and len(parsed) == 3 * n
+    assert list(held.rows(path)) == read and len(parsed) == 3 * n
+
+
+def _fields_read(text: str, name: str) -> set[str]:
+    """The literal keys the code reads from the record variable `name`: name['k'],
+    name.get('k'), 'k' in / not in name, and a helper's row.get("k")."""
+    import re
+
+    keys = set(re.findall(rf"\b{name}\[['\"](\w+)['\"]\]", text))
+    keys |= set(re.findall(rf"\b{name}\.get\(['\"](\w+)['\"]", text))
+    keys |= set(re.findall(rf"['\"](\w+)['\"]\s+(?:not\s+)?in\s+{name}\b", text))
+    return keys
+
+
+def test_held_records_keep_every_field_a_reader_looks_at():
+    """READ_FIELDS covers every field the readers of l1bz.rows take from a record: the pinned
+    news and earnings loaders and the training's cut (each names its record `j`), and the bot's
+    own `_scheduled` and `_held_lines`. A record is otherwise only dumped whole (the cut and
+    `_held_lines` write it out for the loaders, `_refuse_cut` compares the cut with what it was
+    given), so a field nobody reads cannot change a feature."""
+    import inspect as _inspect
+
+    pinned = Path(full.__file__).parent / "pinned"
+    bz = (pinned / "l1bz.py").read_text()
+    loaders = bz[bz.index("class News"):bz.index("def add(self, t)", bz.index("class Earnings"))]
+    feat = (pinned / "l1feat.py").read_text()
+    cut = feat[feat.index("def cut_inputs"):feat.index("if ref is None: return tk2, bz2")]
+    used = _fields_read(loaders, "j") | _fields_read(cut, "j")
+    used |= _fields_read(_inspect.getsource(full._scheduled), "row")
+    used.add(full.RECEIPT_FIELD)  # _receipt(record, ...) in _held_lines
+    assert used == set(full.READ_FIELDS)
+    assert "rows(" not in bz.replace("def rows(", "").replace("in rows(p)", "")
 
 
 def test_receipts_are_required_and_the_cutoff_is_not_before_the_mark(live, tmp_path):

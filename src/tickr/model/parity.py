@@ -1448,10 +1448,12 @@ def replay(day: str, minutes: Sequence[str] | None, inputs: ReplayInputs, *,
     kinds = None if want is None else column_kinds(full.full_features())
     types, types_md5 = _types(inputs.types)
     splits = _splits(inputs.reference) if not ticks_only else {}
-    frames = [(d, massive.read_day_file((inputs.bars / f"{d}.csv.gz").read_bytes(), d))
-              for d in need]
-    state = features.history(frames[:-1], splits, day, types)
-    bars = frames[-1][1]
+    def day_bars(d: str) -> Any:
+        return massive.read_day_file((inputs.bars / f"{d}.csv.gz").read_bytes(), d)
+
+    # one history day's whole-market bars at a time, none kept: the bot keeps only the state
+    state = features.history(((d, day_bars(d)) for d in need[:-1]), splits, day, types)
+    bars = day_bars(need[-1])
     start = _ns_end(day, -1)
 
     def bars_through(minute: int) -> Any:
