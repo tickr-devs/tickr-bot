@@ -3025,9 +3025,11 @@ class Handler(BaseHTTPRequestHandler):
         paths = SettingsPaths(settings.settings_schema_file, settings.config_file,
                               settings.config_root, settings.settings_history)
         lock = settings.start.lock_file
+        device = self._device()
         try:
-            version = apply_settings(paths, request, self._device(), self.server.clock(),
-                                     lambda: not_flat(self.server.status_response(), lock))
+            version = apply_settings(paths, request, device, self.server.clock(),
+                                     lambda: not_flat(self.server.status_response(), lock),
+                                     self.device_name if device is SettingsDevice.PHONE else None)
         except ApplyRefused as exc:
             self._error(exc.error, exc.cause)
             return
