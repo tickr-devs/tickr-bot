@@ -1,4 +1,5 @@
-"""The apps' live socket: one WebSocket on the remote port, `GET /live` (docs/api.md "Live socket").
+"""The live socket of the apps and the site's Bot page: one WebSocket on the remote port,
+`GET /live` (docs/api.md "Live socket").
 
 The socket carries the API's own routes, not documents of its own. An app sends a `request`
 frame (method, path with its query, optional Idempotency-Key, optional JSON body) and gets a
@@ -13,6 +14,8 @@ socket is open, `authorize` (the same checks with the upgrade's headers) runs be
 command and every `[api] live_auth_recheck_seconds` while it only reads; a refusal closes the
 socket. The socket closes with 4401 when the access token it was opened with expires: the app
 renews over HTTP and opens a new one. No credential is ever read from a frame.
+The tickr.bot site's page opens the same socket with its session cookie (api/websession.py); it is
+served fewer routes and has no access token, so its session's end is found by that recheck.
 
 Every watched route is built again at its pace whatever its files say, so an answer that depends
 on the clock (a stale status) changes on time, and a failed build is sent too (a `doc` with the

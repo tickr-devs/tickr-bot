@@ -750,7 +750,7 @@ web_signin_clients = ["tickr-web"]
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"
-# A browser session ends after this long without owner activity (a request with X-Tickr-Activity), seconds: 12 hours;
+# A browser session ends after this long without owner activity (POST /web/session/active on its live socket), seconds: 12 hours;
 # read by the api server.
 web_idle_seconds = 43200
 # A browser session ends this long after sign-in whatever happens, seconds: 7 days; read by the api server.
@@ -760,8 +760,8 @@ web_absolute_seconds = 604800
 web_activity_write_seconds = 300
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
 web_cors_max_age_seconds = 600
-# GET paths a browser session may read; nothing else (no command, no Live, no settings change) is reachable with the
-# cookie; read by the api server.
+# GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
+# change) is reachable with the cookie; read by the api server.
 web_read_routes = ["/status", "/account"]
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
