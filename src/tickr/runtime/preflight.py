@@ -39,6 +39,7 @@ Exit codes: 0 ready, 1 failed, 2 config invalid, 3 no session today.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 import stat
@@ -202,11 +203,24 @@ class PreflightJob(StrEnum):
     BOT_START = "bot-start"
 
 
+def keys_present(connection: config_module.WebullConnectionConfig,
+                 environ: Mapping[str, str]) -> bool | None:
+    """Whether an environment's credential variables are set, by NAME (rule 4): all (True), only
+    some (False), none (None)."""
+    present = [bool(environ.get(name)) for name in (
+        connection.app_key_variable, connection.app_secret_variable, connection.account_variable)]
+    return True if all(present) else None if not any(present) else False
+
+
 def record_text(result: PreflightResult, job: PreflightJob, started_at: datetime,
-                finished_at: datetime) -> str:
+                finished_at: datetime, environ: Mapping[str, str] = os.environ) -> str:
     """The record file's text: when and by which job it ran, the outcome, the single cause and
     every check by name with its cause code. The checks' own words are left out: they hold
-    paths, the config digest and folder names, and the file is served to the apps."""
+    paths, the config digest and folder names, and the file is served to the apps.
+    `keys_present`: for every configured environment, whether all of its credential variables
+    are set in this job (yes or no, never a value). The API holds no broker credential, so GET
+    /readiness learns it here."""
+    connections = result.config.webull_connections if result.config else {}
     return json.dumps({
         "schema_version": RECORD_SCHEMA_VERSION,
         "job": job.value,
@@ -219,6 +233,8 @@ def record_text(result: PreflightResult, job: PreflightJob, started_at: datetime
         "checks": [{"name": c.name.value, "passed": c.passed,
                     "cause": c.cause.value if c.cause else None}
                    for c in result.checks],
+        "keys_present": {name: keys_present(connection, environ) is True
+                         for name, connection in connections.items()},
     }, sort_keys=True) + "\n"
 
 
