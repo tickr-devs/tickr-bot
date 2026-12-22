@@ -184,6 +184,12 @@
         }
       ]
     },
+    "channels": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "api_version": {
       "type": "integer",
       "const": 1

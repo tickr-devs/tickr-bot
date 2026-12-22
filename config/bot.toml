@@ -1680,6 +1680,11 @@ apns_key_variable = "TICKR_APNS_KEY"
 # Store) by the production host; HTTP/2 over HTTPS port 443. A table, so that no Python source names these words (hard
 # rule 5); read by api.server and runtime.alerts.
 apns_hosts = { development = "api.sandbox.push.apple.com", production = "api.push.apple.com" }
+# APNs broadcast channel management host:port by the same environments (Apple, "Sending channel management requests to
+# APNs"): the Live Activity's channel ([live_activity] channels) is made and deleted there, one per environment (a
+# channel of one environment takes no push of the other); its pushes go to apns_hosts. Needs each key of apns_hosts
+# while channels is on; read by runtime.alerts.
+apns_channel_hosts = { development = "api-manage-broadcast.sandbox.push.apple.com:2195", production = "api-manage-broadcast.push.apple.com:2196" }
 # The apps' bundle ids (#827), the only APNs topics: POST /push-token refuses any other bundle_id (400) and the sender
 # never signs a push for another topic; read by api.server and runtime.alerts.
 apns_topics = ["bot.tickr.ios", "bot.tickr.mac"]
@@ -1745,6 +1750,19 @@ all_day = true
 # its start: a card started at the 04:00 pre-market open is renewed by 11:30; 0 = never; read by
 # runtime.live_activity.
 renew_after_seconds = 27000
+# Whether each card listens on an APNs broadcast channel of its own (iOS 18 and later; the app's bundle id needs the
+# Broadcast capability under Push Notifications in the Apple developer account): the start push names it
+# (aps.input-push-channel), and every update and end go to the channel ([alerts] apns_channel_hosts makes it, the
+# push goes to apns_hosts), so a card started by push takes updates at once, with no update token from the app (which
+# iOS hands over only when it wakes the app, never for an app swiped closed). A channel made in no-storage mode
+# (Apple's choice for frequent updates: the higher publishing budget); the card's channel is deleted at the next
+# start that follows its end by channel_delete_after_seconds or more. A channel that cannot be made leaves that
+# start on the update-token way, journaled; false = the update-token way only; read by runtime.live_activity.
+channels = true
+# Least seconds between a card's end and the deletion of its channel (at a later start): the end push must reach the
+# phone before the channel goes (Apple: a deleted channel may still deliver what it holds, but nothing is promised);
+# read by runtime.live_activity.
+channel_delete_after_seconds = 3600
 # File that keeps the last state pushed (and whether an activity is live), relative to [run] data_dir, so a restarted
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.

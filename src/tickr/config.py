@@ -657,6 +657,7 @@ class AlertsConfig:
     apns_team_id_variable: str
     apns_key_variable: str
     apns_hosts: dict[str, str]
+    apns_channel_hosts: dict[str, str]
     apns_topics: tuple[str, ...]
     apns_token_lifetime_seconds: int
 
@@ -679,6 +680,8 @@ class LiveActivityConfig:
     restart_after_seconds: int
     all_day: bool
     renew_after_seconds: int
+    channels: bool
+    channel_delete_after_seconds: int
     state_file: str
     test_seconds: int
     test_updates: int
@@ -1482,6 +1485,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] restart_after_seconds must be 0 (off) or above")
     if live.renew_after_seconds < 0:
         raise ConfigError("[live_activity] renew_after_seconds must be 0 (off) or above")
+    if live.channel_delete_after_seconds < 0:
+        raise ConfigError("[live_activity] channel_delete_after_seconds must be 0 or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
     if live.test_updates < 0:
@@ -1505,6 +1510,10 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] app_bundle_id must be one of [alerts] apns_topics")
     if not live.attributes_type.strip() or not live.state_file.strip():
         raise ConfigError("[live_activity] attributes_type and state_file must not be empty")
+    if live.channels and not all(alerts.apns_channel_hosts.get(env, "").strip()
+                                 for env in alerts.apns_hosts):
+        raise ConfigError("[live_activity] channels needs [alerts] apns_channel_hosts to name a "
+                          "host for each environment of apns_hosts")
 
 
 def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,

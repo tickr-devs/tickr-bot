@@ -2577,10 +2577,14 @@ class LiveActivityContentV1:
 class LiveActivityV1:
     """GET /live-activity: the Live Activity the watchdog last pushed, so the iPhone app can show
     the same card at once when it has none (swiped away, or ended by a reinstall). `content` is
-    the last content-state pushed while an activity is live; null when none is live."""
+    the last content-state pushed while an activity is live; null when none is live.
+    `channels`: the APNs broadcast channel the live activity listens on, by APNs environment (the
+    app build's aps-environment), so a card the app starts itself listens on the same one; empty
+    when none is live or it listens on none (its pushes then go to its update token)."""
 
     active: bool
     content: LiveActivityContentV1 | None
+    channels: dict[str, str] = field(default_factory=dict, metadata={ADDED_AFTER_V1: True})
     api_version: int = _const(API_VERSION)
 
 
@@ -4381,8 +4385,12 @@ def read_live_activity(path: Path | str) -> LiveActivityV1:
         raise ContractError("live activity state file: active is not a boolean")
     if not active:
         return LiveActivityV1(False, None)
+    channels = raw.get("channels") or {}
+    if not (isinstance(channels, dict)
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in channels.items())):
+        raise ContractError("live activity state file: channels is not a table of names")
     return LiveActivityV1(True, from_jsonable(LiveActivityContentV1, raw.get("content"),
-                                              "$.content"))
+                                              "$.content"), dict(channels))
 
 
 def read_account(path: Path | str) -> AccountV1:

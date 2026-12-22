@@ -12,7 +12,9 @@ device tokens) and writes it when its content changed, or `refresh_seconds` afte
 macOS apps with its token's `expires_at` (unix seconds, null when it has none): the alert push to
 every `alert` token, and while a Live Activity is live (`[live_activity] state_file`) its
 silent-bot alarm to every `activity_update` token, built from the last content pushed, at
-priority 10. The heartbeat copies the file off the server.
+priority 10, and the same alarm once to each broadcast channel the activity listens on
+(`channel_pushes`: the push host, the bundle id and the channel; a card started by push listens
+on its channel and has no update token). The heartbeat copies the file off the server.
 
 The function refuses the pushes of a file whose `written_at` is too old (a watchdog stopped long
 before the server, so its tokens and content may be stale; Telegram still goes out), skips a
@@ -101,8 +103,9 @@ class Writer:
         failures.extend(recipients.failures)
         return recipients.tokens
 
-    def _activity(self, failures: list[str]) -> dict[str, Any] | None:
-        """The last content pushed while an activity is live; None when none is live."""
+    def _activity(self, failures: list[str]) -> tuple[dict[str, Any], dict[str, str]] | None:
+        """The last content pushed while an activity is live, and the broadcast channels it
+        listens on by APNs environment; None when none is live."""
         try:
             raw = json.loads(self._state_path.read_text("utf-8"))
         except FileNotFoundError:
@@ -116,7 +119,11 @@ class Writer:
         content = raw.get("content")
         if raw.get("active") is not True or not isinstance(content, dict):
             return None
-        return content
+        channels = raw.get("channels") or {}
+        if not isinstance(channels, dict):
+            failures.append("state_file channels unreadable")
+            channels = {}
+        return content, {str(env): str(channel) for env, channel in channels.items()}
 
     def _push(self, device: PushToken, topic: str, push_type: str, priority: str,
               payload: bytes, failures: list[str]) -> dict[str, Any] | None:
@@ -140,20 +147,33 @@ class Writer:
                 continue
             pushes.append(self._push(device, device.bundle_id, APNS_PUSH_TYPE, APNS_PRIORITY,
                                      alert, failures))
-        content = self._activity(failures) if self._config.live_activity.enabled else None
-        if content is not None:
+        live = self._activity(failures) if self._config.live_activity.enabled else None
+        channel_pushes: list[dict[str, Any]] = []
+        if live is not None:
+            content, channels = live
             data = silent_activity(content)
             bundle = self._config.live_activity.app_bundle_id
             for device in self._devices(PushTokenKind.ACTIVITY_UPDATE, failures):
                 if device.bundle_id == bundle:
                     pushes.append(self._push(device, bundle + TOPIC_SUFFIX, PUSH_TYPE,
                                              PRIORITY_NOW, data, failures))
+            for env, channel in sorted(channels.items()):
+                host = self._config.alerts.apns_hosts.get(env)
+                if host is None:
+                    failures.append(f"channel {short_hash(channel)} left out: "
+                                    "environment-unknown")
+                    continue
+                channel_pushes.append({
+                    "host": host, "bundle": bundle, "channel": channel, "push_type": PUSH_TYPE,
+                    "priority": PRIORITY_NOW,
+                    "payload": base64.b64encode(data).decode("ascii")})
         if tuple(failures) != self._failures:
             self._failures = tuple(failures)
             # Causes only: no text here holds a token (`short_hash`, `ApnsClient.devices`).
             self._journal(RECORD, {"failures": failures})
         return {"version": FILE_VERSION, "telegram_text": offsite.telegram_text,
-                "pushes": [push for push in pushes if push is not None]}
+                "pushes": [push for push in pushes if push is not None],
+                "channel_pushes": channel_pushes}
 
     def step(self) -> bool:
         """Write the file when its content changed or `refresh_seconds` after the last write;

@@ -49,6 +49,7 @@ from tickr.runtime.alerts import (
     default_notifier,
     ended_to_feed,
     h2_post,
+    h2_request,
 )
 from tickr.runtime.push_tokens import PushToken, PushTokenStore, short_hash
 
@@ -541,8 +542,10 @@ def test_live_activity_tokens_are_stored_but_never_sent_alerts(store, environ):
 # ---------------------------------------------------------------- HTTP/2 framing
 
 
-def _serve_once(sock: socket.socket, status: int | str, body: bytes, seen: dict) -> None:
-    """A minimal HTTP/2 server: reads one request, answers `status` with `body`."""
+def _serve_once(sock: socket.socket, status: int | str, body: bytes, seen: dict,
+                extra: tuple[tuple[str, str], ...] = ()) -> None:
+    """A minimal HTTP/2 server: reads one request, answers `status` (and the `extra` headers)
+    with `body`."""
     conn = h2.connection.H2Connection(h2.config.H2Configuration(client_side=False,
                                                                  header_encoding="utf-8"))
     conn.initiate_connection()
@@ -560,7 +563,7 @@ def _serve_once(sock: socket.socket, status: int | str, body: bytes, seen: dict)
                 conn.acknowledge_received_data(event.flow_controlled_length, event.stream_id)
             elif isinstance(event, h2.events.StreamEnded):
                 seen["body"] = bytes(data)
-                conn.send_headers(event.stream_id, [(":status", str(status))],
+                conn.send_headers(event.stream_id, [(":status", str(status)), *extra],
                                   end_stream=not body)
                 if body:
                     conn.send_data(event.stream_id, body, end_stream=True)
@@ -608,6 +611,118 @@ def test_h2_post_refuses_a_connection_closed_before_the_answer():
     with pytest.raises((NotifyError, OSError)):
         h2_post("apns.test", APNS_PATH + IOS_TOKEN, [], b"{}", 5.0,
                 connect=lambda _host, _timeout: client)
+
+
+def test_h2_request_sends_its_method_and_returns_the_answers_headers():
+    client, server = socket.socketpair()
+    seen: dict = {}
+    thread = threading.Thread(target=_serve_once, args=(server, 201, b"", seen,
+                                                        (("apns-channel-id", "Y2gx"),)))
+    thread.start()
+    try:
+        status, headers, body = h2_request("DELETE", "manage.test:2195", "/1/apps/x/channels",
+                                           [("apns-channel-id", "Y2gx")], b"", 5.0,
+                                           connect=lambda _host, _timeout: client)
+    finally:
+        thread.join(5)
+        server.close()
+    assert (status, headers["apns-channel-id"], body) == (201, "Y2gx", b"")
+    assert seen["headers"][":method"] == "DELETE"
+    assert seen["headers"][":authority"] == "manage.test:2195"
+
+
+def test_a_host_with_a_port_is_dialled_on_that_port(monkeypatch):
+    dialled = []
+
+    def dial(address, timeout):
+        dialled.append(address)
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(socket, "create_connection", dial)
+    for authority in ("manage.test:2196", "apns.test"):
+        with pytest.raises(OSError):
+            h2_post(authority, "/", [], b"", 1.0)
+    assert dialled == [("manage.test", 2196), ("apns.test", 443)]
+
+
+# ---------------------------------------------------------------- broadcast channels
+
+
+class Manage:
+    def __init__(self, answer) -> None:
+        self.answer = answer
+        self.calls: list = []
+
+    def __call__(self, method, host, path, headers, body, timeout):
+        self.calls.append((method, host, path, dict(headers), body))
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def _channel_client(store, environ, answer, wire=None):
+    manage = Manage(answer)
+    return ApnsClient(APNS, store, environ, wire or Wire(), Clock(), request=manage), manage
+
+
+def test_a_channel_is_made_on_the_management_host_of_its_environment(store, environ):
+    client, manage = _channel_client(store, environ, (201, {"apns-channel-id": "Y2gx+/=="}, b""))
+    assert client.create_channel("production", "bot.tickr.ios", 0) == "Y2gx+/=="
+    method, host, path, headers, body = manage.calls[0]
+    assert (method, host, path) == ("POST", APNS.apns_channel_hosts["production"],
+                                    "/1/apps/bot.tickr.ios/channels")
+    assert headers["authorization"].startswith("bearer ")
+    assert json.loads(body) == {"message-storage-policy": 0, "push-type": "LiveActivity"}
+
+
+@pytest.mark.parametrize(("answer", "cause"), [
+    ((403, {}, b'{"reason":"Forbidden"}'), "channel not made: HTTP 403 Forbidden"),
+    ((201, {}, b""), "the answer names no channel id"),
+    ((201, {"apns-channel-id": "not a channel; id"}, b""), "the answer names no channel id"),
+    (OSError("refused 10.0.0.1"), "apns did not answer: OSError"),
+])
+def test_a_channel_not_made_is_one_cause(store, environ, answer, cause):
+    client, _ = _channel_client(store, environ, answer)
+    with pytest.raises(NotifyError, match=cause) as raised:
+        client.create_channel("development", "bot.tickr.ios", 0)
+    assert "10.0.0.1" not in str(raised.value)
+
+
+def test_a_channel_is_never_made_for_another_app_or_environment(store, environ):
+    client, manage = _channel_client(store, environ, (201, {"apns-channel-id": "Y2gx"}, b""))
+    with pytest.raises(NotifyError, match="topic-refused"):
+        client.create_channel("development", "com.other.app", 0)
+    with pytest.raises(NotifyError, match="environment-unknown"):
+        client.create_channel("staging", "bot.tickr.ios", 0)
+    assert manage.calls == []
+
+
+@pytest.mark.parametrize("status", [204, 404])
+def test_a_deleted_or_unknown_channel_is_gone(store, environ, status):
+    client, manage = _channel_client(store, environ, (status, {}, b""))
+    client.delete_channel("development", "bot.tickr.ios", "Y2gx")
+    method, _, _, headers, _ = manage.calls[0]
+    assert (method, headers["apns-channel-id"]) == ("DELETE", "Y2gx")
+
+
+def test_a_channel_delete_refused_is_an_error(store, environ):
+    client, _ = _channel_client(store, environ, (500, {}, b'{"reason":"InternalServerError"}'))
+    with pytest.raises(NotifyError, match="channel not deleted: HTTP 500"):
+        client.delete_channel("development", "bot.tickr.ios", "Y2gx")
+
+
+def test_a_broadcast_goes_to_the_push_host_with_its_channel(store, environ):
+    wire = Wire()
+    client, _ = _channel_client(store, environ, None, wire)
+    assert client.broadcast("development", "bot.tickr.ios", "Y2gx", b'{"aps":{}}',
+                            push_type="liveactivity", priority="10") is None
+    host, path, headers, _ = wire.calls[0]
+    assert (host, path) == (APNS.apns_hosts["development"], "/4/broadcasts/apps/bot.tickr.ios")
+    assert headers["apns-channel-id"] == "Y2gx" and headers["apns-expiration"] == "0"
+    assert headers["apns-priority"] == "10" and headers["apns-push-type"] == "liveactivity"
+    wire.answers["/4/broadcasts/apps/bot.tickr.ios"] = (429, b'{"reason":"TooManyRequests"}')
+    assert client.broadcast("development", "bot.tickr.ios", "Y2gx", b"{}",
+                            push_type="liveactivity", priority="10") == "HTTP 429 TooManyRequests"
 
 
 # ---------------------------------------------------------------- ended sign-ins

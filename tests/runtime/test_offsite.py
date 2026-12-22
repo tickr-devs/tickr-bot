@@ -72,11 +72,11 @@ def writer(cfg, store, environ, journal, clock=None):  # noqa: F811
                           clock or Now())
 
 
-def live(cfg, active=True, content=CONTENT):
+def live(cfg, active=True, content=CONTENT, **fields):
     path = cfg.root / cfg.run.data_dir / cfg.live_activity.state_file
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 1, "active": active, "events": {},
-                                "content": content, "sent_at": 1764687560}))
+                                "content": content, "sent_at": 1764687560, **fields}))
 
 
 def written(cfg) -> dict:
@@ -126,6 +126,25 @@ def test_a_live_activity_adds_its_silent_alarm_from_the_last_content(cfg, store,
     # Sent at a time the file cannot know, and no push promised after it: no countdown.
     assert state == {**CONTENT, "state": "alarm", "reason_code": "bot_silent", "alarm_symbol": None,
                      "pushed_at": None, "refresh_at": None}
+
+
+def test_a_card_on_a_channel_gets_the_silent_alarm_on_its_channel(cfg, store, environ):  # noqa: F811
+    """A card started by push listens on its broadcast channel and has no update token: the
+    alarm goes to the channel, kept apart from `pushes` (a reader of the earlier layout skips
+    it), and the channel id never reaches the journal."""
+    channel = "dHN0LXNyY2gtY2hubA=="
+    live(cfg, channels={"development": channel, "staging": "b3RoZXI="})
+    journal: list = []
+    writer(cfg, store, environ, journal).step()
+    doc = written(cfg)
+    assert [p["channel"] for p in doc["channel_pushes"]] == [channel]
+    push = doc["channel_pushes"][0]
+    assert (push["host"], push["bundle"], push["push_type"], push["priority"]) == (
+        cfg.alerts.apns_hosts["development"], "bot.tickr.ios", "liveactivity", "10")
+    assert body(push)["aps"]["content-state"]["reason_code"] == "bot_silent"
+    assert all("channel" not in p for p in doc["pushes"])
+    assert channel not in json.dumps(journal) and "b3RoZXI=" not in json.dumps(journal)
+    assert any("environment-unknown" in f for _, line in journal for f in line["failures"])
 
 
 def test_an_ended_activity_and_a_disabled_one_push_no_activity(cfg, store, environ):  # noqa: F811

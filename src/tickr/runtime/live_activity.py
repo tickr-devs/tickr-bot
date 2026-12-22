@@ -70,7 +70,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import ROUND_HALF_EVEN, Decimal
 from enum import StrEnum
@@ -97,6 +97,10 @@ STATE_VERSION = contract.LIVE_ACTIVITY_STATE_VERSION
 # The journaled cause of a start not sent: the app has registered no push-to-start token.
 NO_START_TOKEN = "no-start-token: the app has registered no activity_start token"
 NO_UPDATE_TOKEN = "no-update-token: the app has registered no activity_update token"
+# Apple's message storage policy of a broadcast channel: 0 = nothing stored for an offline device
+# (the higher publishing budget, Apple's choice for frequent updates; the next push is at most
+# `[live_activity] keepalive_seconds` away). A protocol constant.
+CHANNEL_NO_STORAGE = 0
 RECORD = "live-activity"  # the watchdog journal's record name for each push and failure
 # Reasons of the activity's own (contract/codes.json `live_activity_reasons`): no fresh status
 # for longer than the watchdog's measure of a bot that is down, and the first answer after it.
@@ -231,9 +235,11 @@ def stamped(event: Event, content: dict[str, Any], now: int,
             "refresh_at": now + live.keepalive_seconds if due else None}
 
 
-def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityConfig) -> bytes:
+def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityConfig,
+            channel: str | None = None) -> bytes:
     """The push body: aps {timestamp, event, content-state}, plus on start the attributes and the
-    alert iOS needs to start an activity by push, on start and update the stale date
+    alert iOS needs to start an activity by push (and, with `channel`, the broadcast channel the
+    new activity listens on: aps.input-push-channel), on start and update the stale date
     (`[live_activity] stale_after_seconds` on; none while keepalive_seconds is 0), and on end the
     dismissal date (`[live_activity] end_linger_seconds` after it; 0 = at once)."""
     attributes_type, linger_seconds = live.attributes_type, live.end_linger_seconds
@@ -243,6 +249,8 @@ def payload(event: Event, content: dict[str, Any], now: int, live: LiveActivityC
         aps["attributes-type"] = attributes_type
         aps["attributes"] = {}
         aps["alert"] = {"title": live.start_alert_title, "body": live.start_alert_body}
+        if channel is not None:
+            aps["input-push-channel"] = channel
     if event is not Event.END and live.keepalive_seconds > 0:
         aps["stale-date"] = now + live.stale_after_seconds
     if event is Event.END:
@@ -261,6 +269,12 @@ class Sent:
     # Unix seconds of the last start pushed; None in a state file written before it was kept
     # (such an activity is never started again by `_restarts`).
     started_at: int | None = None
+    # The broadcast channel the activity listens on, by APNs environment (`[live_activity]
+    # channels`): made at its start, kept after its end until a later start retires it.
+    channels: dict[str, str] = field(default_factory=dict)
+    # Channels of ended activities waiting to be deleted: (environment, channel, end time in unix
+    # seconds), deleted at a start `channel_delete_after_seconds` or more after that end.
+    retired: tuple[tuple[str, str, int], ...] = ()
 
 
 # Keys of a content-state that change on their own (every status write, every push), never a
@@ -274,6 +288,11 @@ def _prices(content: dict[str, Any]) -> dict[str, Any]:
 
 
 Journal = Callable[[str, dict[str, Any]], None]
+
+
+def _same(data: bytes) -> Callable[[str | None], bytes]:
+    """A push body that names no channel (every push but a start)."""
+    return lambda _channel: data
 
 
 class Publisher:
@@ -334,8 +353,13 @@ class Publisher:
             if raw.get("version") != STATE_VERSION:
                 raise ValueError("version")
             started = raw.get("started_at")
+            channels = {str(env): str(channel)
+                        for env, channel in dict(raw.get("channels") or {}).items()}
+            retired = tuple((str(env), str(channel), int(ended))
+                            for env, channel, ended in raw.get("retired") or ())
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
-                        int(raw["sent_at"]), None if started is None else int(started))
+                        int(raw["sent_at"]), None if started is None else int(started),
+                        channels, retired)
         except FileNotFoundError:
             return None
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -346,7 +370,8 @@ class Publisher:
     def _save(self, sent: Sent) -> None:
         contract.write_atomic(self._state_path, json.dumps(
             {"version": STATE_VERSION, "active": sent.active, "events": sent.events,
-             "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at},
+             "content": sent.content, "sent_at": sent.sent_at, "started_at": sent.started_at,
+             "channels": sent.channels, "retired": [list(r) for r in sent.retired]},
             sort_keys=True))
 
     def _status(self, now: datetime) -> StatusV1 | None:
@@ -448,6 +473,13 @@ class Publisher:
         else:
             return None
         devices, failures = (restart, []) if restart else self._recipients(event)
+        channels = {} if sent is None else sent.channels
+        if event is Event.START and devices:
+            channels, retired = self._open_channels(sent, active, devices, unix, failures)
+        elif sent is not None:
+            retired = sent.retired
+        else:
+            retired = ()
         if event is Event.START and not devices:
             # Nothing can start an activity: it stays not live, and the next look tries again.
             cause = "; ".join(failures) or NO_START_TOKEN
@@ -456,10 +488,11 @@ class Publisher:
                 self._journal(RECORD, {"event": event.value, "state": content.state.value,
                                        "sent": 0, "failures": [cause]})
             return None
-        if event is Event.UPDATE and not devices:
+        if event is Event.UPDATE and not devices and not channels:
             # A push-to-start made a new activity whose update token the app has not registered
-            # yet (the old one is gone): nothing is marked sent, so the next look pushes the
-            # change once the token is there. The journal names the cause once per wait.
+            # yet (the old one is gone) and that listens on no channel: nothing is marked sent,
+            # so the next look pushes the change once the token is there. The journal names the
+            # cause once per wait.
             cause = "; ".join(failures) or NO_UPDATE_TOKEN
             if cause != self._no_update:
                 self._no_update = cause
@@ -471,7 +504,8 @@ class Publisher:
         self._no_update = None
         started = unix if event is Event.START else (None if sent is None else sent.started_at)
         self._sent = Sent(event is not Event.END, events,
-                          stamped(event, content.jsonable(), unix, self._live), unix, started)
+                          stamped(event, content.jsonable(), unix, self._live), unix, started,
+                          channels, retired)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         recovered = active and bool(sent.events.get(SILENT))
         # The start and a new state (open, paused, alarm) are shown at once: at priority 5 Apple
@@ -482,8 +516,8 @@ class Publisher:
                   or recovered or moved)
         routine = str(self._live.routine_priority)
         body = self._push(event, content, unix, PRIORITY_NOW if urgent else routine,
-                          devices, failures)
-        if event is Event.UPDATE and body["sent"] == 0 and sent is not None:
+                          devices, failures, channels)
+        if event is Event.UPDATE and body["sent"] == 0 and sent is not None and not channels:
             # Every token answered gone (410 or BadDeviceToken, so the client dropped it), as an
             # ended activity's does after a push-to-start: the phone still shows the last
             # delivered content, so the change waits for the new activity's token (the no-token
@@ -500,14 +534,15 @@ class Publisher:
         the dismissal date; with no device to push to nothing is marked and the next look tries
         again."""
         devices, failures = self._recipients(Event.END)
-        if not devices:
+        if not devices and not sent.channels:
             return None
-        self._sent = Sent(False, sent.events, stamped(Event.END, sent.content, unix, self._live),
-                          unix, sent.started_at)
+        self._sent = replace(sent, active=False,
+                             content=stamped(Event.END, sent.content, unix, self._live),
+                             sent_at=unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.END, sent.content, unix, self._live)
-        self._send(Event.END, ActivityState(sent.content["state"]), data, PRIORITY_NOW, devices,
-                   failures)
+        self._send(Event.END, ActivityState(sent.content["state"]), _same(data), PRIORITY_NOW,
+                   devices, failures, sent.channels)
         return Event.END
 
     def _keepalive(self, sent: Sent, unix: int) -> Event:
@@ -521,13 +556,12 @@ class Publisher:
         self._sent = replace(sent, content=stamped(Event.UPDATE, sent.content, unix, self._live))
         self._save(self._sent)
         devices, failures = self._recipients(Event.UPDATE)
-        if not devices:
+        if not devices and not sent.channels:
             failures = failures or [NO_UPDATE_TOKEN]
         data = payload(Event.UPDATE, sent.content, unix, self._live)
         state = ActivityState(sent.content["state"])
-        body = self._send(Event.UPDATE, state, data, str(self._live.routine_priority), devices,
-                          failures,
-                          record=False)
+        body = self._send(Event.UPDATE, state, _same(data), str(self._live.routine_priority),
+                          devices, failures, sent.channels, record=False)
         outcome = "; ".join(body["failures"])
         if outcome != self._kept_outcome:
             self._kept_outcome = outcome
@@ -539,7 +573,7 @@ class Publisher:
         time of the last fresh status, at priority 10; once per silence. With no device to push
         to, like a start, nothing is marked and the next look tries again."""
         devices, failures = self._recipients(Event.UPDATE)
-        if not devices:
+        if not devices and not sent.channels:
             cause = "; ".join(failures) or NO_UPDATE_TOKEN
             if cause != self._no_silent:
                 self._no_silent = cause
@@ -551,11 +585,13 @@ class Publisher:
         content = {**sent.content, "state": ActivityState.ALARM.value, "reason_code": BOT_SILENT,
                    "alarm_symbol": None, "status_at": self._status_at}
         content["silent_stops"] = self._silent_stops(content, datetime.fromtimestamp(unix, UTC))
-        self._sent = Sent(True, {**sent.events, SILENT: True},
-                          stamped(Event.UPDATE, content, unix, self._live), unix, sent.started_at)
+        self._sent = replace(sent, active=True, events={**sent.events, SILENT: True},
+                             content=stamped(Event.UPDATE, content, unix, self._live),
+                             sent_at=unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
-        self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
+        self._send(Event.UPDATE, ActivityState.ALARM, _same(data), PRIORITY_NOW, devices,
+                   failures, sent.channels)
         return Event.UPDATE
 
     def _crossed(self, sent: Sent, now: datetime, unix: int) -> Event | None:
@@ -568,14 +604,15 @@ class Publisher:
         if then is None or here is None or then == here:
             return None
         devices, failures = self._recipients(Event.UPDATE)
-        if not devices:
+        if not devices and not sent.channels:
             return None
         content = {**sent.content, "silent_stops": self._silent_stops(sent.content, now)}
         self._sent = replace(sent, content=stamped(Event.UPDATE, content, unix, self._live),
                              sent_at=unix)
         self._save(self._sent)  # before the push: never pushed twice, also across a restart
         data = payload(Event.UPDATE, content, unix, self._live)
-        self._send(Event.UPDATE, ActivityState.ALARM, data, PRIORITY_NOW, devices, failures)
+        self._send(Event.UPDATE, ActivityState.ALARM, _same(data), PRIORITY_NOW, devices,
+                   failures, sent.channels)
         return Event.UPDATE
 
     def _silent_stops(self, content: dict[str, Any], now: datetime) -> str | None:
@@ -667,22 +704,72 @@ class Publisher:
                 list(recipients.failures))
 
     def _push(self, event: Event, content: ContentState, now: int, priority: str,
-              devices: list[PushToken], failures: list[str]) -> dict[str, Any]:
-        return self._send(event, content.state, payload(event, content.jsonable(), now,
-                                                        self._live), priority, devices, failures)
-
-    def _send(self, event: Event, state: ActivityState, data: bytes, priority: str,
               devices: list[PushToken], failures: list[str],
-              record: bool = True) -> dict[str, Any]:
+              channels: dict[str, str]) -> dict[str, Any]:
+        jsonable = content.jsonable()
+        return self._send(event, content.state,
+                          lambda channel: payload(event, jsonable, now, self._live, channel),
+                          priority, devices, failures, channels)
+
+    def _open_channels(self, sent: Sent | None, active: bool, devices: list[PushToken],
+                       unix: int, failures: list[str]
+                       ) -> tuple[dict[str, str], tuple[tuple[str, str, int], ...]]:
+        """The channels a start names, by environment, and the retired ones left. A start again
+        of the live activity (`_restarts`) keeps its channels; a new activity gets new ones, and
+        the last one's channels are retired at its end time (`Sent.sent_at` of the end), then
+        every retired channel `[live_activity] channel_delete_after_seconds` past its end is
+        deleted. A channel is made for each environment of `devices` that has none; one APNs
+        does not make leaves that environment's devices on the update-token way, its cause in
+        `failures` (the start's journal line)."""
+        if not self._live.channels:
+            return {}, () if sent is None else sent.retired
+        channels = dict(sent.channels) if active and sent is not None else {}
+        retired = [] if sent is None else list(sent.retired)
+        if not active and sent is not None:
+            retired += [(env, channel, sent.sent_at) for env, channel in sent.channels.items()]
+        left = []
+        for env, channel, ended in retired:
+            if unix - ended < self._live.channel_delete_after_seconds:
+                left.append((env, channel, ended))
+                continue
+            try:
+                self._client.delete_channel(env, self._live.app_bundle_id, channel)
+            except NotifyError as exc:
+                failures.append(f"channel {short_hash(channel)} of {env}: {exc}")
+                left.append((env, channel, ended))
+        for env in sorted({device.environment for device in devices} - channels.keys()):
+            try:
+                channels[env] = self._client.create_channel(env, self._live.app_bundle_id,
+                                                            CHANNEL_NO_STORAGE)
+            except NotifyError as exc:
+                failures.append(f"channel of {env}: {exc}")
+        return channels, tuple(left)
+
+    def _send(self, event: Event, state: ActivityState, data: Callable[[str | None], bytes],
+              priority: str, devices: list[PushToken], failures: list[str],
+              channels: dict[str, str], record: bool = True) -> dict[str, Any]:
+        """One push of `event` to each device, and, but for a start, one to each channel: the
+        body of a start names the channel of the device's environment (`data(channel)`), every
+        other push is the same body (`data(None)`)."""
         body: dict[str, Any] = {"event": event.value, "state": state.value,
                                 "priority": priority, "sent": 0, "failures": list(failures)}
+        start = event is Event.START
         for device in devices:
-            error = self._client.send(device, data, push_type=PUSH_TYPE, priority=priority,
-                                      topic_suffix=TOPIC_SUFFIX)
+            error = self._client.send(
+                device, data(channels.get(device.environment) if start else None),
+                push_type=PUSH_TYPE, priority=priority, topic_suffix=TOPIC_SUFFIX)
             if error is None:
                 body["sent"] += 1
             else:
                 body["failures"].append(f"device {short_hash(device.token)}: {error}")
+        if not start:
+            for env, channel in sorted(channels.items()):
+                error = self._client.broadcast(env, self._live.app_bundle_id, channel, data(None),
+                                               push_type=PUSH_TYPE, priority=priority)
+                if error is None:
+                    body["sent"] += 1
+                else:
+                    body["failures"].append(f"channel {short_hash(channel)}: {error}")
         if event is Event.END:
             # The ended activity's update token takes no push again. Until the next activity
             # registers its own, the publisher would otherwise go on pushing updates to the old

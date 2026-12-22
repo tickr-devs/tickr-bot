@@ -65,7 +65,7 @@ def cfg(tmp_path):
     shutil.copytree(calendar.parent, tmp_path / Path(base.session.calendar_file).parent)
     return replace(base, root=tmp_path, alerts=alerts,
                    live_activity=replace(base.live_activity, enabled=True, pnl_refresh_seconds=0,
-                                         all_day=False, renew_after_seconds=0))
+                                         all_day=False, renew_after_seconds=0, channels=False))
 
 
 @pytest.fixture
@@ -1330,3 +1330,145 @@ def test_a_position_under_the_stop_the_bot_watches_is_never_promised_broker_stop
     assert world.publisher.step() is Event.UPDATE
     # In the regular session, but only the silent bot watched that stop: nothing protects it.
     assert _aps(world.wire.calls[-1])["content-state"]["silent_stops"] == "none"
+
+
+# ---------------------------------------------------------------- broadcast channels
+
+CHANNEL = "dHN0LXNyY2gtY2hubA=="
+BROADCAST_PATH = "/4/broadcasts/apps/bot.tickr.ios"
+
+
+class Manage:
+    """A fake channel management host: makes channels with the ids in `made` in turn (or answers
+    `refuse`), deletes any; records each request."""
+
+    def __init__(self, made=(CHANNEL, "c2Vjb25kLWNoYW5uZWw="), refuse=None) -> None:
+        self.calls: list[tuple[str, str, str, dict[str, str], bytes]] = []
+        self.made = list(made)
+        self.refuse = refuse
+
+    def __call__(self, method, host, path, headers, body, timeout):
+        self.calls.append((method, host, path, dict(headers), body))
+        if method == "POST":
+            if self.refuse is not None:
+                return self.refuse
+            return 201, {"apns-channel-id": self.made.pop(0)}, b""
+        return 204, {}, b""
+
+
+class ChannelWorld(World):
+    def __init__(self, cfg, store, environ, manage=None) -> None:  # noqa: F811
+        self.manage = manage or Manage()
+        super().__init__(replace(cfg, live_activity=replace(cfg.live_activity, channels=True)),
+                         store, environ)
+
+    def new_publisher(self) -> Publisher:
+        client = ApnsClient(self.cfg.alerts, self.store, self.environ, self.wire, Clock(),
+                            request=self.manage)
+        return Publisher(self.cfg, client, lambda record, body: self.journal.append(body),
+                         self.now)
+
+
+def _broadcasts(calls) -> list[str]:
+    return [c[2]["apns-channel-id"] for c in calls if c[1] == BROADCAST_PATH]
+
+
+def test_a_start_names_a_new_channel_and_every_later_push_goes_to_it(cfg, store,
+                                                                    environ):  # noqa: F811
+    world = ChannelWorld(cfg, store, environ)
+    event, calls = world.look(positions=(PENDING,))
+    assert event is Event.START
+    assert [(m, h, p, json.loads(b)) for m, h, p, _hd, b in world.manage.calls] == [
+        ("POST", world.cfg.alerts.apns_channel_hosts["development"],
+         "/1/apps/bot.tickr.ios/channels",
+         {"message-storage-policy": 0, "push-type": "LiveActivity"})]
+    assert [_token(c) for c in calls] == [START_TOKEN]
+    assert _aps(calls[0])["input-push-channel"] == CHANNEL
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.UPDATE
+    assert _broadcasts(calls) == [CHANNEL]
+    host, _, headers, body = next(c for c in calls if c[1] == BROADCAST_PATH)
+    assert host == world.cfg.alerts.apns_hosts["development"]
+    assert headers["apns-push-type"] == "liveactivity" and headers["apns-expiration"] == "0"
+    assert "apns-topic" not in headers
+    assert body["aps"]["event"] == "update" and "input-push-channel" not in body["aps"]
+    # The iPhone app's update token (an app that started the card itself) takes it too.
+    assert UPDATE_TOKEN in [_token(c) for c in calls if c[1] != BROADCAST_PATH]
+    assert world.journal[-1]["sent"] == 2
+    read = contract.read_live_activity(world.data / world.cfg.live_activity.state_file)
+    assert read.channels == {"development": CHANNEL}
+
+
+def test_a_card_on_a_channel_takes_updates_with_no_update_token(cfg, store, environ):  # noqa: F811
+    """The renewal's new card, started by push while the app was closed: no update token ever
+    comes, and every change and keep-alive still reaches it through its channel."""
+    store.remove_token(UPDATE_TOKEN)
+    world = ChannelWorld(cfg, store, environ)
+    assert world.look(positions=(PENDING,))[0] is Event.START
+    event, calls = world.look(positions=(POSITION,))
+    assert (event, _broadcasts(calls)) == (Event.UPDATE, [CHANNEL])
+    assert [c for c in calls if c[1] != BROADCAST_PATH] == []
+    event, calls = world.look(world.cfg.live_activity.keepalive_seconds, positions=(POSITION,))
+    assert (event, _broadcasts(calls)) == (Event.UPDATE, [CHANNEL])
+    assert not any(live_activity.NO_UPDATE_TOKEN in f for line in world.journal
+                   for f in line.get("failures", []))
+
+
+def test_a_renewal_gets_a_new_channel_and_the_old_one_is_deleted_after_the_wait(
+        cfg, store, environ):  # noqa: F811
+    world = ChannelWorld(replace(cfg, live_activity=replace(
+        cfg.live_activity, all_day=True, renew_after_seconds=27000)), store, environ)
+    second = "c2Vjb25kLWNoYW5uZWw="
+    world.now.at = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)  # 04:00 ET
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    event, calls = world.look(27000, positions=(POSITION,))
+    assert (event, _broadcasts(calls)) == (Event.END, [CHANNEL])  # the end reaches the old card
+    event, calls = world.look(positions=(POSITION,))
+    assert event is Event.START and _aps(calls[0])["input-push-channel"] == second
+    assert [m for m, *_ in world.manage.calls] == ["POST", "POST"]  # the old one waits
+    event, calls = world.look(positions=(POSITION,), result_today_net_usd=Decimal("5"))
+    assert _broadcasts(calls) == [second]  # never the ended card's channel
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["retired"] == [["development", CHANNEL, state["retired"][0][2]]]
+    # 20:00 ET ends the day's card; the next day's start deletes both ended channels.
+    world.manage.made.append("dGhpcmQtY2hhbm5lbA==")
+    world.now.at = datetime(2026, 11, 17, 0, 59, 59, tzinfo=UTC)
+    assert world.look()[0] is Event.END
+    world.now.at = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    deleted = [h["apns-channel-id"] for m, _, _, h, _ in world.manage.calls if m == "DELETE"]
+    assert sorted(deleted) == sorted([CHANNEL, second])
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["retired"] == [] and state["channels"] == {"development": "dGhpcmQtY2hhbm5lbA=="}
+
+
+def test_a_channel_not_made_leaves_the_start_on_the_update_token_way(cfg, store,
+                                                                    environ):  # noqa: F811
+    refuse = (403, {}, b'{"reason":"Forbidden"}')
+    world = ChannelWorld(cfg, store, environ, Manage(refuse=refuse))
+    event, calls = world.look(positions=(PENDING,))
+    assert event is Event.START and "input-push-channel" not in _aps(calls[0])
+    assert world.journal[-1]["failures"] == [
+        "channel of development: channel not made: HTTP 403 Forbidden"]
+    _, calls = world.look(positions=(POSITION,))
+    assert _broadcasts(calls) == [] and [_token(c) for c in calls] == [UPDATE_TOKEN]
+
+
+def test_a_start_again_keeps_the_live_cards_channel(world):
+    """`_restarts` starts the live card again on a new push-to-start token: the same card, so the
+    same channel, never a second one."""
+    channel_world = ChannelWorld(world.cfg, world.store, world.environ)
+    _restart_waiting(channel_world)
+    wait = channel_world.cfg.live_activity.restart_after_seconds
+    event, calls = channel_world.look(wait, positions=(POSITION,))
+    assert event is Event.START and _aps(calls[0])["input-push-channel"] == CHANNEL
+    assert len(channel_world.manage.calls) == 1
+
+
+def test_a_channel_id_never_reaches_the_journal(cfg, store, environ):  # noqa: F811
+    world = ChannelWorld(cfg, store, environ)
+    world.wire.answers[BROADCAST_PATH] = (400, b'{"reason":"BadChannelId"}')
+    world.look(positions=(PENDING,))
+    world.look(positions=(POSITION,))
+    assert f"channel {short_hash(CHANNEL)}: HTTP 400 BadChannelId" in world.journal[-1]["failures"]
+    assert CHANNEL not in json.dumps(world.journal)
