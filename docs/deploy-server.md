@@ -108,6 +108,7 @@ run as `tickr` and read it). `deploy-server.sh` checks that folder and its `comp
 | `/run/tickr/env` | the credentials (env file) | written at boot by `tickr-secrets.service` from Secrets Manager (`ops/aws/bot`); **never copied, never in SSM parameters or command text** | 600 `tickr:tickr`, tmpfs |
 | `/srv/tickr/etc/aws.env`, `domain.env` | region, domain | the bootstrap (user-data) | 644 |
 | `/srv/tickr/etc/limits.env`, `ports.env` | rendered values | written by `deploy-server.sh` | 644 |
+| `/srv/tickr/data/owner-settings.toml` | the settings changed from the apps, over `bot.toml` (`[api] settings_overrides_file`); absent until the first change. A release whose code refuses a value in it stops at `require-flat`, before anything changes | the API and the bot write it; **never copied or edited by a deploy** | 600 or 644 `tickr:tickr` |
 | `/srv/tickr/data/` | the data disk (database, token folder, `control/`) | the bootstrap mounts it; the bot writes it | 700 `tickr:tickr` |
 
 No other `config/*.toml` is copied: `backtest.toml`, `replay.toml`, `research.toml`, `demo.toml`,

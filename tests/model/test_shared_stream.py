@@ -89,6 +89,24 @@ class Server:
         raise TimeoutError
 
 
+class Closing(Server):
+    """Sends its frames, then the connection drops at once, without waiting for the router;
+    `closed` is set once the stream has left the connection."""
+
+    def __init__(self, frames, closed):
+        super().__init__(frames)
+        self.closed = closed
+
+    def recv(self, timeout):
+        if self.incoming:
+            return self.incoming.pop(0)
+        raise ConnectionError("closed by the server")
+
+    def __exit__(self, *exc):
+        self.closed.set()
+        return False
+
+
 @pytest.fixture
 def make(monkeypatch):
     monkeypatch.setenv(CFG.massive.api_key_variable, KEY)
@@ -494,11 +512,106 @@ def test_the_full_market_path_shares_the_connection(make):
 
 
 @pytest.mark.parametrize("status", ["auth_failed", "max_connections", "error"])
-def test_a_stream_level_refusal_stops_the_stream(make, status):
-    stream, stop, _, _, _ = make([Server([[{"ev": "status", "status": status}]])])
-    with pytest.raises(ModelRefused) as exc:
+def test_a_refused_connection_is_logged_and_tried_again(make, monkeypatch, caplog, status):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    refusal = {"ev": "status", "status": status, "message": "plan does not include this"}
+    stream, stop, _, _, made = make([Server([[refusal]], drop=True), Server([[AUTH]])])
+    with caplog.at_level("ERROR", logger="tickr.model.stream"):
         stream.run(stop)
-    assert exc.value.cause == "stream_refused" and exc.value.detail == status
+    assert len(made) == 2 and [link.cause for link in stream.links] == [status, "stopped"]
+    assert stream.refused == (1, status, "plan does not include this")
+    assert "plan does not include this" in caplog.text
+    pause = float(CFG.massive.stream_refused_retry_seconds)
+    assert [w for w in waits if w is not None][-1] == pause
+    assert made[1].sent[1]["action"] == "subscribe"  # the second connection logs in and follows
+
+
+def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, monkeypatch):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    first, top = 60, 150
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_refused_retry_seconds=first, stream_refused_retry_max_seconds=top,
+        stream_release_pause_seconds=70))
+    refused = [{"ev": "status", "status": "auth_failed", "message": "bad key"}]
+    servers = [Server([refused], drop=True) for _ in range(3)]
+    servers += [Server([[AUTH]], drop=True), Server([refused], drop=True), Server([[AUTH]])]
+    stream, stop, _, _, made = make(servers, cfg)
+    stream.run(stop)
+    pauses = [w for w in waits if w is not None and w >= 1]
+    # never below the release pause (70), doubled (120), capped (150); the login resets it,
+    # its drop waits the release pause, and the next refusal starts again at the first pause.
+    assert pauses == [70.0, 120.0, 150.0, 70.0, 70.0]
+    assert len(made) == 6
+
+
+def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monkeypatch):
+    """Massive sends the status and closes at once: the drop is raised while the status still
+    waits in the router, and the end is still judged a refusal."""
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
+    closed = threading.Event()
+    stream, stop, _, _, made = make([Closing([[refusal]], closed), Server([[AUTH]])])
+    original = stream._route
+
+    def held(item, recv_ns):  # connection 1's status is routed only after its socket ended
+        if item[0] == 1:
+            until(closed.is_set)  # not Event.wait: the test patches it
+            assert stream._live is None
+        original(item, recv_ns)
+
+    stream.router.handle = held
+    stream.run(stop)
+    assert stream.links[0].cause == "auth_failed" and stream.refused == (1, "auth_failed",
+                                                                          "bad key")
+    assert float(CFG.massive.stream_refused_retry_seconds) in waits
+
+
+def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_release_pause_seconds=5, stream_refused_retry_seconds=60,
+        stream_refused_retry_max_seconds=900))
+    refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
+
+    tries = itertools.count()
+
+    def connect_fails(made):
+        if next(tries) == 1:  # the try after the refused connection
+            raise OSError("no route")
+
+    stream, stop, _, _, _ = make([Server([[refusal]], drop=True), Server([[AUTH]])], cfg,
+                                 on_connect=connect_fails)
+    stream.run(stop)
+    assert [w for w in waits if w is not None and w >= 1] == [60.0, 5.0]
+    assert [link.cause for link in stream.links] == ["auth_failed", "stopped"]
+    assert stream.counts["refused_auth_failed"] == 1
+
+
+def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
+    """`max_connections` sent to a logged-in connection (another client took the key): only a
+    connection that ended without a refusal resets the pause."""
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_refused_retry_seconds=60, stream_refused_retry_max_seconds=900,
+        stream_release_pause_seconds=5))
+    kicked = [[AUTH], [{"ev": "status", "status": "max_connections", "message": "second"}]]
+    servers = [Server(kicked, drop=True) for _ in range(3)]
+    servers += [Server([[AUTH]], drop=True), Server(kicked, drop=True), Server([[AUTH]])]
+    stream, stop, _, _, _ = make(servers, cfg)
+    stream.run(stop)
+    assert [w for w in waits if w is not None and w >= 1] == [60.0, 120.0, 240.0, 5.0, 60.0]
+
+
+def test_a_status_of_an_ended_connection_is_counted_not_obeyed(make):
+    stream, stop, _, _, _ = make([Server([[AUTH]])])
+    stream.run(stop)  # connection 1; a status of connection 0 comes late
+    stream._status(0, {"status": "auth_failed", "message": "old"}, 1, 1)
+    assert stream.refused is None and stream.counts["stale_status"] == 1
 
 
 def test_events_before_login_are_counted_not_kept(make):
@@ -652,3 +765,17 @@ def test_the_model_stream_ignores_trade_asks_and_follows_every_symbols_trades(ma
     stream.add("AAPL")
     stream.set_trades(set())
     assert stream._ws.sent == [{"action": "subscribe", "params": "T.AAPL,Q.AAPL"}]
+
+
+def test_the_bars_are_live_since_the_acknowledgment_of_the_current_connection(make):
+    """`bars_live_since`: the acknowledgment of the bars subscription live at a cutoff; a drop
+    ends it, the next connection's acknowledgment starts a new one."""
+    first = Server([[AUTH]], drop=True, after=[[bar()]])
+    second = Server([[AUTH]], after=[[bar(s=T0 // MS + 60_000)]])
+    stream, stop, _, _, _ = make([first, second])
+    stream.run(stop)
+    old, new = stream.acks["AM.*"]
+    assert stream.bars_live_since(old.acked_ns - 1) is None
+    assert stream.bars_live_since(old.acked_ns) == old.acked_ns
+    assert stream.bars_live_since(old.dropped_ns) is None  # dropped by then
+    assert stream.bars_live_since(ALL) == new.acked_ns > old.dropped_ns

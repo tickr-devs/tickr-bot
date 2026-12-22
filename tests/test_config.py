@@ -302,6 +302,14 @@ def test_live_table_workers_must_be_at_least_one(tmp_path, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
+                                          ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
+def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=r"\[model\]"):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize(("value", "ok"), [('"2.5"', True), ('"0"', True), ('"-1"', False),
                                            ('"soon"', False), ('"NaN"', False)])
 def test_a_set_live_feature_wait_must_be_seconds(tmp_path, value, ok):
@@ -734,6 +742,15 @@ def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
                                           1)
     with pytest.raises(config.ConfigError, match="read_timeout_seconds must be at least 1"):
         config.load(_copy_in(tmp_path, "zero", zero))
+
+
+@pytest.mark.parametrize("retry,top", [("0", "900"), ("60", "59")])
+def test_the_refused_stream_pause_is_positive_and_bounded_above_itself(tmp_path, retry, top):
+    text = BOT.read_text("utf-8").replace(
+        "stream_refused_retry_seconds = 60", f"stream_refused_retry_seconds = {retry}", 1).replace(
+        "stream_refused_retry_max_seconds = 900", f"stream_refused_retry_max_seconds = {top}", 1)
+    with pytest.raises(config.ConfigError, match="stream_refused_retry_seconds above 0"):
+        config.load(_copy(tmp_path, text))
 
 
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])

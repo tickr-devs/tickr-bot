@@ -12,14 +12,19 @@ The cookie: `__Host-` name, Secure, HttpOnly, SameSite=Strict, Path=/, no Domain
 not rotated during a session (one value from sign-in to sign-out), so parallel tabs and a lost
 answer never strand or revive a session; it ends at the absolute limit (`[api]
 web_absolute_seconds`) whatever happens, or after `[api] web_idle_seconds` without owner
-activity. Only a request that carries ACTIVITY_HEADER (the page sets it on what the owner does,
-never on polling) moves the idle end, and at most once per `[api] web_activity_write_seconds`.
+activity. Only a POST ACTIVE_ROUTE request on the page's live socket (the page sends it on what
+the owner does, never on its own) moves the idle end, and at most once per `[api]
+web_activity_write_seconds`.
 
-Every cookie request must come from `[api] web_origin` exactly and carry CSRF_HEADER, which no
-form or simple request can send, so the browser preflights it; CORS answers only that origin.
-A cookie authorizes only GET routes in `[api] web_read_routes` and POST /web/session/end; a
-web session's secret is never accepted as a bearer token, and an app's bearer token never
-opens a web route. Live trading and commands are never reachable from a web session.
+Over HTTP a cookie authorizes only POST /web/session/end. Every such request must come from
+`[api] web_origin` exactly and carry CSRF_HEADER, which no form or simple request can send, so
+the browser preflights it; CORS answers only that origin. The page reads over the live socket
+(GET /live, api/live.py): the browser sends the cookie with the upgrade, and because a WebSocket
+takes no header of the page's own, the exact Origin, which no page can choose, is what keeps
+other sites out. That socket reads and watches only the GET routes in `[api] web_read_routes`
+and runs nothing but ACTIVE_ROUTE: Live trading and commands are never reachable from a web
+session. A web session's secret is never accepted as a bearer token, and an app's bearer token
+never opens a web route.
 """
 
 from __future__ import annotations
@@ -35,12 +40,12 @@ from tickr.api.sessions import FAMILY_BYTES
 
 SESSION_ROUTE = "/web/session"  # POST {grant}: sign the browser in
 END_ROUTE = "/web/session/end"  # POST {}: sign it out
+ACTIVE_ROUTE = "/web/session/active"  # POST on the live socket only: the owner did something
 CSRF_HEADER = "X-Tickr-Web"  # must be "1" on every web request; forces a CORS preflight
 CSRF_VALUE = "1"
-ACTIVITY_HEADER = "X-Tickr-Activity"  # "1" on owner actions only; moves the idle end
 NAME_PREFIX = WEB_PREFIX  # web session device names: web-<NAME_BYTES * 2 hex>
 NAME_BYTES = 4
-ALLOWED_HEADERS = ("Content-Type", CSRF_HEADER, ACTIVITY_HEADER)
+ALLOWED_HEADERS = ("Content-Type", CSRF_HEADER)
 
 
 @dataclass(frozen=True)
@@ -54,7 +59,7 @@ class WebRules:
     absolute_seconds: int
     activity_write_seconds: int
     cors_max_age_seconds: int
-    read_routes: frozenset[str]  # GET paths a cookie may read
+    read_routes: frozenset[str]  # GET paths the page's live socket may read and watch
 
 
 def new_device(now: datetime, rules: WebRules, token_bytes: int) -> tuple[Device, str]:
@@ -117,13 +122,11 @@ def cors_headers(rules: WebRules) -> dict[str, str]:
 
 
 def preflight_headers(rules: WebRules) -> dict[str, str]:
-    return {**cors_headers(rules), "Access-Control-Allow-Methods": "GET, POST",
+    return {**cors_headers(rules), "Access-Control-Allow-Methods": "POST",
             "Access-Control-Allow-Headers": ", ".join(ALLOWED_HEADERS),
             "Access-Control-Max-Age": str(rules.cors_max_age_seconds)}
 
 
-def allowed(method: str, path: str, rules: WebRules) -> bool:
-    """Whether a web request may go to `path` at all (before its cookie is checked)."""
-    if method == "GET":
-        return path in rules.read_routes
+def allowed(method: str, path: str) -> bool:
+    """Whether a web request over HTTP may go to `path` at all (before its cookie is checked)."""
     return method == "POST" and path in (SESSION_ROUTE, END_ROUTE)

@@ -3,18 +3,23 @@
 from __future__ import annotations
 
 import json
+import socket
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from websockets.exceptions import ConnectionClosed
+from websockets.sync.client import connect
 
-from tickr.api import authpoll, authsocket, authsync, revocation, websession
+from tickr.api import authpoll, authsocket, authsync, contract, live, revocation, websession
 from tickr.api.revoke import apply
 
+from .samples import status
 from .test_authgate import snapshot
 from .test_authsync import FRESH
 from .test_authsync import Clock as MonoClock
-from .test_remote import remote
+from .test_live import FAST, WAIT, ask, closed_with, frames, open_live, reply, send
+from .test_remote import REMOTE, remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
 from .test_revocation import settings as revocation_settings  # noqa: F401
@@ -36,7 +41,8 @@ def settings(revocation_settings):  # noqa: F811
         cookie_name="__Host-tickr_session", idle_seconds=3600, absolute_seconds=7200,
         activity_write_seconds=60, cors_max_age_seconds=600,
         read_routes=frozenset({"/status"}))
-    return replace(revocation_settings, web=rules)
+    return replace(revocation_settings, web=rules,
+                   live=replace(revocation_settings.live, **FAST))
 
 
 def web_grant(provider, **claims):  # noqa: F811
@@ -58,41 +64,114 @@ def opened(server, provider):  # noqa: F811
     return cookie.split(";")[0], doc(payload)["device"], cookie
 
 
-def test_a_web_grant_opens_a_cookie_session_that_reads_the_open_routes(settings, serve,
-                                                                         provider):  # noqa: F811
+def page(server, cookie=None, origin=SITE, headers=None):
+    """The site's Bot page opening its live socket, as a browser does: its Origin and cookie, no
+    header of its own."""
+    sock = socket.create_connection(("127.0.0.1", server.server_port), timeout=WAIT)
+    sent = {**({} if cookie is None else {"Cookie": cookie}), **(headers or {})}
+    return connect(f"ws://{REMOTE}/live", sock=sock, origin=origin, additional_headers=sent,
+                   open_timeout=WAIT, close_timeout=1)
+
+
+def turned_away(server, cookie=None):
+    """The close code of a page whose session does not open the socket."""
+    with page(server, cookie) as ws:
+        with pytest.raises(ConnectionClosed) as caught:
+            ws.recv(timeout=WAIT)
+    return caught.value.rcvd.code
+
+
+def reads(server, cookie):
+    with page(server, cookie) as ws:
+        return ask(ws, "r1", "GET", "/status")["status"] == 200
+
+
+def test_a_web_grant_opens_a_cookie_session_whose_page_watches_the_open_routes(settings, serve,
+                                                                                provider):  # noqa: F811
     server = serve(settings)
     cookie, name, raw = opened(server, provider)
     for part in ("__Host-tickr_session=", "Secure", "HttpOnly", "SameSite=Strict", "Path=/"):
         assert part in raw
     assert "Domain" not in raw
-    resp, _ = web(server, "GET", "/status", cookie)
-    assert resp.status == 200
-    assert resp.getheader("Access-Control-Allow-Origin") == SITE
-    assert resp.getheader("Access-Control-Allow-Credentials") == "true"
+    contract.write_status(settings.status_path, status())
+    with page(server, cookie) as ws:
+        (hello,) = frames(ws, "hello")
+        send(ws, type="watch", id="w1", watches=[{"watch": "s", "path": "/status",
+                                                  "have": None}])
+        (pushed,) = frames(ws, "doc")
+    assert hello["access_expires_at"] is None  # its end moves: the recheck finds it
+    assert pushed["status"] == 200 and pushed["body"]["status"]["bot_state"] == "running"
     session = stored(settings)[name].session
     assert (session.account, session.client) == (ACCOUNT, "tickr-web")
 
 
-def test_the_cookie_opens_nothing_else_and_is_no_bearer_token(settings, serve, provider):  # noqa: F811
+def test_the_page_reaches_nothing_else_and_its_cookie_is_no_bearer_token(settings, serve,
+                                                                         provider):  # noqa: F811
     server = serve(settings)
     cookie, _, _ = opened(server, provider)
-    assert web(server, "GET", "/account", cookie)[0].status == 403  # not in read_routes
-    assert web(server, "POST", "/commands/stop", cookie, body={})[0].status == 403
+    with page(server, cookie) as ws:
+        assert ask(ws, "r1", "GET", "/account")["status"] == 404  # not in read_routes
+        for n, path in enumerate(("/commands/stop", "/commands/flatten", "/settings/apply",
+                                  "/session", websession.SESSION_ROUTE)):
+            assert ask(ws, f"c{n}", "POST", path, key=f"k{n}", body={})["status"] == 404
+        send(ws, type="watch", id="w1", watches=[{"watch": "a", "path": "/account",
+                                                  "have": None}])
+        assert reply(ws, "w1")["status"] == 400
+    assert not settings.inbox.exists() or list(settings.inbox.glob("*.json")) == []
     secret = cookie.split("=", 1)[1]
     assert remote(server, "GET", "/status", token=secret)[0].status == 401
+
+
+@pytest.mark.parametrize("path", ["/status", "/account", websession.ACTIVE_ROUTE])
+def test_the_cookie_reads_nothing_over_http(settings, serve, provider, path):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    assert web(server, "GET", path, cookie)[0].status == 403
+    assert web(server, "POST", path, cookie, body={})[0].status == 403
 
 
 def test_every_web_request_needs_the_site_origin_and_the_csrf_header(settings, serve,
                                                                       provider):  # noqa: F811
     server = serve(settings)
-    cookie, _, _ = opened(server, provider)
+    cookie, name, _ = opened(server, provider)
     no_header = {websession.CSRF_HEADER: None}
-    assert web(server, "GET", "/status", cookie, headers=no_header)[0].status == 403
-    other = remote(server, "GET", "/status", headers={"Origin": "https://evil.example",
-                                                       "Cookie": cookie})
-    assert other[0].status == 403
+    assert web(server, "POST", websession.END_ROUTE, cookie, body={},
+               headers=no_header)[0].status == 403
+    other = remote(server, "POST", websession.END_ROUTE, body={}, headers={
+        "Origin": "https://evil.example", websession.CSRF_HEADER: "1", "Cookie": cookie})
+    assert other[0].status == 403 and name in stored(settings)
     assert web(server, "POST", websession.SESSION_ROUTE, headers=no_header,
                body={"grant": web_grant(provider)})[0].status == 403
+
+
+UPGRADE = {"Upgrade": "websocket", "Connection": "Upgrade", "Sec-WebSocket-Version": "13",
+           "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+
+
+@pytest.mark.parametrize("origin", ["https://evil.example", "https://www.tickr.bot",
+                                    "http://tickr.bot", "null", f"https://{REMOTE}", None])
+def test_no_other_origin_opens_the_socket_with_the_cookie(settings, serve, provider, origin):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    sent = {**UPGRADE, "Cookie": cookie, **({} if origin is None else {"Origin": origin})}
+    assert remote(server, "GET", "/live", headers=sent)[0].status == (401 if origin is None
+                                                                      else 403)
+
+
+def test_the_site_opens_no_socket_while_web_sessions_are_off(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    off = serve(replace(settings, web=None))
+    assert remote(off, "GET", "/live",
+                  headers={**UPGRADE, "Cookie": cookie, "Origin": SITE})[0].status == 403
+
+
+def test_an_apps_token_opens_no_socket_from_the_site(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    token = doc(sign_in(server, grant(provider, sv=0))[1])["access_token"]
+    sent = {**UPGRADE, "Origin": SITE}
+    assert remote(server, "GET", "/live", token=token, headers=sent)[0].status == 400
+    assert turned_away(server, f"__Host-tickr_session={token}") == live.ACCESS_EXPIRED
 
 
 def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve, provider):  # noqa: F811
@@ -105,18 +184,26 @@ def test_app_and_web_grants_are_each_refused_at_the_other_route(settings, serve,
 def test_sign_out_ends_the_session_and_clears_the_cookie(settings, serve, provider, alerts):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
-    resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
+        assert closed_with(ws)[0] == live.REVOKED
     assert resp.status == 204 and "Max-Age=0" in resp.getheader("Set-Cookie")
+    assert resp.getheader("Access-Control-Allow-Origin") == SITE
+    assert resp.getheader("Access-Control-Allow-Credentials") == "true"
     assert name not in stored(settings)
-    assert web(server, "GET", "/status", cookie)[0].status == 401
+    assert turned_away(server, cookie) == live.ACCESS_EXPIRED
     assert any("signed out on the site" in text for _, text in alerts.shown)
 
 
 def test_a_revoke_ends_the_browser_session(settings, serve, provider):  # noqa: F811
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
-    assert name in apply(server, ACCOUNT, 1)
-    assert web(server, "GET", "/status", cookie)[0].status == 401
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        assert name in apply(server, ACCOUNT, 1)
+        assert closed_with(ws)[0] == live.REVOKED
+    assert turned_away(server, cookie) == live.ACCESS_EXPIRED
     assert revocation.load(settings.revocation_path).accounts == {ACCOUNT: 1}
 
 
@@ -124,25 +211,68 @@ def test_idle_moves_only_with_owner_activity_and_never_past_the_end(settings, se
     server = serve(settings)
     cookie, name, _ = opened(server, provider)
     first = stored(settings)[name].session.access_expires_at
-    server.clock.now += timedelta(seconds=120)
-    assert web(server, "GET", "/status", cookie)[0].status == 200  # polling
-    assert stored(settings)[name].session.access_expires_at == first
-    assert web(server, "GET", "/status", cookie,
-               headers={websession.ACTIVITY_HEADER: "1"})[0].status == 200
-    moved = stored(settings)[name].session.access_expires_at
-    assert moved > first and moved <= stored(settings)[name].session.expires_at
-    server.clock.now += timedelta(seconds=settings.web.idle_seconds + 1)
-    assert web(server, "GET", "/status", cookie)[0].status == 401
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        server.clock.now += timedelta(seconds=120)
+        assert ask(ws, "r1", "GET", "/status")["status"] == 200  # a read moves nothing
+        assert stored(settings)[name].session.access_expires_at == first
+        assert ask(ws, "a1", "POST", websession.ACTIVE_ROUTE)["status"] == 204
+        moved = stored(settings)[name].session.access_expires_at
+        assert moved > first and moved <= stored(settings)[name].session.expires_at
+        server.clock.now = first + timedelta(seconds=1)  # past the end the socket opened with
+        assert ask(ws, "a2", "GET", "/status")["status"] == 200
+        server.clock.now = moved + timedelta(seconds=1)
+        assert closed_with(ws) == (live.ACCESS_EXPIRED,
+                                   "the browser session has ended; sign in on the site")
+    assert turned_away(server, cookie) == live.ACCESS_EXPIRED
+
+
+def test_a_page_gives_its_place_to_an_app_and_takes_none_from_one(settings, serve, provider):  # noqa: F811
+    server = serve(replace(settings, live=replace(settings.live, max_sockets=1)))
+    cookie, _, _ = opened(server, provider)
+    token = doc(sign_in(server, grant(provider, sv=0))[1])["access_token"]
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        with open_live(server, token) as app:
+            frames(app, "hello")
+            assert closed_with(ws)[0] == live.REPLACED
+            sent = {**UPGRADE, "Cookie": cookie, "Origin": SITE}
+            assert remote(server, "GET", "/live", headers=sent)[0].status == 503
+            assert ask(app, "r1", "GET", "/settings")["status"] == 200
+
+
+def test_one_window_too_many_closes_the_browsers_oldest(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as first, page(server, cookie) as second:
+        frames(first, "hello")
+        frames(second, "hello")
+        with page(server, cookie) as third:
+            frames(third, "hello")
+            assert closed_with(first)[0] == live.REPLACED
+            assert ask(second, "r1", "GET", "/status")["status"] == 200
+
+
+def test_a_page_turned_away_is_logged_as_refused(settings, serve, provider, capsys):  # noqa: F811
+    server = serve(settings)
+    cookie, _, _ = opened(server, provider)
+    capsys.readouterr()
+    assert turned_away(server, "__Host-tickr_session=forged") == live.ACCESS_EXPIRED
+    refused = capsys.readouterr().err
+    assert '"GET /live HTTP/1.1" 401 ' in refused and f"host={REMOTE!r}" in refused
+    assert " 101 " not in refused and "forged" not in refused
+    assert reads(server, cookie)
+    assert '"GET /live HTTP/1.1" 101 ' in capsys.readouterr().err
 
 
 def test_a_preflight_answers_the_site_only_and_reads_no_credential(settings, serve):  # noqa: F811
     server = serve(settings)
-    asked = {"Origin": SITE, "Access-Control-Request-Method": "GET"}
-    resp, _ = remote(server, "OPTIONS", "/status", headers=asked)
+    asked = {"Origin": SITE, "Access-Control-Request-Method": "POST"}
+    resp, _ = remote(server, "OPTIONS", websession.SESSION_ROUTE, headers=asked)
     assert resp.status == 204
     assert websession.CSRF_HEADER in resp.getheader("Access-Control-Allow-Headers")
-    assert remote(server, "OPTIONS", "/account", headers=asked)[0].status != 204
-    assert remote(server, "OPTIONS", "/status",
+    assert remote(server, "OPTIONS", "/status", headers=asked)[0].status != 204
+    assert remote(server, "OPTIONS", websession.SESSION_ROUTE,
                   headers={**asked, "Origin": "https://evil.example"})[0].status != 204
 
 
@@ -174,12 +304,12 @@ def test_the_config_keeps_the_cookie_to_read_routes_and_apart_from_the_apps(tmp_
 
 def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve, provider):  # noqa: F811
     server = serve(settings)
-    for _ in range(settings.auth_failures + 2):  # polling with no cookie
-        assert web(server, "GET", "/status")[0].status == 401
+    for _ in range(settings.auth_failures + 2):  # opening with no cookie
+        assert turned_away(server) == live.ACCESS_EXPIRED
     assert opened(server, provider)[0]  # the budget is untouched: a sign-in still works
     for _ in range(settings.auth_failures + 1):  # a cookie that matches nothing does count
-        resp, _ = web(server, "GET", "/status", "__Host-tickr_session=forged")
-    assert resp.status == 429
+        code = turned_away(server, "__Host-tickr_session=forged")
+    assert code == live.TOO_MANY
 
 
 def test_a_lapsed_browser_session_is_removed_at_the_next_sign_in(settings, serve, provider):  # noqa: F811
@@ -197,9 +327,8 @@ def test_cors_headers_never_outlive_their_answer(settings, serve):  # noqa: F811
     server = serve(settings)
     import http.client
     conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
-    from .test_remote import REMOTE
-    conn.request("OPTIONS", "/status", headers={
-        "Host": REMOTE, "Origin": SITE, "Access-Control-Request-Method": "GET"})
+    conn.request("OPTIONS", websession.SESSION_ROUTE, headers={
+        "Host": REMOTE, "Origin": SITE, "Access-Control-Request-Method": "POST"})
     first = conn.getresponse()
     first.read()
     assert first.status == 204
@@ -221,19 +350,48 @@ def _gated(settings, serve, tmp_path):  # noqa: F811
     return server, clock, snapshot
 
 
-def test_the_browser_follows_the_checkpoint_and_may_always_sign_out(settings, serve, provider,
+def test_the_page_follows_the_checkpoint(settings, serve, provider,
                                                                    tmp_path):  # noqa: F811
     server, clock, snapshot = _gated(settings, serve, tmp_path)
     cookie, name, _ = opened(server, provider)
-    assert web(server, "GET", "/status", cookie)[0].status == 200
-    clock.now += 121
-    assert web(server, "GET", "/status", cookie)[0].status == 503
+    contract.write_status(settings.status_path, status())
+    assert reads(server, cookie)
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        clock.now += 121  # nothing fresh from tickr-auth: try later, still signed in
+        assert closed_with(ws)[0] == live.UNAVAILABLE
+    assert turned_away(server, cookie) == live.UNAVAILABLE and name in stored(settings)
     resp, _ = web(server, "POST", websession.SESSION_ROUTE, body={"grant": web_grant(provider)})
     assert resp.status == 503  # the sign-in is gated too
+    assert server.reconciler.snapshot(snapshot(6, 0)) is None
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        assert server.reconciler.snapshot(snapshot(7, 0, eligible=False)) is None
+        code, cause = closed_with(ws)
+        assert code == live.REVOKED and authsync.NOT_ELIGIBLE in cause
+    assert turned_away(server, cookie) == live.ACCESS_EXPIRED
+
+
+def test_the_owners_action_is_gated_by_the_checkpoint(settings, serve, provider,
+                                                      tmp_path):  # noqa: F811
+    slow = replace(settings, live=replace(settings.live, auth_recheck_seconds=60))
+    server, clock, _ = _gated(slow, serve, tmp_path)
+    cookie, name, _ = opened(server, provider)
+    before = stored(settings)[name].session.access_expires_at
+    with page(server, cookie) as ws:
+        frames(ws, "hello")
+        server.clock.now += timedelta(seconds=120)
+        clock.now += 121
+        send(ws, type="request", id="a1", method="POST", path=websession.ACTIVE_ROUTE, key=None,
+             body=None)
+        assert closed_with(ws)[0] == live.UNAVAILABLE
+    assert stored(settings)[name].session.access_expires_at == before
+
+
+def test_a_browser_may_always_sign_out(settings, serve, provider, tmp_path):  # noqa: F811
+    server, _, snapshot = _gated(settings, serve, tmp_path)
+    cookie, name, _ = opened(server, provider)
     assert server.reconciler.snapshot(snapshot(6, 0, eligible=False)) is None
-    resp, payload = web(server, "GET", "/status", cookie)
-    assert resp.status == 401 and authsync.NOT_ELIGIBLE in doc(payload)["cause"]
-    assert resp.getheader("WWW-Authenticate") is None  # a cookie is no bearer token
     resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
     assert resp.status == 204 and name not in stored(settings)
 

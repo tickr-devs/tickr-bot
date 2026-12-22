@@ -20,6 +20,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from tickr import overrides
+
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
@@ -375,6 +377,7 @@ class ApiConfig:
     replay_settings_file: str
     settings_schema_file: str
     settings_history_file: str
+    settings_overrides_file: str
     observer_trades_max_rows: int
     journal_rows: int
     start_bot_command: tuple[str, ...]
@@ -505,6 +508,11 @@ class ModelConfig:
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
+    entry_heads: tuple[str, ...]
+    exit_head: str
+    entry_level: str
+    exit_level: str
+    entry_stop_fraction: str
 
 
 @dataclass(frozen=True)
@@ -555,6 +563,8 @@ class MassiveConfig:
     stream_max_message_bytes: int
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
+    stream_refused_retry_seconds: Decimal
+    stream_refused_retry_max_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
     bars_before_lookback_days: int
@@ -897,6 +907,44 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+MODEL_LEVELS = ("entry_level", "exit_level")  # [model] probabilities, closed 0..1
+MODEL_FRACTIONS = ("entry_stop_fraction",)  # [model] price fractions, open (0, 1)
+
+
+def model_level(text: str, key: str) -> Decimal | None:
+    """One `[model]` level (`MODEL_LEVELS`, a probability in 0..1) or fraction
+    (`MODEL_FRACTIONS`, in (0, 1) exclusive) written as text: None when empty (not fixed yet),
+    else the number; anything else raises ValueError naming the key. The one parser of these
+    keys: `config.load` and `tickr.model.decide` both read them through it."""
+    if text == "":
+        return None
+    try:
+        value = Decimal(text)
+    except ArithmeticError:
+        value = Decimal("NaN")
+    zero, one = Decimal(0), Decimal(1)
+    if key in MODEL_FRACTIONS:
+        if not (value.is_finite() and zero < value < one):
+            raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in (0, 1) "
+                             "exclusive written as text")
+    elif not (value.is_finite() and zero <= value <= one):
+        raise ValueError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
+                         "written as text")
+    return value
+
+
+def check_model_levels(model: ModelConfig) -> None:
+    """[model] heads, levels and fractions: the heads named, each level and fraction empty (not
+    fixed yet) or in its range (`model_level`)."""
+    if not model.entry_heads or any(h == "" for h in model.entry_heads) or model.exit_head == "":
+        raise ConfigError("[model] entry_heads and exit_head must name heads")
+    for key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
+        try:
+            model_level(getattr(model, key), key)
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from None
+
+
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
 BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
 
@@ -1045,13 +1093,28 @@ def beside(config_path: Path, given: Path | None, name: str) -> Path:
 
 
 def load(path: Path | str, root: Path | str | None = None) -> Config:
-    """Load and validate `config/bot.toml`. `root` is the repo root for relative paths."""
+    """Load and validate `config/bot.toml` with the owner's settings over it (`effective`).
+    `root` is the repo root for relative paths."""
     path = Path(path)
-    return loads(path.read_bytes(), path, root)
+    return loads(effective(path, root), path, root)
+
+
+def effective(path: Path, root: Path | str | None = None) -> bytes:
+    """The text of `path` with the settings changed from the apps over it (tickr.overrides):
+    what the bot runs on, and what `Config.digest` is the SHA-256 of."""
+    try:
+        return overrides.Effective(root_of(path, root))(path)
+    except overrides.OverridesRefused as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def root_of(path: Path, root: Path | str | None = None) -> Path:
+    """The repo root for relative paths: `root`, else the parent of the config folder."""
+    return Path(root) if root is not None else path.resolve().parent.parent
 
 
 def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Config:
-    """`load` on bytes already read from `path` (one read, so the digest and the values come
+    """`load` on bytes already read by `effective` (one read, so the digest and the values come
     from the same bytes: the running bot's live protection check, runtime/liveprotection.py)."""
     try:
         data = tomllib.loads(raw_bytes.decode("utf-8"))
@@ -1162,6 +1225,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
+    check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]
     if trailing.enabled:
@@ -1182,6 +1246,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if (massive.http_timeout_seconds < 1 or massive.page_limit < 1 or massive.max_pages < 1
             or massive.stream_max_message_bytes < 1 or massive.stream_reconnect_seconds <= 0
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
+            or massive.stream_refused_retry_seconds <= 0
+            or massive.stream_refused_retry_max_seconds < massive.stream_refused_retry_seconds
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
@@ -1200,7 +1266,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
-                          "stream_ack_timeout_seconds not below 0, stock_types not empty, "
+                          "stream_ack_timeout_seconds not below 0, stream_refused_retry_seconds "
+                          "above 0 and stream_refused_retry_max_seconds not below it, "
+                          "stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "
@@ -1400,6 +1468,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
+    if not PLAIN_FILE.match(built["api"].settings_overrides_file):
+        raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
+                          "folder")
     if not built["alerts"].feed_file.strip():
         raise ConfigError("[alerts] feed_file must name a file")
     alerts_cfg = built["alerts"]
@@ -1444,7 +1515,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         environments=environments,
         webull_connections=webull_connections,
         brokers=brokers,
-        root=Path(root) if root is not None else path.resolve().parent.parent,
+        root=root_of(path, root),
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         renamed_keys=tuple(renamed),
     )

@@ -12,12 +12,14 @@ close hands in, and the cutoff of the close's tick snapshot (`TickStore.snapshot
 uses only what had arrived by that instant (a minute closed before its end refuses
 `cutoff_before_mark`).
 
-- bars: today's full-market minute bars from `MinuteStream` into `DayBars`, cut at m (bars of a
-  later minute are left out, the prefix rule), and the 20-session `DayState`; the table code's
-  rows of m (`incremental.DayTable`: the rows of `LiveContext.table_rows`, bit for bit, without
-  rebuilding the whole market's day at every minute) are the COHORT: the training's row rule
-  decides which symbols get a row. The screener lists (what the bot may trade) stay apart: a symbol
-  the caller wants that has no row is refused `not_in_cohort`.
+- bars: today's full-market minute bars, cut at m (bars of a later minute are left out, the
+  prefix rule): either the bot's own bar tape (`StreamTape`, the stream's numbers per symbol,
+  read with `DayTable.rows_tape`: no frame of the whole day is built or kept) or a
+  `DayBars` from `MinuteStream` (its frame every close); and the 20-session `DayState`. The
+  table code's rows of m (`incremental.DayTable`: the rows of `LiveContext.table_rows`, bit
+  for bit, without rebuilding the whole market's day at every minute) are the COHORT: the
+  training's row rule decides which symbols get a row. The screener lists (what the bot may
+  trade) stay apart: a symbol the caller wants that has no row is refused `not_in_cohort`.
 - ticks: `TickStream` / `TickStore` (every version of each trade and quote as flat-file rows)
   and `TickBackfill`. Each close reads the store's decision snapshot as of its cutoff
   (`TickSnapshot`): per key the version chosen by that instant, immutable, so
@@ -75,7 +77,9 @@ events stay in the converter's carry and in the 30-minute windows:
 - any snapshot refusal of an entered symbol (`tick_gap`: a stream gap recorded by TickStream
   for the symbol or the whole market, open or unfilled at the cutoff; the others above);
 - `tick_late`: a version of an event in a minute already converted arrived after that close;
-- `bar_gap`: the minute-bar stream had a gap today (DayBars cannot say which minutes).
+- `bar_gap`: the minute-bar stream had a gap today (neither source can say which minutes; on
+  the tape: the stream's bars were not live since 04:00, or the stream refuses its bars; a REST
+  repair is per symbol and does not count).
 Per minute:
 - `input_missing`: a training-format input folder or file is not there;
 - `feature_code_refused` (or the training code's own cause): the pinned builder refused;
@@ -99,7 +103,7 @@ import datetime
 import os
 import tempfile
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -166,6 +170,38 @@ class MinuteResult:
 class _Symbol:
     since: int  # wall-clock ns the subscription was asked (TickStream.add)
     entered: int | None = None  # the table minute whose close entered it in the conversion
+
+
+class BarStream(Protocol):
+    """What the shared stream (`tickr.model.stream.SharedStream`) says about its bars."""
+
+    def bars_refusal(self, cutoff_ns: int) -> str | None: ...
+
+    def bars_live_since(self, cutoff_ns: int) -> int | None: ...
+
+
+class StreamTape:
+    """The bot's bar tape (`tickr.runtime.massive_bars.StreamBars`, read through
+    `incremental.BarTape`) with the shared stream that fills it. The tape holds every bar of
+    the day only when the stream's bars subscription live at the cutoff was acknowledged at or
+    before the day's 04:00 and nothing waits in the stream's lanes (`refusal`): a later start or
+    any drop that day means bars the stream never delivered, and a REST repair is per symbol."""
+
+    def __init__(self, tape: incremental.BarTape, stream: BarStream) -> None:
+        self.tape, self.stream = tape, stream
+
+    def feature_read(self, day: str, first_ms: int, end_ms: int,
+                     symbols: Sequence[str] | None = None) -> tuple[Any, int, int]:
+        return self.tape.feature_read(day, first_ms, end_ms, symbols)
+
+    def refusal(self, cutoff_ns: int, day_start_ns: int) -> str | None:
+        """None when the tape holds the whole market's bars received by `cutoff_ns`, else the
+        stream's cause, or `bars_gap` when its bars were not live since `day_start_ns`."""
+        cause = self.stream.bars_refusal(cutoff_ns)
+        if cause is not None:
+            return cause
+        since = self.stream.bars_live_since(cutoff_ns)
+        return None if since is not None and since <= day_start_ns else "bars_gap"
 
 
 class LiveFeatures:
@@ -239,11 +275,14 @@ class LiveFeatures:
         cutoff = EPOCH + datetime.timedelta(microseconds=received // NS_PER_MICROSECOND)
         seconds: dict[str, float] = {}
         t0 = time.perf_counter()
-        bars = self.bars.frame()
-        bars = bars[bars.window_start < self._end(minute)]
-        table = (None if bars.empty  # no bar yet today: no row (an empty frame has no types)
-                 else self.table.rows(bars.assign(**{full.RECEIPT_COLUMN: received}), minute,
-                                      cutoff))
+        if isinstance(self.bars, StreamTape):  # the bot's tape: no frame of the day
+            table = self.table.rows_tape(self.bars, minute, cutoff)
+        else:
+            bars = self.bars.frame()
+            bars = bars[bars.window_start < self._end(minute)]
+            table = (None if bars.empty  # no bar yet today: no row (an empty frame has no types)
+                     else self.table.rows(bars.assign(**{full.RECEIPT_COLUMN: received}),
+                                          minute, cutoff))
         cohort = [] if table is None else list(table.sym)
         seconds["bars"] = time.perf_counter() - t0
 
@@ -444,8 +483,12 @@ class LiveFeatures:
 
     def _refusals(self, cohort: list[str], snap: feed.TickSnapshot) -> dict[str, Refusal]:
         refused: dict[str, Refusal] = {}
-        if self.bars.gaps:
-            refused = {s: Refusal("bar_gap", str(len(self.bars.gaps))) for s in cohort}
+        if isinstance(self.bars, StreamTape):
+            gap = self.bars.refusal(snap.cutoff_ns, full._ns(self.context.mark(-1)))
+        else:
+            gap = str(len(self.bars.gaps)) if self.bars.gaps else None
+        if gap is not None:
+            refused = {s: Refusal("bar_gap", gap) for s in cohort}
         for s in cohort:
             if s in refused:
                 continue

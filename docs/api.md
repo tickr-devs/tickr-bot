@@ -232,11 +232,11 @@ refuses an app's), at `POST /web/session {"grant"}`: spent once and floors first
 answers `200 {"device", "idle_seconds", "expires_in"}` with a `__Host-` cookie (Secure, HttpOnly,
 SameSite=Strict, Path=/) holding the session secret; the device list keeps only its SHA-256. The
 value is never rotated within a session and the session ends `web_absolute_seconds` after sign-in
-or `web_idle_seconds` after the last request carrying `X-Tickr-Activity: 1` (moved at most once
-per `web_activity_write_seconds`). Every request with `Origin: [api] web_origin` must carry
-`X-Tickr-Web: 1` and no Authorization header, and may reach only GET `[api] web_read_routes`,
-POST /web/session and POST /web/session/end (204, cookie cleared); anything else is `403
-forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
+or `web_idle_seconds` after the owner's last action (moved at most once per
+`web_activity_write_seconds`). The page reads over the live socket (see "Live socket", "The
+site's page"). Over HTTP every request with `Origin: [api] web_origin` must carry `X-Tickr-Web: 1`
+and no Authorization header, and may reach only POST /web/session and POST /web/session/end (204,
+cookie cleared, its sockets closed); anything else is `403 forbidden_origin`. Answers carry `Access-Control-Allow-Origin` (that origin only) and
 `Access-Control-Allow-Credentials: true`; an OPTIONS preflight to an open route answers 204 without
 reading a credential. A web session's secret is refused as a bearer token, an app may not take a
 `web-` name, and revocation ends a browser session like an app's. A request with no cookie is refused
@@ -315,11 +315,11 @@ forbidden_host`. So a copy of the Simulator's file opens nothing from the tailne
 ## Live socket
 
 The apps hold one WebSocket to the remote port while they are in the foreground: `GET /live`
-with `Upgrade: websocket` (api/live.py). It carries the API's own routes: no document is defined
+with `Upgrade: websocket` (api/live.py); the tickr.bot site's Bot page holds one the same way. It carries the API's own routes: no document is defined
 for the socket alone.
 
 **Opening.** Only on the remote port (the local port answers 404), never with an `Origin` header
-(403: an app sends none, a browser always does), and only with what any request there needs:
+(403: an app sends none, a browser always does) but the site's own, and only with what any request there needs:
 the device's bearer token and the `Tickr-App` header, checked by the same code and counted by the
 same failed-token limit. A refusal is the usual JSON error before any upgrade (401, 403, 409,
 429 with `Retry-After`, 503). A plain `GET /live` without the upgrade is 400. Over
@@ -379,6 +379,21 @@ A change (api/livepatch.py) is one of:
 | `{"keys": {key: change}, "gone": [key]}` | an object: each key that is new or changed, and the keys it lost (`gone` only when there are any) |
 | `{"items": [part]}` | an array written anew from its parts in order: `[from, count]` takes `count` items of the old array from index `from`, `[from, change]` takes the old item at `from` with that change, `{"add": [value]}` puts new items |
 
+**The site's page.** While `[api] web_session_enabled` is true, a page of exactly `[api] web_origin`
+opens the socket with its session cookie, which the browser sends by itself; no `Tickr-App`, no
+bearer token. It may read and watch only `[api] web_read_routes`, and its one write is `POST
+/web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
+never on its own: it moves the session's idle end. Every other request is a 404 reply. A browser
+does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
+a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
+later). The page's sockets count against the same caps as the apps', but never keep an app out: with
+all `live_max_sockets` taken, an app's upgrade closes the oldest page's socket (4409). The windows of
+one browser share a session and so are one device: only a shown window holds a socket, and one more
+than `live_max_sockets_per_device` closes the oldest (4409). A page takes 4409 as any lost socket: it
+opens a new one, at once after a socket that worked for over a minute, else a minute later. The
+session is checked again like a device below: past its idle or absolute end it closes
+with 4401, signed out or revoked with 4403.
+
 **Closing.** The device is checked again (same device entry and sign-in, revocation floor,
 access expiry, sign-in authority, app floor) before every write and every
 `live_auth_recheck_seconds`; these checks present no new credential and count nothing against the
@@ -386,7 +401,7 @@ failed-token limit. Close codes: 4401 the access token expired or was renewed (`
 /session/refresh` closes the device's sockets at once; the app opens a new one with the new
 token), 4403 signed out or revoked (`DELETE /session` closes them at once), 4426 the app is below
 the floor, 4503 the device could not be checked now, 4408 nothing heard for `live_silent_seconds`,
-4409 replaced by a newer socket of the device, 4429 too many frames. A restart of the API drops
+4409 replaced by a newer socket of the device or, a page's, by an app's, 4429 too many frames. A restart of the API drops
 the connection without a close frame; the app reconnects and every `rev` restarts with the new epoch.
 
 ## Wire rules
@@ -1294,7 +1309,14 @@ a journal row or a database row; applying a draft, its history and rollback are 
 
 The rest of backlog S4 with the apply rules of S5. Code: `src/tickr/api/settingsapply.py`. The
 owner files (the config file this API was started with, `strategies/<folder>/strategy.toml`)
-stay the single source of truth; the journal is `<data_dir>/<[api] settings_history_file>`,
+stay the single source of truth, with one layer over the config file: platform changes are kept
+in `<data_dir>/<[api] settings_overrides_file>` (`src/tickr/overrides.py`) and never written to
+`config/bot.toml`, which a deploy replaces and the server mounts read-only. Every load of the
+config file (bot, API, watchdog, preflight) lays these values over it and validates the result as
+one file, and every digest here is of the two together. The loader itself refuses the whole
+configuration when that file holds anything but platform owner settings of the schema with a
+value of their kind within the bounds and on the step of `[api] settings_schema_file`, whoever
+wrote it. The journal is `<data_dir>/<[api] settings_history_file>`,
 a `settings-history-v1` document.
 
 - POST /settings/apply takes the validate body plus `base` (each owner file's `digest` from GET
@@ -1327,12 +1349,12 @@ a `settings-history-v1` document.
 - Writes are atomic and journaled first: under an exclusive lock (`<history file>.lock`; held by
   another writer: `409 conflict`, nothing changed) every listed owner file must still have its
   `base` digest (else `409`: read GET /settings/values again); each candidate file must load
-  with the bot's own loaders (`config.load` on a temp copy beside `bot.toml`; a strategy file
+  with the bot's own loaders (`config.loads` on the config's new text; a strategy file
   through its strategy's `create` and history check from a temp folder beside its folder),
   else `400` `<file> would not load: <the loader's cause>` with nothing written or journaled
   (also for the bot's start writing pending changes, which then stay pending); the version is
-  recorded `writing`, each file is replaced in one rename with only the value of its key's line changed
-  (comments and every other line stay; an edit that would change anything else is refused),
+  recorded `writing`, each file is replaced in one rename (a strategy file with only the value of its
+  key's line changed; an edit that would change anything else is refused),
   then the version is `done`. A writer that stopped in between is settled by the next one from
   the file digests: `done`, `not_written` (pending changes it settled become pending again) or
   `unknown` (a file holds neither digest).
@@ -1340,7 +1362,7 @@ a `settings-history-v1` document.
   tightening of protection was written to a file while the bot may be running (its last status
   is not `stopped`, or a process holds its lock). The bot reads those settings at its start.
 - Protection tightened while running (`src/tickr/runtime/liveprotection.py`): once per loop
-  pass, before any strategy work, the bot reads `config/bot.toml` and compares its SHA-256 with
+  pass, before any strategy work, the bot reads its config with the owner's settings over it and compares its SHA-256 with
   the last one it examined. A new version is validated exactly as at startup, from the same
   bytes it digested (a file caught half-written is invalid, never a torn mix). It is adopted
   only when it differs from the last valid version it examined (at first: the config it started
@@ -2090,9 +2112,16 @@ restart or a release:
   (fees and net results can be proven days later); only the day's captured bars are indexed by
   symbol once per bars file, so the bars file (hundreds of MB) is not parsed again.
 
-Today is always built live. The API builds the latest past day ahead (`api/warm.py`), so the
-first pick of yesterday is instant. Memory keeps `[api] settled_memory_days` days of answers,
-the disk the `[api] settled_disk_days` newest days (about 17 MB a busy day).
+Today is always built live. The API builds past days ahead of their first pick (`api/warm.py`):
+the newest one with captured bars on the first request of a New York date (or after a start),
+then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
+the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
+release or a config change makes every kept answer stale, so after one the days are built again
+in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+again until one of its inputs changes. A day picked before its turn is built by its own request.
+A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
+settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,
+and an older day that was asked for until another day is built.
 
 ### GET /observers, GET /decisions and GET /skipped (read-only)
 

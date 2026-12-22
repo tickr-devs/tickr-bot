@@ -33,6 +33,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -138,6 +139,7 @@ from tickr.research.errors import RecordFileError
 from tickr.research.records import DecisionRecord
 from tickr.runtime.alert_routing import RefusalCause, RoutingRefused
 from tickr.runtime.alerts import Alerter, AlertKind
+from tickr.runtime.preflight import BYTES_PER_MB
 from tickr.runtime.push_tokens import (
     LOCAL,
     BadRegistration,
@@ -206,7 +208,8 @@ REFRESH_ROUTE = "/session/refresh"
 CHALLENGE_ROUTE = "/commands/challenge"
 # The remote routes that take no bearer token: the code, grant or refresh token is in the body.
 BODY_CREDENTIAL_ROUTES = (PAIR_ROUTE, SESSION_ROUTE, REFRESH_ROUTE)
-# Read-only GET routes a browser session may be given (`[api] web_read_routes` names a subset).
+# Read-only GET routes a browser session may be given on its live socket (`[api] web_read_routes`
+# names a subset).
 # Commands, Live, settings, push and step-up routes are never here: a cookie cannot reach them.
 WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/alerts",
                 DEVICES_ROUTE)
@@ -317,6 +320,7 @@ class ApiSettings:
     settled_memory_days: int  # [api] settled_memory_days
     settled_disk_days: int  # [api] settled_disk_days
     past_day_build_timeout_seconds: int  # [api] past_day_build_timeout_seconds
+    warm_min_free_disk_mb: int  # [runtime] disk_clear_free_mb: the floor for building days ahead
 
 
 def read_remote_hosts(path: Path) -> tuple[str, ...]:
@@ -537,6 +541,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         settled_memory_days=api.settled_memory_days,
         settled_disk_days=api.settled_disk_days,
         past_day_build_timeout_seconds=api.past_day_build_timeout_seconds,
+        warm_min_free_disk_mb=cfg.runtime.disk_clear_free_mb,
     )
 
 
@@ -692,9 +697,9 @@ class ApiServer(ThreadingHTTPServer):
             self.discovery_day = symbols.DiscoveryDay()  # GET /symbols and /movers
             self.skipped = SkippedAfter(settings.simulation, settings.after.minutes,
                                         settings.check_places, self.captured_bars)
-            # The latest past day's files, read once per New York date (api/warm.py).
-            self.warmer = PastDayWarmer(self.history.latest_past_day, self.warm_past_day,
-                                        WARM_ERRORS)
+            # Past days built ahead of the first pick (api/warm.py).
+            self.warmer = PastDayWarmer(self.past_days_to_keep, self.past_day_done,
+                                        self.build_past_day_ahead, self.quiet, WARM_ERRORS)
             # Past days' answers built once and kept (api/settled.py).
             self.settled = settled.SettledAnswers(
                 settings.settled_dir, settings.settled_memory_days, settings.settled_disk_days,
@@ -733,21 +738,67 @@ class ApiServer(ThreadingHTTPServer):
         if self.auth_alert is not None:
             self.auth_alert(text)
 
+    def past_days_to_keep(self, today: date) -> list[date]:
+        """The past days built ahead (api/warm.py): the newest with captured bars, as many as
+        the disk keeps."""
+        return self.history.past_days_with_bars(today)[:self.settings.settled_disk_days]
+
+    def past_day_kept(self, day: date, today: date) -> bool:
+        """Whether a pick of past day `day` parses nothing: every answer of `settled.ROUTES`
+        and the day's bars index are on disk under the present key."""
+        key = self.settled_key(day, today)
+        return (key is not None and self.settled.kept(day, key)
+                and self.history.bars_indexed(day, today))
+
+    def quiet(self) -> bool:
+        """Whether past days other than the newest may be built ahead now: outside the bot's
+        trading day (pre-market open to extended close), so the CPU stays the bot's, and with
+        `[runtime] disk_clear_free_mb` free on the data volume, so this list never brings the
+        bot's disk-low fence. The newest past day is built whatever this says.
+        False when the calendar or the disk cannot say."""
+        now = self.clock()
+        try:
+            if self.history.in_trading_day(now):
+                return False
+            free = shutil.disk_usage(self.settings.history.database.parent).free
+        except (HistoryUnavailable, OSError):
+            return False
+        return free // BYTES_PER_MB >= self.settings.warm_min_free_disk_mb
+
+    def past_day_done(self, day: date, today: date) -> bool:
+        """Whether building past day `day` ahead would add nothing: it is kept, or a build from
+        the same inputs already failed to keep it whole (a damaged file, a date the calendar does
+        not cover) and would again. Its own requests still build what is missing."""
+        key = self.settled_key(day, today)
+        return self.past_day_kept(day, today) or (
+            key is not None and self.settled.tried(day, key))
+
+    def build_past_day_ahead(self, day: date, today: date) -> None:
+        """The warmer's build of `day` (api/warm.py): in a child process in the serving API. A
+        day it could not keep whole is marked, so it is not built again until an input changes
+        (`past_day_done`)."""
+        key = self.settled_key(day, today)  # before the build: a later input change is a new key
+        try:
+            if self.past_days_elsewhere:
+                self.build_past_day_in_child(day, today)
+            else:
+                self.warm_past_day(day, today)
+        finally:
+            if key is not None and not self.past_day_kept(day, today):
+                self.settled.mark_tried(day, key)
+
     def warm_past_day(self, day: date, today: date) -> None:
-        """Builds what a pick of past day `day` reads: its trades (GET /days/<date>, which
-        indexes its captured bars by symbol on disk) and every answer of `settled.ROUTES`, kept
-        on disk too (api/settled.py). Once kept, a later warming (after a restart) only stamps
-        the day's files. A route's failure is left to its own request, which answers the cause.
-        The whole warm holds the past-day build lock, so requests for any past day wait for it
-        instead of parsing beside it."""
+        """Builds what a pick of past day `day` reads: every answer of `settled.ROUTES`, from one
+        parse, and its trades (GET /days/<date>, which indexes its captured bars by symbol), kept
+        on disk (api/settled.py). What is already kept is not built again. A route that fails or
+        may not be kept is logged and left to its own request, which answers the cause. The whole
+        warm holds the past-day build lock, so requests for any past day wait for it instead of
+        parsing beside it."""
         with self.settled.build_lock:
             try:
-                for route in settled.ROUTES:
-                    try:
-                        self.settled_body(route, day, today)
-                    except WARM_ERRORS as exc:  # left to that route's own request
-                        sys.stderr.write(f"api past day {day.isoformat()} {route} not kept: "
-                                         f"{safe_cause(exc)}\n")
+                key = self.settled_key(day, today)
+                if key is not None and not self.settled.kept(day, key):
+                    self._build_routes(day, today, key)
                 self.history.day(day, today)
             finally:
                 self.release_past_day()
@@ -1007,15 +1058,24 @@ class ApiServer(ThreadingHTTPServer):
                 self.release_past_day()
 
     def _settle(self, path: str, day: date, today: date, key: str) -> bytes:
-        """Build every route of `day` from one read of its records per role, keep the answers
-        that may be kept and return `path`'s. Another route's failure is not this request's:
-        it is not kept, and that route's own request builds it again and answers its cause."""
+        """Build every route of `day`, keep the answers that may be kept and return `path`'s."""
+        if path not in settled.ROUTES:
+            raise ValueError(f"{path} is not a route of one day's recorded decisions")
+        answer = self._build_routes(day, today, key)[path]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def _build_routes(self, day: date, today: date, key: str) -> dict[str, bytes | Exception]:
+        """Every route's answer or failure for `day`, from one read of its records per role; the
+        answers that may be kept are kept, and what is not is logged. A failed route's own
+        request builds it again and answers its cause."""
         read: dict[Role, tuple[DecisionRecord, ...] | Exception] = {}
 
         def records(role: Role) -> tuple[DecisionRecord, ...]:
             if role not in read:
                 try:
-                    read[role] = self.decisions.records(day, today, role=role)
+                    read[role] = self.decisions.day_records(day, today, role)
                 except (RecordFileError, OSError) as exc:
                     read[role] = exc
             found = read[role]
@@ -1023,32 +1083,31 @@ class ApiServer(ThreadingHTTPServer):
                 raise found
             return found
 
+        def not_kept(route: str, cause: str) -> None:
+            sys.stderr.write(f"api past day {day.isoformat()} {route} not kept: {cause}\n")
+
+        answers: dict[str, bytes | Exception] = {}
         kept: dict[str, bytes] = {}
-        answer: bytes | None = None
-        failure: Exception | None = None
         for route in settled.ROUTES:
             try:
                 document, keep = self.day_document(route, day, today, records)
             except (ObserverError, CaptureError, HistoryUnavailable, RecordFileError,
                     OSError) as exc:
-                if route == path:
-                    failure = exc
+                answers[route] = exc
+                not_kept(route, safe_cause(exc))
                 continue
             body = contract.dumps(document).encode("utf-8")
+            answers[route] = body
             if keep:
                 kept[route] = body
-            if route == path:
-                answer = body
+            else:
+                not_kept(route, "a failed read decided part of it")
         try:
             self.settled.put(day, key, kept)
         except OSError as exc:  # memory holds them; the disk copy is only for the next start
             sys.stderr.write(f"settled answers of {day.isoformat()} not written "
                              f"({type(exc).__name__})\n")
-        if failure is not None:
-            raise failure
-        if answer is None:
-            raise ValueError(f"{path} is not a route of one day's recorded decisions")
-        return answer
+        return answers
 
     def _flow(self, day: date, today: date,
               records: tuple[DecisionRecord, ...]) -> contract.FlowV1:
@@ -1265,6 +1324,10 @@ LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "co
 # The close code of a check that refused the socket's device, by the error it answered.
 LIVE_CLOSES = {"unauthorized": live.REVOKED, "app_update_required": live.APP_TOO_OLD,
                "unavailable": live.UNAVAILABLE}
+# The close code the site's page gets for a refusal at its upgrade, by the error it answered
+# (`_live_page_guard`).
+LIVE_PAGE_CLOSES = {"unauthorized": live.ACCESS_EXPIRED, "unavailable": live.UNAVAILABLE,
+                    "auth_rate_limited": live.TOO_MANY}
 # Headers a proxy adds to a request it forwards (Go's ReverseProxy, which `tailscale serve` is,
 # adds X-Forwarded-For; Tailscale adds its identity headers). The remote port's loopback Host is
 # for a client on this Mac only: a request carrying any of these came through the proxy, whose
@@ -1582,27 +1645,39 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _web_guard(self, web: websession.WebRules) -> bool:
-        """A request from the site's origin: the CSRF header, an allowed route, no bearer token,
-        and (but for POST /web/session, whose grant is the credential) a live web session's
-        cookie."""
+        """A request from the site's origin: the CSRF header (but for the live socket's upgrade,
+        where the browser takes none), an allowed route, no bearer token, and (but for POST
+        /web/session, whose grant is the credential) a live web session's cookie."""
         path = self._path()
+        if self._live_page(web):
+            return self._no_bearer() and self._web_authorized(web)
         if self.headers.get(websession.CSRF_HEADER) != websession.CSRF_VALUE:
             self._error("forbidden_origin", f"a request from the site must carry "
                         f"{websession.CSRF_HEADER}: {websession.CSRF_VALUE}")
             return False
-        if not websession.allowed(self.command, path, web):
+        if not websession.allowed(self.command, path):
             self._error("forbidden_origin", f"{self.command} {path} is not open to the site")
             return False
-        if self.headers.get("Authorization") is not None:
-            self._error("bad_request", "a request from the site carries no bearer token")
+        if not self._no_bearer():
             return False
-        if self.command == "POST" and path == websession.SESSION_ROUTE:
+        if path == websession.SESSION_ROUTE:
             return True
         return self._web_authorized(web)
 
+    def _no_bearer(self) -> bool:
+        if self.headers.get("Authorization") is None:
+            return True
+        self._error("bad_request", "a request from the site carries no bearer token")
+        return False
+
+    def _live_page(self, web: websession.WebRules | None) -> bool:
+        """Whether this is the site's page opening its live socket: GET /live with the site's
+        exact Origin."""
+        return (web is not None and self.command == "GET" and self._path() == live.ROUTE
+                and self.headers.get("Origin") == web.origin)
+
     def _web_authorized(self, web: websession.WebRules) -> bool:
-        """The cookie of a live, bound web session; owner activity moves its idle end. The
-        cookie is never logged or echoed."""
+        """The cookie of a live, bound web session. The cookie is never logged or echoed."""
         settings = self.server.settings
         secret = websession.cookie_secret(self.headers.get("Cookie"), web)
         now = self.server.clock()
@@ -1619,14 +1694,6 @@ class Handler(BaseHTTPRequestHandler):
                     if device is not None and device.session is not None:
                         ended = revocation.refused(
                             device.session, revocation.load(settings.revocation_path))
-                    if device is not None and ended is None \
-                            and not sessions.access_expired(device, now) \
-                            and self.headers.get(websession.ACTIVITY_HEADER) == "1":
-                        moved = websession.touched(device, now, web)
-                        if moved is not None and isinstance(paired, tuple):
-                            _write_private(settings.devices_path,
-                                           devices.render(devices.with_device(paired, moved)))
-                            device = moved
                 except revocation.FloorFileError as exc:
                     paired = exc
                 finally:
@@ -1656,6 +1723,9 @@ class Handler(BaseHTTPRequestHandler):
         self.device_sha = device.sha256
         self.device_expires_at = device.session.access_expires_at if device.session else None
         self.device_family = device.session.family if device.session else None
+        # The idle end moves while the page's live socket is open, so the socket's own check
+        # (`_live_check`) ends it, not a time fixed at the upgrade.
+        self.device_access_expires_at = None
         return True
 
     def _match_device(self, header: str) -> tuple[tuple[devices.Device, ...] | Exception,
@@ -1875,6 +1945,9 @@ class Handler(BaseHTTPRequestHandler):
             if web is not None and path == websession.END_ROUTE:
                 self._web_sign_out(web)
                 return
+            if path == websession.ACTIVE_ROUTE and self._live_inner:
+                self._web_active()
+                return
             if path == SESSION_ROUTE and self.server.remote:
                 self._sign_in()
                 return
@@ -2049,7 +2122,7 @@ class Handler(BaseHTTPRequestHandler):
         method = self.headers.get("Access-Control-Request-Method") or ""
         if (web is not None and self.headers.get("Origin") == web.origin
                 and self.headers.get("Host") in self.server.settings.remote_hosts
-                and websession.allowed(method, self._path(), web)):
+                and websession.allowed(method, self._path())):
             self._web_extra = websession.preflight_headers(web)
             self._send(204, b"", "application/json", {})
             return
@@ -2489,9 +2562,31 @@ class Handler(BaseHTTPRequestHandler):
             if kept is not None:
                 _write_private(settings.devices_path, devices.render(kept))
         self.server.challenges.void(name)
+        self._end_live(name, live.Closing(live.REVOKED, "this browser signed out"))
         left = drop_push_tokens(settings, name)
         self._device_session_alert(f"browser {name!r} signed out on the site{left}")
         self._send(204, b"", "application/json", {"Set-Cookie": websession.clear_cookie(web)})
+
+    def _web_active(self) -> None:
+        """POST /web/session/active on the page's live socket, which checked the session just
+        before (`_live_check`): the owner did something, so the session's idle end moves; 204."""
+        settings = self.server.settings
+        web = settings.web
+        with self.server.pair_lock, _pairing_lock(settings):
+            try:
+                paired = load_devices(settings)
+            except (OSError, devices.DeviceFileError) as exc:
+                self._device_list_unreadable(exc)
+                return
+            device = next((d for d in paired if d.sha256 == self.device_sha), None)
+            if web is None or device is None:
+                self._error("unauthorized", "no browser session; sign in on the site")
+                return
+            moved = websession.touched(device, self.server.clock(), web)
+            if moved is not None:
+                _write_private(settings.devices_path,
+                               devices.render(devices.with_device(paired, moved)))
+        self._send(204, b"", "application/json", {})
 
     def _refresh(self) -> None:
         """POST /session/refresh with {"refresh_token": "<token>"} on the remote port, no bearer
@@ -2624,18 +2719,21 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------ the live socket
 
     def _live_upgrade(self) -> None:
-        """GET /live: open the apps' live socket (api/live.py). Only on the remote port, never
-        with an Origin header (an app sends none; a browser always does, so no page can open
-        it), and only after `_guard` authorized the bearer token and the app build exactly as
-        for any request. The upgrade is then checked by the WebSocket protocol and the socket
-        counted against the caps before `101` is sent."""
+        """GET /live: open a live socket (api/live.py). Only on the remote port, and only after
+        `_guard` authorized the bearer token and the app build exactly as for any request. An
+        app sends no Origin header and a browser always does, so one is refused but for the
+        site's own, whose page opens it with its session cookie (`_web_guard`) and reads only
+        `[api] web_read_routes`. The upgrade is then checked by the WebSocket protocol and the
+        socket counted against the caps before `101` is sent."""
         if not self.server.remote:
             self._error("not_found", f"no resource {live.ROUTE!r}")
             return
-        if self.headers.get("Origin") is not None:
-            self._error("forbidden_origin", "the live socket takes no Origin")
+        web = self.server.settings.web
+        page = self._live_page(web)
+        if self.headers.get("Origin") is not None and not page:
+            self._error("forbidden_origin", "the live socket takes no Origin but the site's")
             return
-        if not self._guard():
+        if not (self._live_page_guard() if page else self._guard()):
             return
         if self.device_name in ("", LOCAL_DEVICE):
             self._error("unauthorized", "the live socket needs a device's bearer token",
@@ -2650,7 +2748,8 @@ class Handler(BaseHTTPRequestHandler):
         peer = live.Peer(device=self.device_name,
                          access_expires_at=self.device_access_expires_at,
                          call=self._live_call, authorize=self._live_check,
-                         readable=_live_readable, writable=_live_writable)
+                         readable=_web_readable(web) if page and web else _live_readable,
+                         writable=_web_writable if page else _live_writable, yields=page)
         connection = live.Connection(self.connection, protocol, peer, settings,
                                      self.server.clock, self.server.live_epoch)
         refused = self.server.live.admit(connection)
@@ -2664,6 +2763,34 @@ class Handler(BaseHTTPRequestHandler):
             connection.run()
         finally:
             self.server.live.remove(connection)
+
+    def _live_page_guard(self) -> bool:
+        """`_guard` for the site's page. A browser hides a refused upgrade's status from its
+        page, so a refusal the page must act on (sign in, or try later) accepts the upgrade and
+        closes it at once with a code; any other is answered as plain HTTP. The refused socket
+        is never registered and reads nothing. The access line holds the refusal's own status,
+        not the 101 the browser was sent."""
+        self._live_out = []
+        try:
+            allowed = self._guard()
+            refused = self._live_out
+        finally:
+            self._live_out = None
+        if allowed:
+            return True
+        code, body, content_type, extra = refused[0]
+        closing = LIVE_PAGE_CLOSES.get(self._last_error or "")
+        accepted = (None if closing is None else live.handshake(
+            self.path, self.headers.items(), self.server.settings.live.max_frame_bytes))
+        if closing is None or accepted is None:
+            self._send(code, body, content_type, extra)
+            return False
+        switching, protocol = accepted
+        protocol.send_close(closing, self._last_error or "")
+        self.log_request(code)
+        self.connection.sendall(b"".join([switching, *protocol.data_to_send()]))
+        self.close_connection = True
+        return False
 
     def _live_inner_handler(self, method: str, target: str, key: str | None,
                             body: bytes | None) -> Handler:
@@ -2709,8 +2836,9 @@ class Handler(BaseHTTPRequestHandler):
     def _live_check(self) -> live.Closing | None:
         """The socket's device checked again with the upgrade's token, before every command and
         every `[api] live_auth_recheck_seconds`: still the same device entry and sign-in, not
-        revoked, its access token not expired, the sign-in authority and the app floor still
-        allowing it. None: allowed. Nothing here counts against the failed-token budget: the
+        revoked, its access token not expired (for the site's page: its session not past its
+        idle or absolute end), the sign-in authority and the app floor still allowing it.
+        None: allowed. Nothing here counts against the failed-token budget: the
         socket presents no new credential, it only learns whether the one it was opened with
         still holds."""
         inner = self._live_inner_handler("GET", live.ROUTE, None, None)
@@ -2737,10 +2865,14 @@ class Handler(BaseHTTPRequestHandler):
             if ended is not None:
                 return live.Closing(live.REVOKED, ended)
             if sessions.access_expired(device, self.server.clock()):
-                return live.Closing(live.ACCESS_EXPIRED, "the access token has expired; renew "
-                                    "it and open a new socket")
+                return live.Closing(live.ACCESS_EXPIRED, (
+                    "the browser session has ended; sign in on the site"
+                    if websession.is_web(device) else
+                    "the access token has expired; renew it and open a new socket"))
             if inner._authority_refused(session, session.account, session.security_version):
                 return _live_closing(inner._live_out or [])
+        if websession.is_web(device):
+            return None  # a page has no app build
         return None if inner._app_supported() else _live_closing(inner._live_out or [])
 
     def _end_live(self, name: str, closing: live.Closing) -> None:
@@ -3195,7 +3327,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, body, f"{JSON_TYPE}; charset=utf-8", {})
                     return
                 document, _ = self.server.day_document(
-                    path, day, today, lambda role: cache.records(day, today, role=role))
+                    path, day, today, lambda role: cache.day_records(day, today, role))
         except ObserverError as exc:
             self._error("unavailable", f"observer strategy unreadable: {safe_cause(exc)}")
             return
@@ -3262,6 +3394,16 @@ def _live_writable(method: str, path: str) -> bool:
     return (method, path) in LIVE_WRITES
 
 
+def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
+    """Whether the site's page may read and watch a GET target on its live socket."""
+    return lambda target: target.split("?", 1)[0] in web.read_routes
+
+
+def _web_writable(method: str, path: str) -> bool:
+    """The one write of the site's page: the owner did something."""
+    return (method, path) == ("POST", websession.ACTIVE_ROUTE)
+
+
 def _live_answer(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Answer:
     """The one answer a route gave on the live socket: its status, its JSON body (an empty one
     is `{}`) and its Retry-After. A route that answered nothing or not JSON is an internal
@@ -3286,13 +3428,12 @@ def _live_closing(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Cl
 
 def make_server(settings: ApiSettings, clock: Callable[[], datetime] = _now, *,
                 warm: bool = False) -> ApiServer:
-    """`warm`: read the latest past day into the caches once per New York date (api/warm.py);
+    """`warm`: build the past days the disk keeps ahead of their first pick (api/warm.py);
     `python -m tickr.api serve` turns it on."""
     server = ApiServer(settings, clock)
     if warm:
         # The serving process never parses a past day, for the warm or for a request: a child
         # builds it (`build_past_day_in_child`).
-        server.warmer.warm = server.build_past_day_in_child
         server.past_days_elsewhere = True
         if server.history.bars_index is not None:
             server.history.bars_index.elsewhere = server.build_past_day_elsewhere

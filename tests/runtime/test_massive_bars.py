@@ -15,6 +15,7 @@ from tickr import config
 from tickr.calendar import SessionCalendar
 from tickr.data.base import ScreenerSession, SymbolReadsRefused, SymbolsRefused
 from tickr.model.errors import ModelRefused
+from tickr.model.features.incremental import tape_frame
 from tickr.runtime.massive_bars import AM_KEYS, BarsRefused, StreamBars, _bar
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -337,3 +338,34 @@ def test_session_bars_are_read_from_where_the_caller_is() -> None:
 
 def clock_time(clock: Clock) -> datetime:
     return clock.at
+
+
+def test_the_feature_read_is_one_consistent_read_of_the_day() -> None:
+    """The model's read (`feature_read`, framed by `tape_frame`): the bars of a span, the
+    count before it and a revision that only a change that is not an append moves; another day
+    refuses; the day's turn moves the revision and starts empty."""
+    bars, _, clock = make(PRE_OPEN - timedelta(minutes=5))
+    day = "2026-12-07"
+    bars.add(am("AAA", PRE_OPEN, 1.0), ns(clock.at))
+    bars.add(am("BBB", PRE_OPEN, 2.5, volume=7), ns(clock.at))
+    bars.add(am("AAA", PRE_OPEN + timedelta(minutes=1), 1.1), ns(clock.at))
+    parts, before, revision = bars.feature_read(day, 0, ms(PRE_OPEN) + 2 * MINUTE_MS)
+    whole = tape_frame(parts)
+    assert (before, revision) == (0, 0)
+    assert list(whole.columns) == ["ticker", "volume", "open", "close", "high", "low",
+                                   "window_start"]
+    assert whole.ticker.tolist() == ["AAA", "AAA", "BBB"] and str(whole.volume.dtype) == "int64"
+    assert str(whole.close.dtype) == "float64"
+    assert whole.window_start.tolist()[:2] == [ns(PRE_OPEN), ns(PRE_OPEN) + 60 * NS]
+    span, before, _ = bars.feature_read(day, ms(PRE_OPEN) + MINUTE_MS, 2**62, ["AAA", "ZZZ"])
+    assert [p[0] for p in span] == ["AAA"] and before == 2
+    bars.add(am("BBB", PRE_OPEN + timedelta(minutes=1), 2.6), ns(clock.at))  # an append
+    assert bars.feature_read(day, 2**62, 2**62, [])[1:] == (4, 0)
+    bars.add(am("AAA", PRE_OPEN, 1.05), ns(clock.at))  # a corrected bar
+    assert bars.feature_read(day, 2**62, 2**62, [])[1:] == (4, 1)
+    with pytest.raises(ModelRefused) as e:
+        bars.feature_read("2026-12-08", 0, 2**62)
+    assert e.value.cause == "live_day_mismatch"
+    clock.at = PRE_OPEN + timedelta(days=1)
+    turned, before, revision = bars.feature_read("2026-12-08", 0, 2**62)
+    assert turned == [] and before == 0 and revision == 2

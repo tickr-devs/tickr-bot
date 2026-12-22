@@ -5,6 +5,7 @@
   needs Face ID and whether it needs retraining; plus the rules across settings.
 - GET /settings/values: each schema setting's value in its owner's file as it is on disk now,
   with each file's SHA-256 (a later apply can refuse a draft made against an older file).
+  Owner `platform` is the config file with the owner's settings over it (tickr.overrides).
 - POST /settings/validate: a draft checked against the schema and the files now, with typed
   refusals and, per key, the change's effect. Nothing is written, journaled or applied here:
   apply, history and rollback are in api/settingsapply.py.
@@ -26,6 +27,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from tickr import config
 from tickr import settings_schema as schema
 from tickr.api.configview import toml_text
 from tickr.api.contract import (
@@ -64,6 +66,7 @@ class OwnerFile:
     shown: str  # relative to the bot's folder: the full path never leaves the API
     digest: str
     values: dict[str, Any]  # the whole file as dotted keys (rules may read keys outside it)
+    text: str  # what `digest` is of
 
 
 def load_schema(path: Path) -> tuple[Setting, ...]:
@@ -103,12 +106,13 @@ def read_owner(owner: str, config_file: Path, root: Path) -> OwnerFile:
     except ValueError:
         shown = path.name
     try:
-        raw = path.read_bytes()
-        values = schema.flatten(tomllib.loads(raw.decode("utf-8"), parse_float=Decimal))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raw = (config.effective(path, root) if owner == schema.PLATFORM else path.read_bytes())
+        text = raw.decode("utf-8")
+        values = schema.flatten(tomllib.loads(text, parse_float=Decimal))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, config.ConfigError) as exc:
         raise SettingsUnavailable(f"settings file {shown} unreadable: "
                                   f"{_cause(exc, path)}") from exc
-    return OwnerFile(owner, path, shown, hashlib.sha256(raw).hexdigest(), values)
+    return OwnerFile(owner, path, shown, hashlib.sha256(raw).hexdigest(), values, text)
 
 
 def schema_document(settings: tuple[Setting, ...]) -> SettingsSchemaV1:

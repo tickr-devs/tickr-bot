@@ -25,9 +25,12 @@ it, and the protection is the paired device token (remote port) plus that flag.
 Writes are atomic and journaled first. Under an exclusive lock (`<history>.lock`, refused at
 once when held: a concurrent edit), each file's digest must still be the one the draft was made
 against and each candidate file must load with the bot's own loaders (`_check_loads`); the
-history file records the version as `writing`, each file is replaced in one rename
-(its other lines and comments untouched), then the version is `done`. A writer that stopped in
-between is settled by the next one from the files' digests (`done`, `not_written`, `unknown`).
+history file records the version as `writing`, each file is replaced in one rename, then the
+version is `done`. A platform setting is written to the owner's settings over the config file
+(tickr.overrides), never to the config file itself; its digests are of the two together. A
+strategy setting is written to its strategy.toml, other lines and comments untouched. A writer
+that stopped in between is settled by the next one from the files' digests (`done`,
+`not_written`, `unknown`).
 """
 
 from __future__ import annotations
@@ -37,17 +40,14 @@ import hashlib
 import re
 import shutil
 import tempfile
-import tomllib
-import uuid
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from tickr import config
+from tickr import config, overrides
 from tickr import settings_schema as schema
 from tickr.api import contract
 from tickr.api.causes import safe_cause
@@ -90,7 +90,6 @@ from tickr.runtime.jobtimes import check_timings
 from tickr.settings_schema import Applies
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")  # SHA-256 in lowercase hex (protocol constant)
-_TABLE = re.compile(r"^\s*\[\s*([A-Za-z0-9_.\-]+)\s*\]\s*(#.*)?$")
 _APPLY_FIELDS = frozenset({"changes", "base", "biometric_confirmed"})
 _ROLLBACK_FIELDS = frozenset({"version", "base", "biometric_confirmed"})
 APPLY_SHAPE = ('body must be {"changes": [{"owner", "key", "value"}, ...], "base": [{"owner", '
@@ -235,8 +234,12 @@ def _locked(paths: SettingsPaths) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+def _digest(paths: SettingsPaths, owner: str) -> str:
+    """The digest of the owner's values now, as `read_owner` gives it (for the platform: the
+    config file with the owner's settings over it)."""
+    path = owner_path(owner, paths.config_file, paths.root)
+    raw = (config.effective(path, paths.root) if owner == schema.PLATFORM else path.read_bytes())
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _settle(paths: SettingsPaths,
@@ -248,10 +251,10 @@ def _settle(paths: SettingsPaths,
     found = set()
     for f in last.files:
         try:
-            now = _digest(owner_path(f.owner, paths.config_file, paths.root))
-        except OSError as exc:
-            raise SettingsUnavailable(f"settings file of {f.owner} unreadable: "
-                                      f"{type(exc).__name__}") from exc
+            now = _digest(paths, f.owner)
+        except (OSError, config.ConfigError) as exc:
+            cause = safe_cause(exc) if isinstance(exc, config.ConfigError) else type(exc).__name__
+            raise SettingsUnavailable(f"settings file of {f.owner} unreadable: {cause}") from exc
         found.add(SettingsVersionState.DONE if now == f.digest_after else
                   SettingsVersionState.NOT_WRITTEN if now == f.digest_before else
                   SettingsVersionState.UNKNOWN)
@@ -277,47 +280,12 @@ def _live_pending(versions: tuple[SettingsVersionV1, ...]) -> dict[tuple[str, st
 # ---------------------------------------------------------------- file edits
 
 
-def _toml_value(text: str) -> Any:
-    return tomllib.loads(f"v = {text}", parse_float=Decimal)["v"]
-
-
 def edited(text: str, key: str, value: str) -> str:
-    """`text` (a TOML file) with the one line of dotted `key` holding `value` instead, its
-    comment and every other line untouched. Refuses (SettingsUnavailable) a key that is not
-    exactly one `name = scalar` line of its table, and a result that parses to anything but the
-    old document with that one value replaced."""
-    table, _, name = key.rpartition(".")
-    line_of = re.compile(rf"^(\s*{re.escape(name)}\s*=\s*)([^#\s][^#]*?)(\s*(#.*)?)$")
-    lines = text.splitlines(keepends=True)
-    current: str | None = ""
-    hits: list[int] = []
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("[["):
-            current = None
-            continue
-        header = _TABLE.match(line)
-        if header:
-            current = header.group(1)
-            continue
-        if current == table and line_of.match(line.rstrip("\r\n")):
-            hits.append(i)
-    line = lines[hits[0]] if len(hits) == 1 else ""
-    body = line.rstrip("\r\n")
-    match = line_of.match(body)
-    if match is None:
-        raise SettingsUnavailable(f"{key}: not exactly one `{name} = value` line in [{table}]")
-    lines[hits[0]] = match.group(1) + value + match.group(3) + line[len(body):]
-    new = "".join(lines)
+    """`overrides.overlaid` for one key; SettingsUnavailable when it refuses the edit."""
     try:
-        before = schema.flatten(tomllib.loads(text, parse_float=Decimal))
-        after = schema.flatten(tomllib.loads(new, parse_float=Decimal))
-        expected = {**before, key: _toml_value(value)}
-    except tomllib.TOMLDecodeError as exc:
-        raise SettingsUnavailable(
-            f"{key}: the edited file does not parse ({type(exc).__name__})") from exc
-    if after != expected:
-        raise SettingsUnavailable(f"{key}: the edit would change more than its value")
-    return new
+        return overrides.overlaid(text, {key: value})
+    except overrides.OverridesRefused as exc:
+        raise SettingsUnavailable(safe_cause(exc)) from exc
 
 
 # ---------------------------------------------------------------- versions
@@ -329,7 +297,8 @@ class _Write:
     path: Path
     shown: str
     before: str
-    text: str
+    text: str  # the owner's values after this write: what the digest and the loaders read
+    stored: str  # what goes into `path`: `text`, or only the changed settings (overrides)
 
     @property
     def after(self) -> str:
@@ -352,7 +321,7 @@ def _commit(paths: SettingsPaths, versions: tuple[SettingsVersionV1, ...],
         return version
     try:
         for w in writes:
-            contract.write_atomic(w.path, w.text)
+            contract.write_atomic(w.path, w.stored)
     except OSError as exc:
         _settle(paths, (*earlier, version))
         raise SettingsUnavailable(f"settings file not written: {type(exc).__name__}") from exc
@@ -373,19 +342,37 @@ def _edited(paths: SettingsPaths, changes: list[SettingsVersionChangeV1]) -> lis
     writes: list[_Write] = []
     for owner in dict.fromkeys(c.owner for c in changes):
         found = read_owner(owner, paths.config_file, paths.root)
-        try:
-            text = found.path.read_text("utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            raise SettingsUnavailable(f"settings file {found.shown} unreadable: "
-                                      f"{type(exc).__name__}") from exc
-        if hashlib.sha256(text.encode("utf-8")).hexdigest() != found.digest:
-            raise ApplyRefused("conflict", f"{found.shown} changed while it was read: retry")
-        new = text
-        for c in changes:
-            if c.owner == owner:
-                new = edited(new, c.key, c.after)
-        writes.append(_Write(owner, found.path, found.shown, found.digest, new))
+        mine = {c.key: c.after for c in changes if c.owner == owner}
+        if owner == schema.PLATFORM:
+            path, text, stored = _over_config(paths, mine)
+        else:
+            path, text = found.path, found.text
+            for key, value in mine.items():
+                text = edited(text, key, value)
+            stored = text
+        writes.append(_Write(owner, path, found.shown, found.digest, text, stored))
     return writes
+
+
+def _over_config(paths: SettingsPaths, changes: Mapping[str, str]) -> tuple[Path, str, str]:
+    """Where a platform change is written, the config text every reader will then build, and what
+    goes into that file: the owner's settings over the config file (tickr.overrides), never the
+    config file itself, which a deploy replaces and the server mounts read-only. The text is
+    built from the file as it is read back, so its digest is the readers' whatever spelling a
+    value came in (`-0` reads back as `0`)."""
+    try:
+        base = paths.config_file.read_bytes()
+        path = overrides.location(base, paths.root)
+        if path is None:
+            raise SettingsUnavailable("the config file names no settings_overrides_file")
+        settings = overrides.bounds(base, paths.root)
+        present = overrides.parse(overrides.read(path), path.name, settings)
+        stored = overrides.text_of({**present, **changes})
+        text = overrides.overlaid(base.decode("utf-8"),
+                                  overrides.parse(stored.encode(), path.name, settings))
+    except (OSError, overrides.OverridesRefused) as exc:
+        raise SettingsUnavailable(f"owner settings unreadable: {safe_cause(exc)}") from exc
+    return path, text, stored
 
 
 def _check_promoted(paths: SettingsPaths, versions: tuple[SettingsVersionV1, ...],
@@ -410,26 +397,20 @@ def _refused_load(shown: str, exc: Exception, *names: str) -> ApplyRefused:
 
 def _check_loads(paths: SettingsPaths, writes: list[_Write]) -> None:
     """Load every candidate file with the bot's own loaders before anything is written: the
-    config file with `config.load` from a temp file beside it, a strategy file with
+    config file's new text with `config.loads`, a strategy file with
     `load_strategy` and `check_history` from a temp folder beside its folder. The config also
     meets the start-time bounds (`runtime.jobtimes.check_timings`, such as the session flatten of
     every slot), so the bot still starts on it. A value the schema passes but a loader refuses is
     refused here, with the loader's cause, and nothing is written or journaled."""
     platform = next((w for w in writes if w.owner == schema.PLATFORM), None)
     path = paths.config_file
-    candidate = path.with_name(f".{path.name}.candidate-{uuid.uuid4().hex}.toml")
     try:
-        if platform is None:
-            cfg = config.load(path)
-        else:
-            candidate.write_text(platform.text, "utf-8")
-            cfg = config.load(candidate)
+        cfg = (config.load(path, paths.root) if platform is None
+               else config.loads(platform.text.encode(), path, paths.root))
         check_timings(cfg)
     except (ValueError, OSError) as exc:
         shown = platform.shown if platform is not None else path.name
-        raise _refused_load(shown, exc, str(candidate), candidate.name) from exc
-    finally:
-        candidate.unlink(missing_ok=True)
+        raise _refused_load(shown, exc, str(path)) from exc
     for w in writes:
         if w.owner == schema.PLATFORM:
             continue
