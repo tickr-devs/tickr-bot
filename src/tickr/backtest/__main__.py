@@ -165,8 +165,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.step == "nightly":
             from datetime import UTC, datetime
 
-            from tickr.backtest.nightly import RAW, run_nightly
+            from tickr.backtest.nightly import RAW, refuse_unfit_settings, run_nightly
 
+            refuse_unfit_settings(cfg, settings, out, lambda: datetime.now(UTC))
             history = _history(cfg, settings, out / RAW)
             outcome = run_nightly(history, _calendar(cfg), cfg, settings,
                                   replay_settings.history_sessions, out, args.seed,

@@ -17,9 +17,9 @@ max_pool_per_day = 2000
 # Massive read of the [market_data] history_max_lookback_days calendar days before its end, about ten sessions); count;
 # read by backtest/fetch.py.
 minute_max_pages_per_run = 40
-# Symbols fetched together before their bar files are written (bounds memory; a rerun skips written symbols); count;
-# read by backtest/fetch.py.
-symbols_per_wave = 200
+# Symbols fetched together before their bar files are written (bounds memory: a wave's bars are all held, and the nightly
+# job shares a 2 GB server with the bot; a rerun skips written symbols); count; read by backtest/fetch.py.
+symbols_per_wave = 10
 # Failures of one market-data read in a row (no answer at all, or an HTTP 5xx) before the run refuses; the same read
 # is sent again after each earlier one. Reads only, never an order. Count; read by backtest/fetch.py (Steady).
 read_failures_in_a_row = 5
@@ -70,11 +70,17 @@ all_min_price_usd = 0.30
 # completed session; older pool days and the minute files only they used are dropped; count; read by
 # backtest/nightly.py.
 nightly_window_sessions = 60
-# Most missing sessions one night adds; more (a long gap) is refused, run fetch-all instead; count; read by
-# backtest/nightly.py.
+# Sessions a folder starts with when the nightly job finds none and no seed (at most nightly_window_sessions; it then
+# grows to the window by one session a night). At least [api] lab_replay_sessions of bot.toml, so the Lab's "replay the
+# last days" is complete (the job refuses to run otherwise); count; read by backtest/nightly.py.
+nightly_start_sessions = 20
+# Sessions the nightly job adds before it swaps the result in (bounds what an interrupted night loses and how many daily
+# bars it holds in memory); a longer gap is closed in several such steps; count; read by backtest/nightly.py.
 nightly_max_new_sessions = 3
-# Free disk space the data volume must have before a night starts, megabytes; read by backtest/nightly.py.
+# Free disk space the data volume must have before a night starts and before each of its reads, megabytes; a night that
+# reaches it stops and gives its unfinished step's space back. Must be above [runtime] min_free_disk_mb of bot.toml, or
+# the job could keep the bot from starting (it refuses to run otherwise); read by backtest/nightly.py.
 nightly_min_free_disk_mb = 5000
-# A night stops (and keeps the old data) this many minutes before the next session's pre-market open (the bot's
+# A night stops (and keeps its finished steps) this many minutes before the next session's pre-market open (the bot's
 # start), so it never shares the CPU, the disk or the network with the bot; minutes; read by backtest/nightly.py.
 nightly_stop_minutes_before_open = 120

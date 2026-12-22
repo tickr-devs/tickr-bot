@@ -3,6 +3,7 @@ server image runs its jobs in /app/data) still reads the ones beside the --confi
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -104,3 +105,21 @@ def test_research_reads_the_replay_settings_beside_its_config(tmp_path, monkeypa
                               "--decisions", str(tmp_path / "decisions.jsonl")])
     assert code == 2 and "stop here" in capsys.readouterr().err
     assert seen == [ROOT / "config" / "replay.toml"]
+
+
+@pytest.mark.parametrize(("line", "unfit", "cause"), [
+    ("nightly_start_sessions = 20", "nightly_start_sessions = 1", "lab_replay_sessions"),
+    ("nightly_min_free_disk_mb = 5000", "nightly_min_free_disk_mb = 1", "min_free_disk_mb"),
+])
+def test_nightly_refuses_settings_that_do_not_fit_the_bot_before_any_source(
+        tmp_path, monkeypatch, capsys, line, unfit, cause):
+    monkeypatch.setattr(backtest_cli, "_history", lambda *_a: pytest.fail("a source was built"))
+    shipped = (ROOT / "config" / "backtest.toml").read_text("utf-8")
+    assert line in shipped
+    settings = tmp_path / "backtest.toml"
+    settings.write_text(shipped.replace(line, unfit), "utf-8")
+    out = tmp_path / "nightly"
+    code = backtest_cli.main(["--config", str(ROOT / "config" / "bot.toml"),
+                              "--settings", str(settings), "nightly", "--out", str(out)])
+    assert code == 2 and f"does not fit {cause}" in capsys.readouterr().err
+    assert f"does not fit {cause}" in json.loads((out / "nightly.json").read_text())["cause"]

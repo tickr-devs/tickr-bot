@@ -615,7 +615,8 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   {days, day}, `no_bot_run` {days, way (`before` or `after`), day}, `operator_stopped`;
 - jobs: `no_database`, `database_unreadable` {error}, `no_backup`, `nightly_never_ran`,
   `nightly_file_unreadable` {error}; the nightly fetch's own refusals `nightly_in_session`,
-  `nightly_low_disk` {free_mb, min_mb}, `nightly_no_pool`, `nightly_pool_empty`,
+  `nightly_low_disk` {free_mb, min_mb}, `nightly_settings_unfit` {setting, value, other, limit},
+  `nightly_no_pool`, `nightly_pool_empty`,
   `nightly_too_many_missing` {count, day, max}, `nightly_no_session_ahead` {days, day},
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`
@@ -1402,8 +1403,10 @@ reads and writes nothing for it.
   as null.
 - `nightly_fetch`: the nightly backtest-data refresh's last outcome, from its `nightly.json`
   (docs/backtest.md, "Nightly"): `finished_at`, `last_day` (where the Lab's data now ends),
-  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped (the
-  data then stays as it was). All null with `cause` when it never ran or the file is unreadable.
+  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped.
+  A cause can come with finished steps, which are kept: `last_day` and `new_sessions` then say how
+  far the data got, and are null and 0 when the data stays as it was. All null with `cause` when
+  it never ran or the file is unreadable.
   `launchd` lists it as `nightly-fetch`.
 
 ### GET /system (read-only)

@@ -38,6 +38,7 @@ KEYS = frozenset({
     "liquid_min_price_usd",
     "all_min_price_usd",
     "nightly_window_sessions",
+    "nightly_start_sessions",
     "nightly_max_new_sessions",
     "nightly_min_free_disk_mb",
     "nightly_stop_minutes_before_open",
@@ -67,6 +68,7 @@ class BacktestSettings:
     liquid_min_price_usd: Decimal
     all_min_price_usd: Decimal
     nightly_window_sessions: int
+    nightly_start_sessions: int
     nightly_max_new_sessions: int
     nightly_min_free_disk_mb: int
     nightly_stop_minutes_before_open: int
@@ -97,6 +99,11 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
     confidence = _number("confidence_percent", table["confidence_percent"])
     if confidence >= 100:
         raise BacktestError("[backtest] confidence_percent must be below 100")
+    window = _count("nightly_window_sessions", table["nightly_window_sessions"], 1)
+    start = _count("nightly_start_sessions", table["nightly_start_sessions"], 1)
+    if start > window:
+        raise BacktestError("[backtest] nightly_start_sessions must not be above "
+                            "nightly_window_sessions")
     return BacktestSettings(
         gainer_change_percent=_number("gainer_change_percent", table["gainer_change_percent"]),
         max_pool_per_day=_count("max_pool_per_day", table["max_pool_per_day"], 1),
@@ -122,8 +129,8 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
         liquid_top_count=_count("liquid_top_count", table["liquid_top_count"], 1),
         liquid_min_price_usd=_number("liquid_min_price_usd", table["liquid_min_price_usd"]),
         all_min_price_usd=_number("all_min_price_usd", table["all_min_price_usd"]),
-        nightly_window_sessions=_count("nightly_window_sessions",
-                                       table["nightly_window_sessions"], 1),
+        nightly_window_sessions=window,
+        nightly_start_sessions=start,
         nightly_max_new_sessions=_count("nightly_max_new_sessions",
                                         table["nightly_max_new_sessions"], 1),
         nightly_min_free_disk_mb=_count("nightly_min_free_disk_mb",

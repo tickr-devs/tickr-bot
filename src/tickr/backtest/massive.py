@@ -205,7 +205,10 @@ class MassiveHistory:
             raise ValueError(f"end must be an aware New York midnight, got {end!r}")
         wanted = set(symbols)
         out: list[DailyBar] = []
-        for day in self._sessions_before(end.astimezone(NEW_YORK).date(), count):
+        days = self._sessions_before(end.astimezone(NEW_YORK).date(), count)
+        # The next chunk of symbols asks for the same days; older windows are not kept in memory.
+        self._grouped = {day: self._grouped[day] for day in days if day in self._grouped}
+        for day in days:
             out.extend(b for b in self._grouped_day(day) if b.symbol in wanted)
         return out
 
