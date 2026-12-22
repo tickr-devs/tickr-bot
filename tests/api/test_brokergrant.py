@@ -21,6 +21,7 @@ RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker
 PRIVATE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 KEY = signin.load_key(PRIVATE.public_key().public_bytes(
     serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode())
+ENVELOPE = "e" * 43
 OTHER = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
 
@@ -41,6 +42,8 @@ def _claims(action: str = "create", **extra) -> dict:
               "exp": IAT + 60, "jti": "g-1"}
     if action in ("create", "select", "remove"):
         claims["generation"] = 3
+    if action == "create":
+        claims["envelope"] = ENVELOPE
     if action == "select":
         claims["attempt"] = "att-1"
     if action == "remove":
@@ -58,6 +61,7 @@ def test_each_action_reads_its_own_claims():
     assert (created.owner, created.action, created.environment, created.generation,
             created.attempt, created.mode, created.jti) == (
         "1", Action.CREATE, "sandbox", 3, None, None, "g-1")
+    assert created.envelope == ENVELOPE
     assert created.expires_at == NOW + timedelta(seconds=60)
     assert _check(_claims("create", generation=None)).generation is None  # first key
     assert _check(_claims("select"), Action.SELECT).attempt == "att-1"
@@ -76,6 +80,9 @@ def test_each_action_reads_its_own_claims():
     (_claims("create"), Action.REMOVE, "not for remove"),
     (_claims("read"), Action.CREATE, "not for create"),
     (_claims(environment="paper"), Action.CREATE, "environment"),
+    (_claims(envelope=...), Action.CREATE, "sealed key"),
+    (_claims(envelope="e" * 44), Action.CREATE, "sealed key"),
+    (_claims("remove", envelope=ENVELOPE), Action.REMOVE, "no envelope"),
     (_claims(generation=...), Action.CREATE, "generation"),
     (_claims(generation=0), Action.CREATE, "generation"),
     (_claims(generation=True), Action.CREATE, "generation"),

@@ -1,0 +1,54 @@
+# Broker keys entered on the site
+
+How a broker key typed on tickr.bot reaches the bot without any process the internet can reach
+ever holding it. Nothing here is switched on: `credential_state_file` is empty in every
+environment, and today's keys come from the bot's env file.
+
+## Who holds what
+
+| Process | Reachable from the internet | Holds |
+|---|---|---|
+| The page in the owner's browser | – | The key while it is typed; the worker's public key, pinned in the site's release |
+| API | yes | The sealed envelope while it relays it; what `GET /broker` shows |
+| tickr-auth | yes | The key that signs broker grants |
+| Credentials worker | no | Its private key; the candidate in memory; write access to the broker keys' store |
+| Bot, start checks | no | The active key |
+
+## One change, step by step
+
+1. The page seals the key pair to the worker's public key (`broker/keyentry.py`). The public key
+   is pinned in the site's release and never read from the API: an API that could name the key
+   could name its own and read what is sealed to it.
+2. The owner confirms with a fresh passkey. tickr-auth signs a broker grant for one action,
+   environment and key generation; for a new key it also names the envelope's digest.
+3. The API relays envelope and grant to the worker. It decides nothing about them.
+4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
+   starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
+5. The owner picks the account by a one-use handle, with a grant for that.
+6. The worker writes the change as pending, which stops entries, stores the key, and commits the
+   new generation once a restarted bot reads the chosen account with it.
+
+## What each part stops
+
+| If | Then |
+|---|---|
+| The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). |
+| Someone seals their own key to the public key | No grant names it, so it is never opened. |
+| An envelope is sent for another owner, environment or generation | It does not open: they are its OAEP label. |
+| The grant key is stolen | The thief can make the worker check a key of theirs. Production still needs the owner authorization file, which names the account. |
+| The site's release is changed | The page can read what is typed. Nothing on the server can prevent this; the release is deployed from the owner's machine only. |
+
+## The envelope
+
+- Plain text: JSON with exactly `app_key` and `app_secret`.
+- RSA-OAEP, SHA-256 for both hash and MGF1, a key of 3072 bits or more.
+- Label (UTF-8 lines, no trailing newline): `tickr-broker-key/v1`, the owner's account id, the
+  environment, the active generation the page showed (`none` for the first key).
+- Sent as standard base64. The grant's `envelope` is base64url SHA-256 of that text, unpadded.
+
+## Not yet done
+
+The worker process and its socket, where it stores the key and its private key on the server, the
+broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
+`GET /broker`, the restart that applies a key, and the page itself. Before any of it is switched
+on, the whole path gets a security review of its own.

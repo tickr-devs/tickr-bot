@@ -69,3 +69,4 @@ code has an adapter for).
 
 Broker keys and tokens live only in processes that no one can reach from the internet: the bot,
 its start checks and the credentials worker. The API and the sign-in service hold none.
+How a key entered on the site gets there: `docs/broker-keys.md`.

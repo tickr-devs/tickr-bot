@@ -12,6 +12,8 @@ signature and checks every claim itself:
 - `environment`: one the bot has in config;
 - `generation`: the active key generation the owner saw (null = no key yet); required for
   every action that changes something, so a grant for an old view of the key does nothing;
+- `envelope`: the digest of the sealed key a `create` sends (only on create,
+  `broker/keyentry.py`), so whoever relays the request cannot put another key in its place;
 - `attempt`: the enrollment attempt a `select` chooses from (only on select);
 - `mode`: now | when_flat (only on remove).
 
@@ -21,6 +23,7 @@ is a `BrokerGrantRefused` with one cause that names a claim, never the grant its
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -30,7 +33,8 @@ from tickr.api import signin
 TYPE = "tickr-broker+jwt"  # the header `typ` only a broker grant carries
 SCOPE = "broker"  # the whole `scope` claim of a broker grant
 CLAIMS = frozenset({"iss", "aud", "sub", "scope", "action", "environment", "iat", "exp", "jti",
-                    "generation", "attempt", "mode"})
+                    "generation", "envelope", "attempt", "mode"})
+DIGEST = re.compile(r"[A-Za-z0-9_-]{43}")  # base64url of 32 bytes, no padding
 
 
 class BrokerGrantRefused(Exception):
@@ -74,6 +78,7 @@ class BrokerGrant:
     action: Action
     environment: str
     generation: int | None  # None: no key was active when the owner looked (or a read)
+    envelope: str | None  # create only: the digest of the sealed key
     attempt: str | None  # select only
     mode: RemoveMode | None  # remove only
     jti: str
@@ -112,7 +117,8 @@ def check(token: str, key: signin.PublicKey, rules: Rules, action: Action,
     if not isinstance(environment, str) or environment not in rules.environments:
         raise BrokerGrantRefused("the grant is for an environment this bot does not have")
     return BrokerGrant(owner, action, environment, _generation(claims, action),
-                       _attempt(claims, action), _mode(claims, action), jti, expires_at)
+                       _envelope(claims, action), _attempt(claims, action),
+                       _mode(claims, action), jti, expires_at)
 
 
 def jti_digest(jti: str) -> str:
@@ -132,6 +138,17 @@ def _generation(claims: dict, action: Action) -> int | None:
         return None
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise BrokerGrantRefused("the grant's generation is not a positive whole number")
+    return value
+
+
+def _envelope(claims: dict, action: Action) -> str | None:
+    if action is not Action.CREATE:
+        if "envelope" in claims:
+            raise BrokerGrantRefused(f"a {action.value} grant names no envelope")
+        return None
+    value = claims.get("envelope")
+    if not isinstance(value, str) or not DIGEST.fullmatch(value):
+        raise BrokerGrantRefused("the grant does not name the sealed key it is for")
     return value
 
 
