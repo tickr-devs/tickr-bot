@@ -5,7 +5,8 @@ a strategy (hard rule 8) it receives data and returns a `strategy.base.Decision`
 tagged `STRATEGY` and the version it is given (the bundles it scores with); it never sends an
 order and never loosens platform risk: admission, the stop and the flatten stay the platform's.
 
-The rules are the ones the training's evaluation reads (entries fixed, exits on top of them):
+The rules are the ones the training's evaluation reads (its fixed entry, exits on top of it);
+they are not decided live rules, and the kept models answer the evaluation's objectives:
 
 - ENTRY. ENT = the product of the entry heads' probabilities (`[model] entry_heads`, in the
   evaluation p_enthit x p_entup). A symbol enters at its FIRST minute of the day with
@@ -16,7 +17,8 @@ The rules are the ones the training's evaluation reads (entries fixed, exits on 
   platform's sizing limits (`SizingLimits`) and the day's loss room.
 - EXIT. A held symbol exits (the whole position) at the first minute with the exit head's
   probability (`[model] exit_head`, in the evaluation p_exdn) >= `[model] exit_level`. Its stop
-  and the flatten stay the platform's and keep their priority.
+  and the flatten stay the platform's: at the same instant they win over this exit, and the
+  platform never sends a second sell while one is outstanding.
 - A level that is not set yet (empty text: the evaluation has not fixed it) refuses with
   `level_unset`: no symbol enters, and a held one HOLDs under its stop with that reason.
 - A symbol without a score at the minute (the feature path refused its row, or the training's
