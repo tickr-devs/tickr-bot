@@ -14,14 +14,15 @@ A snapshot never enrolls anyone. Enrollment is its own explicit operation, asked
 own socket (`syncsocket.EnrollServer`) in two steps. `challenge` issues one operator challenge
 (auth/enrollgrant.py) for a recipient that has no claim and no challenge out. `enroll` takes
 the operator's signed grant for it: one write transaction refuses a recipient that already has
-a claim, consumes the grant's challenge (it must be pending, unexpired and asked for this
-deployment and recipient), renders the snapshot, and records a new claim with its revision, the
-operator's reservation and the grant's digest; the claim is committed before the answer is
-sent. The answer {"format", "deployment", "recipient", "claim", "snapshot"} is bound to the
-deployment and recipient it was asked for and, through its snapshot, to this store's
-generation. A lost answer leaves the claim in place: the recipient is never given a second
-first-use authorization, and gets back through recovery instead. A refused grant consumes
-nothing; a crash before the commit leaves the challenge to expire.
+a claim, consumes the grant's challenge (it must be pending, unexpired, asked for this
+deployment and recipient, and the grant must carry its exact server-issued expiry), renders the
+snapshot, and records a new claim with its revision, the operator's reservation and the grant's
+digest; the claim is committed before the answer is sent. The answer {"format", "deployment",
+"recipient", "claim", "snapshot"} is bound to the deployment and recipient it was asked for
+and, through its snapshot, to this store's generation. A lost answer leaves the claim in
+place: the recipient is never given a second first-use authorization, and gets back through
+recovery instead. A refused grant consumes nothing; a crash before the commit leaves the
+challenge to expire.
 """
 
 from __future__ import annotations

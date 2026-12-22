@@ -12,9 +12,10 @@ nothing secret is printed.
 
 `auth-sync-enroll --challenge` asks tickr-auth for one operator challenge and prints it with its
 expiry as one JSON line (not secret: the operator signs a grant for it on the operator's own
-machine). `auth-sync-enroll --grant <grant>` then sends that grant, once, for this API's
+machine). `auth-sync-enroll --grant-stdin` then reads that grant from standard input (never an
+argument, so it stays out of process lists and command records), sends it once for this API's
 enrollment and installs its snapshot as the first authority checkpoint (api/authprovision.py
-`enroll`). It prints only the outcome and tickr-auth's claim id (not secret), and each refusal
+`enroll`). It prints only the outcome and the SHA-256 of tickr-auth's claim id, and each refusal
 says what it did to the claim: nothing spent (run it again once the cause is fixed), possibly
 or certainly spent (never run it again; resolve it through recovery, docs/auth.md), or
 `checkpoint_not_durable` (installed: check the file and sync its folder).
@@ -35,6 +36,7 @@ deploy the release's compose.yaml again (docs/deploy-server.md).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -196,16 +198,23 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
 
 
 AUTH_SYNC_ENROLL = "auth-sync-enroll"
+
+
+def _digest(claim: str | None) -> str:
+    """The claim id's SHA-256 (hex): what the operator compares, never the claim itself."""
+    return hashlib.sha256((claim or "").encode("ascii")).hexdigest()
+
 def _claim_advice(exc: authprovision.ProvisionRefused) -> str:
     """What the operator does next, by what the refusal did to tickr-auth's claim."""
     if exc.cause == authprovision.NOT_DURABLE:
-        return (f"The checkpoint is installed under claim {exc.claim}, but its folder was not "
-                "synced: check the file is there and sync the folder. Do not run this again.")
+        return (f"The checkpoint is installed under claim sha256 {_digest(exc.claim)}, but "
+                "its folder was not synced: check the file is there and sync the folder. Do "
+                "not run this again.")
     if exc.claim_state == authprovision.UNTOUCHED:
         return "No claim was spent; fix the cause and run it again."
     if exc.claim is not None:
-        return (f"tickr-auth spent claim {exc.claim} on this request. Do not run this again: "
-                "resolve it through recovery (docs/auth.md).")
+        return (f"tickr-auth spent claim sha256 {_digest(exc.claim)} on this request. Do not "
+                "run this again: resolve it through recovery (docs/auth.md).")
     if exc.claim_state == authprovision.SPENT:
         return ("tickr-auth already holds a claim for this API from an earlier request. Do not "
                 "run this again: resolve it through recovery (docs/auth.md).")
@@ -235,7 +244,7 @@ def auth_sync_enroll(settings: ApiSettings, grant: str) -> int:
         print(_claim_advice(exc), file=sys.stderr)
         return 1
     print(f"auth-sync-enroll: installed checkpoint revision {enrolled.checkpoint.revision} "
-          f"(claim {enrolled.claim}); the API applies it on its next use.")
+          f"(claim sha256 {_digest(enrolled.claim)}); the API applies it on its next use.")
     return 0
 
 
@@ -255,7 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     enrolling = parser.add_mutually_exclusive_group()
     enrolling.add_argument("--challenge", action="store_true",
                            help="ask tickr-auth for an operator challenge (auth-sync-enroll)")
-    enrolling.add_argument("--grant", help="the operator's signed grant (auth-sync-enroll)")
+    enrolling.add_argument("--grant-stdin", action="store_true",
+                           help="read the operator's signed grant from standard input, one "
+                                "line (auth-sync-enroll); never a command-line argument")
     parser.add_argument("--day", type=date.fromisoformat,
                         help="the past New York date to build (build-day, run by the API)")
     parser.add_argument("--today", type=date.fromisoformat,
@@ -264,9 +275,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == BUILD_DAY and (args.day is None or args.today is None
                                       or args.day >= args.today):
         parser.error(f"{BUILD_DAY} needs --day before --today")
-    if (args.command == AUTH_SYNC_ENROLL) != (args.challenge or args.grant is not None):
-        parser.error(f"{AUTH_SYNC_ENROLL} takes exactly one of --challenge or --grant, and "
-                     "only it")
+    if (args.command == AUTH_SYNC_ENROLL) != (args.challenge or args.grant_stdin):
+        parser.error(f"{AUTH_SYNC_ENROLL} takes exactly one of --challenge or --grant-stdin, "
+                     "and only it")
     if args.command in ("pair", "revoke") and (args.name is None or not valid_name(args.name)):
         parser.error(f"{args.command} needs --name: letters, digits, space, dot, dash and "
                      "underscore, starting and ending with a letter or digit")
@@ -288,7 +299,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == AUTH_SYNC_ENROLL:
             if args.challenge:
                 return auth_sync_challenge(settings)
-            return auth_sync_enroll(settings, args.grant)
+            return auth_sync_enroll(settings, sys.stdin.readline().strip())
     except ReservedName as exc:
         print(f"{exc}.", file=sys.stderr)
         return 2

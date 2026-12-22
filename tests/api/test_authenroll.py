@@ -5,6 +5,7 @@ deployment and recipient, and every refusal says what it did to the claim."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import socket
@@ -27,6 +28,7 @@ DEPLOYMENT = "0123456789abcdef0123456789abcdef"
 CLAIM = "fedcba9876543210fedcba9876543210"
 GRANT = "eyJ2IjoxfQ.c2lnbmF0dXJl"  # shaped like a grant; tickr-auth (a stand-in here) checks it
 CHALLENGE = "A" * 43
+CLAIM_SHA = hashlib.sha256(CLAIM.encode()).hexdigest()
 ROOT = Path(__file__).parents[2]
 
 
@@ -246,9 +248,9 @@ def test_the_command_says_whether_the_claim_may_be_spent(enrolling, monkeypatch,
         (authprovision.ProvisionRefused("issuer_already_enrolled",
                                         claim_state=authprovision.SPENT), "already holds a claim"),
         (authprovision.ProvisionRefused(authprovision.FLOOR_AHEAD, CLAIM),
-         f"spent claim {CLAIM}"),
+         f"spent claim sha256 {CLAIM_SHA}"),
         (authprovision.ProvisionRefused(authprovision.NOT_DURABLE, CLAIM),
-         "installed under claim " + CLAIM),
+         "installed under claim sha256 " + CLAIM_SHA),
     ]
     for exc, said in refusals:
         def refuse(settings, grant, exc=exc):
@@ -256,7 +258,7 @@ def test_the_command_says_whether_the_claim_may_be_spent(enrolling, monkeypatch,
         monkeypatch.setattr(authprovision, "enroll", refuse)
         assert cli.auth_sync_enroll(enrolling, GRANT) == 1
         err = capsys.readouterr().err
-        assert exc.cause in err and said in err
+        assert exc.cause in err and said in err and CLAIM not in err
         assert ("recovery" in err) == (exc.claim_state != authprovision.UNTOUCHED
                                        and exc.cause != authprovision.NOT_DURABLE)
     monkeypatch.undo()
@@ -264,7 +266,8 @@ def test_the_command_says_whether_the_claim_may_be_spent(enrolling, monkeypatch,
     monkeypatch.setattr(authprovision, "enroll",
                         lambda settings, grant: real(settings, grant, Issuer(answer())))
     assert cli.auth_sync_enroll(enrolling, GRANT) == 0
-    assert CLAIM in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert CLAIM_SHA in out and CLAIM not in out
 
 
 def test_a_request_with_a_real_deployment_and_the_longest_grant_fits_tickr_auth_s_limit():
@@ -339,3 +342,18 @@ def test_the_challenge_command_prints_only_the_challenge_and_its_expiry(enrollin
     monkeypatch.setattr(authprovision, "challenge", refuse)
     assert cli.auth_sync_challenge(enrolling) == 1
     assert "issuer_challenge_pending" in capsys.readouterr().err
+
+
+def test_the_grant_is_read_from_standard_input_never_an_argument(enrolling, monkeypatch):
+    import io
+    got: list[str] = []
+    monkeypatch.setattr(cli, "config_module", type("C", (), {"load": staticmethod(lambda p: None)}))
+    monkeypatch.setattr(cli, "settings_from_config", lambda cfg, path: enrolling)
+    monkeypatch.setattr(cli, "auth_sync_enroll", lambda settings, grant: got.append(grant) or 0)
+    monkeypatch.setattr("sys.stdin", io.StringIO(GRANT + "\n"))
+    assert cli.main([cli.AUTH_SYNC_ENROLL, "--grant-stdin"]) == 0
+    assert got == [GRANT]
+    for argv in ([cli.AUTH_SYNC_ENROLL], [cli.AUTH_SYNC_ENROLL, "--grant", GRANT],
+                 ["serve", "--challenge"]):
+        with pytest.raises(SystemExit):
+            cli.main(argv)

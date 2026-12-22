@@ -36,7 +36,7 @@ def challenge_request(deployment=DEPLOYMENT, recipient="api", **extra) -> bytes:
 def grant_for(challenge: str, key=OPERATOR, **changes) -> str:
     payload = {"v": enrollgrant.GRANT_VERSION, "purpose": enrollgrant.PURPOSE,
                "deployment": DEPLOYMENT, "recipient": "api", "reservation": RESERVATION,
-               "challenge": challenge, "expires_at": int(NOW.timestamp()) + 60, **changes}
+               "challenge": challenge, "expires_at": int(NOW.timestamp()) + 120, **changes}
     return enrollgrant.sign(payload, key)
 
 
@@ -285,7 +285,8 @@ def flipped(grant: str) -> str:
     (lambda c: grant_for(c, purpose="tickr-live-on"), enrollgrant.BAD_GRANT),
     (lambda c: grant_for(c, v=True), enrollgrant.BAD_GRANT),
     (lambda c: grant_for(c, reservation="AB" * 16), enrollgrant.BAD_GRANT),
-    (lambda c: grant_for(c, expires_at=float(NOW.timestamp() + 60)), enrollgrant.BAD_GRANT),
+    (lambda c: grant_for(c, expires_at=float(NOW.timestamp() + 120)), enrollgrant.BAD_GRANT),
+    (lambda c: grant_for(c, expires_at=int(NOW.timestamp()) + 119), syncsocket.NO_CHALLENGE),
     (lambda c: grant_for(c, deployment="d2" * 16), enrollgrant.WRONG_DEPLOYMENT),
     (lambda c: grant_for(c, recipient="web"), enrollgrant.WRONG_RECIPIENT),
     (lambda c: grant_for(c, expires_at=int(NOW.timestamp())), enrollgrant.GRANT_EXPIRED),
@@ -314,10 +315,10 @@ def test_one_challenge_at_a_time_and_an_expired_one_never_enrolls(servers):
     assert second["challenge"] != first
     assert store.read().db.execute("SELECT COUNT(*) FROM enroll_challenges").fetchone() == (1,)
     assert "claim" in ask(enroll, request(grant_for(second["challenge"],
-                                                    expires_at=int(later) + 60)))
+                                                    expires_at=second["expires_at"])))
 
 
-def test_a_grant_cannot_outlive_its_challenge(servers):
+def test_a_grant_must_carry_its_challenge_s_exact_expiry(servers):
     enroll, _, store = servers
     enroll.rules = replace(enroll.rules, enroll_challenge_seconds=30)
     issued = ask(enroll, challenge_request())["challenge"]
@@ -344,7 +345,7 @@ def test_a_store_restored_to_before_the_challenge_refuses_the_grant(servers, cfg
 def test_two_grants_for_one_challenge_enroll_once(servers):
     enroll, _, store = servers
     issued = ask(enroll, challenge_request())["challenge"]
-    one, two = grant_for(issued), grant_for(issued, expires_at=int(NOW.timestamp()) + 90)
+    one, two = grant_for(issued), grant_for(issued, reservation="cd" * 16)
     assert "claim" in ask(enroll, request(one))
     assert ask(enroll, request(two))["refused"] == syncsocket.ALREADY_ENROLLED
 
@@ -353,7 +354,7 @@ def test_concurrent_grants_for_one_challenge_enroll_once(setup):
     store, _ = setup
     issued = sync.challenge(store, DEPLOYMENT, "api", 120, NOW)["challenge"]
     key = enrollgrant.load_public_key(PUBLIC)
-    texts = [grant_for(issued, expires_at=int(NOW.timestamp()) + 30 + n) for n in range(4)]
+    texts = [grant_for(issued, reservation=f"{n:02x}" * 16) for n in range(4)]
     outcomes: list[str] = []
 
     def run(text):

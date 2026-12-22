@@ -537,11 +537,11 @@ class Ceremony:
     def take_enroll_challenge(self, digest: str, recipient: str, deployment: str,
                               not_after: int, now: int) -> bool:
         """Consume the challenge `digest` when it was asked for this recipient and deployment,
-        is unexpired at `now` and expires no earlier than `not_after` (the grant's own
-        expiry); False, with nothing removed, otherwise."""
+        is unexpired at `now` and its stored expiry is exactly `not_after` (the grant carries
+        the server-issued expiry, never its own); False, with nothing removed, otherwise."""
         return self.db.execute(
             "DELETE FROM enroll_challenges WHERE digest = ? AND recipient = ? AND "
-            "deployment = ? AND expires_at > ? AND expires_at >= ? RETURNING digest",
+            "deployment = ? AND expires_at > ? AND expires_at = ? RETURNING digest",
             (digest, recipient, deployment, now, not_after)).fetchone() is not None
 
     def newest_events(self) -> list[Event]:

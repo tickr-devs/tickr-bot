@@ -293,8 +293,8 @@ the logical recipient (`[sync] recipient`, `api`: Paper and Live share it).
    signature is checked before any claim is read (`bad_signature`, `bad_grant`), then the
    deployment, recipient and expiry (later than now, at most `enroll_challenge_seconds` ahead:
    `grant_expired`). One write transaction refuses a recipient that already has a claim,
-   consumes the challenge (pending, unexpired, of this deployment and recipient and expiring no
-   earlier than the grant, else `no_challenge`), renders the snapshot and records the claim with
+   consumes the challenge (pending, unexpired, of this deployment and recipient, with the grant
+   carrying its exact server-issued expiry, else `no_challenge`), renders the snapshot and records the claim with
    the reservation and the grant's digest (table `enrollments`, never changed or removed), and
    commits before the answer `{"format": "tickr-auth-enrollment-v1", "deployment", "recipient",
    "claim", "snapshot"}` is sent. A refused grant consumes nothing; a lost answer leaves the
@@ -303,8 +303,8 @@ the logical recipient (`[sync] recipient`, `api`: Paper and Live share it).
    finds no pending challenge.
 
 On the API's side, `python -m tickr.api auth-sync-enroll --challenge` (`authprovision.challenge`)
-prints the challenge and its expiry as one JSON line, and `auth-sync-enroll --grant <grant>`
-(`authprovision.enroll`) sends the grant once over `[api] auth_sync_enroll_socket` (the same
+prints the challenge and its expiry as one JSON line, and `auth-sync-enroll --grant-stdin`
+(`authprovision.enroll`) reads the grant from standard input (never an argument) and sends it once over `[api] auth_sync_enroll_socket` (the same
 folder, peer uid and deadline as `auth_sync_socket`; `auth_sync_deployment` and
 `auth_sync_recipient` equal tickr-auth's). Neither asks anything while sync is off, no
 deployment id is installed (`no_deployment`) or a file is at the checkpoint's path
