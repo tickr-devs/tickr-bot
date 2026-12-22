@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from tickr.api import contract, symbols
+from tickr.api import contract, flow, symbols
+from tickr.data.base import ScreenerKind
 from tickr.data.capture import CaptureWriter
 from tickr.observers.loader import read_values
 from tickr.observers.log import DecisionLog
@@ -15,7 +17,7 @@ from tickr.research.records import Admission
 from tickr.strategy.base import Verdict
 
 from .test_decisions import BAR, DAY, FAIL, PASS, _cfg, _get, _serve, _write
-from .test_flow import _capture, _watch
+from .test_flow import _capture, _row, _watch
 from .test_server import doc, request
 
 STARTED = BAR - timedelta(minutes=5)
@@ -340,3 +342,73 @@ def test_a_discovery_file_it_cannot_stat_is_a_503_without_its_path(api, cfg, mon
     for leaked in (str(cfg.root), "discovery.jsonl", "Permission denied", "Errno"):
         assert leaked not in payload.decode()
     assert "PermissionError" in doc(payload)["cause"]
+
+
+def test_flow_shows_the_universe_outcome_recorded_that_day(api, cfg):
+    """A past day's chips say what the bot decided that day, not what today's allowed lists
+    would: SPY passed then, ABCD was refused then, EFGH has no record and is judged here."""
+    _capture(cfg)
+    _discovery(cfg,
+               _pass(0, listed=("ABCD", "SPY"), candidates=("SPY",)),
+               _pass(5, listed=("SPY",), candidates=("SPY",), rejections=(
+                   _refused("ABCD", "screener", "EXCHANGE_NOT_ALLOWED", "OTC", "NSQ"),
+                   _refused("WXYZ", "snapshot", "QUOTE_STALE", "7.2s", "<= 5.0s"))))
+    api.clock.now += timedelta(days=1)
+    body = _get(api, f"/flow?date={DAY.isoformat()}", "flow-v1")
+    chips = {c["symbol"]: c for c in body["chips"]}
+    assert {s: c["excluded_cause"] for s, c in chips.items()} == {
+        "ABCD": "EXCHANGE_NOT_ALLOWED: OTC", "SPY": None, "EFGH": None, "WXYZ": None}
+    assert chips["ABCD"]["excluded_cause_codes"] == [
+        {"code": "universe_exchange", "params": {"measured": "OTC"}}]
+    universe = next(s for s in body["stages"] if s["stage"] == "universe")
+    assert universe["symbols"] == ["EFGH", "SPY", "WXYZ"]
+
+
+def test_flow_takes_no_record_older_than_the_symbols_latest_row(api, cfg):
+    """An earlier pass recorded all three as passed. The latest pass lists EFGH under ABCD's
+    instrument, and its record names ABCD only: EFGH keeps the conflict judged here. SPY's
+    latest pass has no record yet."""
+    writer = CaptureWriter.from_config(cfg, "massive")
+    first, latest = STARTED, STARTED + timedelta(minutes=5)
+    gainers = ScreenerKind.GAINERS
+    writer.screener([_row(gainers, n, s) for n, s in enumerate(("ABCD", "EFGH", "SPY"), 1)],
+                    "massive", first + timedelta(seconds=1))
+    writer.screener([_row(gainers, 1, "ABCD"),
+                     replace(_row(gainers, 2, "EFGH"), instrument_id="id-ABCD")],
+                    "massive", latest + timedelta(seconds=1))
+    writer.screener([_row(gainers, 1, "SPY", security="ETF")], "massive",
+                    latest + timedelta(minutes=5))
+    writer.close()
+    _discovery(cfg, _pass(0, listed=("ABCD", "EFGH", "SPY")),
+               _pass(5, listed=(), rejections=(
+                   _refused("ABCD", "screener", "CONFLICTING_ROWS", "ABCD/XNAS; EFGH/XNAS"),)))
+    body = _get(api, "/flow", "flow-v1")
+    assert {c["symbol"]: c["excluded_cause"] for c in body["chips"]} == {
+        "ABCD": "CONFLICTING_ROWS: ABCD/XNAS; EFGH/XNAS", "EFGH": flow.CONFLICTING,
+        "SPY": "SECURITY_TYPE_NOT_ALLOWED: ETF"}
+
+
+def test_flow_needs_only_the_universe_part_of_a_pass_record(api, cfg):
+    """A malformed mover refuses /symbols and leaves /flow its recorded outcomes, those of
+    later passes too; a malformed refusal refuses both."""
+    _capture(cfg)
+    bad = _mover("ABCD", 0)
+    bad["move_atr"] = {"value": "not a number", "threshold": "2", "fired": True}
+    _discovery(cfg, _pass(0, movers=(bad,)), _pass(1, rejections=(
+        _refused("ABCD", "screener", "EXCHANGE_NOT_ALLOWED", "OTC"),)))
+    for _ in range(2):  # the refusal stays, whichever route reads first
+        assert request(api, "GET", "/symbols")[0].status == 503
+        chips = {c["symbol"]: c for c in _get(api, "/flow", "flow-v1")["chips"]}
+        assert chips["ABCD"]["excluded_cause"] == "EXCHANGE_NOT_ALLOWED: OTC"
+        assert chips["SPY"]["excluded_cause"] is None
+    _discovery(cfg, _pass(2, rejections=(_refused("ABCD", "nowhere", "X"),)))
+    for path in ("/flow", "/symbols"):
+        resp, payload = request(api, "GET", path)
+        assert resp.status == 503 and "capture file unreadable" in doc(payload)["cause"]
+
+
+def test_flow_without_pass_records_judges_the_captured_rows(api, cfg):
+    _capture(cfg)
+    body = _get(api, "/flow", "flow-v1")
+    assert {c["symbol"]: c["excluded_cause"] for c in body["chips"]}["SPY"] == (
+        "SECURITY_TYPE_NOT_ALLOWED: ETF")

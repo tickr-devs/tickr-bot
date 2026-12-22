@@ -1047,9 +1047,11 @@ class ApiServer(ThreadingHTTPServer):
               records: tuple[DecisionRecord, ...]) -> contract.FlowV1:
         settings = self.settings
         path = flow.screener_path(settings.history.capture, day)
+        listed, listed_at = self.screener_chips.listed(path, open_tail=day == today)
+        chips = flow.recorded_outcomes(listed, listed_at, self.discovery_day.universe(
+            symbols.discovery_path(settings.history.capture, day), day == today))
         return flow.flow_document(
-            settings.history.environment, day,
-            self.screener_chips.chips(path, open_tail=day == today), records,
+            settings.history.environment, day, chips, records,
             self.history.entries(day, today),
             flow.reconcile(day, today, settings.status_path, settings.account_path))
 
