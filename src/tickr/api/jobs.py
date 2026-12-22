@@ -188,6 +188,26 @@ def _next_session(settings: JobsSettings,
                   f"{today.isoformat()}")
 
 
+def next_day_opens(settings: JobsSettings, now: datetime) -> datetime | None:
+    """When the first day the bot trades after `now`'s New York date opens (its first enabled
+    window), looked for as `_day_boundary` does; None when the calendar does not say."""
+    try:
+        calendar = SessionCalendar.load(settings.calendar)
+        today = ny_date_of(now)
+        for ahead in range(1, settings.next_session_search_days + 1):
+            try:
+                day = calendar.day(today + timedelta(days=ahead))
+            except CalendarRefused as refused:
+                if refused.cause in _NO_SESSION:
+                    continue
+                raise
+            if not day.half_day or settings.half_days_enabled:
+                return trading_windows(day, settings.session)[0].opens
+    except CalendarRefused:
+        return None
+    return None
+
+
 def _day_boundary(settings: JobsSettings,
                   now: datetime) -> tuple[api.DayBoundaryV1 | None, str | None]:
     """The next edge of the bot's trading day after `now` (api.DayBoundaryV1): the end of the

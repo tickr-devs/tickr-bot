@@ -23,6 +23,7 @@ import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
@@ -128,13 +129,14 @@ def schema_document(settings: tuple[Setting, ...]) -> SettingsSchemaV1:
             description_en=r.en, description_es=r.es) for r in schema.RULES))
 
 
-def values_document(settings: tuple[Setting, ...], config_file: Path,
-                    root: Path) -> SettingsValuesV1:
+def values_document(settings: tuple[Setting, ...], config_file: Path, root: Path,
+                    next_day_opens_at: datetime | None) -> SettingsValuesV1:
     files = {o: read_owner(o, config_file, root) for o in owners_of(settings)}
     return SettingsValuesV1(
         files=tuple(SettingsFileV1(f.owner, f.shown, f.digest) for f in files.values()),
         values=tuple(SettingValueV1(
-            s.owner, s.key, _text(files[s.owner].values.get(s.key))) for s in settings))
+            s.owner, s.key, _text(files[s.owner].values.get(s.key))) for s in settings),
+        next_day_opens_at=next_day_opens_at)
 
 
 def _text(value: Any) -> str | None:

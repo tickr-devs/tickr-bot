@@ -1254,7 +1254,9 @@ a journal row or a database row; applying a draft, its history and rollback are 
   rule's words. A rule's `right` key may be a key of the file outside the schema.
 - `settings-values-v1`: `files[]` (`owner`, `file` relative to the bot's folder, `digest`
   SHA-256 of the file now, so a later apply can refuse a draft made against an older file) and
-  `values[]` (`owner`, `key`, `value`; `null` when the file has no such key). The files are read
+  `values[]` (`owner`, `key`, `value`; `null` when the file has no such key), and
+  `next_day_opens_at`: when the bot's next trading day after today's New York date opens, which is
+  when a `next_session` change made now starts to work (`null` when the calendar does not say). The files are read
   as they are on disk now: the running bot may still use older values until it restarts.
 - POST /settings/validate: each change is `{"owner", "key", "value"}`, all strings, at least
   one, no owner and key twice; anything else is `400`. `settings-draft-v1` answers `valid`
