@@ -46,6 +46,21 @@ environment, and today's keys come from the bot's env file.
   environment, the active generation the page showed (`none` for the first key).
 - Sent as standard base64. The grant's `envelope` is base64url SHA-256 of that text, unpadded.
 
+## The key state
+
+`credential_state_file` says which key is active; `config.credential_state` reads it before every
+entry and `broker/keystate.py` is what writes it. No key and no account id is in it.
+
+| Field | Meaning |
+|---|---|
+| `generation` | The active key's number; 0 when none is connected. The bot trades only if it was started with the same number. |
+| `issued` | The highest number ever given out. A removed key's number is never used again. |
+| `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
+| `pending` | The change under way. While it is set, no entry is sent. |
+
+A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
+settled.
+
 ## Not yet done
 
 The worker process and its socket, where it stores the key and its private key on the server, the
