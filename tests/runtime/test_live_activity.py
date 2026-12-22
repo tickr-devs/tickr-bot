@@ -1490,7 +1490,8 @@ def test_channels_need_a_management_host_for_each_environment(tmp_path):
         config_module.load(_copy(tmp_path, text))
 
 
-@pytest.mark.parametrize("host", ["a.example:21 95", "a.example:port", "a.example:", ""])
+@pytest.mark.parametrize("host", ["a.example:21 95", "a.example:port", "a.example:", "",
+                                  "a.example:0", "a.example:99999"])
 def test_a_management_host_that_is_not_host_or_host_port_is_refused(tmp_path, host):
     text = re.sub(r'(?m)^apns_channel_hosts = \{.*\}$',
                   f'apns_channel_hosts = {{ development = "{host}", production = "b.example" }}',
@@ -1568,3 +1569,16 @@ def test_a_malformed_channels_table_makes_the_state_file_unreadable(world, chann
     path.write_text(json.dumps(state))
     world.publisher = world.new_publisher()
     assert {"state_file": "unreadable (ContractError)"} in world.journal
+
+
+@pytest.mark.parametrize("retired", [0, "", [["development", None, 1]],
+                                     [["development", "x", "1"]], [["development", "x"]],
+                                     [["development", "x", True]], [["", "x", 1]]])
+def test_a_malformed_retired_list_makes_the_state_file_unreadable(world, retired):
+    _started(world, POSITION)
+    path = world.data / world.cfg.live_activity.state_file
+    state = json.loads(path.read_text())
+    state["retired"] = retired
+    path.write_text(json.dumps(state))
+    world.publisher = world.new_publisher()
+    assert {"state_file": "unreadable (ValueError)"} in world.journal

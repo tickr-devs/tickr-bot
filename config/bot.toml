@@ -1757,7 +1757,8 @@ renew_after_seconds = 27000
 # iOS hands over only when it wakes the app, never for an app swiped closed). A channel made in no-storage mode
 # (Apple's choice for frequent updates: the higher publishing budget); the card's channel is deleted at the next
 # start that follows its end by channel_delete_after_seconds or more. A channel that cannot be made leaves that
-# start on the update-token way, journaled; false = the update-token way only; read by runtime.live_activity.
+# start on the update-token way, journaled; false = no new channel is made (a live card keeps its channels and
+# ended ones are still deleted); read by runtime.live_activity.
 channels = true
 # Least seconds between a card's end and the deletion of its channel (at a later start): the end push must reach the
 # phone before the channel goes (Apple: a deleted channel may still deliver what it holds, but nothing is promised);

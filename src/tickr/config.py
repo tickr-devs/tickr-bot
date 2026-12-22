@@ -1501,7 +1501,7 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if not live.start_alert_title.strip() or not live.start_alert_body.strip():
         raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
                           "empty")
-    if not all(_AUTHORITY.fullmatch(host) for host in alerts.apns_channel_hosts.values()):
+    if not all(_dialable(host) for host in alerts.apns_channel_hosts.values()):
         raise ConfigError("[alerts] apns_channel_hosts: each value must be host or host:port")
     if not live.enabled:
         return
@@ -1519,7 +1519,18 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
 
 
 # A management host as alerts._tls_connect dials it: "host" (port 443) or "host:port".
-_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
+_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(:([0-9]+))?")
+# The largest TCP port number (protocol constant).
+_TCP_PORT_MAX = 65535
+
+
+def _dialable(authority: str) -> bool:
+    """Whether `authority` is "host" or "host:port" with a port from 1 to 65535."""
+    match = _AUTHORITY.fullmatch(authority)
+    if match is None:
+        return False
+    port = match.group(2)
+    return port is None or 1 <= int(port) <= _TCP_PORT_MAX
 
 
 def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,
