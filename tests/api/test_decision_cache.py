@@ -144,15 +144,15 @@ def test_an_archived_todays_file_is_read_by_decision_log(log, monkeypatch):
     assert parsed == []
 
 
-def test_a_past_day_is_parsed_once_for_every_read(log, monkeypatch):
+def test_the_day_routes_reads_of_a_past_day_share_one_parse(log, monkeypatch):
     _append(log, _record(), _observer(minute=1), _record(symbol="WXYZ", minute=2))
     parsed = _counting(monkeypatch)
     cache = DecisionCache(log)
     later = DAY + timedelta(days=1)
-    _same(cache, log, today=later)  # every filter, the answers of DecisionLog.records
-    assert parsed == ["ABCD", "ABCD", "WXYZ"]  # one parse of the file for all of them
-    _same(cache, log, today=later)
-    assert len(parsed) == 3
+    for _ in range(2):
+        for role in Role:
+            assert cache.day_records(DAY, later, role) == log.records(DAY, role=role)
+    assert parsed == ["ABCD", "ABCD", "WXYZ"]  # each line once, for both roles and both rounds
 
 
 def test_a_past_day_is_parsed_again_when_its_file_changes(log, monkeypatch):
