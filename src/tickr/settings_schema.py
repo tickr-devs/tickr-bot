@@ -1,9 +1,9 @@
 """Settings schema (backlog S1, design rule W10): one record per owner setting, plus cross-field
 rules.
 
-Read-only groundwork. Nothing at runtime reads this module yet: `config.load` and each strategy's
-`parse_settings` stay the checks that refuse a bad file. Later the settings API (S4), the app
-forms (S6), the TOML comments and the advisor's limits take their facts from here.
+Read by the settings API (api/settingsview.py, api/settingsapply.py), by the owner's settings over
+bot.toml (tickr.overrides), by the settings version and by the running bot's live protection.
+`config.load` and each strategy's `parse_settings` stay the checks that refuse a bad file.
 
 Words, kinds, units, apply timing and rules live here. A record's `minimum` is structural (0 or
 1, the bound `config.load` or the strategy's `parse_settings` already enforces). The numbers that
@@ -564,7 +564,8 @@ def _number(spec: Setting, value: Any) -> Decimal | bool | None:
     return None
 
 
-def _check_value(spec: Setting, value: Any) -> Refusal | None:
+def check_value(spec: Setting, value: Any) -> Refusal | None:
+    """Why `value` is not one of the setting's kind within its bounds and step, or None."""
     number = _number(spec, value)
     if number is None:
         return Refusal(spec.key, Cause.WRONG_TYPE, f"expected {spec.kind.value}, got {value!r}")
@@ -595,7 +596,7 @@ def validate(settings: tuple[Setting, ...], owner: str, draft: Mapping[str, Any]
         if spec is None:
             refusals.append(Refusal(key, Cause.UNKNOWN_KEY, f"not an owner setting of {owner}"))
             continue
-        refusal = _check_value(spec, value)
+        refusal = check_value(spec, value)
         if refusal is not None:
             refusals.append(refusal)
     refused = {r.key for r in refusals}

@@ -36,6 +36,7 @@ REFUSALS = frozenset({
     "tickr.api.server.BadQuery",
     "tickr.api.settingsview.SettingsUnavailable",
     "tickr.api.settingsview.BadDraft",
+    "tickr.overrides.OverridesRefused",
     "tickr.api.contract.ContractError",
     "tickr.api.causes.RowRefused",
     "tickr.data.capture.CaptureError",

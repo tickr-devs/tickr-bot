@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from tickr import config
+from tickr import config, overrides
 from tickr import settings_schema as schema
 from tickr.api import contract
 from tickr.api.contract import BotState
@@ -66,8 +66,16 @@ def _flat(server, **overrides) -> None:
 
 
 def _value(root: Path, owner: str, key: str):
-    path = root / ("config/bot.toml" if owner == schema.PLATFORM else STRATEGY)
-    return schema.flatten(tomllib.loads(path.read_text("utf-8"), parse_float=Decimal))[key]
+    raw = (config.effective(root / "config/bot.toml") if owner == schema.PLATFORM
+           else (root / STRATEGY).read_bytes())
+    return schema.flatten(tomllib.loads(raw.decode("utf-8"), parse_float=Decimal))[key]
+
+
+def _owner_file(server) -> Path:
+    s = server.settings
+    path = overrides.location(s.config_file.read_bytes(), s.config_root)
+    assert path is not None
+    return path
 
 
 def _base(server) -> list[dict]:
@@ -108,6 +116,9 @@ def test_tightening_is_written_at_once_and_journaled_with_time_and_device(served
     server, root = served
     before = (root / "config/bot.toml").read_text("utf-8")
     resp, body = _apply(server, ("platform", SLOTS, "5"))
+    # The release's file is never written: the value stands over it, in the owner's own file.
+    assert (root / "config/bot.toml").read_text("utf-8") == before
+    assert overrides.parse(_owner_file(server).read_bytes(), "f") == {SLOTS: "5"}
     assert resp.status == 200
     version = body["version"]
     assert (version["version"], version["kind"], version["device"], version["state"]) == (
@@ -119,7 +130,7 @@ def test_tightening_is_written_at_once_and_journaled_with_time_and_device(served
     # A tightening needs no restart: the running bot adopts it at its next loop pass.
     assert body["restart_needed"] is False
     assert _value(root, "platform", SLOTS) == 5
-    after = (root / "config/bot.toml").read_text("utf-8")
+    after = config.effective(root / "config/bot.toml").decode("utf-8")
     changed = [(a, b) for a, b in zip(before.splitlines(), after.splitlines(), strict=True)
                if a != b]
     assert changed == [("max_open_positions = 20", "max_open_positions = 5")]
@@ -212,7 +223,7 @@ def test_rollback_restores_the_values_of_an_earlier_version(served):
     assert [(c["state"], c["settled_by"]) for v in versions[2:4] for c in v["changes"]] == [
         ("superseded", 4), ("superseded", 5)]
     assert promote(_paths(server), T0 + timedelta(days=1)) is not None
-    assert (root / "config/bot.toml").read_bytes() == original
+    assert config.effective(root / "config/bot.toml") == original
 
 
 def test_rollback_that_loosens_needs_the_biometric_flag(served):
@@ -275,12 +286,53 @@ def test_a_writer_that_stopped_after_journaling_is_settled_from_the_digests(serv
     (version,) = read_history(paths.history)
     left = replace(version, state=contract.SettingsVersionState.WRITING)
     contract.write_atomic(paths.history, contract.dumps(contract.SettingsHistoryV1((left,))))
-    path = root / "config/bot.toml"
-    path.write_text(path.read_text("utf-8").replace("max_open_positions = 5",
-                                                    "max_open_positions = 20"), "utf-8")
+    _owner_file(server).unlink()  # as if the writer had stopped before its rename
     assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
     first, second = _history(server)
     assert first["state"] == "not_written" and second["changes"][0]["before"] == "20"
+
+
+def test_a_deploy_that_replaces_the_config_file_keeps_the_owners_settings(served):
+    server, root = served
+    path = root / "config/bot.toml"
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    path.write_text(path.read_text("utf-8").replace("max_quote_age_seconds = 5",
+                                                    "max_quote_age_seconds = 4"), "utf-8")
+    cfg = config.load(path)
+    assert (cfg.risk.max_open_positions, cfg.risk.max_quote_age_seconds) == (5, 4)
+    assert overrides.current(cfg) == {SLOTS: "5"}
+    assert _apply(server, ("platform", QUOTE_AGE, "3"))[0].status == 200
+    assert overrides.current(cfg) == {SLOTS: "5", QUOTE_AGE: "3"}
+
+
+def test_apply_works_with_a_config_folder_nobody_may_write(served, monkeypatch):
+    server, root = served
+    written = []
+    write = contract.write_atomic
+
+    def record(path, text):
+        written.append(Path(path).parent)
+        write(path, text)
+
+    monkeypatch.setattr(contract, "write_atomic", record)
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    assert written and root / "config" not in written
+
+
+def test_unusable_owner_settings_are_reported_and_never_overwritten(served):
+    server, _ = served
+    base = _base(server)
+    path = _owner_file(server)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('[platform]\n"run.environment" = 1\n', "utf-8")
+    resp, payload = request(server, "GET", "/settings/values")
+    assert resp.status == 503 and "run.environment" in doc(payload)["cause"]
+    resp, body = _apply(server, ("platform", SLOTS, "5"), base=base)
+    assert resp.status == 503 and "run.environment" in body["cause"]
+    resp, payload = request(server, "GET", "/config")
+    shown = doc(payload)
+    assert resp.status == 200 and not shown["valid"] and "run.environment" in shown["error"]
+    assert "run.environment" in path.read_text("utf-8")
 
 
 def test_edit_keeps_comments_and_refuses_an_ambiguous_key():
@@ -304,7 +356,8 @@ def _without_rule(monkeypatch, name: str) -> None:
 
 
 def _untouched(server, root):
-    return ((root / "config/bot.toml").read_bytes(), (root / STRATEGY).read_bytes(),
+    return (config.effective(root / "config/bot.toml"),
+            (root / "config/bot.toml").read_bytes(), (root / STRATEGY).read_bytes(),
             _history(server), sorted(p.name for p in (root / "config").iterdir()),
             sorted(p.name for p in (root / "strategies").iterdir()))
 

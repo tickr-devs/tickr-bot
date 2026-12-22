@@ -1,11 +1,12 @@
 """Protection tightened while the bot runs (backlog S5: tightening protection applies at once).
 
-A running bot looks at its config file once per loop pass, before any strategy work. The file's
-SHA-256 is the version check: an unchanged digest costs one read and nothing else, and each new
-digest is examined exactly once. A new version is validated in full exactly as at startup
-(`config.loads` on the very bytes that were digested, so a file caught half-written is an invalid
-file, never a torn mix). It is adopted only when it differs from the last valid version the bot
-examined (at first: the config it started with) in protection settings alone (`protection_specs`),
+A running bot looks at its config file, with the owner's settings over it (tickr.overrides), once
+per loop pass, before any strategy work. The SHA-256 of the two together is the version check: an
+unchanged digest costs one read of each file and nothing else, and each new digest is examined
+exactly once. A new version is validated in full exactly as at startup (`config.loads` on the very
+bytes that were digested, so a file caught half-written is an invalid file, never a torn mix). It is
+adopted only when it differs from the last valid version the bot examined (at first: the config it
+started with) in protection settings alone (`protection_specs`),
 and every protection value that moved is stricter than the one in force, by the direction the
 settings schema records (`settings_schema.Loosens`). Then all of them are adopted together;
 otherwise none is: a looser value, an invalid or unreadable file, or a change of any other key is
@@ -32,6 +33,7 @@ from typing import Any
 
 from tickr import config as config_module
 from tickr.config import Config, RiskConfig
+from tickr.overrides import Effective, OverridesRefused
 from tickr.settings_schema import PLATFORM, RECORDS, Applies, Loosens, Setting
 
 ADOPTED = "protection-adopted"  # journal kind: stricter protection values now in force
@@ -96,7 +98,7 @@ class Adoption:
 
 @dataclass(frozen=True)
 class Ignored:
-    digest: str | None  # None when the file could not be read
+    digest: str | None  # None when no text could be read
     cause: IgnoredCause
     detail: str
 
@@ -115,19 +117,20 @@ class LiveProtection:
     """The protection values in force for new entries, and the check that tightens them."""
 
     def __init__(self, started: Config, path: Path,
-                 read: Reader = lambda p: p.read_bytes()) -> None:
+                 read: Reader | None = None) -> None:
         self.started = started  # the config this run started with
         # The last valid version examined: other keys are compared with it, so a change of one
         # (ignored, never adopted) is reported once and does not block later tightenings.
         self._last_valid = started
         self.path = path
-        self._read = read
+        self._read = read or Effective(started.root)
         self.specs = protection_specs()
         self.risk: RiskConfig = started.risk  # in force for new entries
         self.adopted_at: dict[str, datetime] = {}  # dotted key -> when it was tightened
         self._in_force = started.digest  # digest of the version the values in force came from
         self._seen = started.digest  # last digest examined (adopted or ignored)
         self._unreadable = False  # the last read failed (journaled once per stretch)
+        self._refused: str | None = None  # why the owner's settings were last refused (once each)
 
     @property
     def config(self) -> Config:
@@ -143,7 +146,13 @@ class LiveProtection:
                 return None
             self._unreadable = True
             return Ignored(None, IgnoredCause.UNREADABLE, f"{type(exc).__name__}")
-        self._unreadable = False
+        except OverridesRefused as exc:
+            self._unreadable = False
+            if str(exc) == self._refused:
+                return None
+            self._refused = str(exc)
+            return Ignored(None, IgnoredCause.INVALID, str(exc))
+        self._unreadable, self._refused = False, None
         digest = hashlib.sha256(raw).hexdigest()
         if digest == self._seen:
             return None
