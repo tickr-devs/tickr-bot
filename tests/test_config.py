@@ -736,6 +736,15 @@ def test_one_massive_read_must_end_before_the_api_stops_waiting(tmp_path):
         config.load(_copy_in(tmp_path, "zero", zero))
 
 
+@pytest.mark.parametrize("retry,top", [("0", "900"), ("60", "59")])
+def test_the_refused_stream_pause_is_positive_and_bounded_above_itself(tmp_path, retry, top):
+    text = BOT.read_text("utf-8").replace(
+        "stream_refused_retry_seconds = 60", f"stream_refused_retry_seconds = {retry}", 1).replace(
+        "stream_refused_retry_max_seconds = 900", f"stream_refused_retry_max_seconds = {top}", 1)
+    with pytest.raises(config.ConfigError, match="stream_refused_retry_seconds above 0"):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize("bad", ["/tmp/chart", "../chart", "a/b", "..", ".", "", "a\\\\b"])
 def test_chart_cache_dir_must_be_one_plain_folder(tmp_path, bad):
     text = BOT.read_text("utf-8").replace('cache_dir = "chart-massive"', f'cache_dir = "{bad}"',

@@ -322,7 +322,11 @@ Unattended days:
   `ModelRefused("stream_refused")` on `auth_failed`, `max_connections` or `error`, and
   `MassiveFeed._run` ends its thread, so the `market-feed-down` fence stays until a restart. Fix:
   retry with a growing pause from config, log the provider's status message text, and send one
-  operator alert per episode. Status: proposed.
+  operator alert per episode. Status: done (a refusal ends only its connection; `[massive]
+  stream_refused_retry_seconds` doubling up to `stream_refused_retry_max_seconds`. Tries refused
+  before a login (`auth_failed`) keep the `market-feed-down` fence set, so its alert goes once; a
+  connection refused after a login (`max_connections`) is up while logged in, so the fence clears
+  and sets again each cycle, at the growing pause).
 - **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
   day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
   per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
