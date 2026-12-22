@@ -95,6 +95,10 @@ class AccountChoices:
             broker=self._broker) if self._missing else None)
         self._engine.account_fence(Fence.ACCOUNT_CHANGING, None)
 
+    def chosen_missing(self) -> bool:
+        """The operator's chosen account is not in the key's list: entries are fenced."""
+        return self._missing
+
     def _accounts(self) -> tuple[tuple[AccountChoice, ...] | None, datetime | None]:
         if self._reads is None:
             return None, None

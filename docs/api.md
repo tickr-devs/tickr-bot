@@ -2739,13 +2739,15 @@ apps can be built against them.
   `refused`. The active key keeps trading until a change completes. `live_ready` (a checked key
   with a chosen account) and `live_on` are null unless `real_money` is true.
   Today the bot (`runtime/broker_keys.py`) writes it to `[api] broker_file` when it changes, for
-  the keys in its env file: `change` is always null and `generation` 0 (nothing was activated
-  from the site) with `account_digest` null, unless `credential_state_file` is set. The running
+  the keys in its env file: `change` is always null, `generation` 0 (nothing was activated from
+  the site) and `account_digest` null. With a `credential_state_file` set it writes no file and
+  removes an earlier one, so the route answers `503`. The running
   environment's key is `working` while the reads of its account list succeed (`checked_at` the
   latest), `checking` before the first or while they fail; a key refused at the start stops the
   bot in its preflight, so `refused` is not written yet. Another environment's key is
   `checking`, never checked, with only the mask as `account_label`; without all of its variables
-  it is disconnected. `live_ready` is a working key of the running environment, `live_on` its
+  it is disconnected. `live_ready` is a working key of the running environment
+  whose latest list has the account in use (and no chosen account missing), `live_on` its
   open `trading_gate()`. The API holds no credential, so a stopped bot leaves the last file: a
   reader checks `/status`. A failed write is journaled `broker-write-failed` once per stretch.
 - **Step-up key** (served now). At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a

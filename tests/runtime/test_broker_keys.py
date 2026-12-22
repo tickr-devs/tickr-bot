@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import os
+import signal
 from dataclasses import replace
 
 import pytest
 
-from tickr import config
+from tickr import cli, config
 from tickr.api import contract as api
 from tickr.broker.webull import app_key_endings
 from tickr.config import GateResult
-from tickr.runtime import broker_keys
+from tickr.data.base import FakeMarketData
+from tickr.runtime import broker_keys, service
 from tickr.runtime.broker_keys import MASK, BrokerKeys
 
-from .test_account_choice import CFG, Bot
+from .test_account_choice import CFG, IN_USE, MONDAY_11, Bot, Chooser
+from .test_service import copy_config
 
 LOADED = CFG.environment_name
 OTHER = next(n for n, e in CFG.environments.items() if e.requires_owner_authorization)
@@ -21,7 +25,8 @@ CHECKING, WORKING = api.BrokerKeyState.CHECKING, api.BrokerKeyState.WORKING
 
 
 def _keys(bot: Bot, tmp_path, endings) -> BrokerKeys:
-    return BrokerKeys(bot.engine, bot.reads, tmp_path / "broker.json", endings)
+    return BrokerKeys(bot.engine, bot.reads, tmp_path / "broker.json", endings,
+                      bot.service.account_choices.chosen_missing)
 
 
 def _row(keys: BrokerKeys, tmp_path, name: str) -> api.BrokerEnvironmentV1:
@@ -69,6 +74,56 @@ def test_live_is_on_only_when_the_running_environments_gate_is_open(tmp_path, mo
     bot.reads.read_once()
     row = _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED)
     assert (row.real_money, row.live_ready, row.live_on) == (True, True, open_)
+
+
+def _real_bot(tmp_path, broker: Chooser, **env) -> Bot:
+    real = replace(CFG.environment, requires_owner_authorization=True, **env)
+    return Bot(tmp_path, broker, replace(CFG, root=tmp_path,
+                                         environments={**CFG.environments, LOADED: real}))
+
+
+def test_live_is_not_ready_without_the_traded_account_in_the_list(tmp_path):
+    broker = Chooser()
+    bot = _real_bot(tmp_path, broker)
+    others = [a for a in broker.account_choices() if a.handle != IN_USE]
+    broker.account_choices = lambda: others
+    bot.reads.read_once()
+    row = _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED)
+    assert (row.active.state, row.active.account_label, row.live_ready) == (WORKING, MASK, False)
+
+
+def test_live_is_not_ready_while_the_chosen_account_is_missing(tmp_path):
+    bot = _real_bot(tmp_path, Chooser(missing=True))
+    bot.reads.read_once()
+    row = _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED)
+    assert (row.active.state, row.live_ready) == (WORKING, False)
+
+
+def test_a_key_entered_on_the_site_is_never_shown_as_an_env_file_key(tmp_path):
+    before = Bot(tmp_path)
+    _keys(before, tmp_path, {LOADED: "8K2Q"}).write()
+    assert (tmp_path / "broker.json").exists()
+    before.store.close()
+    bot = _real_bot(tmp_path, Chooser(), credential_state_file="credential-state.json")
+    _keys(bot, tmp_path, {LOADED: "8K2Q"}).write()
+    assert not (tmp_path / "broker.json").exists()
+
+
+def test_the_run_command_writes_the_file_the_api_serves(tmp_path, monkeypatch):
+    bot_toml = copy_config(tmp_path)
+    cfg = config.load(bot_toml)
+    path = service.ServicePaths.from_config(cfg).broker
+    assert path == cfg.root / cfg.run.data_dir / cfg.api.broker_file
+    broker = Chooser()
+    monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda c, on_error, on_token: cli.RunAdapters(
+        broker, FakeMarketData(), lambda: None, lambda: None,
+        key_endings={LOADED: "8K2Q", OTHER: None}))
+    monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
+    monkeypatch.setattr(cli, "SLEEP", lambda seconds: os.kill(os.getpid(), signal.SIGTERM))
+    assert cli.main(["--config", str(bot_toml), "run"]) == 0
+    rows = {e.environment: e.active for e in api.read_broker(path).environments}
+    assert rows[LOADED].key_last4 == "8K2Q"
+    assert rows[OTHER] is None
 
 
 def test_an_unchanged_answer_is_not_written_again_and_a_failed_write_is_journaled_once(

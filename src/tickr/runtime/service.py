@@ -296,7 +296,8 @@ class Service:
         self.account_choices = AccountChoices(self.config, engine, account_reads,
                                               paths.broker_accounts, now)
         # The broker keys as clients may see them (broker-v1).
-        self.broker_keys = BrokerKeys(engine, account_reads, paths.broker, key_endings)
+        self.broker_keys = BrokerKeys(engine, account_reads, paths.broker, key_endings,
+                                      self.account_choices.chosen_missing)
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
