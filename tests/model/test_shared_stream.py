@@ -556,8 +556,10 @@ def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monke
     stream, stop, _, _, made = make([Closing([[refusal]], closed), Server([[AUTH]])])
     original = stream._route
 
-    def held(item, recv_ns):  # the router reaches the status only after the socket ended
-        assert closed.wait(WAIT)
+    def held(item, recv_ns):  # connection 1's status is routed only after its socket ended
+        if item[0] == 1:
+            until(closed.is_set)  # not Event.wait: the test patches it
+            assert stream._live is None
         original(item, recv_ns)
 
     stream.router.handle = held
