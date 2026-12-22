@@ -1193,6 +1193,26 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
+# Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
+# evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
+# tickr.model.decide.
+entry_heads = ["enthit", "entup"]
+# Exit head of the model (tickr.model.decide): a held symbol exits when this head's probability reaches exit_level (the
+# evaluation's p_exdn: the bid falls 10% before it gains 2%, by 19:55); a head name of the exit bundle; read by
+# tickr.model.decide.
+exit_head = "exdn"
+# ENT level at or above which a symbol enters at its first crossing of the day, a probability 0..1 written as text.
+# Empty = not fixed yet (the evaluation fixes it from the stop days): every entry refuses (level_unset); read by
+# config.load and tickr.model.decide.
+entry_level = ""
+# Exit head probability at or above which a held symbol exits, 0..1 written as text. Empty = not fixed yet (the exit
+# evaluation reads a frozen benchmark and stop-day quantiles; no level is chosen): a held symbol holds under its stop
+# (level_unset); read by config.load and tickr.model.decide.
+exit_level = ""
+# Fraction of the entry ask below which the model's entry stop sits, in (0, 1) exclusive written as text. Empty =
+# not fixed yet (the evaluation's replay uses the entry row's stored 10% stop path; its reference price is not
+# confirmed): every entry refuses; read by config.load and tickr.model.decide.
+entry_stop_fraction = ""
 
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from
