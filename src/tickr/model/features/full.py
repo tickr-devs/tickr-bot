@@ -591,6 +591,10 @@ class LiveContext:
                 w.load = _refusal("wm2_l1f", "load")
                 w._CAP.clear()
 
+    def bounds(self, minute: int, cutoff: datetime.datetime) -> int:
+        """`_bounds` for a reader of the minute that is not a frame (the bar tape)."""
+        return self._bounds(minute, cutoff)
+
     def _bounds(self, minute: int, cutoff: datetime.datetime) -> int:
         """The checks every minute of the context passes first: before the day's close, a
         cutoff that is aware and at or after the minute's mark. Returns the cutoff in UTC ns."""

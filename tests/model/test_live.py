@@ -30,6 +30,7 @@ from tickr.model import features, live, massive, parity
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
+from tickr.runtime.massive_bars import StreamBars
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -239,15 +240,24 @@ def _message(kind, r):
     return {k: v for k, v in m.items() if v is not None}
 
 
+class _Days:
+    """The bot's calendar for the test's archive day (the shipped calendar starts later)."""
+
+    def day(self, d):
+        return inputs.market_day(d.isoformat())
+
+
 class Harness:
     """One live day: the stream thread, the stores, the backfill and LiveFeatures, with a wall
     clock the test moves to just after each minute's end."""
 
-    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None):
+    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None, tape=False):
         self.w = w
         self.now = feed.day_bounds_ns(DAY)[0]
         clock = lambda: self.now  # noqa: E731
-        self.bars = massive.DayBars(DAY)
+        # tape: the bot's own bar tape, its stream up since before the day began (no hole)
+        self.bars = (StreamBars(cfg, _Days(), lambda _s: True, reference=object(), clock=clock)
+                     if tape else massive.DayBars(DAY))
         self.store = feed.TickStore(DAY)
         self.sock = QueueSocket()
         self.stream = feed.TickStream(cfg, self.store, lambda url, max_size: self.sock, clock)
@@ -272,7 +282,7 @@ class Harness:
         for r in b[(b.window_start >= self.fed) & (b.window_start < end)].to_dict("records"):
             self.bars.add({"ev": "AM", "sym": r["ticker"], "v": r["volume"], "o": r["open"],
                            "c": r["close"], "h": r["high"], "l": r["low"],
-                           "s": r["window_start"] // MS}, 0.0)
+                           "s": r["window_start"] // MS}, self.now)
         batch = []
         for kind, f in (("trades", self.w.trades), ("quotes", self.w.quotes)):
             f = f[(f.sip_timestamp >= self.fed) & (f.sip_timestamp < end)]
@@ -344,11 +354,13 @@ def _equals_training(world, got, m):
     assert list(got.rows.columns) == ["sym", *full.full_features()]
 
 
-def test_a_live_day_equals_the_training_run_with_the_marker(world, harness):
+@pytest.mark.parametrize("tape", [False, True], ids=["day_bars", "bar_tape"])
+def test_a_live_day_equals_the_training_run_with_the_marker(world, harness, tape):
     """15:30 on a day whose closes start at LATE_START; 09:44 and 09:45 are checked the same way
     in test_a_close_uses_only_what_had_arrived_by_its_cutoff, 12:00 in
-    test_the_marker_stays_inside_the_weighting (one warm-up per day)."""
-    h = harness(cfg=with_model(live_marker_quote=True))
+    test_the_marker_stays_inside_the_weighting (one warm-up per day). The bars come from a
+    DayBars or from the bot's bar tape: the same rows."""
+    h = harness(cfg=with_model(live_marker_quote=True), tape=tape)
     closed = []
     for hm in MINUTES:
         m = parity.table_minutes([hm])[0]

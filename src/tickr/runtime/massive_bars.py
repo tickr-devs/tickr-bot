@@ -104,6 +104,10 @@ def _bar(symbol: str, start_ms: int, row: Mapping[str, Any], keys: tuple[str, ..
 VALUES = 5  # open, high, low, close, volume: numbers per bar on a tape
 AM_KEYS = ("o", "h", "l", "c", "v")  # Massive AM message: open, high, low, close, volume
 AGG_KEYS = ("o", "h", "l", "c", "v")  # Massive REST aggregate: the same letters
+# The model's flat-file bar columns (features.BAR_COLUMNS between ticker and window_start) and
+# their place among a tape's five values.
+FEATURE_COLUMNS = (("volume", 4), ("open", 0), ("close", 3), ("high", 1), ("low", 2))
+START = "start"  # the hole cause of the bot's own start
 
 
 class _Tape:
@@ -172,6 +176,27 @@ def _numbers(symbol: str, start_ms: int, row: Mapping[str, Any],
     return values, whole
 
 
+def _feature_frame(parts: Sequence[tuple[str, Any, Any, Any]]) -> Any:
+    """The flat-file frame of (symbol, starts, values, whole) tape slices (`feature_read`)."""
+    import numpy as np
+    import pandas as pd
+
+    count = [len(p[1]) for p in parts]
+    starts = np.concatenate([np.frombuffer(p[1], np.int64) for p in parts]
+                            or [np.zeros(0, np.int64)])
+    values = np.concatenate([np.frombuffer(p[2], np.float64) for p in parts]
+                            or [np.zeros(0)]).reshape(-1, VALUES)
+    whole = np.concatenate([np.frombuffer(p[3], np.uint8) for p in parts]
+                           or [np.zeros(0, np.uint8)])
+    cols: dict[str, Any] = {"ticker": np.repeat(np.array([p[0] for p in parts], dtype=object),
+                                                count)}
+    for name, k in FEATURE_COLUMNS:
+        v = values[:, k]
+        cols[name] = v.astype(np.int64) if bool(((whole >> k) & 1).all()) else v
+    cols["window_start"] = starts * NS_PER_MS
+    return pd.DataFrame(cols)
+
+
 class StreamBars:
     """Today's M1 bars from the stream and prior sessions from REST (module text). Thread safe:
     the stream's bar lane calls `add`, `down` and `gap`; the bot loop and discovery the reads.
@@ -196,8 +221,9 @@ class StreamBars:
         self._latest_ms: int | None = None
         self._arrived_ns: int | None = None  # receipt of the latest bar of any symbol
         # the bot starts mid-day: everything before the first bar it receives is a hole
-        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
+        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), START, up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
+        self._revision = 0  # changes of any tape that were not appends at its end (feature_read)
         self.counts: collections.Counter[str] = collections.Counter()
 
     # --- the stream side (model.stream.GapBarSink) ------------------------------------------
@@ -232,7 +258,7 @@ class StreamBars:
             tape = self._tapes.get(symbol)
             if tape is None:
                 tape = self._tapes[symbol] = _Tape()
-            tape.put(start_ms, values, whole)
+            self._put(tape, start_ms, values, whole)
             if self._latest_ms is None or start_ms > self._latest_ms:
                 self._latest_ms = start_ms
             for hole in self._holes:
@@ -255,9 +281,16 @@ class StreamBars:
         open_hole = next((h for h in self._holes if h.last_ms is None), None)
         self._day, self._latest_ms = day, None
         self._tapes, self._repaired, self._holes = {}, {}, []
+        self._revision += 1
         if open_hole is not None:
             self._holes.append(Hole(self._day_start_ms(), open_hole.down_ns, open_hole.cause,
                                     up_ns=open_hole.up_ns))
+
+    def _put(self, tape: _Tape, start_ms: int, values: Sequence[float], whole: int) -> None:
+        """Under the lock: `tape.put`, counting a change that was not an append."""
+        before = tape.revision
+        tape.put(start_ms, values, whole)
+        self._revision += tape.revision - before
 
     def down(self, down: int, cause: str) -> None:
         """The connection dropped at `down` (wall ns): a hole opens from the latest minute
@@ -284,6 +317,46 @@ class StreamBars:
         bar since it came back), else None. Per-symbol repairs are the reads' business."""
         with self._lock:
             return "bars_gap" if any(h.last_ms is None for h in self._holes) else None
+
+    # --- the model's reads (tickr.model.features.incremental.BarTape) ---------------------
+
+    def feature_refusal(self) -> str | None:
+        """`bars_gap` when today's bars may lack a bar of any symbol: any hole of the day, except
+        the bot's own start while it was already up before the day began. The model reads the
+        whole market, and a REST repair is per symbol, so a repaired hole still refuses."""
+        with self._lock:
+            self._follow_clock()
+            start_ns = self._day_start_ms() * NS_PER_MS
+            for hole in self._holes:
+                if hole.cause == START and hole.up_ns is not None and hole.up_ns <= start_ns:
+                    continue
+                return "bars_gap"
+        return None
+
+    def feature_read(self, day: str, first_ms: int, end_ms: int,
+                     symbols: Sequence[str] | None = None) -> tuple[Any, int, int]:
+        """One consistent read for the model's features: the bars starting in [first_ms,
+        end_ms) of `symbols` (None = every symbol) as the flat-file frame the feature code reads
+        (`features.BAR_COLUMNS`, symbol by symbol, minutes ascending), the count of every
+        symbol's bars starting before `first_ms`, and the revision (changes that were not appends
+        at a tape's end, a day's turn included). A column holds integers when every value of it
+        came as a whole number, as a frame built from the messages would. Another day than
+        `day` refuses (`live_day_mismatch`)."""
+        with self._lock:
+            self._follow_clock()
+            if self._day.isoformat() != day:
+                raise ModelRefused("live_day_mismatch", f"bars {self._day}, day {day}")
+            before = sum(bisect.bisect_left(t.starts, first_ms) for t in self._tapes.values())
+            names = self._tapes if symbols is None else [s for s in symbols if s in self._tapes]
+            parts = []
+            for symbol in names:
+                tape = self._tapes[symbol]
+                i, j = tape.span(first_ms, end_ms)
+                if j > i:
+                    parts.append((symbol, tape.starts[i:j], tape.values[i * VALUES:j * VALUES],
+                                  tape.whole[i:j]))
+            revision = self._revision
+        return _feature_frame(parts), before, revision
 
     # --- the reads (data.base.MarketData) ---------------------------------------------------
 
@@ -368,7 +441,7 @@ class StreamBars:
                 if tape is None:
                     tape = self._tapes[symbol] = _Tape()
                 for start_ms, values, whole in got:  # REST wins where it has the minute; a
-                    tape.put(start_ms, values, whole)  # delivered bar it lacks stays
+                    self._put(tape, start_ms, values, whole)  # delivered bar it lacks stays
                 self._repaired.setdefault(symbol, set()).add(index)
         if failed is not None:
             raise failed

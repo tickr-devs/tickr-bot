@@ -50,7 +50,8 @@ Minute index m counts from 04:00 New York, as in the training.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Callable, Sequence
+from typing import Any, Protocol, runtime_checkable
 
 from tickr.model import features as base
 from tickr.model.errors import ModelRefused
@@ -63,6 +64,21 @@ N2 = 200  # the depth of the in2 lists, a literal inside day2 (pinned text, not 
 # and, from its end, the post-market lists by change from that close.
 REGULAR = (330, 720)
 HASHED = ("ticker", "volume", "open", "close", "high", "low", "window_start")
+
+
+MS_PER_MINUTE = 60_000  # unit factor
+NS_PER_MS = 10**6  # unit factor
+
+
+@runtime_checkable
+class BarTape(Protocol):
+    """The bot's own full-market bar tape as the features read it
+    (`tickr.runtime.massive_bars.StreamBars`): numbers per symbol, no frame of the whole day."""
+
+    def feature_refusal(self) -> str | None: ...
+
+    def feature_read(self, day: str, first_ms: int, end_ms: int,
+                     symbols: Sequence[str] | None = None) -> tuple[Any, int, int]: ...
 
 
 def _rank(col: Any) -> Any:
@@ -288,6 +304,7 @@ class DayTable:
         self.last = -1  # the last minute asked for
         self.rebuilds = 0  # how often a changed consumed bar made the market part start again
         self.seconds: dict[str, float] = {}  # wall time of the last close: market / table part
+        self.kind: str | None = None  # the bar source of the day: "frame" (rows) or "tape"
         self._reset()
 
     def _reset(self) -> None:
@@ -296,8 +313,8 @@ class DayTable:
         self.frames: list[Any] = []  # the consumed bars (bars_frame rows), minute by minute
         self.codes: list[Any] = []  # a number per ticker for each consumed row (fast selection)
         self.code: dict[str, int] = {}
-        self.count = 0  # consumed rows
-        self.digest = 0  # sum of their row hashes (mod 2**64)
+        self.count = 0  # consumed rows (tape: the tape's bars before the consumed end)
+        self.digest = 0  # sum of their row hashes (mod 2**64); tape: the tape's revision
         self.closed = -1  # the last consumed minute
 
     def _hash(self, frame: Any) -> int:
@@ -325,6 +342,7 @@ class DayTable:
         t0 = time.perf_counter()
         if not self.last < minute < w.NM:
             raise ModelRefused("minute_order", f"{minute} after {self.last}")
+        self._source("frame")
         rows = self.context.received_bars(rows, minute, cutoff)
         start = pd.Timestamp(self.day, tz=base.NEW_YORK).value
         if (rows.window_start.to_numpy() >= start + (base.DAY_START_MINUTE + minute + 1)
@@ -342,14 +360,7 @@ class DayTable:
         frame = base.bars_frame(new, self.day, w.NM)
         if (frame.m > minute).any():
             raise ModelRefused("bar_after_minute", f"minute {minute}")
-        try:
-            by = dict(tuple(frame.groupby("m", sort=True))) if len(frame) else {}
-            empty = frame.iloc[:0]
-            for m in range(self.closed + 1, minute + 1):
-                self.market.step(m, by.get(m, empty), want=m == minute)
-        except BaseException:  # a half-consumed minute: the next close starts from 04:00
-            self._reset()
-            raise
+        self._consume(frame, minute)
         self.frames.append(frame)
         self.codes.append(np.array([self.code.setdefault(t, len(self.code))
                                     for t in frame.ticker.values], dtype=np.int64))
@@ -361,7 +372,79 @@ class DayTable:
         self.seconds = {"market": t1 - t0, "table": time.perf_counter() - t1}
         return table
 
-    def _table(self, minute: int, chunk: int) -> Any:
+    def rows_tape(self, tape: BarTape, minute: int, cutoff: Any,
+                  chunk: int | None = None) -> Any:
+        """`rows` read from the bot's bar tape instead of a frame of the whole day: the market
+        part takes only the minutes after the last close, and each chunk of the ticker part its
+        own tickers' day. Nothing of the day's bars is kept here. Every bar on the tape counts
+        as received by `cutoff` (the caller reads the tape at its close). A change of a consumed
+        minute (a late or corrected bar: the count of bars before the consumed end or the
+        tape's revision differs) makes the market part consume the day again from 04:00
+        (`rebuilds`), as in `rows`. A bar that arrives or changes while the chunks are read
+        refuses the minute (`bars_changed_during_close`): the market part and the chunks would
+        not be of the same bars; the next close starts again from 04:00."""
+        import time
+
+        import pandas as pd
+
+        w = self.market.w
+        t0 = time.perf_counter()
+        if not self.last < minute < w.NM:
+            raise ModelRefused("minute_order", f"{minute} after {self.last}")
+        self.context.bounds(minute, cutoff)
+        start_ms = pd.Timestamp(self.day, tz=base.NEW_YORK).value // NS_PER_MS
+
+        def edge(m: int) -> int:  # the end of table minute m, Unix ms
+            return start_ms + (base.DAY_START_MINUTE + m + 1) * MS_PER_MINUTE
+
+        end = edge(minute)
+        first = edge(self.closed) if self.closed >= 0 else 0
+        self._source("tape")
+        new, before, revision = tape.feature_read(self.day, first, end)
+        if self.closed >= 0 and (before, revision) != (self.count, self.digest):
+            self._reset()
+            self.rebuilds += 1
+            new, before, revision = tape.feature_read(self.day, 0, end)
+        frame = base.bars_frame(new, self.day, w.NM)
+        self._consume(frame, minute)
+        self.count, self.digest = before + len(new), revision
+        self.closed = self.last = minute
+        t1 = time.perf_counter()
+
+        def fetch(want: Sequence[str]) -> Any:
+            got = tape.feature_read(self.day, 0, end, list(dict.fromkeys([*want, *w.ETF])))[0]
+            return base.bars_frame(got, self.day, w.NM)
+
+        table = self._table(minute, chunk or w.TOPN, fetch)
+        _, after, again = tape.feature_read(self.day, end, end, [])
+        if (after, again) != (self.count, self.digest):
+            self._reset()
+            raise ModelRefused("bars_changed_during_close", f"minute {minute}")
+        self.seconds = {"market": t1 - t0, "table": time.perf_counter() - t1}
+        return table
+
+    def _source(self, kind: str) -> None:
+        """One day reads one kind of bar source: `count` and `digest` mean different things."""
+        if self.kind not in (None, kind):
+            raise ModelRefused("bar_source_mixed", f"{self.kind}, then {kind}")
+        self.kind = kind
+
+    def _consume(self, frame: Any, minute: int) -> None:
+        """The market part through `minute` from `frame` (bars_frame rows of the minutes after
+        the last consumed one); a failure forgets every consumed minute."""
+        by = dict(tuple(frame.groupby("m", sort=True))) if len(frame) else {}
+        empty = frame.iloc[:0]
+        try:
+            for m in range(self.closed + 1, minute + 1):
+                self.market.step(m, by.get(m, empty), want=m == minute)
+        except BaseException:  # a half-consumed minute: the next close starts from 04:00
+            self._reset()
+            raise
+
+    def _table(self, minute: int, chunk: int,
+               fetch: Callable[[Sequence[str]], Any] | None = None) -> Any:
+        """The ticker part of `minute`. `fetch(tickers)`: their bars of the day so far with the
+        two ETFs (bars_frame rows); None = from the consumed frames."""
         import numpy as np
         import pandas as pd
 
@@ -371,15 +454,20 @@ class DayTable:
             return None
         names = mk.tick[ci]
         size = min(chunk, w.TOPN) - len(w.ETF)
-        if len(self.frames) > 1:
-            self.frames = [pd.concat(self.frames, ignore_index=True)]
-            self.codes = [np.concatenate(self.codes)]
-        day, codes = self.frames[0], self.codes[0]
-        etf = [self.code[e] for e in w.ETF if e in self.code]
+        if fetch is None:
+            if len(self.frames) > 1:
+                self.frames = [pd.concat(self.frames, ignore_index=True)]
+                self.codes = [np.concatenate(self.codes)]
+            day, codes = self.frames[0], self.codes[0]
+            etf = [self.code[e] for e in w.ETF if e in self.code]
+
+            def fetch(want: Sequence[str]) -> Any:
+                return day[np.isin(codes, [self.code[t] for t in want] + etf)]
+
         jobs = []
         for k in range(0, len(names), size):
             want = names[k:k + size]
-            sub = day[np.isin(codes, [self.code[t] for t in want] + etf)]
+            sub = fetch(want)
             every = np.array(sorted(set(want) | set(w.ETF)), dtype=object)
             jobs.append((minute, sub, chunk_state(self.state, every), self.types, want))
         if self.workers > 1 and len(jobs) > 1:
