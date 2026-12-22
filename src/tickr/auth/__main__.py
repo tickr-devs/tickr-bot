@@ -29,20 +29,37 @@
 - `reseal`: seal every stored TOTP secret again with the newest data key (after adding one).
 - `public-key`: print the public half of the current grant key (PEM, not a secret), for the
   bot's `[api] remote_signin_key_file`.
+- `new-operator-key --out <file>`: on the operator's machine, write a new Ed25519 enrollment
+  key (base64 of its 32-byte seed) to a new 0600 file and print its public half (not secret),
+  the value of `[sync] enroll_public_key`.
+- `sign-enroll-grant --key <file> --reservation <hex> --challenge <challenge> --expires-at <s>`:
+  on the operator's machine, print the grant for one enrollment challenge
+  (auth/enrollgrant.py), bound to this config's `[sync] deployment` and `recipient`; the grant
+  is not a secret, the key file never leaves the machine.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import binascii
 import json
 import os
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    NoEncryption,
+    PrivateFormat,
+    PublicFormat,
+)
+
 from tickr.auth import (
     config,
+    enrollgrant,
     flows,
     grant,
     passkey,
@@ -89,6 +106,13 @@ def main(argv: list[str] | None = None) -> int:
     new_data.add_argument("--out", type=Path, required=True)
     commands.add_parser("reseal")
     commands.add_parser("public-key")
+    operator_key = commands.add_parser("new-operator-key")
+    operator_key.add_argument("--out", type=Path, required=True)
+    signing = commands.add_parser("sign-enroll-grant")
+    signing.add_argument("--key", type=Path, required=True)
+    signing.add_argument("--reservation", required=True)
+    signing.add_argument("--challenge", required=True)
+    signing.add_argument("--expires-at", type=int, required=True)
     args = parser.parse_args(argv)
 
     cfg = config.load(args.config)
@@ -104,6 +128,43 @@ def main(argv: list[str] | None = None) -> int:
             out.write(secretbox.new_key(args.version) + b"\n")
         print(f"wrote a new data key to {args.out} (0600); put it in "
               f"{cfg.secrets.data_key_variable}")
+        return 0
+    if args.command == "new-operator-key":
+        key = Ed25519PrivateKey.generate()
+        seed = key.private_bytes(Encoding.Raw, PrivateFormat.Raw, NoEncryption())
+        fd = os.open(args.out, os.O_CREAT | os.O_EXCL | os.O_WRONLY, SECRET_FILE_MODE)
+        with os.fdopen(fd, "wb") as out:
+            out.write(base64.b64encode(seed) + b"\n")
+        public = key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+        print(f"wrote a new operator key to {args.out} (0600); enroll_public_key = "
+              f"\"{base64.b64encode(public).decode('ascii')}\"")
+        return 0
+    if args.command == "sign-enroll-grant":
+        if cfg.sync.deployment == config.NO_DEPLOYMENT:
+            print("not signed: [sync] deployment is not installed", file=sys.stderr)
+            return 1
+        if not enrollgrant.RESERVATION.fullmatch(args.reservation):
+            print("not signed: --reservation is 32 lowercase hex digits", file=sys.stderr)
+            return 1
+        try:
+            challenge = enrollgrant.unb64url(args.challenge)
+        except (ValueError, binascii.Error):
+            challenge = b""
+        if len(challenge) != enrollgrant.CHALLENGE_BYTES:
+            print("not signed: --challenge is not an enrollment challenge", file=sys.stderr)
+            return 1
+        seed = base64.b64decode(args.key.read_text("ascii").strip(), validate=True)
+        key = Ed25519PrivateKey.from_private_bytes(seed)
+        public = base64.b64encode(key.public_key().public_bytes(
+            Encoding.Raw, PublicFormat.Raw)).decode("ascii")
+        if public != cfg.sync.enroll_public_key:
+            print("not signed: the key is not [sync] enroll_public_key", file=sys.stderr)
+            return 1
+        print(enrollgrant.sign({
+            "v": enrollgrant.GRANT_VERSION, "purpose": enrollgrant.PURPOSE,
+            "deployment": cfg.sync.deployment, "recipient": cfg.sync.recipient,
+            "reservation": args.reservation, "challenge": args.challenge,
+            "expires_at": args.expires_at}, key))
         return 0
     if args.command == "public-key":
         sys.stdout.write(grant.public_pem(grant.from_environment(cfg.grant)).decode("ascii"))

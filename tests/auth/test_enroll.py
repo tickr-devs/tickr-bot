@@ -370,3 +370,36 @@ def test_concurrent_grants_for_one_challenge_enroll_once(setup):
     for w in workers:
         w.join(10)
     assert sorted(outcomes).count("enrolled") == 1 and len(outcomes) == 4
+
+
+def test_the_operator_commands_make_a_key_and_sign_a_grant_this_service_accepts(
+        cfg, tmp_path, monkeypatch, capsys):
+    from tickr.auth import __main__ as cli
+    key_file = tmp_path / "operator.key"
+    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+    assert cli.main(["new-operator-key", "--out", str(key_file)]) == 0
+    assert os.stat(key_file).st_mode & 0o777 == 0o600
+    public = capsys.readouterr().out.split('enroll_public_key = "')[1].split('"')[0]
+    with pytest.raises(FileExistsError):  # an existing file is never overwritten
+        cli.main(["new-operator-key", "--out", str(key_file)])
+    capsys.readouterr()
+    challenge = b64(b"\x07" * enrollgrant.CHALLENGE_BYTES)
+    args = ["sign-enroll-grant", "--key", str(key_file), "--reservation", RESERVATION,
+            "--challenge", challenge, "--expires-at", str(int(NOW.timestamp()) + 60)]
+    assert cli.main(args) == 1  # no deployment installed yet
+    assert "deployment" in capsys.readouterr().err
+    signed = replace(cfg, sync=replace(cfg.sync, deployment=DEPLOYMENT, enroll_public_key=public))
+    monkeypatch.setattr(cli.config, "load", lambda path: signed)
+    assert cli.main(args) == 0
+    grant = enrollgrant.check(capsys.readouterr().out.strip(),
+                              enrollgrant.load_public_key(public), DEPLOYMENT, "api", 120, NOW)
+    assert (grant.reservation, grant.challenge) == (RESERVATION, b"\x07" * 32)
+    other = replace(signed, sync=replace(signed.sync, enroll_public_key=PUBLIC))
+    monkeypatch.setattr(cli.config, "load", lambda path: other)
+    assert cli.main(args) == 1
+    assert "not [sync] enroll_public_key" in capsys.readouterr().err
+    for flag, value in (("--reservation", "XYZ"), ("--challenge", "short")):
+        bad = list(args)
+        bad[bad.index(flag) + 1] = value
+        monkeypatch.setattr(cli.config, "load", lambda path: signed)
+        assert cli.main(bad) == 1
