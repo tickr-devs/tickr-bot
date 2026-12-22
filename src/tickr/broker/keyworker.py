@@ -27,7 +27,8 @@ class KeyStore(Protocol):
 
     def put(self, generation: int, candidate: Candidate, account_id: str) -> None:
         """Keep the key for `generation`, whole or not at all. Never touches the key of another
-        generation, so the active one works until the bot restarts."""
+        generation, so the active one works until the bot restarts. A generation is stored once
+        at most: a key whose change failed keeps its number, and no later key gets it."""
         ...
 
 
@@ -46,8 +47,8 @@ class KeyWorker:
         self._state = state
         self._store = store
         self._lock = threading.Lock()
-        # Used grants, by digest, until they expire. In memory only: after a restart no attempt
-        # exists, so a repeated select finds nothing and a repeated create checks the same key.
+        # Used grants, by digest, until they expire. In memory only (docs/broker-keys.md says why
+        # a repeat after a restart does no harm).
         self._spent: dict[str, datetime] = {}
 
     def create(self, token: str, envelope: str, now: datetime) -> AttemptView:
@@ -60,11 +61,20 @@ class KeyWorker:
             return self._book.create(grant.owner, self._environment, candidate, now)
 
     def latest(self, token: str, now: datetime) -> AttemptView | None:
-        """The owner's latest attempt, asked of the broker once more if it waits for approval."""
+        """The owner's latest attempt as `poll` last left it. Asks the broker nothing, so a read
+        grant may be used again until it expires."""
         with self._lock:
             grant = self._grant(token, Action.READ, now)
-            view = self._book.latest(grant.owner, self._environment)
-            return None if view is None else self._book.advance(view.attempt_id, now)
+            return self._book.latest(grant.owner, self._environment)
+
+    def poll(self, now: datetime) -> None:
+        """Ask the broker once about each attempt under way. The worker's own loop calls this;
+        no request does, so nobody outside sets how often the broker is asked."""
+        with self._lock:
+            for owner in self._rules.owners:
+                view = self._book.latest(owner, self._environment)
+                if view is not None:
+                    self._book.advance(view.attempt_id, now)
 
     def select(self, token: str, handle: str, now: datetime) -> int:
         """Make the checked key the committed one for the account behind `handle`. Returns its
@@ -74,10 +84,10 @@ class KeyWorker:
             self._unchanged(grant)
             chosen = self._book.select(grant.owner, self._environment, grant.attempt or "",
                                        handle, grant.generation, now)
-            self._state.begin("connect" if grant.generation is None else "replace",
-                              grant.generation)
+            generation = self._state.begin(
+                "connect" if grant.generation is None else "replace", grant.generation)
             try:
-                self._store.put(self._state.upcoming(), chosen.candidate, chosen.account_id)
+                self._store.put(generation, chosen.candidate, chosen.account_id)
             except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
                 stored = False
             else:
@@ -90,7 +100,7 @@ class KeyWorker:
     def _grant(self, token: str, action: Action, now: datetime) -> BrokerGrant:
         grant = brokergrant.check(token, self._grant_key, self._rules, action, now)
         if action is Action.READ:
-            return grant  # reading again changes nothing
+            return grant
         self._spent = {digest: until for digest, until in self._spent.items() if until > now}
         digest = brokergrant.jti_digest(grant.jti)
         if digest in self._spent:

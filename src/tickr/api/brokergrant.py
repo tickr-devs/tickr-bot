@@ -17,7 +17,8 @@ signature and checks every claim itself:
 - `attempt`: the enrollment attempt a `select` chooses from (only on select);
 - `mode`: now | when_flat (only on remove).
 
-A grant is used once: the caller spends `jti_digest(grant.jti)` before it acts. Each refusal
+A grant that changes something is used once: the caller spends `jti_digest(grant.jti)` before it
+acts. A read grant may be used again until it expires, so a read must have no effect. Each refusal
 is a `BrokerGrantRefused` with one cause that names a claim, never the grant itself.
 """
 

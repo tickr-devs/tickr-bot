@@ -33,7 +33,7 @@ environment, and today's keys come from the bot's env file.
 
 | If | Then |
 |---|---|
-| The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). |
+| The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). The worker forgets spent grants when it restarts; inside a grant's lifetime a repeated new-key request then checks the same key again, and a repeated account choice finds no attempt. A read can be repeated and has no effect: the worker asks the broker at its own pace. |
 | Someone seals their own key to the public key | No grant names it, so it is never opened. |
 | An envelope is sent for another owner, environment or generation | It does not open: they are its OAEP label. |
 | The grant key is stolen | The thief can make the worker check a key of theirs. Production still needs the owner authorization file, which names the account. |
@@ -55,7 +55,7 @@ entry and `broker/keystate.py` is what writes it. No key and no account id is in
 | Field | Meaning |
 |---|---|
 | `generation` | The active key's number; 0 when none is connected. The bot trades only if it was started with the same number. |
-| `issued` | The highest number ever given out. A removed key's number is never used again. |
+| `issued` | The highest number ever given out. Every change takes a new one when it starts, so the number of a removed key or of a failed change is never used again. |
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
 
@@ -64,7 +64,7 @@ settled.
 
 ## Not yet done
 
-Removing a key, the worker process and its socket, where it stores the key and its private key on
+Removing a key, deleting stored keys no longer in use, the worker process and its socket, where it stores the key and its private key on
 the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.

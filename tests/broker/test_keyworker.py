@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -22,7 +23,7 @@ from tickr.broker.enrollment import (
     TokenState,
 )
 from tickr.broker.keyentry import EnvelopeRefused, Opener
-from tickr.broker.keystate import KeyState
+from tickr.broker.keystate import KeyState, KeyStateRefused
 from tickr.broker.keyworker import KeyWorker
 
 NOW = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
@@ -123,6 +124,7 @@ def _offered(worker, desk, generation=None):
     envelope = desk.seal(generation)
     assert worker.create(desk.create(envelope, generation), envelope, NOW).state \
         is AttemptState.PENDING
+    worker.poll(NOW)
     view = worker.latest(desk.grant("read"), NOW)
     assert view.state is AttemptState.VALID
     return view
@@ -156,6 +158,26 @@ def test_a_grant_acts_once(worker, desk):
         worker.create(token, envelope, NOW + timedelta(seconds=59))
 
 
+def test_a_repeated_select_stores_nothing_more(worker, desk, state, store):
+    view = _offered(worker, desk)
+    token = desk.grant("select", generation=None, attempt=view.attempt_id)
+    worker.select(token, view.choices[0].handle, NOW)
+    after, kept = state.read(), dict(store.kept)
+    with pytest.raises(BrokerGrantRefused, match="already used"):
+        worker.select(token, view.choices[0].handle, NOW)
+    assert (state.read(), store.kept) == (after, kept)
+
+
+def test_a_repeated_read_never_asks_the_broker(worker, desk):
+    envelope = desk.seal()
+    worker.create(desk.create(envelope), envelope, NOW)
+    token = desk.grant("read")
+    for _ in range(3):
+        assert worker.latest(token, NOW).state is AttemptState.PENDING
+    worker.poll(NOW)
+    assert worker.latest(token, NOW).state is AttemptState.VALID
+
+
 def test_the_relay_cannot_swap_the_key(worker, desk):
     with pytest.raises(EnvelopeRefused, match="another envelope"):
         worker.create(desk.create(desk.seal()), desk.seal(), NOW)
@@ -175,6 +197,30 @@ def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
         _select(worker, desk, view)
 
 
+def test_a_select_from_an_old_view_changes_nothing(worker, desk, state, store):
+    view = _offered(worker, desk)
+    before = state.read()
+    with pytest.raises(EnrollmentRefused, match="changed since"):
+        _select(worker, desk, view, 1)
+    assert (state.read(), store.kept) == (before, {})
+
+
+def test_a_key_stored_but_not_committed_never_shares_its_number(
+        worker, desk, state, store, monkeypatch):
+    def fails(*_args):
+        raise KeyStateRefused("the key state could not be written")
+
+    view = _offered(worker, desk)
+    with monkeypatch.context() as broken:
+        broken.setattr(state, "install", fails)
+        with pytest.raises(KeyStateRefused, match="written"):
+            _select(worker, desk, view)
+    assert (state.read().pending, state.read().generation) == ("connect", 0)  # entries closed
+    state.settle()
+    assert _select(worker, desk, _offered(worker, desk)) == 2
+    assert set(store.kept) == {1, 2}
+
+
 def test_a_failed_store_keeps_the_active_key_and_says_nothing_of_the_new_one(
         worker, desk, state, store):
     before = state.read()
@@ -182,7 +228,7 @@ def test_a_failed_store_keeps_the_active_key_and_says_nothing_of_the_new_one(
     with pytest.raises(EnrollmentRefused, match="unchanged") as refused:
         _select(worker, desk, _offered(worker, desk))
     assert refused.value.__context__ is None
-    assert state.read() == before
+    assert state.read() == replace(before, issued=before.issued + 1)
 
 
 def test_the_worker_takes_grants_for_its_environment_only(worker, desk, state, store):
