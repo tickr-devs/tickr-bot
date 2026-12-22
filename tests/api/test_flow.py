@@ -775,6 +775,43 @@ def test_a_day_captured_from_webull_lists_is_judged_by_its_listing_exchange(tmp_
         "PINK": "EXCHANGE_NOT_ALLOWED: OTC", "MASS": "EXCHANGE_NOT_ALLOWED: NSQ"}
 
 
+def test_a_pass_with_conflicting_rows_refuses_only_those_symbols_and_only_in_that_pass():
+    """A pass without a conflict skips `merge`; the outcomes stay what `merge` and the universe
+    filter say, whatever passes came before."""
+    from tickr.api import flow
+    from tickr.config import load
+    from tickr.data.discovery import DiscoverySettings, merge, universe_cause
+
+    settings = DiscoverySettings.from_config(load(Path(__file__).resolve().parents[2] / "config"
+                                                  / "bot.toml"))
+    g, act = ScreenerKind.GAINERS, ScreenerKind.TOP_ACTIVES
+    clean = [_row(g, 1, "ABCD"), _row(g, 2, "SPY", security="ETF"),
+             _row(g, 3, "NONE", security=None), _row(g, 4, "TWIN"), _row(act, 1, "ABCD"),
+             replace(_row(act, 2, "PINK"), exchange_code="OTC")]
+    two_types = [*clean, _row(act, 3, "ABCD", security="ETF")]  # one id, two identities
+    two_ids = [*clean, replace(_row(act, 3, "TWIN"), instrument_id="id-other")]
+
+    def expected(rows):
+        instruments, rejections = merge(rows)
+        found = {r.symbol: f"{r.cause}: {r.measured}" for r in rejections}
+        for i in instruments:
+            refusal = universe_cause(i, settings)
+            found[i.symbol] = None if refusal is None else f"{refusal.cause}: {refusal.measured}"
+        return found
+
+    def outcomes(*passes):
+        return {c.symbol: c.excluded_cause for c in flow.chips(passes, settings, 2)}
+
+    assert outcomes(clean) == expected(clean)
+    assert outcomes(clean)["ABCD"] is None and outcomes(clean)["TWIN"] is None
+    for conflicting, symbol in ((two_types, "ABCD"), (two_ids, "TWIN")):
+        assert outcomes(clean, conflicting) == expected(conflicting)
+        refused = {s for s, cause in outcomes(conflicting).items()
+                   if cause is not None and cause.startswith("CONFLICTING_ROWS")}
+        assert refused == {symbol}
+        assert outcomes(conflicting, clean) == expected(clean)  # a later clean pass clears it
+
+
 def test_a_capture_file_it_cannot_stat_is_a_503_without_its_path(api, cfg, monkeypatch):
     _capture(cfg)
     real = Path.stat

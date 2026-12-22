@@ -134,6 +134,26 @@ def test_every_symbol_with_its_furthest_stage_and_where_it_stands_now(api, cfg):
     assert dict(counts)["screeners"] == 7 and dict(counts)["strategy"] == 2
 
 
+def test_a_stage_keeps_the_time_it_was_first_reached_through_later_passes():
+    """A pass that takes a symbol no further than an earlier one changes none of its times; one
+    that takes it further adds only the new stages'."""
+    def refused(stage):
+        return (_refused("ABCD", stage, "QUOTE_STALE", "7.21s", "<= 5.0s"),)
+
+    day = symbols.DiscoveryFolded()
+    day.fold(_pass(0, listed=("ABCD",), rejections=refused("snapshot")))
+    first = dict(day.reached["ABCD"])
+    assert set(first) == set(symbols.ORDER[:symbols.ORDER.index(symbols.S.QUOTE) + 1])
+    day.fold(_pass(10, listed=("ABCD",), rejections=refused("screener")))
+    assert day.reached["ABCD"] == first and day.furthest["ABCD"] is symbols.S.QUOTE
+    assert day.latest["ABCD"].stage is symbols.S.UNIVERSE  # where it stands now does move
+    assert day.latest["ABCD"].detail == "7.2 s (needs \u2264 5.0 s)"
+    day.fold(_pass(20, listed=("ABCD",), candidates=("ABCD",)))
+    at = STARTED + timedelta(minutes=20, seconds=20)
+    assert day.reached["ABCD"] == {**first, symbols.S.BARS: at, symbols.S.STRATEGY: at}
+    assert day.first_seen["ABCD"] == STARTED
+
+
 def test_an_older_record_stopped_by_a_request_budget_is_not_reached_without_a_code():
     folded = symbols.DiscoveryFolded()
     folded.fold(_pass(0, not_reached=("SLOW",), stopped={"stage": "bars", "cause": "budget",

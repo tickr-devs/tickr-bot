@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from operator import itemgetter
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -33,7 +35,7 @@ from tickr.archive import GZ_SUFFIX, complete_lines, existing, lines_from, open_
 from tickr.calendar import ny_date_of
 from tickr.data.base import ScreenerKind, ScreenerRow, ScreenerSession
 from tickr.data.capture import SCREENER_FILE, CaptureError
-from tickr.data.discovery import DiscoverySettings, merge, universe_cause
+from tickr.data.discovery import DiscoverySettings, Instrument, merge, universe_cause
 from tickr.research.records import Admission, DecisionRecord
 from tickr.strategy.base import Verdict
 
@@ -42,6 +44,8 @@ _RECORD_KEYS = frozenset({"kind", "rank", "instrument_id", "symbol", "exchange_c
 # A discovery pass outside the regular session also names the session its lists rank by.
 _SESSION_KEY = "session"
 _EXTENDED_SESSIONS = frozenset({ScreenerSession.PRE.value, ScreenerSession.POST.value})
+_TEXTS = itemgetter("instrument_id", "symbol", "exchange_code", "currency")
+_TEXT_ONLY = frozenset({str})
 _KIND_ORDER = {kind: index for index, kind in enumerate(ScreenerKind)}
 PERCENT = Decimal(100)
 PRICE, PRE_CLOSE = "price", "pre_close"  # list row keys (data/massive_lists.py)
@@ -63,22 +67,26 @@ def screener_path(capture: Path, day: date) -> Path | None:
     return existing(capture / day.isoformat() / SCREENER_FILE)
 
 
-def _row(raw: Any) -> tuple[datetime, ScreenerRow]:
+def _receipt_time(text: Any) -> datetime:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:
+        raise RowRefused("receipt_time has no UTC offset")
+    return at
+
+
+def _row(raw: Any, receipt_time: Callable[[Any], datetime]) -> tuple[datetime, ScreenerRow]:
     if not isinstance(raw, dict) or set(raw) - {_SESSION_KEY} != _RECORD_KEYS:
         raise RowRefused("not a captured screener record")
     if _SESSION_KEY in raw and raw[_SESSION_KEY] not in _EXTENDED_SESSIONS:
         raise RowRefused("a screener record names an unknown session")
-    texts = ("instrument_id", "symbol", "exchange_code", "currency")
     fields = raw["fields"]
-    if (not all(isinstance(raw[k], str) for k in texts)
+    if (not _TEXT_ONLY.issuperset(map(type, _TEXTS(raw)))
             or not isinstance(raw["security_type"], str | None)
             or not isinstance(raw["rank"], int) or isinstance(raw["rank"], bool)
             or not isinstance(fields, dict)
-            or not all(isinstance(v, str) for v in fields.values())):
+            or not _TEXT_ONLY.issuperset(map(type, fields.values()))):
         raise RowRefused("a screener record field has the wrong type")
-    at = datetime.fromisoformat(raw["receipt_time"])
-    if at.tzinfo is None:
-        raise RowRefused("receipt_time has no UTC offset")
+    at = receipt_time(raw["receipt_time"])
     return at, ScreenerRow(ScreenerKind(raw["kind"]), raw["rank"], raw["instrument_id"],
                            raw["symbol"], listing_exchange(raw["provider"], raw["exchange_code"]),
                            raw["currency"], raw["security_type"], fields)
@@ -100,6 +108,8 @@ class _Passes:
         self.path = path
         self.lines = 0  # lines consumed, for error messages
         self._previous: tuple[ScreenerKind, datetime] | None = None
+        # The rows of one screener read (hundreds) repeat its receipt time: parsed once.
+        self._receipt_time = lru_cache(maxsize=1)(_receipt_time)
 
     @property
     def last_read_at(self) -> datetime | None:
@@ -112,7 +122,7 @@ class _Passes:
         if not text.strip():
             return False
         try:
-            at, row = _row(json.loads(text))
+            at, row = _row(json.loads(text), self._receipt_time)
         except (ValueError, TypeError) as exc:  # JSONDecodeError is a ValueError
             raise CaptureError(f"line {self.lines}: {safe_cause(exc)}") from exc
         read = (row.kind, at)
@@ -169,52 +179,83 @@ def change_pct(row: ScreenerRow, places: int) -> tuple[Decimal | None, str | Non
 
 
 class _ChipState:
-    """What `chips` needs from the passes folded so far: per symbol its screeners, its latest
-    row, the universe outcome of its latest pass, and where it was last listed (pass number,
-    first position in that pass) for the most-recently-listed-first order."""
+    """What `chips` needs from the passes folded so far: per symbol its screeners with
+    its latest rank in each, its latest row, the universe outcome of its latest pass, and where
+    it was last listed (pass number, first position in that pass) for the
+    most-recently-listed-first order."""
 
     def __init__(self) -> None:
-        self.sources: dict[str, set[ScreenerKind]] = {}
         self.latest: dict[str, ScreenerRow] = {}
         self.outcome: dict[str, str | None] = {}
         self.listed: dict[str, tuple[int, int]] = {}
-        self.ranks: dict[str, dict[ScreenerKind, int]] = {}
+        self.ranks: dict[str, dict[ScreenerKind, int]] = {}  # latest per screener that listed it
         self.passes = 0
+        # The universe filter's answer per (exchange, currency, security type), under the one
+        # `settings` a state is folded with.
+        self.judged: dict[tuple[str, str, str | None], str | None] = {}
 
     def copy(self) -> _ChipState:
         state = _ChipState()
-        state.sources = {k: set(v) for k, v in self.sources.items()}
         state.latest, state.outcome = dict(self.latest), dict(self.outcome)
         state.listed, state.passes = dict(self.listed), self.passes
         state.ranks = {k: dict(v) for k, v in self.ranks.items()}
         return state
 
     def fold(self, rows: Sequence[ScreenerRow], settings: DiscoverySettings) -> None:
-        instruments, rejections = merge(rows)
-        found: dict[str, str | None] = {r.symbol: f"{r.cause}: {r.measured}"
-                                        for r in rejections}
-        for instrument in instruments:
-            refusal = universe_cause(instrument, settings)
-            found[instrument.symbol] = (None if refusal is None
-                                        else f"{refusal.cause}: {refusal.measured}")
+        found = self._outcomes(rows, settings)
         number = self.passes
         seen: set[str] = set()
         for position, row in enumerate(rows):
-            self.sources.setdefault(row.symbol, set()).add(row.kind)
-            self.ranks.setdefault(row.symbol, {})[row.kind] = row.rank
-            self.latest[row.symbol] = row
-            self.outcome[row.symbol] = found.get(row.symbol, CONFLICTING)
-            if row.symbol not in seen:
-                seen.add(row.symbol)
-                self.listed[row.symbol] = (number, position)
+            symbol = row.symbol
+            if symbol not in seen:
+                seen.add(symbol)
+                self.listed[symbol] = (number, position)
+                self.outcome[symbol] = found.get(symbol, CONFLICTING)
+                if symbol not in self.ranks:
+                    self.ranks[symbol] = {}
+            self.ranks[symbol][row.kind] = row.rank
+            self.latest[symbol] = row
         self.passes += 1
+
+    def _outcomes(self, rows: Sequence[ScreenerRow],
+                  settings: DiscoverySettings) -> dict[str, str | None]:
+        """Each symbol's universe outcome in one pass. `merge` decides only a pass whose rows
+        conflict (one instrument id with two identities, or one symbol under two ids). Without
+        a conflict it would keep every identity as listed, and the outcome then depends only on
+        the exchange, currency and security type: a day has a few of those and up to 900,000
+        rows."""
+        identities: dict[str, tuple[str, str, str, str | None]] = {}
+        ids: dict[str, str] = {}
+        for row in rows:
+            identity = (row.symbol, row.exchange_code, row.currency, row.security_type)
+            if (identities.setdefault(row.instrument_id, identity) != identity
+                    or ids.setdefault(row.symbol, row.instrument_id) != row.instrument_id):
+                break
+        else:
+            return {symbol: self._universe(iid, *identities[iid], settings)
+                    for symbol, iid in ids.items()}
+        instruments, rejections = merge(rows)
+        found: dict[str, str | None] = {r.symbol: f"{r.cause}: {r.measured}"
+                                        for r in rejections}
+        found.update((i.symbol, self._universe(i.instrument_id, i.symbol, i.exchange_code,
+                                               i.currency, i.security_type, settings))
+                     for i in instruments)
+        return found
+
+    def _universe(self, instrument_id: str, symbol: str, exchange: str, currency: str,
+                  security_type: str | None, settings: DiscoverySettings) -> str | None:
+        key = (exchange, currency, security_type)
+        if key not in self.judged:
+            refusal = universe_cause(Instrument(instrument_id, symbol, *key, ()), settings)
+            self.judged[key] = None if refusal is None else f"{refusal.cause}: {refusal.measured}"
+        return self.judged[key]
 
     def chips(self, places: int) -> tuple[api.FlowChipV1, ...]:
         order = sorted(self.listed, key=lambda s: (-self.listed[s][0], self.listed[s][1]))
         result = []
         for symbol in order:
             change, cause = change_pct(self.latest[symbol], places)
-            sources = tuple(k for k in ScreenerKind if k in self.sources[symbol])
+            sources = tuple(k for k in ScreenerKind if k in self.ranks[symbol])
             result.append(api.FlowChipV1(
                 symbol=symbol, sources=sources,
                 change_pct=change, change_cause=cause, excluded_cause=self.outcome[symbol],
