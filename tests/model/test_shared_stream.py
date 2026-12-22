@@ -652,3 +652,17 @@ def test_the_model_stream_ignores_trade_asks_and_follows_every_symbols_trades(ma
     stream.add("AAPL")
     stream.set_trades(set())
     assert stream._ws.sent == [{"action": "subscribe", "params": "T.AAPL,Q.AAPL"}]
+
+
+def test_the_bars_are_live_since_the_acknowledgment_of_the_current_connection(make):
+    """`bars_live_since`: the acknowledgment of the bars subscription live at a cutoff; a drop
+    ends it, the next connection's acknowledgment starts a new one."""
+    first = Server([[AUTH]], drop=True, after=[[bar()]])
+    second = Server([[AUTH]], after=[[bar(s=T0 // MS + 60_000)]])
+    stream, stop, _, _, _ = make([first, second])
+    stream.run(stop)
+    old, new = stream.acks["AM.*"]
+    assert stream.bars_live_since(old.acked_ns - 1) is None
+    assert stream.bars_live_since(old.acked_ns) == old.acked_ns
+    assert stream.bars_live_since(old.dropped_ns) is None  # dropped by then
+    assert stream.bars_live_since(ALL) == new.acked_ns > old.dropped_ns

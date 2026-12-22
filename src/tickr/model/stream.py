@@ -695,6 +695,16 @@ class SharedStream:
             return "stream_backlog"
         return None
 
+    def bars_live_since(self, cutoff_ns: int) -> int | None:
+        """When the bars subscription that is live at `cutoff_ns` was acknowledged (receipt
+        ns): every bar sent from then to the cutoff was delivered on one connection. None when
+        no acknowledgment is live at the cutoff."""
+        with self._lock:
+            live = [e.acked_ns for e in self.acks.get(BARS_PARAM, [])
+                    if e.acked_ns is not None and e.acked_ns <= cutoff_ns
+                    and (e.dropped_ns is None or e.dropped_ns > cutoff_ns)]
+        return max(live) if live else None
+
     def bars_refusal(self, cutoff_ns: int) -> str | None:
         """Why the bars received by `cutoff_ns` cannot be decided on (one cause), or None."""
         with self._lock:

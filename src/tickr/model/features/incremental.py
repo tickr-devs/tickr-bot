@@ -73,9 +73,8 @@ NS_PER_MS = 10**6  # unit factor
 @runtime_checkable
 class BarTape(Protocol):
     """The bot's own full-market bar tape as the features read it
-    (`tickr.runtime.massive_bars.StreamBars`): numbers per symbol, no frame of the whole day."""
-
-    def feature_refusal(self) -> str | None: ...
+    (`tickr.runtime.massive_bars.StreamBars`): numbers per symbol, no frame of the whole day.
+    Whether the tape holds every bar of the day is the stream's to say (`live.StreamTape`)."""
 
     def feature_read(self, day: str, first_ms: int, end_ms: int,
                      symbols: Sequence[str] | None = None) -> tuple[Any, int, int]: ...

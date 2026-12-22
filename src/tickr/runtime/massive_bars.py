@@ -107,7 +107,6 @@ AGG_KEYS = ("o", "h", "l", "c", "v")  # Massive REST aggregate: the same letters
 # The model's flat-file bar columns (features.BAR_COLUMNS between ticker and window_start) and
 # their place among a tape's five values.
 FEATURE_COLUMNS = (("volume", 4), ("open", 0), ("close", 3), ("high", 1), ("low", 2))
-START = "start"  # the hole cause of the bot's own start
 
 
 class _Tape:
@@ -221,7 +220,7 @@ class StreamBars:
         self._latest_ms: int | None = None
         self._arrived_ns: int | None = None  # receipt of the latest bar of any symbol
         # the bot starts mid-day: everything before the first bar it receives is a hole
-        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), START, up_ns=clock())]
+        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
         self._revision = 0  # changes of any tape that were not appends at its end (feature_read)
         self.counts: collections.Counter[str] = collections.Counter()
@@ -318,20 +317,7 @@ class StreamBars:
         with self._lock:
             return "bars_gap" if any(h.last_ms is None for h in self._holes) else None
 
-    # --- the model's reads (tickr.model.features.incremental.BarTape) ---------------------
-
-    def feature_refusal(self) -> str | None:
-        """`bars_gap` when today's bars may lack a bar of any symbol: any hole of the day, except
-        the bot's own start while it was already up before the day began. The model reads the
-        whole market, and a REST repair is per symbol, so a repaired hole still refuses."""
-        with self._lock:
-            self._follow_clock()
-            start_ns = self._day_start_ms() * NS_PER_MS
-            for hole in self._holes:
-                if hole.cause == START and hole.up_ns is not None and hole.up_ns <= start_ns:
-                    continue
-                return "bars_gap"
-        return None
+    # --- the model's read (tickr.model.features.incremental.BarTape) ----------------------
 
     def feature_read(self, day: str, first_ms: int, end_ms: int,
                      symbols: Sequence[str] | None = None) -> tuple[Any, int, int]:

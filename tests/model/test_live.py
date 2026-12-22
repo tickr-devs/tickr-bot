@@ -247,6 +247,19 @@ class _Days:
         return inputs.market_day(d.isoformat())
 
 
+class _BarStream:
+    """The shared stream's word on its bars (`live.BarStream`): live since `since`, no refusal."""
+
+    def __init__(self, since):
+        self.since, self.cause = since, None
+
+    def bars_refusal(self, cutoff_ns):
+        return self.cause
+
+    def bars_live_since(self, cutoff_ns):
+        return self.since
+
+
 class Harness:
     """One live day: the stream thread, the stores, the backfill and LiveFeatures, with a wall
     clock the test moves to just after each minute's end."""
@@ -255,9 +268,11 @@ class Harness:
         self.w = w
         self.now = feed.day_bounds_ns(DAY)[0]
         clock = lambda: self.now  # noqa: E731
-        # tape: the bot's own bar tape, its stream up since before the day began (no hole)
-        self.bars = (StreamBars(cfg, _Days(), lambda _s: True, reference=object(), clock=clock)
-                     if tape else massive.DayBars(DAY))
+        # tape: the bot's own bar tape behind a stream whose bars are live since before 04:00
+        self.bar_stream = _BarStream(self.now)
+        self.feed = (StreamBars(cfg, _Days(), lambda _s: True, reference=object(), clock=clock)
+                     if tape else massive.DayBars(DAY))  # what the stream's bars are added to
+        self.bars = live.StreamTape(self.feed, self.bar_stream) if tape else self.feed
         self.store = feed.TickStore(DAY)
         self.sock = QueueSocket()
         self.stream = feed.TickStream(cfg, self.store, lambda url, max_size: self.sock, clock)
@@ -280,7 +295,7 @@ class Harness:
         end = self.live._end(minute)
         b = self.w.bars
         for r in b[(b.window_start >= self.fed) & (b.window_start < end)].to_dict("records"):
-            self.bars.add({"ev": "AM", "sym": r["ticker"], "v": r["volume"], "o": r["open"],
+            self.feed.add({"ev": "AM", "sym": r["ticker"], "v": r["volume"], "o": r["open"],
                            "c": r["close"], "h": r["high"], "l": r["low"],
                            "s": r["window_start"] // MS}, self.now)
         batch = []
@@ -667,3 +682,19 @@ def test_a_minute_closed_before_its_end_refuses_and_changes_nothing(world, harne
     got = h.live.close(m)
     assert h.live.closed == m and got.refused and h.live.symbols
     assert {r.cause for r in got.refused.values()} == {"tick_not_subscribed"}
+
+
+def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness):
+    """On the bot's own bar tape the stream decides the hole: a stream refusal (a lane backlog,
+    a dropped connection) and bars that went live only after the day began each refuse every row
+    `bar_gap`; bars live since before 04:00 give rows."""
+    h = harness(cfg=with_model(live_marker_quote=True), tape=True)
+    h.warm(*OPEN_WARM)
+    assert not h.close(_minute("09:45")).refused
+    h.bar_stream.cause = "stream_not_acknowledged"
+    got = h.close(_minute("09:46"))
+    assert got.rows.empty and set(got.refused.values()) == {
+        live.Refusal("bar_gap", "stream_not_acknowledged")}
+    h.bar_stream.cause, h.bar_stream.since = None, h.now
+    got = h.close(_minute("09:47"))
+    assert got.rows.empty and set(got.refused.values()) == {live.Refusal("bar_gap", "bars_gap")}

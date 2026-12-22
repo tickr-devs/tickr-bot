@@ -157,7 +157,7 @@ def test_the_minute_s_bounds_and_receipts_hold_as_in_the_context(world):
 
 
 def _tape(today):
-    """The bot's bar tape of `today`, its stream up since before the day began (no hole)."""
+    """The bot's bar tape of `today`, made before the day began."""
     from pathlib import Path
 
     from tickr import config
@@ -198,11 +198,9 @@ def _through(bars, today, a, b):
 
 
 def test_the_tape_gives_the_rows_of_the_whole_market_prefix(world):
-    """Read from the bot's bar tape, minute after minute: the same rows as the whole-day call,
-    and no hole (the stream was up before the day began)."""
+    """Read from the bot's bar tape, minute after minute: the same rows as the whole-day call."""
     today, bars, state, want = world
     tape, clock = _tape(today)
-    assert tape.feature_refusal() is None
     table = incremental.DayTable(_context(today), state, None)
     rows, last = 0, -1
     for m in MINUTES:
@@ -272,3 +270,17 @@ def test_a_bar_that_arrives_while_the_chunks_are_read_refuses_the_minute(world):
     _feed(tape, clock, _through(bars, today, 341, 342))
     _same(table.rows_tape(tape, 342, _cutoff(today, 342)),
           _whole(_cut(bars, today, 342), today, 342, state, None))
+
+
+def test_a_tape_with_no_bar_yet_has_no_row_and_another_day_refuses(world):
+    today, bars, state, _ = world
+    tape, clock = _tape(today)
+    table = incremental.DayTable(_context(today), state, None)
+    assert table.rows_tape(tape, 0, _cutoff(today, 0)) is None
+    with pytest.raises(ModelRefused) as e:
+        tape.feature_read(DAYS[0], 0, 2**62)
+    assert e.value.cause == "live_day_mismatch"
+    _feed(tape, clock, _through(bars, today, -1, 340))  # minute 0's bars came late: rebuilt
+    _same(table.rows_tape(tape, 340, _cutoff(today, 340)),
+          _whole(_cut(bars, today, 340), today, 340, state, None))
+    assert table.rebuilds == 1
