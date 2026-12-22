@@ -7,26 +7,42 @@ each position's live bid, valued as the apps value it: (bid - entry) x quantity)
 file (account-v1, the broker's last price and unrealized P&L, for a position with no live bid),
 derives the activity's content-state, and compares what makes an event with what it last pushed:
 
-- start (to the `activity_start` tokens) when no activity is live and a position is open, or,
-  with `[live_activity] all_day`, the bot runs flat within its day (`_workday`): the day's first
-  look, the first fill, or the first look after an end (also a renewal's);
-- update (to the `activity_update` tokens) when the state (open, paused, alarm), the day's
-  result, the positions, a stop price or a stop's confirmation changed, and, with `[live_activity]
-  pnl_refresh_seconds` above 0, at most that often for the prices and unrealized P&L alone;
+- start (to the `activity_start` tokens) when no activity is live and a position is open, or, with
+  `[live_activity] all_day`, the bot runs flat within its day (`_workday`): the day's first look,
+  the first fill, or the first look after an end (also a renewal's);
+- update (to the activity's broadcast channels and the `activity_update` tokens) when the state
+  (open, paused, alarm), the day's result, the positions, a stop price or a stop's confirmation
+  changed, and, with `[live_activity] pnl_refresh_seconds` above 0, at most that often for the
+  prices and unrealized P&L alone;
 - end when flat outside the bot's day (with `all_day` off: when flat), when a flat bot stopped
-  cleanly (its last status `stopped`), and when the activity has stood `renew_after_seconds`
-  (iOS ends one 8 hours after its start; the next look starts a fresh one); every end carries
-  `dismissal-date` = now + `end_linger_seconds`, so 0 takes the card away at once. The update
-  tokens an end went to are dropped from the store (`ApnsClient.retire`): no later update reaches
-  the ended card, and the next one waits for the new activity's token.
+  cleanly (its last status `stopped`), and when the activity has stood `renew_after_seconds` (iOS
+  ends one 8 hours after its start; the next look starts a fresh one); every end carries
+  `dismissal-date` = now + `end_linger_seconds`, so 0 takes the card away at once. The update tokens
+  an end went to are dropped from the store (`ApnsClient.retire`), and its channels are retired: no
+  later update reaches the ended card.
 
-A start with no `activity_start` token of the app (or no way to read the tokens) is not sent:
-the activity stays not live, the journal names the cause once (again only when the cause changes,
-or after a start was sent), and the next look tries again. An update that no device took (no
-`activity_update` token yet, as right after a push-to-start made a new activity before the app
-registered its token, or every token answered gone: 410 or BadDeviceToken) is not marked sent
-either: the next look pushes the change once a token is there, compared with what the phone last
-received. Any other failure keeps it marked sent, never pushed again.
+Broadcast channels (iOS 18 and later), while `[live_activity] channels` is on: a new activity's
+start makes one channel per APNs environment of its start tokens (`ApnsClient.create_channel`,
+no-storage policy) and names it in `aps.input-push-channel`; every later push of that activity
+(update, keep-alive, silent alarm, end) goes once to each of its channels as well as to any
+update token (a card the app started itself). So a card that push-to-start made while the app
+was closed takes updates without waiting for the app to register its update token. A start
+again of the live activity (`_restarts`) keeps its channels. An ended activity's channels are
+deleted at the first later start `channel_delete_after_seconds` past its end (a refused delete
+is kept and tried again at the next start). A channel APNs does not make leaves that start on
+the update-token way below, its cause on the start's journal line. Switched off, no new channel
+is made, but a live card keeps its channels and ended ones are still deleted. Channel ids reach
+the journal only as `short_hash`. Channels are made and deleted at APNs before the state file
+is written; a crash between the two leaves an orphan channel at APNs (one of 10,000 per
+environment), never a second card.
+
+A start with no `activity_start` token of the app (or no way to read the tokens) is not sent: the
+activity stays not live, the journal names the cause once (again only when the cause changes, or
+after a start was sent), and the next look tries again. For an activity with no channel, an update
+that no device took (no `activity_update` token yet, as right after a push-to-start made a new
+activity before the app registered its token, or every token answered gone: 410 or BadDeviceToken)
+is not marked sent either: the next look pushes the change once a token is there, compared with what
+the phone last received. Any other failure keeps it marked sent, never pushed again.
 
 Reinstalling the app, or swiping the activity away, ends it on the phone while the state file
 still says one is live. The app's next launch with no activity showing registers its push-to-start
@@ -43,15 +59,14 @@ activity keeps its last state, and `stops_confirmed_at` shows its age.
 The bot silent: while an activity is live and no fresh status file has been read for more than
 `[runtime] watchdog_status_stale_seconds` (the watchdog's own measure of a bot that is down), one
 update at priority 10 turns it into an alarm with reason `bot_silent`; the positions and the day
-stay as last pushed (they are under broker stops), and `status_at` says since when. With no
-device to push to, nothing is marked and the next look tries again (like a start). It never ends
-by itself while silent. The first fresh status after it is one update with reason
-`bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal
-content once something changes or the bot has answered for that same span again.
-While it stays silent, the same alarm is pushed once more, at priority 10, after each regular
-open or close (the calendar) since the last push: the app's footnote under a silent bot depends
-on the time (no broker stops outside the regular session), and a Live Activity is drawn again
-only when a push arrives.
+stay as last pushed (they are under broker stops), and `status_at` says since when. With no channel
+and no device to push to, nothing is marked and the next look tries again (like a start). It never
+ends by itself while silent. The first fresh status after it is one update with reason
+`bot_answering` when the bot is calm (an alarm or a pause of its own wins), then the normal content
+once something changes or the bot has answered for that same span again. While it stays silent, the
+same alarm is pushed once more, at priority 10, after each regular open or close (the calendar)
+since the last push: the app's footnote under a silent bot depends on the time (no broker stops
+outside the regular session), and a Live Activity is drawn again only when a push arrives.
 
 The server silent: while `[live_activity] keepalive_seconds` is on, every start and update
 carries `aps.stale-date` = push time + `stale_after_seconds`, and one look (`[api]
@@ -290,6 +305,23 @@ def _prices(content: dict[str, Any]) -> dict[str, Any]:
 Journal = Callable[[str, dict[str, Any]], None]
 
 
+def _retired(value: object) -> tuple[tuple[str, str, int], ...]:
+    """The state file's `retired` ([environment, channel, ended unix], ...): absent or null is
+    none; anything else malformed raises ValueError."""
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ValueError("retired")
+    out = []
+    for entry in value:
+        if not (isinstance(entry, list) and len(entry) == 3
+                and all(isinstance(v, str) and v for v in entry[:2])
+                and isinstance(entry[2], int) and not isinstance(entry[2], bool)):
+            raise ValueError("retired")
+        out.append((entry[0], entry[1], entry[2]))
+    return tuple(out)
+
+
 def _same(data: bytes) -> Callable[[str | None], bytes]:
     """A push body that names no channel (every push but a start)."""
     return lambda _channel: data
@@ -353,10 +385,8 @@ class Publisher:
             if raw.get("version") != STATE_VERSION:
                 raise ValueError("version")
             started = raw.get("started_at")
-            channels = {str(env): str(channel)
-                        for env, channel in dict(raw.get("channels") or {}).items()}
-            retired = tuple((str(env), str(channel), int(ended))
-                            for env, channel, ended in raw.get("retired") or ())
+            channels = contract.live_activity_channels(raw.get("channels"))
+            retired = _retired(raw.get("retired"))
             return Sent(bool(raw["active"]), dict(raw["events"]), dict(raw["content"]),
                         int(raw["sent_at"]), None if started is None else int(started),
                         channels, retired)
@@ -721,8 +751,8 @@ class Publisher:
         deleted. A channel is made for each environment of `devices` that has none; one APNs
         does not make leaves that environment's devices on the update-token way, its cause in
         `failures` (the start's journal line)."""
-        if not self._live.channels:
-            return {}, () if sent is None else sent.retired
+        # The switch decides only whether a new channel is made: a live card keeps listening on
+        # its channels, and ended ones are still deleted, whatever it says.
         channels = dict(sent.channels) if active and sent is not None else {}
         retired = [] if sent is None else list(sent.retired)
         if not active and sent is not None:
@@ -737,6 +767,8 @@ class Publisher:
             except NotifyError as exc:
                 failures.append(f"channel {short_hash(channel)} of {env}: {exc}")
                 left.append((env, channel, ended))
+        if not self._live.channels:
+            return channels, tuple(left)
         for env in sorted({device.environment for device in devices} - channels.keys()):
             try:
                 channels[env] = self._client.create_channel(env, self._live.app_bundle_id,

@@ -1472,3 +1472,99 @@ def test_a_channel_id_never_reaches_the_journal(cfg, store, environ):  # noqa: F
     world.look(positions=(POSITION,))
     assert f"channel {short_hash(CHANNEL)}: HTTP 400 BadChannelId" in world.journal[-1]["failures"]
     assert CHANNEL not in json.dumps(world.journal)
+
+
+def test_a_negative_channel_wait_is_refused(tmp_path):
+    text = re.sub(r"(?m)^channel_delete_after_seconds = \d+$",
+                  "channel_delete_after_seconds = -1", BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError,
+                       match="channel_delete_after_seconds must be 0"):
+        config_module.load(_copy(tmp_path, text))
+
+
+def test_channels_need_a_management_host_for_each_environment(tmp_path):
+    text = re.sub(r'(?m)^apns_channel_hosts = \{.*\}$',
+                  'apns_channel_hosts = { development = "a.example:2195" }',
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="channels needs"):
+        config_module.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize("host", ["a.example:21 95", "a.example:port", "a.example:", ""])
+def test_a_management_host_that_is_not_host_or_host_port_is_refused(tmp_path, host):
+    text = re.sub(r'(?m)^apns_channel_hosts = \{.*\}$',
+                  f'apns_channel_hosts = {{ development = "{host}", production = "b.example" }}',
+                  BOT.read_text("utf-8"), count=1)
+    with pytest.raises(config_module.ConfigError, match="host or host:port"):
+        config_module.load(_copy(tmp_path, text))
+
+
+def test_a_refused_delete_keeps_the_channel_for_the_next_start(cfg, store, environ):  # noqa: F811
+    class Refusing(Manage):
+        def __init__(self) -> None:
+            super().__init__(made=(CHANNEL, "c2Vjb25kLWNoYW5uZWw=", "dGhpcmQtY2hhbm5lbA=="))
+            self.deletes = [(500, {}, b'{"reason":"InternalServerError"}')]
+
+        def __call__(self, method, host, path, headers, body, timeout):
+            if method == "DELETE" and self.deletes:
+                self.calls.append((method, host, path, dict(headers), body))
+                return self.deletes.pop(0)
+            return super().__call__(method, host, path, headers, body, timeout)
+
+    world = ChannelWorld(replace(cfg, live_activity=replace(
+        cfg.live_activity, all_day=True, channel_delete_after_seconds=0)), store, environ,
+        Refusing())
+    world.now.at = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)  # 04:00 ET
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    world.now.at = datetime(2026, 11, 17, 0, 59, 59, tzinfo=UTC)
+    assert world.look()[0] is Event.END
+    world.now.at = datetime(2026, 11, 17, 9, 0, tzinfo=UTC)
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    assert (f"channel {short_hash(CHANNEL)} of development: channel not deleted: HTTP 500 "
+            "InternalServerError") in world.journal[-1]["failures"]
+    assert CHANNEL not in json.dumps(world.journal)
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert [r[1] for r in state["retired"]] == [CHANNEL]
+    world.now.at = datetime(2026, 11, 18, 0, 59, 59, tzinfo=UTC)
+    assert world.look()[0] is Event.END
+    world.now.at = datetime(2026, 11, 18, 9, 0, tzinfo=UTC)
+    assert world.look(positions=(POSITION,))[0] is Event.START
+    deleted = [h["apns-channel-id"] for m, _, _, h, _ in world.manage.calls if m == "DELETE"]
+    assert deleted == [CHANNEL, CHANNEL, "c2Vjb25kLWNoYW5uZWw="]
+    state = json.loads((world.data / world.cfg.live_activity.state_file).read_text())
+    assert state["retired"] == []
+
+
+def test_channels_off_keeps_the_live_cards_channel_and_still_deletes_ended_ones(world):
+    """Switching channels off makes no new channel, but a card that listens on one still gets
+    its pushes there, and an ended card's channel is still deleted."""
+    on = ChannelWorld(replace(world.cfg, live_activity=replace(
+        world.cfg.live_activity, channel_delete_after_seconds=0)), world.store, world.environ)
+    _restart_waiting(on)
+    on.cfg = replace(on.cfg, live_activity=replace(on.cfg.live_activity, channels=False))
+    on.publisher = on.new_publisher()
+    wait = on.cfg.live_activity.restart_after_seconds
+    event, calls = on.look(wait, positions=(POSITION,))
+    assert event is Event.START and _aps(calls[0])["input-push-channel"] == CHANNEL
+    event, calls = on.look(positions=(POSITION,), result_today_net_usd=Decimal("5"))
+    assert (event, _broadcasts(calls)) == (Event.UPDATE, [CHANNEL])
+    assert on.look(positions=())[0] is Event.END
+    event, calls = on.look(positions=(POSITION,))
+    assert event is Event.START and "input-push-channel" not in _aps(calls[0])
+    assert [(m, h["apns-channel-id"]) for m, _, _, h, _ in on.manage.calls if m == "DELETE"] == [
+        ("DELETE", CHANNEL)]
+    assert [m for m, *_ in on.manage.calls].count("POST") == 1
+    state = json.loads((on.data / on.cfg.live_activity.state_file).read_text())
+    assert state["channels"] == {} and state["retired"] == []
+
+
+@pytest.mark.parametrize("channels", [[], "", 0, False, {"development": None},
+                                      {"development": ""}])
+def test_a_malformed_channels_table_makes_the_state_file_unreadable(world, channels):
+    _started(world, POSITION)
+    path = world.data / world.cfg.live_activity.state_file
+    state = json.loads(path.read_text())
+    state["channels"] = channels
+    path.write_text(json.dumps(state))
+    world.publisher = world.new_publisher()
+    assert {"state_file": "unreadable (ContractError)"} in world.journal

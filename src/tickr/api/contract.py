@@ -4385,12 +4385,21 @@ def read_live_activity(path: Path | str) -> LiveActivityV1:
         raise ContractError("live activity state file: active is not a boolean")
     if not active:
         return LiveActivityV1(False, None)
-    channels = raw.get("channels") or {}
-    if not (isinstance(channels, dict)
-            and all(isinstance(k, str) and isinstance(v, str) for k, v in channels.items())):
-        raise ContractError("live activity state file: channels is not a table of names")
     return LiveActivityV1(True, from_jsonable(LiveActivityContentV1, raw.get("content"),
-                                              "$.content"), dict(channels))
+                                              "$.content"),
+                          live_activity_channels(raw.get("channels")))
+
+
+def live_activity_channels(value: object) -> dict[str, str]:
+    """The state file's `channels` (APNs environment -> broadcast channel id): absent or null is
+    none; anything but a table of non-empty texts raises ContractError."""
+    if value is None:
+        return {}
+    if not (isinstance(value, dict) and all(
+            isinstance(env, str) and env and isinstance(channel, str) and channel
+            for env, channel in value.items())):
+        raise ContractError("live activity state file: channels is not a table of names")
+    return dict(value)
 
 
 def read_account(path: Path | str) -> AccountV1:

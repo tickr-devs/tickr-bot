@@ -36,7 +36,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from tickr.api.contract import PushTokenKind
+from tickr.api.contract import ContractError, PushTokenKind, live_activity_channels
 from tickr.config import Config
 from tickr.runtime.alerts import (
     APNS_PRIORITY,
@@ -119,11 +119,13 @@ class Writer:
         content = raw.get("content")
         if raw.get("active") is not True or not isinstance(content, dict):
             return None
-        channels = raw.get("channels") or {}
-        if not isinstance(channels, dict):
+        try:
+            channels = live_activity_channels(raw.get("channels"))
+        except ContractError:
+            # The device pushes still go; no channel push is guessed from a malformed table.
             failures.append("state_file channels unreadable")
             channels = {}
-        return content, {str(env): str(channel) for env, channel in channels.items()}
+        return content, channels
 
     def _push(self, device: PushToken, topic: str, push_type: str, priority: str,
               payload: bytes, failures: list[str]) -> dict[str, Any] | None:

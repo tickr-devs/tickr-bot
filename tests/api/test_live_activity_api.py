@@ -67,7 +67,8 @@ def test_no_state_file_or_an_ended_activity_serves_none(api, settings):  # noqa:
 def test_an_unknown_layout_is_unavailable_never_a_guess(api, settings):  # noqa: F811
     for fields in ({"version": contract.LIVE_ACTIVITY_STATE_VERSION + 1},
                    {"content": {**CONTENT, "state": "dancing"}},
-                   {"active": "yes"}):
+                   {"active": "yes"},
+                   {"channels": []}, {"channels": 0}, {"channels": {"development": None}}):
         _state(settings, **fields)
         status, answer = _get(api[0])
         assert (status, answer["error"]) == (503, "unavailable")

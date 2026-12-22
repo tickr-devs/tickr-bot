@@ -1501,6 +1501,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if not live.start_alert_title.strip() or not live.start_alert_body.strip():
         raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
                           "empty")
+    if not all(_AUTHORITY.fullmatch(host) for host in alerts.apns_channel_hosts.values()):
+        raise ConfigError("[alerts] apns_channel_hosts: each value must be host or host:port")
     if not live.enabled:
         return
     if not alerts.apns_key_id_variable.strip():
@@ -1514,6 +1516,10 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
                                  for env in alerts.apns_hosts):
         raise ConfigError("[live_activity] channels needs [alerts] apns_channel_hosts to name a "
                           "host for each environment of apns_hosts")
+
+
+# A management host as alerts._tls_connect dials it: "host" (port 443) or "host:port".
+_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(:[0-9]+)?")
 
 
 def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,

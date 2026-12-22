@@ -147,6 +147,19 @@ def test_a_card_on_a_channel_gets_the_silent_alarm_on_its_channel(cfg, store, en
     assert any("environment-unknown" in f for _, line in journal for f in line["failures"])
 
 
+@pytest.mark.parametrize("channels", [[], 0, "", {"development": None}, {"development": 7}])
+def test_a_malformed_channels_table_sends_no_channel_push_and_says_so(cfg, store, environ,  # noqa: F811
+                                                                     channels):
+    live(cfg, channels=channels)
+    journal: list = []
+    writer(cfg, store, environ, journal).step()
+    doc = written(cfg)
+    assert doc["channel_pushes"] == []
+    assert "liveactivity" in {p["push_type"] for p in doc["pushes"]}  # the update tokens still
+    assert any("state_file channels unreadable" in f for _, line in journal
+               for f in line["failures"])
+
+
 def test_an_ended_activity_and_a_disabled_one_push_no_activity(cfg, store, environ):  # noqa: F811
     live(cfg, active=False)
     writer(cfg, store, environ, []).step()
