@@ -377,7 +377,81 @@ def test_a_damaged_kept_answer_is_built_again(tmp_path):
         DAY, "k", "/flow") == b"answer"
 
 
+@pytest.mark.parametrize("damaged", [settled.SYMBOLS_FILE, settled._symbol_file("ABCD")])
+def test_a_damaged_bars_index_is_built_once_more(api, cfg, monkeypatch, damaged):  # noqa: F811
+    _records(cfg)
+    builds = []
+    original = History._bars_v1_on
+    monkeypatch.setattr(History, "_bars_v1_on",
+                        lambda self, *a: builds.append(a) or original(self, *a))
+    good = api.history.bars("ABCD", DAY, NEXT), api.history.day(DAY, NEXT)
+    (path,) = _day_folder(api).glob(f"{settled.BARS_FOLDER}-*/{damaged}")
+    path.write_bytes(path.read_bytes()[:12])
+    for _ in range(2):
+        assert (api.history.bars("ABCD", DAY, NEXT), api.history.day(DAY, NEXT)) == good
+    assert len(builds) == 2
+
+
 # ---------------------------------------------------------------- days built ahead
+
+
+def _failing_movers(api, monkeypatch):  # noqa: F811
+    """GET /movers cannot be built; returns the routes built, in order."""
+    built = []
+    original = api.day_document
+
+    def document(route, *args):
+        built.append(route)
+        if route == "/movers":
+            raise OSError("capture file unreadable")
+        return original(route, *args)
+
+    monkeypatch.setattr(api, "day_document", document)
+    return built
+
+
+def test_a_day_that_cannot_be_kept_whole_is_built_ahead_once(api, cfg, monkeypatch, capsys):  # noqa: F811
+    log = _records(cfg)
+    _past(api)
+    built = _failing_movers(api, monkeypatch)
+    api.warmer.enabled = True
+    for later in range(3):  # the first request of three New York dates
+        api.warmer.on_request(NEXT + timedelta(days=later))
+        api.warmer.thread.join()
+    assert built == list(settled.ROUTES)  # one build, each route once
+    assert not api.past_day_kept(DAY, NEXT) and api.past_day_done(DAY, NEXT)
+    err = capsys.readouterr().err
+    assert err.count("/movers not kept: OSError") == 1 and "file unreadable" not in err
+    _write(log, _record(minute=9, symbol="WXYZ"))  # an input changed: worth another build
+    api.warmer.on_request(NEXT + timedelta(days=3))
+    api.warmer.thread.join()
+    assert built == list(settled.ROUTES) * 2
+    assert len(list(_day_folder(api).glob(f"{settled.TRIED}-*"))) == 1
+
+
+def test_a_child_that_fails_marks_the_day_and_a_pick_still_builds_it(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _elsewhere(api, cfg, config="missing.toml")
+    with pytest.raises(PastDayBuildFailed):
+        api.build_past_day_ahead(DAY, NEXT)
+    assert api.past_day_done(DAY, NEXT) and not api.past_day_kept(DAY, NEXT)
+    resp, _ = request(api, "GET", f"/flow?date={DAY.isoformat()}")
+    assert resp.status == 503  # a pick still tries the build and says why it failed
+    _elsewhere(api, cfg)
+    _body(api, "/flow")
+    assert api.past_day_kept(DAY, NEXT)
+
+
+def test_a_damaged_answer_of_a_whole_day_is_built_again_by_the_child(api, cfg):  # noqa: F811
+    _records(cfg)
+    _past(api)
+    _elsewhere(api, cfg)
+    good = _body(api, "/flow")
+    (path,) = _day_folder(api).glob("flow-*")
+    path.write_bytes(path.read_bytes()[:12])
+    api.settled._memory.clear()
+    assert _body(api, "/flow") == good
 
 
 def test_a_day_counts_as_kept_only_with_every_answer_and_its_bars_index(api, cfg):  # noqa: F811
@@ -525,7 +599,7 @@ def test_the_serving_api_builds_every_past_day_in_a_child(cfg):  # noqa: F811
     server = make_server(replace(settings_from_config(cfg), port=0), warm=True)
     try:
         assert server.past_days_elsewhere and server.warmer.enabled
-        assert server.warmer.warm == server.build_past_day_in_child
+        assert server.warmer.warm == server.build_past_day_ahead
         assert server.history.bars_index.elsewhere == server.build_past_day_elsewhere
     finally:
         server.server_close()

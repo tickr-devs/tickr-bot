@@ -51,6 +51,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import TypeVar
 
 from tickr.api.contract import BarV1
 from tickr.version import CODE_ROOT
@@ -60,6 +61,7 @@ ROUTES = ("/flow", "/watching", "/symbols", "/movers", "/observers", "/skipped")
 BODY_SUFFIX = ".json.gz"
 TEMPORARY_SUFFIX = ".tmp"
 KEY_SEPARATOR = "-"  # <route>-<key>.json.gz
+TRIED = "tried"  # tried-<key>: a build under that key kept less than the whole day
 BARS_FOLDER = "day-bars"  # <day>/day-bars-<key>/: the day's bars by symbol (`DayBarsIndex`)
 SYMBOLS_FILE = f"symbols{BODY_SUFFIX}"  # in a bars folder: the symbols with bars, written last
 PACKAGE = CODE_ROOT / "src" / "tickr"  # the running code, hashed once into `code_key`
@@ -137,7 +139,10 @@ class SettledAnswers:
         path = self._file(day, key, route)
         try:
             body = _read_whole(path)
-        except (FileNotFoundError, DamagedFile):  # built again
+        except FileNotFoundError:
+            return None
+        except DamagedFile:
+            path.unlink(missing_ok=True)  # no longer counts as kept: built again
             return None
         self._remember(day, key, {route: body})
         return body
@@ -145,6 +150,22 @@ class SettledAnswers:
     def kept(self, day: date, key: str) -> bool:
         """Whether every route of `day` is kept on disk under `key`; nothing is read."""
         return all(self._file(day, key, route).is_file() for route in ROUTES)
+
+    def tried(self, day: date, key: str) -> bool:
+        """Whether `day` was built ahead under `key` and could not be kept whole."""
+        return self._tried(day, key).is_file()
+
+    def mark_tried(self, day: date, key: str) -> None:
+        """Note that building `day` under `key` keeps less than the whole day. OSError when the
+        disk cannot be written."""
+        mark = self._tried(day, key)
+        mark.parent.mkdir(parents=True, exist_ok=True)
+        for other in mark.parent.glob(f"{TRIED}{KEY_SEPARATOR}*"):
+            other.unlink(missing_ok=True)
+        mark.touch()
+
+    def _tried(self, day: date, key: str) -> Path:
+        return self.folder / day.isoformat() / f"{TRIED}{KEY_SEPARATOR}{key}"
 
     def put(self, day: date, key: str, bodies: Mapping[str, bytes]) -> None:
         """Keep `bodies` (route -> body) of `day` under `key`, in memory and on disk. OSError
@@ -194,6 +215,7 @@ class SettledAnswers:
 
 BuildBars = Callable[[], Mapping[str, Sequence[BarV1]]]  # every symbol's bars on the day
 BuildElsewhere = Callable[[date], None]  # builds a past day's answers and index in a child
+_Read = TypeVar("_Read")
 
 
 class PastDayBuildFailed(Exception):
@@ -207,9 +229,10 @@ class DayBarsIndex:
     needs only which symbols have bars and the bars of the day's traded symbols, but the captured
     bars file holds every bar of every symbol received that day (hundreds of MB, 5-10 s to
     parse). Built once per bars file from one parse (`build`) into `<day>/day-bars-<key>/`, one
-    file per symbol plus `symbols.json`, written last, so a half-written index is never read;
-    the key covers the code and the bars file's name, size and modification time. Kept and
-    deleted with the day's folder (`SettledAnswers`). Thread safe."""
+    gzipped file per symbol plus `SYMBOLS_FILE`, written last, so a half-written index is never
+    read; the key covers the code and the bars file's name, size and modification time. An index
+    with a damaged file is built once more. Kept and deleted with the day's folder
+    (`SettledAnswers`). Thread safe."""
 
     def __init__(self, folder: Path, code: str, build_lock: threading.RLock | None = None) -> None:
         self.folder = folder  # the same folder as SettledAnswers'
@@ -221,18 +244,38 @@ class DayBarsIndex:
 
     def symbols(self, day: date, bars_file: Path, build: BuildBars) -> tuple[str, ...]:
         """The symbols with bars on `day`, sorted. Raises what `build` and the disk raise."""
-        names = _read_whole(self._index(day, bars_file, build) / SYMBOLS_FILE)
-        return tuple(json.loads(names))
+        return tuple(json.loads(self._read(day, bars_file, build,
+                                           lambda index: _read_whole(index / SYMBOLS_FILE))))
 
     def bars(self, day: date, bars_file: Path, build: BuildBars, symbol: str) -> list[BarV1]:
         """`symbol`'s bars on `day`, oldest first; empty when it has none."""
-        index = self._index(day, bars_file, build)
-        try:
-            rows = json.loads(_read_whole(index / _symbol_file(symbol)))
-        except FileNotFoundError:
+        def read(index: Path) -> bytes | None:
+            try:
+                return _read_whole(index / _symbol_file(symbol))
+            except FileNotFoundError:
+                return None
+
+        body = self._read(day, bars_file, build, read)
+        if body is None:
             return []
         return [BarV1(datetime.fromisoformat(start), *(Decimal(v) for v in values))
-                for start, *values in rows]
+                for start, *values in json.loads(body)]
+
+    def _read(self, day: date, bars_file: Path, build: BuildBars,
+              read: Callable[[Path], _Read]) -> _Read:
+        """`read` of the day's index, built once more when a file of it is damaged. Only
+        `SYMBOLS_FILE` is deleted for that: the build then replaces every other file whole, so a
+        request reading meanwhile never takes a missing symbol file for a symbol without bars."""
+        try:
+            return read(self._index(day, bars_file, build))
+        except (DamagedFile, FileNotFoundError):  # or its `SYMBOLS_FILE` was just deleted here
+            with self.build_lock:
+                index = self._index(day, bars_file, build)
+                try:
+                    return read(index)  # built again while this request waited
+                except DamagedFile:
+                    (index / SYMBOLS_FILE).unlink(missing_ok=True)
+                return read(self._index(day, bars_file, build))
 
     def kept(self, day: date, bars_file: Path) -> bool:
         """Whether `day`'s bars in `bars_file` are indexed on disk; nothing is read."""

@@ -1489,7 +1489,7 @@ previous_closes_resend_seconds = 5
 min_free_disk_mb = 2048
 # Free disk space on the data_dir volume, megabytes, at or above which the running bot clears its disk-low fence again;
 # above min_free_disk_mb so the fence does not flap while free space hovers at the floor; below it the API builds no
-# past day ahead of its first pick (api/warm.py); read by runtime.service and the api server.
+# past day but the newest ahead of its first pick (api/warm.py); read by runtime.service and the api server.
 disk_clear_free_mb = 3072
 # Free disk space on the data_dir volume, megabytes, below which the watchdog alerts disk-low (once, and once more
 # below min_free_disk_mb) at any hour, long before a full disk stops the bot (2026-11-19 it crashed at 0 bytes free);

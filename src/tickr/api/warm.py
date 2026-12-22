@@ -14,7 +14,8 @@ builds past days ahead, in a background thread, and keeps the answers and bars i
   makes every kept answer stale, so after one the whole list is built again, in the night. A
   list cut short by the trading day goes on with the first request after it.
 
-A day whose answers are already kept is skipped. A day that is asked for before its turn is built
+A day whose answers are already kept is skipped, and so is one that a build from the same inputs
+could not keep whole (`ApiServer.past_day_done`). A day that is asked for before its turn is built
 by its own request.
 
 Display only: warming writes only the API's own cache of past days, never reads the broker, and
@@ -33,7 +34,7 @@ from datetime import date
 from tickr.api.causes import safe_cause
 
 Days = Callable[[date], Sequence[date]]  # the past days to keep built as of a date, newest first
-Kept = Callable[[date, date], bool]  # whether one past day (day, today) is built and kept
+Done = Callable[[date, date], bool]  # whether building one past day (day, today) adds nothing
 Warm = Callable[[date, date], None]  # builds and keeps one past day (day, today)
 
 
@@ -41,10 +42,10 @@ class PastDayWarmer:
     """One warming thread at a time, over one list of days per New York date. Thread safe;
     shared by both listeners."""
 
-    def __init__(self, days: Days, kept: Kept, warm: Warm, quiet: Callable[[], bool],
+    def __init__(self, days: Days, done: Done, warm: Warm, quiet: Callable[[], bool],
                  errors: tuple[type[BaseException], ...]) -> None:
         self.days = days
-        self.kept = kept
+        self.done = done
         self.warm = warm
         self.quiet = quiet  # whether days other than the newest may be built now
         self.errors = errors  # what a failed read of a day's files raises
@@ -85,7 +86,7 @@ class PastDayWarmer:
     def _build(self, day: date, today: date) -> None:
         """One day; a failure is logged and left to that day's own request."""
         try:
-            if self.kept(day, today):
+            if self.done(day, today):
                 return
             started = time.monotonic()
             self.warm(day, today)

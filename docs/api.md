@@ -2059,7 +2059,9 @@ the newest one with captured bars on the first request of a New York date (or af
 then the other `[api] settled_disk_days` newest ones, one at a time, newest first, only outside
 the bot's trading day and while the data volume has `[runtime] disk_clear_free_mb` free. A
 release or a config change makes every kept answer stale, so after one the days are built again
-in the night. A day picked before its turn is built by its own request. Memory keeps `[api]
+in the night. A day whose build could not keep every answer (a damaged file) is not built ahead
+again until one of its inputs changes. A day picked before its turn is built by its own request.
+A kept file that turns out damaged is built again by the request that reads it. Memory keeps `[api]
 settled_memory_days` days of answers; the disk keeps the `settled_disk_days` newest days gzipped,
 and an older day that was asked for until another day is built.
 
