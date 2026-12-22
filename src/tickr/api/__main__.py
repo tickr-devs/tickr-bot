@@ -329,7 +329,10 @@ def main(argv: list[str] | None = None) -> int:
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
     poller = None
     if server.reconciler is not None and settings.auth_sync is not None:
-        poller = authpoll.Poller(server.reconciler, settings.auth_sync)
+        alerter = server.alerter
+        poller = authpoll.Poller(
+            server.reconciler, settings.auth_sync,
+            alert=lambda text: _log_outcomes([alerter.alert(AlertKind.AUTH_AUTHORITY, text)]))
         poller.start()
         print(f"tickr api reconciles with tickr-auth every {settings.auth_sync.poll_seconds} s",
               file=sys.stderr)

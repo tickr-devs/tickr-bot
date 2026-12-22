@@ -66,3 +66,57 @@ def test_no_error_ends_the_poller_and_a_lasting_one_is_logged_once(tmp_path):
     assert lines == ["auth sync: poll failed (RuntimeError)\n",
                      "auth sync: snapshots applied\n",
                      "auth sync: poll failed (RuntimeError)\n"]
+
+
+def test_each_change_of_standing_is_alerted_once_by_cause_never_by_account(tmp_path):
+    other = "f" * 32
+    p, r, lines = poller(tmp_path, [
+        authsocket.FetchError(authsocket.UNREACHABLE), body(6, dict([OWNER, ADMIN])),
+        body(7, dict([OWNER, ADMIN])), body(8, dict([OWNER])),
+        body(9, dict([OWNER]), generation=other)])
+    alerts = []
+    p._alert = alerts.append
+    states = []
+    for _ in range(5):
+        p.poll_once()
+        p.check_standing()
+        states.append(r.condition())
+    assert [c.state for c in states] == [s.STALE, s.READY, s.READY, s.READY, s.DISTRUSTED]
+    assert states[3].blocked == ((s.ACCOUNT_MISSING, 1),)
+    assert states[4].cause == s.GENERATION_CHANGED
+    # Stale, ready, one account blocked (the same "ready" snapshot repeated is not alerted),
+    # then distrust of the whole checkpoint, kept apart from the account block.
+    assert alerts == [
+        authpoll.STANDING[s.STALE], authpoll.STANDING[s.READY],
+        authpoll.STANDING[s.READY] + "; accounts blocked until an operator clears them: "
+        "1 by account_missing",
+        authpoll.STANDING[s.DISTRUSTED].format(cause="generation_changed")
+        + "; accounts blocked until an operator clears them: 1 by account_missing"]
+    assert all("'2'" not in a and " 2 " not in a for a in alerts)
+    assert lines[-1] == f"auth sync: {alerts[-1]}\n"
+
+
+def test_a_start_without_a_checkpoint_alerts_uninitialized_once_and_a_ready_start_nothing(
+        tmp_path):
+    rules = authpoll.SyncSettings(tmp_path / "none.json", FRESH, SOURCE, 20)
+    alerts = []
+    empty = authpoll.Poller(s.Reconciler(rules.checkpoint, FRESH, Clock()), rules, [].append,
+                            lambda source: body(6, dict([OWNER])), alerts.append)
+    for _ in range(3):
+        empty.poll_once()
+        empty.check_standing()
+    assert alerts == [authpoll.STANDING[s.UNINITIALIZED]]
+    (tmp_path / "b").mkdir()
+    p, _, _ = poller(tmp_path / "b", [body(6, dict([OWNER, ADMIN]))])
+    quiet = []
+    p._alert = quiet.append
+    p.poll_once()
+    assert p.check_standing() is None and quiet == []
+
+
+def test_an_unreadable_checkpoint_is_its_own_standing(tmp_path):
+    path = tmp_path / "auth-sync.json"
+    path.write_text("not a checkpoint\n", "ascii")
+    r = s.Reconciler(path, FRESH, Clock())
+    assert r.condition() == s.Condition(s.UNREADABLE)
+    assert authpoll.standing_text(r.condition()) == authpoll.STANDING[s.UNREADABLE]

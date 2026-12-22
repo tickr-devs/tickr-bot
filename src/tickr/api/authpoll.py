@@ -7,6 +7,12 @@ auth_sync_enabled` is true.
 
 stderr gets one line when the outcome changes (applied, or one cause), never a snapshot's
 content. No error ends the poller's thread.
+
+After every poll the standing as a whole (`Reconciler.condition`) is compared with the last one,
+and each change is alerted once (`auth-authority`, through `alert`): not set up, unreadable,
+distrusted (one cause for every account: another generation or a conflict), stale, accounts
+blocked (by cause and count, never a name), or ready again. The first poll of a process alerts
+whatever it finds that is not ready, so a restart repeats a standing refusal once.
 """
 
 from __future__ import annotations
@@ -42,13 +48,16 @@ class Poller:
 
     def __init__(self, reconciler: authsync.Reconciler, rules: SyncSettings,
                  log: Callable[[str], None] = sys.stderr.write,
-                 fetch: Callable[[authsocket.Source], str] = authsocket.fetch) -> None:
+                 fetch: Callable[[authsocket.Source], str] = authsocket.fetch,
+                 alert: Callable[[str], None] | None = None) -> None:
         self.reconciler = reconciler
         self.rules = rules
         self._log = log
         self._fetch = fetch
+        self._alert = alert
         self._stop = threading.Event()
         self._last: str | None = None  # the outcome last logged
+        self._standing: authsync.Condition | None = None  # the condition last alerted
 
     def poll_once(self) -> str | None:
         """Fetch and apply one snapshot; None when applied, else why it was not."""
@@ -65,10 +74,25 @@ class Poller:
                       else f"auth sync: snapshot not applied ({cause})\n")
         return cause
 
+    def check_standing(self) -> str | None:
+        """Alert the condition once when it changed; the text alerted, or None."""
+        now = self.reconciler.condition()
+        if now == self._standing:
+            return None
+        first, self._standing = self._standing is None, now
+        if first and now == authsync.Condition(authsync.READY):
+            return None  # a process that starts ready has nothing to report
+        text = standing_text(now)
+        self._log(f"auth sync: {text}\n")
+        if self._alert is not None:
+            self._alert(text)
+        return text
+
     def run(self) -> None:
         while not self._stop.is_set():
             try:
                 self.poll_once()
+                self.check_standing()
             except Exception as exc:  # noqa: BLE001 - the poller outlives any one failure
                 # An outcome like the others: logged once until something else happens.
                 outcome = f"failed:{type(exc).__name__}"
@@ -84,3 +108,25 @@ class Poller:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+STANDING = {
+    authsync.READY: "tickr.bot sign-ins are reconciled with tickr-auth again",
+    authsync.UNINITIALIZED: "tickr.bot sign-ins are refused: no authority checkpoint is set up "
+                            "(run auth-sync-enroll once, docs/auth.md)",
+    authsync.UNREADABLE: "tickr.bot sign-ins are refused: the authority checkpoint cannot be "
+                         "read or written (check the file and restart the API)",
+    authsync.DISTRUSTED: "tickr.bot sign-ins are refused for every account: tickr-auth's "
+                         "authority is distrusted ({cause}); only an operator recovery clears it",
+    authsync.STALE: "tickr.bot sign-ins are refused: no snapshot from tickr-auth applied recently "
+                    "(is tickr-auth running?)",
+}
+
+
+def standing_text(condition: authsync.Condition) -> str:
+    """One alert line for `condition` (causes and counts only, never an account)."""
+    text = STANDING[condition.state].format(cause=condition.cause)
+    if condition.blocked:
+        held = ", ".join(f"{count} by {cause}" for cause, count in condition.blocked)
+        text += f"; accounts blocked until an operator clears them: {held}"
+    return text

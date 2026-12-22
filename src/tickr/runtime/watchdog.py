@@ -334,10 +334,15 @@ RELAY_OFFSET = "relay_offset"  # state-file key: bytes of the alerts feed alread
 RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never relayed again
 
 
-def _relayed_text(raw: bytes) -> tuple[str, str | None] | None:
-    """The text the watchdog relays for a feed line, the API's `device-session` (never its own
-    copy), with the sign-in it is about (its `device`, a `Session.family`; None without one);
-    None for any other line, or one that is not JSON."""
+# The API's alerts the watchdog relays from the feed (the API holds no Telegram credential).
+RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.AUTH_AUTHORITY)
+
+
+def _relayed_text(raw: bytes, kind: AlertKind = AlertKind.DEVICE_SESSION,
+                  ) -> tuple[str, str | None] | None:
+    """The text the watchdog relays for a feed line of the API's `kind` (never its own copy),
+    with the sign-in it is about (its `device`, a `Session.family`; None without one); None for
+    any other line, or one that is not JSON."""
     try:
         line = json.loads(raw)
     except ValueError:
@@ -347,7 +352,7 @@ def _relayed_text(raw: bytes) -> tuple[str, str | None] | None:
     title, text, at = line.get("title"), line.get("text"), line.get("at")
     if not isinstance(title, str) or not isinstance(text, str):
         return None
-    if not title.endswith(f" {AlertKind.DEVICE_SESSION.value}") or text.startswith(RELAYED):
+    if not title.endswith(f" {kind.value}") or text.startswith(RELAYED):
         return None
     device = line.get("device")
     # The API's time keeps two same-text sign-ins apart (the alerter drops a repeat of a text).
@@ -504,10 +509,11 @@ class Sentinel:
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
         self._remember(RELAY_OFFSET, offset + complete)
         for raw in chunk[:complete].splitlines():
-            relayed = _relayed_text(raw)
-            if relayed is not None:
-                # The sign-in the line is about gets no push of it: it did that itself.
-                self.alert(AlertKind.DEVICE_SESSION, f"{RELAYED} {relayed[0]}", relayed[1])
+            for kind in RELAYED_KINDS:
+                relayed = _relayed_text(raw, kind)
+                if relayed is not None:
+                    # The sign-in the line is about gets no push of it: it did that itself.
+                    self.alert(kind, f"{RELAYED} {relayed[0]}", relayed[1])
 
     # --- the bot ---------------------------------------------------------------------------
 
