@@ -1386,8 +1386,10 @@ reads and writes nothing for it.
   as null.
 - `nightly_fetch`: the nightly backtest-data refresh's last outcome, from its `nightly.json`
   (docs/backtest.md, "Nightly"): `finished_at`, `last_day` (where the Lab's data now ends),
-  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped (the
-  data then stays as it was). All null with `cause` when it never ran or the file is unreadable.
+  `new_sessions` added (0 = already up to date) and `cause` when it was refused or stopped.
+  A cause can come with finished steps, which are kept: `last_day` and `new_sessions` then say how
+  far the data got, and are null and 0 when the data stays as it was. All null with `cause` when
+  it never ran or the file is unreadable.
   `launchd` lists it as `nightly-fetch`.
 
 ### GET /system (read-only)

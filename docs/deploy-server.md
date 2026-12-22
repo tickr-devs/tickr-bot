@@ -269,8 +269,9 @@ data disk, written to `limits.env` as `TICKR_DATA_HOST`), `tickr`. `limits.env` 
 `nightly_fetch_seed`); every unit loads it and compose.yaml reads them as the bot's
 `stop_grace_period` and the API's `mem_limit` (and `memswap_limit`: no swap beyond it), so the
 numbers live only in `bot.toml`. An API that outgrows its limit is killed inside its own cgroup
-and restarted by Docker; if the host itself runs out, `oom_score_adj: 1000` makes the API the
-kernel's first choice, never the bot or the watchdog
+and restarted by Docker; if the host itself runs out, `oom_score_adj: 1000` on the API and
+the nightly fetch makes those two the kernel's first choices (the one using more memory first),
+never the bot or the watchdog
 (for a hand-run compose command: `set -a; . /srv/tickr/etc/limits.env; set +a`). `config/bot.toml` holds the server's values
 (cutover, below), so the server runs the commit's file as it is.
 

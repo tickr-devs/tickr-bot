@@ -282,9 +282,49 @@ def test_a_night_out_of_time_keeps_its_finished_steps_and_the_next_one_goes_on(t
 def test_a_long_gap_is_closed_in_steps(tmp_path):
     folder = seed(tmp_path)
     write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")
-    outcome = night(tmp_path, source(), at(NEW_DAY, 20), ONE_BY_ONE, folder)
+    outcome = night(tmp_path, source(), at(NEW_DAY, 20),
+                    replace(ONE_BY_ONE, nightly_window_sessions=6), folder)
     assert (outcome.first_day, outcome.last_day, outcome.new_sessions) == (
         "2026-11-09", "2026-11-16", 6)
+
+
+def test_a_gap_longer_than_the_window_reads_only_the_window(tmp_path):
+    folder = seed(tmp_path)
+    write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")
+    history = source()
+    short = replace(ONE_BY_ONE, nightly_window_sessions=2, nightly_start_sessions=1)
+    outcome = night(tmp_path, history, at(NEW_DAY, 20), short, folder)
+    assert (outcome.first_day, outcome.last_day, outcome.new_sessions) == (
+        "2026-11-13", "2026-11-16", 2)
+    # Each daily read ends the midnight after its session: none is for an older session.
+    ends = [c[2] for c in history.calls if c[0] == "daily"]
+    assert ends and min(ends) > at(date(2026, 11, 13), 0)
+
+
+def test_a_night_after_a_killed_one_clears_what_it_left(tmp_path):
+    root = tmp_path / "nightly"
+    for left in (nightly.STAGING, nightly.START):
+        (root / left / fetch.DAILY_DIR).mkdir(parents=True)
+        (root / left / fetch.DAILY_DIR / "00000.jsonl").write_text("half a line", "utf-8")
+        (root / left / "pool.csv").write_text("half a line", "utf-8")
+    outcome = night(tmp_path, _listed(source()), at(NEW_DAY, 20))
+    assert (outcome.last_day, outcome.new_sessions) == ("2026-11-16", 4)
+    assert sorted(p.name for p in root.iterdir()) == [nightly.CURRENT, nightly.OUTCOME]
+
+
+@pytest.mark.parametrize(("key", "value", "cause"), [
+    ("nightly_start_sessions", lambda c: c.api.lab_replay_sessions - 1, "lab_replay_sessions"),
+    ("nightly_min_free_disk_mb", lambda c: c.runtime.min_free_disk_mb, "min_free_disk_mb"),
+])
+def test_settings_that_do_not_fit_the_bot_are_refused_with_their_cause(tmp_path, key, value,
+                                                                       cause):
+    shipped = load_settings(ROOT / "config" / "backtest.toml")
+    nightly.refuse_unfit_settings(cfg(), shipped, tmp_path, lambda: at(NEW_DAY, 20))
+    assert not (tmp_path / nightly.OUTCOME).exists()
+    unfit = replace(shipped, **{key: value(cfg())})
+    with pytest.raises(BacktestError, match=cause):
+        nightly.refuse_unfit_settings(cfg(), unfit, tmp_path, lambda: at(NEW_DAY, 20))
+    assert cause in json.loads((tmp_path / nightly.OUTCOME).read_text())["cause"]
 
 
 def test_a_disk_that_fills_up_stops_the_night_and_frees_the_unfinished_step(tmp_path,

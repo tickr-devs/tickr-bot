@@ -2076,8 +2076,9 @@ class AdvisorRunsV1:
 class NightlyFetchJobV1:
     """The nightly backtest-data refresh's last outcome (its `nightly.json`): `finished_at`;
     `last_day`, where the Lab's data now ends; `new_sessions` added that night (0 = already up to
-    date); `cause` when it was refused or stopped (the data stays as it was). All null with
-    `cause` when it never ran or its file cannot be read."""
+    date); `cause` when it was refused or stopped: steps finished before that are kept, and
+    `last_day` and `new_sessions` say how far the data got (null and 0 when it stays as it was).
+    All null with `cause` when it never ran or its file cannot be read."""
 
     finished_at: datetime | None
     last_day: date | None

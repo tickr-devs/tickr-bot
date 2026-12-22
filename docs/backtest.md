@@ -95,9 +95,11 @@ it changes written under a new name, so `current/` is never modified), then swap
 `raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder) or,
 without that folder, by itself: today's universe and the newest `nightly_start_sessions`
 sessions, added in the same steps. The folder then grows to the window night by night.
+A folder further behind than the window skips the sessions the window would drop again.
 
 Refused, with the cause in `nightly.json`: during the bot's trading day (pre-market open to
-extended close). Checked before every read: the free disk (`nightly_min_free_disk_mb`; the
+extended close), and when `nightly_start_sessions` or `nightly_min_free_disk_mb` does not fit
+`[api] lab_replay_sessions` or `[runtime] min_free_disk_mb` of `bot.toml`. Checked before every read: the free disk (`nightly_min_free_disk_mb`; the
 unfinished step's space is given back) and the time (the next session's pre-market open minus
 `nightly_stop_minutes_before_open`, so the job never shares the CPU with the trading day). A
 night that runs out of time after a finished step is no failure: `nightly.json` then says the

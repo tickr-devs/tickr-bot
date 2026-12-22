@@ -160,6 +160,25 @@ def _check_disk(root: Path, settings: BacktestSettings) -> None:
                             f"{settings.nightly_min_free_disk_mb}")
 
 
+def refuse_unfit_settings(cfg: Config, settings: BacktestSettings, root: Path,
+                          now: Callable[[], datetime]) -> None:
+    """The limits backtest.toml shares with bot.toml, checked before a night: the folder must hold
+    the sessions the Lab replays, and the night must stop above the free disk the bot needs to
+    start. Writes `root/nightly.json` and raises BacktestError when one does not hold."""
+    start, replay = settings.nightly_start_sessions, cfg.api.lab_replay_sessions
+    floor, needed = settings.nightly_min_free_disk_mb, cfg.runtime.min_free_disk_mb
+    if start < replay:
+        cause = (f"[backtest] nightly_start_sessions {start} is below [api] lab_replay_sessions "
+                 f"{replay}")
+    elif floor <= needed:
+        cause = (f"[backtest] nightly_min_free_disk_mb {floor} must be above [runtime] "
+                 f"min_free_disk_mb {needed}")
+    else:
+        return
+    _write_outcome(root, _outcome(now(), (), None, 0, cause))
+    raise BacktestError(cause)
+
+
 def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
                 settings: BacktestSettings, history_sessions: int, root: Path,
                 seed: Path | None, now: Callable[[], datetime],
@@ -192,7 +211,9 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
             base = seed if seed is not None and (seed / POOL_FILE).exists() else \
                 _start(guarded, calendar, cfg, settings, root, target, log)
         have = last_session(base)
-        missing = sessions_between(calendar, have + ONE_DAY, target.ny_date) \
+        # A folder further behind than the window skips the sessions the window would drop again.
+        oldest = _back(calendar, target.ny_date, settings.nightly_window_sessions - 1, cfg)
+        missing = sessions_between(calendar, max(have + ONE_DAY, oldest), target.ny_date) \
             if have < target.ny_date else []
         if not missing:
             log(f"nightly: up to date, data ends {have.isoformat()}")
