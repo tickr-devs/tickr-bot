@@ -993,7 +993,7 @@ class ApiServer(ThreadingHTTPServer):
         def records(role: Role) -> tuple[DecisionRecord, ...]:
             if role not in read:
                 try:
-                    read[role] = self.decisions.records(day, today, role=role)
+                    read[role] = self.decisions.day_records(day, today, role)
                 except (RecordFileError, OSError) as exc:
                     read[role] = exc
             found = read[role]
@@ -3039,7 +3039,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(200, body, f"{JSON_TYPE}; charset=utf-8", {})
                     return
                 document, _ = self.server.day_document(
-                    path, day, today, lambda role: cache.records(day, today, role=role))
+                    path, day, today, lambda role: cache.day_records(day, today, role))
         except ObserverError as exc:
             self._error("unavailable", f"observer strategy unreadable: {safe_cause(exc)}")
             return
