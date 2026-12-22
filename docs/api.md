@@ -1283,7 +1283,8 @@ in `<data_dir>/<[api] settings_overrides_file>` (`src/tickr/overrides.py`) and n
 config file (bot, API, watchdog, preflight) lays these values over it and validates the result as
 one file, and every digest here is of the two together. The loader itself refuses the whole
 configuration when that file holds anything but platform owner settings of the schema with a
-value of their kind within bounds, whoever wrote it. The journal is `<data_dir>/<[api] settings_history_file>`,
+value of their kind within the bounds and on the step of `[api] settings_schema_file`, whoever
+wrote it. The journal is `<data_dir>/<[api] settings_history_file>`,
 a `settings-history-v1` document.
 
 - POST /settings/apply takes the validate body plus `base` (each owner file's `digest` from GET

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from tickr import cli, config
+from tickr import cli, config, diagnostics, overrides
 from tickr.store import DATABASE_FILE, Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -76,6 +76,27 @@ def test_bundle_holds_the_allow_list_and_no_secret(folder: Path, monkeypatch, ca
     assert counts["schema_version"] == counts["expected_schema_version"]
     assert counts["row_counts"]["runs"] == 0
     assert DUMMY not in capsys.readouterr().out
+
+
+def test_bundle_holds_the_settings_changed_from_the_apps_but_no_link(folder: Path) -> None:
+    path = folder / "config" / "bot.toml"
+    cfg = config.load(path)
+    owner = folder / cfg.run.data_dir / cfg.api.settings_overrides_file
+    values = overrides.text_of({"risk.max_open_positions": "7"})
+    shutil.copy(ROOT / "config" / "settings_schema.toml", folder / "config")
+
+    def names(out: str) -> dict[str, bytes]:
+        diagnostics.build(cfg, path, folder / out, now=NOW, days=1, version="v", status_text="s")
+        with zipfile.ZipFile(folder / out) as bundle:
+            return {n: bundle.read(n) for n in bundle.namelist()}
+
+    entry = f"config/{owner.name}"
+    assert entry not in names("none.zip")
+    owner.write_text(values, "utf-8")
+    assert names("file.zip")[entry] == values.encode()
+    owner.rename(folder / "elsewhere.toml")
+    owner.symlink_to(folder / "elsewhere.toml")
+    assert entry not in names("link.zip")
 
 
 def test_refuses_existing_output_and_bad_days(folder: Path, monkeypatch) -> None:

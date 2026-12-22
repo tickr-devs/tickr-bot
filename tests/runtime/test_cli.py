@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
+from pathlib import Path
 
+import pytest
+
+from tickr import cli, overrides
 from tickr import config as config_module
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime.__main__ import main
@@ -237,3 +242,31 @@ def test_a_test_alert_only_the_feed_showed_is_1(config_path, monkeypatch, capsys
     from tickr.runtime.alerts import NotifyError
     _channels(monkeypatch, telegram=_Channel(NotifyError("HTTP 401")), feed=_Channel())
     assert main(["--config", str(config_path), "alert", "preflight-failed", "test"]) == 1
+
+
+@pytest.mark.parametrize("values", [
+    {}, {"risk.max_open_positions": "7", "risk.max_daily_loss_usd": "400"}], ids=["none", "two"])
+def test_the_bots_start_names_the_settings_changed_from_the_apps(config_path, monkeypatch, capsys,
+                                                                 values):
+    from tickr.runtime import service
+
+    class Started(Exception):
+        """The start got past the line: the test needs no more of it."""
+
+    def started(cfg):
+        raise Started
+
+    root = config_path.parent.parent
+    shutil.copy(Path(__file__).resolve().parents[2] / "config" / "settings_schema.toml",
+                config_path.parent)
+    owner = overrides.location(config_path.read_bytes(), root)
+    owner.parent.mkdir(parents=True, exist_ok=True)
+    if values:
+        owner.write_text(overrides.text_of(values), "utf-8")
+    monkeypatch.setattr(service, "strategy_id", started)
+    with pytest.raises(Started):
+        cli._run(config_path)
+    line = "settings: changed from the apps, over the config file: "
+    shown = [t.removeprefix(line) for t in capsys.readouterr().err.splitlines()
+             if t.startswith(line)]
+    assert shown == ([", ".join(f"{k} = {values[k]}" for k in sorted(values))] if values else [])

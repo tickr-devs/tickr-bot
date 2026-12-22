@@ -12,8 +12,9 @@ result as one file, so every reader (the bot, the API, the watchdog, the preflig
 same values and one digest covers both files. Without the file the text is bot.toml's, byte for
 byte.
 
-Only a platform setting of the settings schema (`settings_schema.RECORDS`) may be here, with a
-value of its kind within its bounds. The API can write this file and is reachable from outside, so
+Only a platform setting of the settings schema may be here, with a value of its kind within its
+bounds and on its step (`bounds`: the numbers of `[api] settings_schema_file`, as the API reads
+them). The API can write this file and is reachable from outside, so
 the loader decides this itself: any other key (the environment, trading authorization, a file name,
 a host) or an unusable value refuses the whole configuration, whoever wrote it.
 """
@@ -55,15 +56,25 @@ def location(raw: bytes, root: Path) -> Path | None:
     return root / folder / name
 
 
-def parse(raw: bytes, name: str) -> dict[str, str]:
-    """Dotted key -> value as TOML text. Refuses anything but usable platform settings."""
+def bounds(raw: bytes, root: Path) -> tuple[schema.Setting, ...]:
+    """The settings schema the bot.toml text `raw` names, with every setting's bounds and step."""
+    try:
+        name = tomllib.loads(raw.decode("utf-8"))["api"]["settings_schema_file"]
+        return schema.load(root / name)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise OverridesRefused(f"settings schema unreadable: {type(exc).__name__}") from exc
+
+
+def parse(raw: bytes, name: str, settings: tuple[schema.Setting, ...]) -> dict[str, str]:
+    """Dotted key -> value as TOML text. Refuses anything but usable platform settings, checked
+    against `settings` (`bounds`)."""
     try:
         data = tomllib.loads(raw.decode("utf-8"), parse_float=Decimal)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise OverridesRefused(f"{name}: not readable as TOML ({type(exc).__name__})") from exc
     if set(data) - {schema.PLATFORM} or not isinstance(data.get(schema.PLATFORM, {}), dict):
         raise OverridesRefused(f"{name}: only a [{schema.PLATFORM}] table may be here")
-    specs = schema.settings_of(schema.RECORDS, schema.PLATFORM)
+    specs = schema.settings_of(settings, schema.PLATFORM)
     found: dict[str, str] = {}
     for key, value in data.get(schema.PLATFORM, {}).items():
         spec = specs.get(key)
@@ -141,7 +152,9 @@ def _replace(lines: list[str], key: str, value: str) -> None:
 def current(cfg: Config) -> dict[str, str]:
     """The owner's settings that stand over `cfg`'s file now, for the bot's start line."""
     path = cfg.root / cfg.run.data_dir / cfg.api.settings_overrides_file
-    return parse(read(path), path.name)
+    raw = read(path)
+    return (parse(raw, path.name, schema.load(cfg.root / cfg.api.settings_schema_file))
+            if raw else {})
 
 
 class Effective:
@@ -164,6 +177,9 @@ class Effective:
         owner = read(self._path)
         if self._built is None or owner != self._owner:
             self._owner, self._built = owner, None
-            values = parse(owner, self._path.name) if owner and self._path else {}
+            # A bot.toml that is not UTF-8 names no path: it comes back as it is, and its own
+            # validation refuses it.
+            values = (parse(owner, self._path.name, bounds(base, self._root))
+                      if owner and self._path else {})
             self._built = overlaid(base.decode("utf-8"), values).encode() if values else base
         return self._built
