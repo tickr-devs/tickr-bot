@@ -1,0 +1,43 @@
+{
+  "watch": "pending",
+  "rev": 4,
+  "status": 200,
+  "built_at": "2026-11-16T15:00:05.123Z",
+  "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "change": {
+    "keys": {
+      "commands": {
+        "items": [
+          {
+            "add": [
+              {
+                "command_id": "8d1e4b20-6c3f-4a7d-b2e9-5f6a7b8c9d01",
+                "kind": "flatten",
+                "requested_at": "2026-11-16T15:00:00.123Z",
+                "source": "api",
+                "symbol": null,
+                "mode": null,
+                "environment": null,
+                "generation": null,
+                "account": null,
+                "schema_version": 1
+              }
+            ]
+          },
+          [
+            0,
+            {
+              "keys": {
+                "source": {
+                  "set": "Mac"
+                }
+              }
+            }
+          ]
+        ]
+      }
+    }
+  },
+  "type": "patch"
+}
