@@ -516,3 +516,18 @@ def test_a_change_over_the_remote_port_keeps_the_signed_in_devices_name(served):
 
 def _change(key: str, value: str) -> dict[str, str]:
     return {"owner": "platform", "key": key, "value": value}
+
+
+def test_a_history_written_before_device_names_reads_them_as_null_and_goes_on(served):
+    server, _ = served
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    path = server.settings.settings_history
+    old = json.loads(path.read_text("utf-8"))
+    for version in old["versions"]:
+        del version["device_name"]
+    path.write_text(json.dumps(old), "utf-8")
+    (first,) = _history(server)
+    assert first["device_name"] is None
+    assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
+    before, after = _history(server)
+    assert before == first and after["version"] == 2
