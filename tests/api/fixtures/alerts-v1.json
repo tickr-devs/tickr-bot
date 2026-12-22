@@ -317,6 +317,15 @@
         "telegram": true,
         "push": true
       }
+    },
+    {
+      "kind": "auth-authority",
+      "group": "critical",
+      "locked": true,
+      "channels": {
+        "telegram": true,
+        "push": true
+      }
     }
   ],
   "routing_cause": null,

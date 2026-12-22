@@ -408,6 +408,22 @@ class Freshness:
     live_max_age_seconds: int  # Live confirmation (an upper bound; it also pulls fresh)
 
 
+# The API's standing with tickr-auth's authority as a whole (`Reconciler.condition`).
+READY = "ready"  # a fresh snapshot applied, nothing distrusted
+DISTRUSTED = "distrusted"  # every account refused for a cause only an operator clears
+
+
+@dataclass(frozen=True)
+class Condition:
+    """`state` is READY, UNINITIALIZED, UNREADABLE, DISTRUSTED (with `cause`, the checkpoint's
+    `distrusted`) or STALE. `blocked` counts accounts held by a sticky per-account cause, by
+    cause, apart from the whole-checkpoint state: one account blocked refuses that account
+    only."""
+    state: str
+    cause: str | None = None
+    blocked: tuple[tuple[str, int], ...] = ()
+
+
 class Reconciler:
     """The API's one holder of the checkpoint: load, apply and save happen under one lock, and
     freshness is published only after a complete snapshot was applied and written. A process
@@ -491,6 +507,27 @@ class Reconciler:
             if self._applied_at is None or self._clock() - self._applied_at > limit:
                 return STALE
             return None
+
+    def condition(self) -> Condition:
+        """The standing as a whole now (no account named), for status and alerts."""
+        with self._lock:
+            self._discover()
+            if self._broken:
+                return Condition(UNREADABLE)
+            checkpoint = self._checkpoint
+            if checkpoint is None:
+                return Condition(UNINITIALIZED)
+            counts: dict[str, int] = {}
+            for state in checkpoint.accounts.values():
+                if state.blocked is not None:
+                    counts[state.blocked] = counts.get(state.blocked, 0) + 1
+            blocked = tuple(sorted(counts.items()))
+            if checkpoint.distrusted is not None:
+                return Condition(DISTRUSTED, checkpoint.distrusted, blocked)
+            if self._applied_at is None \
+                    or self._clock() - self._applied_at > self.freshness.max_age_seconds:
+                return Condition(STALE, None, blocked)
+            return Condition(READY, None, blocked)
 
     def live_refused(self, account: str, version: int,
                      fetch: Callable[[], str | bytes]) -> str | None:

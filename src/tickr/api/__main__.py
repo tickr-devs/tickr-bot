@@ -106,6 +106,22 @@ def _api_notifier(cfg: config_module.Config) -> Notifier | None:
     return Channels((), ((FEED, FeedNotifier(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts))),))
 
 
+def authority_alert(server: ApiServer, text: str) -> None:
+    """One `auth-authority` alert from the poller's thread, under the API's alert lock like
+    every other caller of its alerter. Earlier sends are settled first, so a finished send of
+    the same text suppresses it only for `[alerts] dedupe_window_seconds`, never for the life of
+    the process; a change is never dropped, as each standing text carries its own time
+    (`authpoll.Poller.check_standing`). Every outcome is logged. Raises what the alerter
+    raises."""
+    alerter = server.alerter
+    if alerter is None:
+        return
+    with server.alert_lock:
+        outcomes = [*alerter.completed(), alerter.alert(AlertKind.AUTH_AUTHORITY, text),
+                    *alerter.completed()]
+    _log_outcomes(outcomes)
+
+
 def _log_outcomes(outcomes: list[AlertOutcome]) -> None:
     for outcome in outcomes:
         body = outcome.journal_body()
@@ -329,7 +345,8 @@ def main(argv: list[str] | None = None) -> int:
               "(tickr-auth only, never behind a proxy)", file=sys.stderr)
     poller = None
     if server.reconciler is not None and settings.auth_sync is not None:
-        poller = authpoll.Poller(server.reconciler, settings.auth_sync)
+        poller = authpoll.Poller(server.reconciler, settings.auth_sync,
+                                 alert=lambda text: authority_alert(server, text))
         poller.start()
         print(f"tickr api reconciles with tickr-auth every {settings.auth_sync.poll_seconds} s",
               file=sys.stderr)
