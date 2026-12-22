@@ -1,0 +1,193 @@
+"""The credentials worker's decisions (broker/keyworker.py), with real grants and envelopes, a
+real key state file, and a scripted broker check and key store."""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+from tickr.api import signin
+from tickr.api.brokergrant import BrokerGrantRefused, Rules
+from tickr.broker import keyentry
+from tickr.broker.enrollment import (
+    AttemptBook,
+    AttemptState,
+    BrokerAccount,
+    EnrollmentRefused,
+    TokenState,
+)
+from tickr.broker.keyentry import EnvelopeRefused, Opener
+from tickr.broker.keystate import KeyState
+from tickr.broker.keyworker import KeyWorker
+
+NOW = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
+PAIR = {"app_key": "k" * 28 + "8K2Q", "app_secret": "s" * 64}
+ISSUER = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+WORKER = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+OPENER = Opener(WORKER.private_bytes(serialization.Encoding.PEM,
+                                     serialization.PrivateFormat.PKCS8,
+                                     serialization.NoEncryption()))
+RULES = Rules(issuer="https://tickr.bot", audience="https://api.tickr.bot/broker",
+              owners=frozenset({"1"}), environments=frozenset({"paper"}),
+              max_lifetime_seconds=60, clock_skew_seconds=5)
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+class Desk:
+    """The site and tickr-auth: seals keys and signs grants."""
+
+    def __init__(self) -> None:
+        self.grants = 0
+
+    def grant(self, action: str, **claims: object) -> str:
+        self.grants += 1
+        body = {"iss": RULES.issuer, "aud": RULES.audience, "sub": "1", "scope": "broker",
+                "action": action, "environment": "paper", "iat": int(NOW.timestamp()),
+                "exp": int(NOW.timestamp()) + 60, "jti": f"g-{self.grants}", **claims}
+        text = ".".join(_b64(json.dumps(part).encode()) for part in (
+            {"alg": "RS256", "typ": "tickr-broker+jwt"}, body))
+        return f"{text}.{_b64(ISSUER.sign(text.encode(), padding.PKCS1v15(), hashes.SHA256()))}"
+
+    def seal(self, generation: int | None = None) -> str:
+        return base64.b64encode(WORKER.public_key().encrypt(
+            json.dumps(PAIR).encode(), padding.OAEP(
+                mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(),
+                label=keyentry.label("1", "paper", generation)))).decode()
+
+    def create(self, envelope: str, generation: int | None = None) -> str:
+        return self.grant("create", generation=generation, envelope=keyentry.digest(envelope))
+
+
+class Check:
+    """The broker's answer to a key: waits once, then approves."""
+
+    def begin(self) -> TokenState:
+        return TokenState.PENDING
+
+    def poll(self) -> TokenState:
+        return TokenState.APPROVED
+
+    def accounts(self) -> list[BrokerAccount]:
+        return [BrokerAccount("ACC-0001-4821", "Margin", True)]
+
+
+class Store:
+    def __init__(self) -> None:
+        self.kept: dict[int, tuple[str, str]] = {}
+        self.fails = False
+
+    def put(self, generation, candidate, account_id) -> None:
+        if self.fails:
+            raise OSError(f"could not write {candidate.app_secret}")
+        self.kept[generation] = (candidate.app_key, account_id)
+
+
+@pytest.fixture
+def state(tmp_path):
+    made = KeyState(tmp_path / "keys.json", "paper")
+    made.create()
+    return made
+
+
+@pytest.fixture
+def store():
+    return Store()
+
+
+@pytest.fixture
+def desk():
+    return Desk()
+
+
+@pytest.fixture
+def worker(state, store):
+    book = AttemptBook(lambda _candidate: Check(),
+                       lambda _owner, _env: state.read().generation or None,
+                       pending_seconds=300, choose_seconds=300, handle_bytes=16, shown_digits=4,
+                       digest_key=b"digest")
+    key = signin.load_key(ISSUER.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode())
+    return KeyWorker("paper", opener=OPENER, grant_key=key, rules=RULES, book=book, state=state,
+                     store=store)
+
+
+def _offered(worker, desk, generation=None):
+    envelope = desk.seal(generation)
+    assert worker.create(desk.create(envelope, generation), envelope, NOW).state \
+        is AttemptState.PENDING
+    view = worker.latest(desk.grant("read"), NOW)
+    assert view.state is AttemptState.VALID
+    return view
+
+
+def _select(worker, desk, view, generation=None):
+    token = desk.grant("select", generation=generation, attempt=view.attempt_id)
+    return worker.select(token, view.choices[0].handle, NOW)
+
+
+def test_a_first_key_is_stored_then_committed_and_waits_for_the_bot(worker, desk, state, store):
+    assert _select(worker, desk, _offered(worker, desk)) == 1
+    assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821")}
+    record = state.read()
+    assert (record.owner, record.generation, record.pending) == ("1", 1, "connect")
+
+
+def test_a_new_key_leaves_the_old_generation_in_the_store(worker, desk, state, store):
+    _select(worker, desk, _offered(worker, desk))
+    state.settle()
+    assert _select(worker, desk, _offered(worker, desk, 1), 1) == 2
+    assert set(store.kept) == {1, 2}
+    assert state.read().pending == "replace"
+
+
+def test_a_grant_acts_once(worker, desk):
+    envelope = desk.seal()
+    token = desk.create(envelope)
+    worker.create(token, envelope, NOW)
+    with pytest.raises(BrokerGrantRefused, match="already used"):
+        worker.create(token, envelope, NOW + timedelta(seconds=59))
+
+
+def test_the_relay_cannot_swap_the_key(worker, desk):
+    with pytest.raises(EnvelopeRefused, match="another envelope"):
+        worker.create(desk.create(desk.seal()), desk.seal(), NOW)
+    assert worker.latest(desk.grant("read"), NOW) is None
+
+
+def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
+    view = _offered(worker, desk)
+    envelope = desk.seal(1)
+    with pytest.raises(EnrollmentRefused, match="changed since"):
+        worker.create(desk.create(envelope, 1), envelope, NOW)
+    state.begin("connect", None)
+    envelope = desk.seal()
+    with pytest.raises(EnrollmentRefused, match="under way"):
+        worker.create(desk.create(envelope), envelope, NOW)
+    with pytest.raises(EnrollmentRefused, match="under way"):
+        _select(worker, desk, view)
+
+
+def test_a_failed_store_keeps_the_active_key_and_says_nothing_of_the_new_one(
+        worker, desk, state, store):
+    before = state.read()
+    store.fails = True
+    with pytest.raises(EnrollmentRefused, match="unchanged") as refused:
+        _select(worker, desk, _offered(worker, desk))
+    assert refused.value.__context__ is None
+    assert state.read() == before
+
+
+def test_the_worker_takes_grants_for_its_environment_only(worker, desk, state, store):
+    with pytest.raises(BrokerGrantRefused, match="environment"):
+        worker.latest(desk.grant("read", environment="other"), NOW)
+    with pytest.raises(ValueError, match="only"):
+        KeyWorker("other", opener=OPENER, grant_key=worker._grant_key, rules=RULES,
+                  book=worker._book, state=state, store=store)

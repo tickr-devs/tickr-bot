@@ -1,0 +1,107 @@
+"""What the credentials worker does with a request the API relays (docs/broker-keys.md).
+
+One `KeyWorker` serves one environment. It trusts nothing about the relay: every request carries
+a broker grant that is checked here, and a grant that changes something acts once. It checks a
+new key through `enrollment.AttemptBook` and, once the owner picked an account, stores the key
+under a generation of its own and names that generation in the key state. The change then stays
+pending, with entries closed, until a restarted bot has shown that it runs the new key.
+
+Not wired: no process runs this, and removing a key is not here yet.
+"""
+
+from __future__ import annotations
+
+import threading
+from datetime import datetime, timedelta
+from typing import Protocol
+
+from tickr.api import brokergrant, signin
+from tickr.api.brokergrant import Action, BrokerGrant, BrokerGrantRefused, Rules
+from tickr.broker.enrollment import AttemptBook, AttemptView, Candidate, EnrollmentRefused
+from tickr.broker.keyentry import Opener
+from tickr.broker.keystate import KeyState
+
+
+class KeyStore(Protocol):
+    """Where the bot's start reads its key from."""
+
+    def put(self, generation: int, candidate: Candidate, account_id: str) -> None:
+        """Keep the key for `generation`, whole or not at all. Never touches the key of another
+        generation, so the active one works until the bot restarts."""
+        ...
+
+
+class KeyWorker:
+    """`book` and `state` are this environment's, and `rules.environments` holds only it."""
+
+    def __init__(self, environment: str, *, opener: Opener, grant_key: signin.PublicKey,
+                 rules: Rules, book: AttemptBook, state: KeyState, store: KeyStore) -> None:
+        if rules.environments != frozenset({environment}):
+            raise ValueError("the grant rules must accept this worker's environment only")
+        self._environment = environment
+        self._opener = opener
+        self._grant_key = grant_key
+        self._rules = rules
+        self._book = book
+        self._state = state
+        self._store = store
+        self._lock = threading.Lock()
+        # Used grants, by digest, until they expire. In memory only: after a restart no attempt
+        # exists, so a repeated select finds nothing and a repeated create checks the same key.
+        self._spent: dict[str, datetime] = {}
+
+    def create(self, token: str, envelope: str, now: datetime) -> AttemptView:
+        """Start checking the sealed key; replaces an earlier attempt."""
+        with self._lock:
+            grant = self._grant(token, Action.CREATE, now)
+            self._unchanged(grant)
+            candidate = self._opener.open(envelope, grant.envelope or "", grant.owner,
+                                          self._environment, grant.generation)
+            return self._book.create(grant.owner, self._environment, candidate, now)
+
+    def latest(self, token: str, now: datetime) -> AttemptView | None:
+        """The owner's latest attempt, asked of the broker once more if it waits for approval."""
+        with self._lock:
+            grant = self._grant(token, Action.READ, now)
+            view = self._book.latest(grant.owner, self._environment)
+            return None if view is None else self._book.advance(view.attempt_id, now)
+
+    def select(self, token: str, handle: str, now: datetime) -> int:
+        """Make the checked key the committed one for the account behind `handle`. Returns its
+        generation; the change stays pending until the bot runs it."""
+        with self._lock:
+            grant = self._grant(token, Action.SELECT, now)
+            self._unchanged(grant)
+            chosen = self._book.select(grant.owner, self._environment, grant.attempt or "",
+                                       handle, grant.generation, now)
+            self._state.begin("connect" if grant.generation is None else "replace",
+                              grant.generation)
+            try:
+                self._store.put(self._state.upcoming(), chosen.candidate, chosen.account_id)
+            except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
+                stored = False
+            else:
+                stored = True
+            if not stored:  # raised out here so the store's error, key and all, is not its context
+                self._state.settle()
+                raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
+            return self._state.install(grant.owner, chosen.account_digest)
+
+    def _grant(self, token: str, action: Action, now: datetime) -> BrokerGrant:
+        grant = brokergrant.check(token, self._grant_key, self._rules, action, now)
+        if action is Action.READ:
+            return grant  # reading again changes nothing
+        self._spent = {digest: until for digest, until in self._spent.items() if until > now}
+        digest = brokergrant.jti_digest(grant.jti)
+        if digest in self._spent:
+            raise BrokerGrantRefused("the grant was already used")
+        self._spent[digest] = grant.expires_at + timedelta(seconds=self._rules.clock_skew_seconds)
+        return grant
+
+    def _unchanged(self, grant: BrokerGrant) -> None:
+        """Refuse a change made from an old view of the key, or while another is under way."""
+        record = self._state.read()
+        if record.pending is not None:
+            raise EnrollmentRefused(f"another key change is under way ({record.pending})")
+        if record.generation != (grant.generation or 0):
+            raise EnrollmentRefused("the active key changed since the owner looked")

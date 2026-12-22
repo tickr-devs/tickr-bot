@@ -25,8 +25,9 @@ environment, and today's keys come from the bot's env file.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
 5. The owner picks the account by a one-use handle, with a grant for that.
-6. The worker writes the change as pending, which stops entries, stores the key, and commits the
-   new generation once a restarted bot reads the chosen account with it.
+6. The worker writes the change as pending, which stops entries, stores the key under a new
+   generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
+   store. The change ends once a restarted bot reads the chosen account with the new key.
 
 ## What each part stops
 
@@ -63,7 +64,7 @@ settled.
 
 ## Not yet done
 
-The worker process and its socket, where it stores the key and its private key on the server, the
-broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
-`GET /broker`, the restart that applies a key, and the page itself. Before any of it is switched
-on, the whole path gets a security review of its own.
+Removing a key, the worker process and its socket, where it stores the key and its private key on
+the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
+changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
+switched on, the whole path gets a security review of its own.

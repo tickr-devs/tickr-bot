@@ -91,6 +91,10 @@ class KeyState:
             raise KeyStateRefused("the active key changed since the owner looked")
         self._write(replace(record, pending=change))
 
+    def upcoming(self) -> int:
+        """The generation `install` will give the pending key, to store the key under first."""
+        return self._pending().issued + 1
+
     def install(self, owner: str, account_digest: str) -> int:
         """Name the pending key's owner and account; returns the generation it was given."""
         record = self._pending()
