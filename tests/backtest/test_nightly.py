@@ -4,6 +4,8 @@ until the night succeeds."""
 from __future__ import annotations
 
 import json
+import shutil
+import tomllib
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -12,16 +14,16 @@ import pytest
 
 from tickr.backtest import fetch, nightly
 from tickr.backtest.errors import BacktestError
-from tickr.backtest.massive import HistoryReadFailed
-from tickr.backtest.settings import load_settings
+from tickr.backtest.massive import HistoryReadFailed, InstrumentPage
+from tickr.backtest.settings import load_settings, settings_from_mapping
 from tickr.backtest.universe import PoolEntry, read_caps, read_pool, write_caps, write_pool
 
-from .helpers import NY, ROOT, FakeHistory, calendar, cfg, daily_bar, flat_bars
+from .helpers import NY, ROOT, FakeHistory, calendar, cfg, daily_bar, flat_bars, row
 
 SEED_DAYS = [date(2026, 11, d) for d in (6, 9, 10, 11, 12, 13)]
 NEW_DAY = date(2026, 11, 16)  # a Monday
 SETTINGS = replace(load_settings(ROOT / "config" / "backtest.toml"), nightly_window_sessions=5,
-                   nightly_min_free_disk_mb=0)
+                   nightly_start_sessions=4, nightly_min_free_disk_mb=0)
 HISTORY = 2
 
 
@@ -126,8 +128,6 @@ def test_refusals_leave_current_as_it_was(tmp_path):
     for hour, minute in ((4, 0), (10, 0), (19, 59)):
         with pytest.raises(BacktestError, match="bot's trading day"):
             night(tmp_path, source(), at(NEW_DAY, hour, minute), seed_folder=folder)
-    with pytest.raises(BacktestError, match="pass --seed"):
-        night(tmp_path, source(), at(NEW_DAY, 20))
     # 03:59 is outside the day but past the stop (04:00 pre-market open minus 120 minutes).
     with pytest.raises(BacktestError, match="before the next session"):
         night(tmp_path, source(), at(NEW_DAY, 3, 59), seed_folder=folder)
@@ -138,9 +138,6 @@ def test_refusals_leave_current_as_it_was(tmp_path):
     assert history.requests == 0
     outcome = json.loads((tmp_path / "nightly" / "nightly.json").read_text())
     assert "before the next session" in outcome["cause"]
-    few = replace(SETTINGS, nightly_max_new_sessions=1)
-    with pytest.raises(BacktestError, match="nightly_max_new_sessions"):
-        night(tmp_path, source(), at(date(2026, 11, 17), 20), few, folder)
     assert not (tmp_path / "nightly" / nightly.CURRENT).exists()
 
 
@@ -213,3 +210,113 @@ def test_the_deadline_stops_the_wait_after_a_failed_read(tmp_path):
     assert "before the next session" in outcome["cause"]
     assert not (tmp_path / "nightly" / nightly.CURRENT).exists()  # nothing swapped in
     assert (folder / "pool.csv").read_text() == before
+
+
+def _listed(history: FakeHistory) -> FakeHistory:
+    """The same history with the instrument list a folder without a seed starts from."""
+    history.pages = {None: InstrumentPage(tuple(row(s) for s in sorted(history.daily)), None)}
+    return history
+
+
+def _days(path) -> set[date]:
+    return {datetime.fromisoformat(r["start"]).astimezone(NY).date()
+            for r in fetch.read_lines(path)}
+
+
+ONE_BY_ONE = replace(SETTINGS, nightly_max_new_sessions=1)
+
+
+def test_without_a_seed_the_folder_starts_with_the_newest_sessions(tmp_path):
+    history = _listed(source())
+    outcome = night(tmp_path, history, at(NEW_DAY, 20))
+    assert (outcome.first_day, outcome.last_day, outcome.new_sessions) == (
+        "2026-11-11", "2026-11-16", 4)
+    root = tmp_path / "nightly"
+    current = root / nightly.CURRENT
+    assert {(e.symbol, e.session_date) for e in read_pool(current / "pool.csv")} == {
+        ("NEW", NEW_DAY), ("UP", NEW_DAY)}
+    assert [c.session_date for c in read_caps(current / "pool_cap.csv")] == [
+        *SEED_DAYS[-3:], NEW_DAY]
+    assert _days(current / fetch.MINUTES_DIR / "NEW.jsonl") == {*SEED_DAYS[-2:], NEW_DAY}
+    assert sorted(p.name for p in root.iterdir()) == [nightly.CURRENT, nightly.OUTCOME]
+    again = _listed(source())
+    assert night(tmp_path, again, at(NEW_DAY, 23)).new_sessions == 0 and again.requests == 0
+
+
+def test_the_shipped_settings_start_a_folder(tmp_path):
+    """The window of config/backtest.toml is longer than one calendar walk
+    ([market_data] history_max_lookback_days)."""
+    shipped = replace(load_settings(ROOT / "config" / "backtest.toml"),
+                      nightly_min_free_disk_mb=0)
+    outcome = night(tmp_path, _listed(source()), at(NEW_DAY, 20), shipped)
+    assert outcome.new_sessions == shipped.nightly_start_sessions
+    assert outcome.last_day == NEW_DAY.isoformat()
+
+
+def test_a_night_out_of_time_keeps_its_finished_steps_and_the_next_one_goes_on(tmp_path):
+    clock = [at(NEW_DAY, 20)]
+
+    class Slow(FakeHistory):
+        """Each daily read takes two hours: three of the four steps fit before 02:00."""
+
+        def daily_bars(self, symbols, end, count):
+            clock[0] += timedelta(hours=2)
+            return super().daily_bars(symbols, end, count)
+
+    base = _listed(source())
+    slow = Slow(base.pages, base.daily, base.minutes)
+
+    def run(history):
+        return nightly.run_nightly(history, calendar(), cfg(), ONE_BY_ONE, HISTORY,
+                                   tmp_path / "nightly", None, lambda: clock[0],
+                                   lambda _s: None, lambda _t: None)
+
+    first = run(slow)
+    assert (first.first_day, first.last_day, first.cause) == ("2026-11-11", "2026-11-13", None)
+    assert not (tmp_path / "nightly" / nightly.STAGING).exists()
+    clock[0] = at(date(2026, 11, 17), 0, 30)
+    second = run(source())  # no instrument list needed: the folder goes on
+    assert (second.first_day, second.last_day) == ("2026-11-16", "2026-11-16")
+
+
+def test_a_long_gap_is_closed_in_steps(tmp_path):
+    folder = seed(tmp_path)
+    write_pool([entry(date(2026, 11, 6), "OLD")], folder / "pool.csv")
+    outcome = night(tmp_path, source(), at(NEW_DAY, 20), ONE_BY_ONE, folder)
+    assert (outcome.first_day, outcome.last_day, outcome.new_sessions) == (
+        "2026-11-09", "2026-11-16", 6)
+
+
+def test_a_disk_that_fills_up_stops_the_night_and_frees_the_unfinished_step(tmp_path,
+                                                                            monkeypatch):
+    history = _listed(source())
+    usage = shutil.disk_usage(tmp_path)
+    floor = replace(ONE_BY_ONE, nightly_min_free_disk_mb=5000)
+    # Plenty until the daily read of the third step.
+    monkeypatch.setattr(nightly.shutil, "disk_usage", lambda _p: usage._replace(
+        free=(4999 if sum(c[0] == "daily" for c in history.calls) == 2 else 9000) * 1024 ** 2))
+    with pytest.raises(BacktestError, match="4999 MB free"):
+        night(tmp_path, history, at(NEW_DAY, 20), floor)
+    root = tmp_path / "nightly"
+    assert sorted(p.name for p in root.iterdir()) == [nightly.CURRENT, nightly.OUTCOME]
+    outcome = json.loads((root / nightly.OUTCOME).read_text())
+    assert (outcome["last_day"], outcome["new_sessions"]) == ("2026-11-12", 2)
+    assert "4999 MB free" in outcome["cause"]
+
+
+def test_minute_bars_older_than_the_window_needs_are_dropped(tmp_path):
+    folder = seed(tmp_path)
+    short = replace(SETTINGS, nightly_window_sessions=1, nightly_start_sessions=1)
+    night(tmp_path, source(), at(NEW_DAY, 20), short, folder)
+    current = tmp_path / "nightly" / nightly.CURRENT
+    # Held the 11th to the 13th; the 16th needs only the two sessions before it.
+    assert _days(current / fetch.MINUTES_DIR / "UP.jsonl") == {*SEED_DAYS[-2:], NEW_DAY}
+    assert _days(folder / fetch.MINUTES_DIR / "UP.jsonl") == set(SEED_DAYS[-3:])
+
+
+def test_a_start_longer_than_the_window_is_refused():
+    with open(ROOT / "config" / "backtest.toml", "rb") as handle:
+        table = tomllib.load(handle)
+    table["backtest"]["nightly_start_sessions"] = table["backtest"]["nightly_window_sessions"] + 1
+    with pytest.raises(BacktestError, match="nightly_start_sessions"):
+        settings_from_mapping(table)

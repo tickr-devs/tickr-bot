@@ -566,7 +566,8 @@ _PROSE = _shapes(
     ("restart_command_failed", r"restart command failed \((?P<error>\w+)\)"),
     ("restart_refused_operator_stop",
      r".+; the watchdog never starts a bot the operator stopped"),
-    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`
+    # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
+    # nightly_no_pool and nightly_too_many_missing are read from the nightly.json of older releases.
     ("nightly_in_session", r"refused during the bot's trading day"),
     ("nightly_low_disk", r"(?P<free_mb>[0-9]+) MB free, below \[backtest\] "
                          r"nightly_min_free_disk_mb (?P<min_mb>[0-9]+)"),

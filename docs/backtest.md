@@ -76,7 +76,9 @@ a rerun resumes. The first response of each kind and every failed one are kept i
 of the last `[backtest] nightly_window_sessions` sessions for the Lab's replay
 (`[api] lab_replay_data_dir` is its `current/`). Its timer runs it at the extended close, when
 the bot's trading day ends (`tickr-nightly-fetch.timer`, `[runtime] nightly_fetch_*`, docs/operations.md). A night
-adds only what the newest completed sessions bring:
+adds the sessions the folder is missing, oldest first, in steps of at most
+`nightly_max_new_sessions`; each finished step is swapped in, so an interrupted night or a long
+gap is caught up without a hand-run fetch. A step adds only what its sessions bring:
 
 1. Daily bars of every universe symbol for the new sessions (and the one before, for its close),
    as their own `daily/n<last day>-<chunk>.jsonl` files. The universe is the folder's own.
@@ -86,17 +88,22 @@ adds only what the newest completed sessions bring:
    candidates is fetched once.
 3. Minute bars only for the sessions the new pool days need (each day and `history_sessions`
    before it) that the symbol's minute file holds no bar for, merged into that file.
-4. Pool days older than the window are dropped, with minute files no pool day uses any more.
+4. Pool days older than the window are dropped, with the minute bars no pool day needs any more.
 
-The night is built in `staging/` (minute and daily files hard-linked from `current/`, every file
+A step is built in `staging/` (minute and daily files hard-linked from `current/`, every file
 it changes written under a new name, so `current/` is never modified), then swapped in.
-`raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder).
-Refused, leaving `current/` as it was and the cause in `nightly.json`: during the bot's
-trading day (pre-market open to extended close), with less free disk than
-`nightly_min_free_disk_mb`, with more missing sessions than `nightly_max_new_sessions` (run
-`fetch-all` instead), and once the next session's pre-market open (the bot's start) minus
-`nightly_stop_minutes_before_open` is reached, so it never shares the CPU with the bot. GET /jobs shows the last outcome. The universe is not refreshed: a new listing enters
-the pool only after the next `fetch-all`.
+`raw/` stays outside. Without `current/` it starts from `--seed` (a `fetch-all` folder) or,
+without that folder, by itself: today's universe and the newest `nightly_start_sessions`
+sessions, added in the same steps. The folder then grows to the window night by night.
+
+Refused, with the cause in `nightly.json`: during the bot's trading day (pre-market open to
+extended close). Checked before every read: the free disk (`nightly_min_free_disk_mb`; the
+unfinished step's space is given back) and the time (the next session's pre-market open minus
+`nightly_stop_minutes_before_open`, so the job never shares the CPU with the trading day). A
+night that runs out of time after a finished step is no failure: `nightly.json` then says the
+day its data ends. GET /jobs shows the last outcome. The universe is the one the folder started
+with: a new listing enters the pool only after `current/` is removed or replaced by a new
+`fetch-all`.
 
 ## How a pool day is replayed
 
