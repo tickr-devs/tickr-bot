@@ -513,6 +513,9 @@ class Connection:
                 kept[item.watch] = watch
             self._watches = kept
             self._patches = frame.patches
+            if not frame.patches:
+                for watch in kept.values():
+                    watch.sent = None  # nothing is patched, so no answer is kept
         self._reply(frame.id, Answer(200, b"{}"))
         self._wake()
 
@@ -544,7 +547,7 @@ class Connection:
             if self._watches.get(watch.name) is not watch:
                 return  # dropped from the watch set while it was being built
             changed = digest != watch.sha256
-            base, before = watch.sha256, watch.sent
+            base, before = watch.sha256, watch.sent  # `sent` is None while patches are off
             if changed:
                 watch.sha256 = digest
                 watch.sent = answer if self._patches else None
