@@ -76,13 +76,14 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
                        ) -> api.ReadinessV1:
     cfg = settings.config
     today = ny_date_of(served_at)
-    recorded = _recorded_keys(settings.preflight_record)
-    environments = tuple(_environment(cfg, name, environ, recorded) for name in cfg.environments)
+    recorded, recorded_day = _recorded_keys(settings.preflight_record)
+    todays = recorded if recorded_day == today else {}
+    environments = tuple(_environment(cfg, name, environ, todays) for name in cfg.environments)
     checklist = [_clean(settings, today, clean_days), _preflight(settings, today),
                  _safeguard(settings, today)]
     for env in environments:
         if env.requires_owner_authorization:
-            checklist += _target(env)
+            checklist += _target(env, recorded_day if env.name in recorded else None)
     return api.ReadinessV1(
         served_at=served_at, environment=cfg.environment_name, config_digest=cfg.digest,
         gate=_gate(trading_gate(cfg)), environments=environments, checklist=tuple(checklist))
@@ -98,17 +99,18 @@ def _gate(result: GateResult) -> api.Gate:
     return api.Gate(result.open, result.cause, reason.code, reason.params)
 
 
-def _recorded_keys(record: Path) -> dict[str, bool]:
-    """What the latest preflight, which runs with the credentials, recorded per environment;
-    empty when there is no record, it cannot be read, or it is from before it said so."""
+def _recorded_keys(record: Path) -> tuple[dict[str, bool], date | None]:
+    """What the latest preflight, which runs with the credentials, recorded per environment, and
+    the New York day it ran on; nothing when there is no record, it cannot be read, or it is
+    from before it said so."""
     try:
         body = _read_json(record, RECORD_SCHEMA_VERSION)
-    except (OSError, ValueError):
-        return {}
-    said = body.get("keys_present") if body else None
-    if not isinstance(said, dict):
-        return {}
-    return {name: value for name, value in said.items() if isinstance(value, bool)}
+        if body is None or not isinstance(body.get("keys_present"), dict):
+            return {}, None
+        day = date.fromisoformat(body["ny_date"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}, None
+    return {n: said for n, said in body["keys_present"].items() if isinstance(said, bool)}, day
 
 
 def _environment(cfg: Config, name: str, environ: Mapping[str, str],
@@ -212,13 +214,19 @@ def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
                   f"the watchdog last started on {value}, not today")
 
 
-def _target(env: api.EnvironmentReadinessV1) -> list[api.ReadinessCheckV1]:
-    """The checks of one environment that requires owner authorization."""
+def _target(env: api.EnvironmentReadinessV1,
+            recorded_day: date | None) -> list[api.ReadinessCheckV1]:
+    """The checks of one environment that requires owner authorization. `recorded_day`: when a
+    preflight last recorded whether its keys are set; an earlier day's answer proves nothing
+    about today, so only its date is shown."""
     name = env.name
     keys = (_check(api.ReadinessCode.KEYS, name, PASS) if env.keys_present else
+            _check(api.ReadinessCode.KEYS, name, FAIL, cause=NOT_ALL_SET)
+            if env.keys_present is False else
             _check(api.ReadinessCode.KEYS, name, UNKNOWN, cause=NOT_HELD)
-            if env.keys_present is None else
-            _check(api.ReadinessCode.KEYS, name, FAIL, cause=NOT_ALL_SET))
+            if recorded_day is None else
+            _check(api.ReadinessCode.KEYS, name, UNKNOWN, recorded_day.isoformat(),
+                   f"a preflight last checked them on {recorded_day.isoformat()}, not today"))
     enabled = (_check(api.ReadinessCode.TRADING_ENABLED, name, PASS) if env.trading_enabled
                else _check(api.ReadinessCode.TRADING_ENABLED, name, FAIL,
                            cause=f"[environments.{name}] trading_enabled is false"))

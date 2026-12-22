@@ -1508,9 +1508,9 @@ name, `tests/test_config.py`.)
   `status.trading_gate` (codes under "Reason codes").
 - `environments[]`, in config order: `name`, `loaded`, `trading_enabled`,
   `requires_owner_authorization`; `keys_present`: the app key, app secret and account
-  variables are all set. The API process holds none of them, so it is what the latest preflight
-  (which runs with the credentials) wrote in its record: true all, false not all, null when no
-  preflight has recorded it. An API process that does hold some answers for itself. Names only:
+  variables are all set. The API process holds none of them, so it is what today's preflight
+  (New York date; it runs with the credentials) wrote in its record: true all, false not all,
+  null when none has recorded it today. An API process that does hold some answers for itself. Names only:
   values are never read, recorded or served (rule 4). `gate`: `trading_gate()` itself run on a copy of
   the loaded config whose `[run] environment` names this section, so it says exactly what the
   gate would say if this environment were loaded. `authorization`: null when the section
@@ -1534,7 +1534,8 @@ name, `tests/test_config.py`.)
     there, `fail` when it never started or was stopped today, `unknown` when the latest start is
     of an earlier day (`value` its date).
   Then, for each environment that requires owner authorization:
-  - `keys`: `keys_present` (`fail` when false, `unknown` when null).
+  - `keys`: `keys_present` (`fail` when false; `unknown` when null, `value` the date of an
+    earlier day's record).
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 

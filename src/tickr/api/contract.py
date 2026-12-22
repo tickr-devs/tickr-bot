@@ -2386,7 +2386,7 @@ class EnvironmentReadinessV1:
     trading_enabled: bool
     requires_owner_authorization: bool
     # The app key, app secret and account variables are all set: in this process, or, as the API
-    # job holds none, in the latest preflight by its record; null when no preflight said.
+    # job holds none, in today's preflight by its record; null when none has said today.
     keys_present: bool | None
     gate: Gate  # trading_gate() as if this environment were loaded
     authorization: AuthorizationRecordV1 | None  # null when it requires none

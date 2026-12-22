@@ -229,6 +229,20 @@ def test_keys_the_api_does_not_hold_are_what_the_preflight_recorded(cfg, set_, s
     assert next(e for e in document.environments if e.name == target).keys_present is (set_ == 3)
 
 
+def test_an_earlier_days_record_proves_nothing_about_the_keys_today(cfg):
+    target = _target(cfg)
+    connection = cfg.webull_connections[target]
+    names = (connection.app_key_variable, connection.app_secret_variable,
+             connection.account_variable)
+    at = T0 - timedelta(days=3)
+    _preflight(cfg, passed=True, at=at, environ=dict.fromkeys(names, "x"))
+    document = _doc(cfg)
+    check = _check(document, ReadinessCode.KEYS)
+    assert (check.state, check.value) == (UNKNOWN, at.date().isoformat())
+    assert "not today" in (check.cause or "")
+    assert next(e for e in document.environments if e.name == target).keys_present is None
+
+
 @pytest.mark.parametrize("keys", [None, [], {"another": True}, "yes"])
 def test_a_record_that_does_not_say_leaves_the_keys_unknown(cfg, keys):
     _preflight(cfg, passed=True)
