@@ -794,7 +794,7 @@ class History:
         except CalendarRefused as exc:
             if exc.cause in _NO_SESSION:
                 return False
-            raise HistoryUnavailable(f"session calendar: {exc.cause.value}") from exc
+            raise HistoryUnavailable(f"session calendar: {safe_cause(exc)}") from exc
 
     def _clean(self, dates: set[date], today: date) -> dict[date, api.CleanDay]:
         calendar = self._calendar()
