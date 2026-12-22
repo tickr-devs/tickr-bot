@@ -1,0 +1,127 @@
+"""The owner's list of signed-in devices (GET /devices, devices-v1) and what a sign-in records
+about the device for it (`about`).
+
+At sign-in (POST /session, POST /web/session) and at each refresh the bot keeps what the device
+says about itself: an app's hardware model, system and app version from its headers, a browser's
+name and system from its User-Agent. All of it is self-reported and display only: a value out of
+shape is dropped, never refused, and nothing here decides access.
+
+The list holds the sign-ins of the caller's own account only. Each row has an opaque id, a hash
+of the sign-in's refresh family, so the list never shows a device name, a token digest or the
+family itself; DELETE /devices names a row by that id. No address and no place is kept or shown
+here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+
+from tickr.api import devices
+from tickr.api.contract import DevicesV1, DeviceV1
+
+# The apps' own headers, sent on the sign-in and refresh routes only (their docs/api.md
+# formats). An absent or malformed value is dropped.
+MODEL_HEADER = "Tickr-Device-Model"
+OS_HEADER = "Tickr-Device-OS"
+MODEL = re.compile(r"^[A-Za-z]+[0-9]+,[0-9]+$")
+OS = re.compile(r"^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$")
+MAX_TEXT = 32  # longest model or system kept, characters (the apps' header limit)
+ID_TAG = b"tickr-devices-v1\n"  # domain tag of the row id hash
+ID_LENGTH = 32  # hex characters of a row id (128 bits of the hash)
+ID = re.compile(r"^[0-9a-f]{32}$")
+NEVER = datetime.min.replace(tzinfo=UTC)  # sort key of a device never active
+
+# A browser's name and system from its User-Agent: the first rule that matches wins. Versions are
+# left out: browsers freeze or fake them.
+_BROWSERS = (("Edg/", "Edge"), ("Firefox/", "Firefox"), ("FxiOS/", "Firefox"),
+             ("CriOS/", "Chrome"), ("Chrome/", "Chrome"), ("Safari/", "Safari"))
+_SYSTEMS = (("iPhone", "iOS"), ("iPad", "iPadOS"), ("Android", "Android"),
+            ("Mac OS X", "macOS"), ("Windows", "Windows"), ("CrOS", "ChromeOS"),
+            ("Linux", "Linux"))
+
+
+def _shaped(value: str | None, pattern: re.Pattern[str]) -> str | None:
+    if value is None or len(value) > MAX_TEXT or not pattern.match(value):
+        return None
+    return value
+
+
+def _first(text: str, rules: tuple[tuple[str, str], ...]) -> str | None:
+    return next((name for mark, name in rules if mark in text), None)
+
+
+def app_about(model: str | None, system: str | None, app: str | None,
+              app_pattern: re.Pattern[str], now: datetime) -> devices.About:
+    """What an app's sign-in records from its headers; any value out of shape is dropped."""
+    return devices.About("app", _shaped(model, MODEL), _shaped(system, OS),
+                         app if app is not None and app_pattern.match(app) else None, now)
+
+
+def web_about(user_agent: str | None, now: datetime) -> devices.About:
+    """What a browser's sign-in records from its User-Agent: a known browser and system name,
+    or None for each."""
+    text = user_agent or ""
+    return devices.About("web", _first(text, _BROWSERS), _first(text, _SYSTEMS), None, now)
+
+
+def refreshed(about: devices.About | None, model: str | None, system: str | None,
+              app: str | None, app_pattern: re.Pattern[str]) -> devices.About | None:
+    """An app's record after a refresh: a model, system or app version it sends in shape replaces
+    the earlier one (the app was updated); an absent or malformed one keeps it."""
+    if about is None or about.kind != "app":
+        return about
+    return replace(about, model=_shaped(model, MODEL) or about.model,
+                   os=_shaped(system, OS) or about.os,
+                   app=app if app is not None and app_pattern.match(app) else about.app)
+
+
+def row_id(session: devices.Session) -> str:
+    """The opaque id of a sign-in in the list: stable over its refreshes, never its family."""
+    return hashlib.sha256(ID_TAG + session.family.encode("ascii")).hexdigest()[:ID_LENGTH]
+
+
+@dataclass(frozen=True)
+class Mine:
+    """The caller's own sign-ins: (device name, session) in registry order."""
+
+    rows: tuple[tuple[str, devices.Session], ...]
+
+
+def of_account(paired: tuple[devices.Device, ...], account: str) -> Mine:
+    return Mine(tuple((d.name, d.session) for d in paired
+                      if d.session is not None and d.session.account == account))
+
+
+def document(paired: tuple[devices.Device, ...], mine: Mine, caller: str) -> DevicesV1:
+    """devices-v1: the caller's account's sign-ins, the caller's own first, then the most
+    recently active."""
+    used = {d.name: d.last_used_at for d in paired}
+    rows = []
+    for name, session in mine.rows:
+        about = session.about
+        rows.append(DeviceV1(
+            id=row_id(session),
+            kind=None if about is None else about.kind,
+            model=None if about is None else about.model,
+            os=None if about is None else about.os,
+            app=None if about is None else about.app,
+            signed_in_at=None if about is None else about.signed_in_at,
+            last_active_at=used.get(name),
+            this_device=name == caller))
+    # The most recently active first; one never active (no request yet) last.
+    rows.sort(key=lambda r: (r.last_active_at is not None, r.last_active_at or NEVER),
+              reverse=True)
+    rows.sort(key=lambda r: not r.this_device)
+    return DevicesV1(devices=tuple(rows))
+
+
+def names(mine: Mine, wanted: str | None, caller: str) -> tuple[str, ...] | None:
+    """The device names DELETE /devices ends: the one row whose id is `wanted` (None when no row
+    of the account has it), or with `wanted` None every row but the caller's own."""
+    if wanted is None:
+        return tuple(name for name, _ in mine.rows if name != caller)
+    found = tuple(name for name, session in mine.rows if row_id(session) == wanted)
+    return found or None

@@ -236,3 +236,14 @@ def test_the_browser_follows_the_checkpoint_and_may_always_sign_out(settings, se
     assert resp.getheader("WWW-Authenticate") is None  # a cookie is no bearer token
     resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
     assert resp.status == 204 and name not in stored(settings)
+
+
+def test_a_browser_session_records_its_browser_and_system(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    ua = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like "
+          "Gecko) Version/26.1 Safari/605.1.15")
+    resp, payload = web(server, "POST", websession.SESSION_ROUTE, headers={"User-Agent": ua},
+                        body={"grant": web_grant(provider)})
+    assert resp.status == 200, payload
+    about = stored(settings)[doc(payload)["device"]].session.about
+    assert (about.kind, about.model, about.os, about.app) == ("web", "Safari", "macOS", None)

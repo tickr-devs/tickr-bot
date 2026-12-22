@@ -912,6 +912,34 @@ class PairedV1:
 
 
 @dataclass(frozen=True)
+class DeviceV1:
+    """One sign-in of the account in GET /devices (api/devicelist.py). Self-reported and display
+    only. `id` is opaque and stable over the sign-in's token refreshes; DELETE /devices?id= names
+    it. `kind` is "app" or "web"; it and the times are null for a sign-in made before the bot
+    kept them. `model` is an app's hardware model ("iPhone17,1") or a browser's name, `os` the
+    system ("iOS 26.1"; a browser's without version), `app` the app's Tickr-App value. Times are
+    UTC; `last_active_at` is to the minute."""
+
+    id: str
+    kind: str | None
+    model: str | None
+    os: str | None
+    app: str | None
+    signed_in_at: datetime | None
+    last_active_at: datetime | None
+    this_device: bool
+
+
+@dataclass(frozen=True)
+class DevicesV1:
+    """GET /devices: the caller's account's signed-in devices, the caller's own first, then the
+    most recently active. No address or place."""
+
+    devices: tuple[DeviceV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
 class SessionV1:
     """POST /session and POST /session/refresh on the remote port: a signed-in device's token
     pair (api/sessions.py). `access_token` is the bearer token until it expires; the app then
@@ -3953,6 +3981,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "bot-start-v1": BotStartV1,
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
+    "devices-v1": DevicesV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
     "pending-commands-v1": PendingCommandsV1,
