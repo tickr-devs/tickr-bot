@@ -161,6 +161,10 @@ SAME_NAME_DIFFERENT_MEANING = {
     "legs": "structural key of demo scenario lists, not a setting",
     "role": "structural key of demo scenario lists, not a setting",
     "symbol": "structural key of demo scenario lists, not a setting",
+    "development": "the APNs environment names keying [alerts] apns_hosts (push) and "
+                   "apns_channel_hosts (channel management): different hosts",
+    "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
+                  "apns_channel_hosts (channel management): different hosts",
 }
 
 

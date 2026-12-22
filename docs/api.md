@@ -208,6 +208,22 @@ sign-in. `401` (token), `403` (not loopback, or a Host other than this listener'
 unreadable), `503 cleanup_pending` (above), `404` for any other
 route or method.
 
+The device list (`api/devicelist.py`, off while `[api] devices_enabled` is false, then `404`).
+Every sign-in records what the device says about itself, display only: at `POST /session` and
+`POST /session/refresh` the app's `Tickr-Device-Model` (`^[A-Za-z]+[0-9]+,[0-9]+$`),
+`Tickr-Device-OS` (`^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$`) and `Tickr-App`, each at most 32
+characters; at `POST /web/session` the browser and system named by its User-Agent, without
+versions. A value out of shape is dropped, never refused; a refresh replaces only values it sends in
+shape. `GET /devices` (on the live socket, a browser page's too when the site lists it as a read route)
+answers `devices-v1`: the sign-ins of the caller's own account, the caller first, then the most
+recently active, each with an opaque `id` stable over refreshes; no device name, token digest,
+address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devices?others=1` every
+one but the caller, each exactly as `DELETE /session` would (sockets closed, push tokens dropped,
+`device-session` alert), in one registry write, `204`. `404` for an id the account does not have,
+`409` for the caller's own row (use `DELETE /session`) or a caller that is not a bound sign-in,
+`400` for any other query. Plain HTTP with the bearer token, like `DELETE /session`; the sign-in
+authority gate applies.
+
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
@@ -1525,9 +1541,10 @@ name, `tests/test_config.py`.)
   `status.trading_gate` (codes under "Reason codes").
 - `environments[]`, in config order: `name`, `loaded`, `trading_enabled`,
   `requires_owner_authorization`; `keys_present`: the app key, app secret and account
-  variables are all set in the API process (true), some are (false), none is (null: the API
-  job is started without other environments' credentials, so it cannot tell). Names only:
-  values are never read or served (rule 4). `gate`: `trading_gate()` itself run on a copy of
+  variables are all set. The API process holds none of them, so it is what today's preflight
+  (New York date; it runs with the credentials) wrote in its record: true all, false not all,
+  null when none has recorded it today. An API process that does hold some answers for itself. Names only:
+  values are never read, recorded or served (rule 4). `gate`: `trading_gate()` itself run on a copy of
   the loaded config whose `[run] environment` names this section, so it says exactly what the
   gate would say if this environment were loaded. `authorization`: null when the section
   requires none; otherwise `file` (relative to the repo root, `""` when none is set),
@@ -1545,11 +1562,13 @@ name, `tests/test_config.py`.)
   - `preflight`: the latest preflight record (as GET /system `morning_check`): `pass` when it
     ran today (New York) and was `ready`, `fail` when it ran today and failed, `unknown` when
     it ran on another day (`value` its date), had no session, or none is recorded.
-  - `unattended_safeguard`: the watchdog launchd job's latest start (as GET /system
-    `host.watchdog.started_day`): `pass` today, `fail` never, `unknown` on an earlier day or on
-    a host without machine services (`[api] system_services = "none"`).
+  - `unattended_safeguard`: the watchdog's latest session-day start by its journal, on every
+    host: `pass` when it started today and its run marker (`[runtime] watchdog_running_file`) is
+    there, `fail` when it never started or was stopped today, `unknown` when the latest start is
+    of an earlier day (`value` its date).
   Then, for each environment that requires owner authorization:
-  - `keys`: `keys_present` (`unknown` when null).
+  - `keys`: `keys_present` (`fail` when false; `unknown` when null, `value` the date of an
+    earlier day's record).
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 
@@ -1692,7 +1711,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
 content-state types are `LiveActivityContentV1` in the contract. `GET /live-activity` serves what
 the watchdog last pushed (`live-activity-v1`, read from `[live_activity] state_file`): the app
 starts the same card at once when it opens with none on the phone, and the watchdog's pushes then
-update it through the new activity's token. While `enabled` is off it serves none, without
+update it through the new activity's token, or through `channels` (added after version 1
+shipped): the broadcast channel the live card listens on, by APNs environment, which a card the
+app starts itself listens on too; empty when none is live or the card listens on none. While `enabled` is off it serves none, without
 reading the file, since no publisher runs to update or end it. On
 (`[live_activity] enabled = true`); config load refuses `enabled = true` while the
 `[alerts] apns_*_variable` name no variable or `app_bundle_id` is not one of `apns_topics`.
@@ -1707,6 +1728,18 @@ reading the file, since no publisher runs to update or end it. On
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
   token, and every `end` (flat outside the bot's day, a clean stop, a renewal) drops the `activity_update` tokens it was sent to, whether or not APNs accepted it, so no later update reaches the ended card; updates and keep-alives then wait until the new activity's token is registered. An update no device took (no `activity_update` token yet, as right after an end or a push-to-start before the app registers the new activity's token, or each token answered `410` or `BadDeviceToken` and was dropped) is not marked sent: the next look sends the change once a token is registered. Any other failure (an outage, `429`, a bad key) keeps it marked sent, never pushed again. Each push is one `live-activity` line in the watchdog journal.
+- Broadcast channel (`[live_activity] channels`, iOS 18 and later; the app's bundle id needs the
+  Broadcast capability): at each new card's start the watchdog makes one channel per APNs
+  environment of the start tokens (`POST /1/apps/<bundle>/channels` on `[alerts]
+  apns_channel_hosts`, storage policy 0) and the start names it (`aps.input-push-channel`).
+  Every later push of that card (update, keep-alive, silent alarm, end) goes once to each channel
+  (`POST /4/broadcasts/apps/<bundle>` on `apns_hosts`, headers `apns-channel-id` and
+  `apns-expiration: 0`), as well as to any `activity_update` token, so a card started by push
+  needs no update token from the app. A start again of the live card keeps its channel; an
+  ended card's channel is deleted (`DELETE`, 404 counts as gone) at the first start
+  `channel_delete_after_seconds` after its end. A channel APNs does not make leaves that start
+  on the update-token way, its cause on the start's journal line; a channel is named in the
+  journal by `short_hash` only.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
   (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
   (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`

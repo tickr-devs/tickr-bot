@@ -394,3 +394,30 @@ def test_a_browser_may_always_sign_out(settings, serve, provider, tmp_path):  # 
     assert server.reconciler.snapshot(snapshot(6, 0, eligible=False)) is None
     resp, _ = web(server, "POST", websession.END_ROUTE, cookie, body={})
     assert resp.status == 204 and name not in stored(settings)
+
+
+def test_a_browser_session_records_its_browser_and_system(settings, serve, provider):  # noqa: F811
+    server = serve(settings)
+    ua = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like "
+          "Gecko) Version/26.1 Safari/605.1.15")
+    resp, payload = web(server, "POST", websession.SESSION_ROUTE, headers={"User-Agent": ua},
+                        body={"grant": web_grant(provider)})
+    assert resp.status == 200, payload
+    about = stored(settings)[doc(payload)["device"]].session.about
+    assert (about.kind, about.model, about.os, about.app) == ("web", "Safari", "macOS", None)
+
+
+def test_a_browser_session_reads_its_own_device_list(settings, serve, provider):  # noqa: F811
+    on = replace(settings, devices_enabled=True,
+                 web=replace(settings.web, read_routes=frozenset({"/devices"})))
+    server = serve(on)
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        answer = ask(ws, "r1", "GET", "/devices")
+    assert answer["status"] == 200, answer
+    (row,) = answer["body"]["devices"]
+    assert (row["kind"], row["this_device"]) == ("web", True)
+    server = serve(replace(on, devices_enabled=False))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "r1", "GET", "/devices")["status"] == 404

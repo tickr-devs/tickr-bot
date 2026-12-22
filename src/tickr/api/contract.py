@@ -912,6 +912,34 @@ class PairedV1:
 
 
 @dataclass(frozen=True)
+class DeviceV1:
+    """One sign-in of the account in GET /devices (api/devicelist.py). Self-reported and display
+    only. `id` is opaque and stable over the sign-in's token refreshes; DELETE /devices?id= names
+    it. `kind` is "app" or "web"; it and the times are null for a sign-in made before the bot
+    kept them. `model` is an app's hardware model ("iPhone17,1") or a browser's name, `os` the
+    system ("iOS 26.1"; a browser's without version), `app` the app's Tickr-App value. Times are
+    UTC; `last_active_at` is to the minute."""
+
+    id: str
+    kind: str | None
+    model: str | None
+    os: str | None
+    app: str | None
+    signed_in_at: datetime | None
+    last_active_at: datetime | None
+    this_device: bool
+
+
+@dataclass(frozen=True)
+class DevicesV1:
+    """GET /devices: the caller's account's signed-in devices, the caller's own first, then the
+    most recently active. No address or place."""
+
+    devices: tuple[DeviceV1, ...]
+    api_version: int = _const(API_VERSION)
+
+
+@dataclass(frozen=True)
 class SessionV1:
     """POST /session and POST /session/refresh on the remote port: a signed-in device's token
     pair (api/sessions.py). `access_token` is the bearer token until it expires; the app then
@@ -2391,8 +2419,8 @@ class EnvironmentReadinessV1:
     loaded: bool  # the environment this API process loaded
     trading_enabled: bool
     requires_owner_authorization: bool
-    # The app key, app secret and account variables are all set in this process: null when
-    # none is (the API job is started without other environments' credentials).
+    # The app key, app secret and account variables are all set: in this process, or, as the API
+    # job holds none, in today's preflight by its record; null when none has said today.
     keys_present: bool | None
     gate: Gate  # trading_gate() as if this environment were loaded
     authorization: AuthorizationRecordV1 | None  # null when it requires none
@@ -2584,10 +2612,14 @@ class LiveActivityContentV1:
 class LiveActivityV1:
     """GET /live-activity: the Live Activity the watchdog last pushed, so the iPhone app can show
     the same card at once when it has none (swiped away, or ended by a reinstall). `content` is
-    the last content-state pushed while an activity is live; null when none is live."""
+    the last content-state pushed while an activity is live; null when none is live.
+    `channels`: the APNs broadcast channel the live activity listens on, by APNs environment (the
+    app build's aps-environment), so a card the app starts itself listens on the same one; empty
+    when none is live or it listens on none (its pushes then go to its update token)."""
 
     active: bool
     content: LiveActivityContentV1 | None
+    channels: dict[str, str] = field(default_factory=dict, metadata={ADDED_AFTER_V1: True})
     api_version: int = _const(API_VERSION)
 
 
@@ -3966,6 +3998,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "bot-start-v1": BotStartV1,
     "paired-v1": PairedV1,
     "session-v1": SessionV1,
+    "devices-v1": DevicesV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
     "pending-commands-v1": PendingCommandsV1,
@@ -4396,7 +4429,20 @@ def read_live_activity(path: Path | str) -> LiveActivityV1:
     if not active:
         return LiveActivityV1(False, None)
     return LiveActivityV1(True, from_jsonable(LiveActivityContentV1, raw.get("content"),
-                                              "$.content"))
+                                              "$.content"),
+                          live_activity_channels(raw.get("channels")))
+
+
+def live_activity_channels(value: object) -> dict[str, str]:
+    """The state file's `channels` (APNs environment -> broadcast channel id): absent or null is
+    none; anything but a table of non-empty texts raises ContractError."""
+    if value is None:
+        return {}
+    if not (isinstance(value, dict) and all(
+            isinstance(env, str) and env and isinstance(channel, str) and channel
+            for env, channel in value.items())):
+        raise ContractError("live activity state file: channels is not a table of names")
+    return dict(value)
 
 
 def read_account(path: Path | str) -> AccountV1:

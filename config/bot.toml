@@ -763,6 +763,10 @@ web_cors_max_age_seconds = 600
 # GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
 # change) is reachable with the cookie; read by the api server.
 web_read_routes = ["/status", "/account"]
+# Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
+# api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
+# the api server at start.
+devices_enabled = false
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).
@@ -1593,7 +1597,7 @@ watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
 # stopped until Docker started it again, and it alerts watchdog-cannot-check once a New York day; read by
-# runtime.__main__ (watchdog).
+# runtime.__main__ (watchdog) and the api server (GET /readiness).
 watchdog_running_file = "watchdog-running.json"
 # Seconds after the bot process took its lock (the lock file's time) during which a live bot without a fresh status, or
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
@@ -1660,8 +1664,9 @@ discovery_stop_seconds = 2
 # `tickr run` refuses, until `tickr clear-stop`; read by runtime.stopmarker (bot, preflight, cli).
 stop_marker_file = "stopped-by-operator.json"
 # Record of the last preflight (the morning preflight job and the bot job's own), relative to data_dir: its time,
-# outcome and checks, replaced atomically after each run (a failed write is printed, never stops the job); read by
-# runtime (writer) and the api server (GET /system).
+# outcome, checks and which environments have their credential variables set (yes or no), replaced atomically after each
+# run (a failed write is printed, never stops the job); read by runtime (writer) and the api server (GET /system, GET
+# /readiness).
 preflight_result_file = "preflight.json"
 # Run facts file, relative to data_dir: facts of the running bot that change seldom (the live protection values in
 # force for new entries, the settings versions of the run and of the trades its status shows), replaced atomically at
@@ -1719,6 +1724,11 @@ apns_key_variable = "TICKR_APNS_KEY"
 # Store) by the production host; HTTP/2 over HTTPS port 443. A table, so that no Python source names these words (hard
 # rule 5); read by api.server and runtime.alerts.
 apns_hosts = { development = "api.sandbox.push.apple.com", production = "api.push.apple.com" }
+# APNs broadcast channel management host:port by the same environments (Apple, "Sending channel management requests to
+# APNs"): the Live Activity's channel ([live_activity] channels) is made and deleted there, one per environment (a
+# channel of one environment takes no push of the other); its pushes go to apns_hosts. Needs each key of apns_hosts
+# while channels is on; read by runtime.alerts.
+apns_channel_hosts = { development = "api-manage-broadcast.sandbox.push.apple.com:2195", production = "api-manage-broadcast.push.apple.com:2196" }
 # The apps' bundle ids (#827), the only APNs topics: POST /push-token refuses any other bundle_id (400) and the sender
 # never signs a push for another topic; read by api.server and runtime.alerts.
 apns_topics = ["bot.tickr.ios", "bot.tickr.mac"]
@@ -1784,6 +1794,20 @@ all_day = true
 # its start: a card started at the 04:00 pre-market open is renewed by 11:30; 0 = never; read by
 # runtime.live_activity.
 renew_after_seconds = 27000
+# Whether each card listens on an APNs broadcast channel of its own (iOS 18 and later; the app's bundle id needs the
+# Broadcast capability under Push Notifications in the Apple developer account): the start push names it
+# (aps.input-push-channel), and every update and end go to the channel ([alerts] apns_channel_hosts makes it, the
+# push goes to apns_hosts), so a card started by push takes updates at once, with no update token from the app (which
+# iOS hands over only when it wakes the app, never for an app swiped closed). A channel made in no-storage mode
+# (Apple's choice for frequent updates: the higher publishing budget); the card's channel is deleted at the next
+# start that follows its end by channel_delete_after_seconds or more. A channel that cannot be made leaves that
+# start on the update-token way, journaled; false = no new channel is made (a live card keeps its channels and
+# ended ones are still deleted); read by runtime.live_activity.
+channels = true
+# Least seconds between a card's end and the deletion of its channel (at a later start): the end push must reach the
+# phone before the channel goes (Apple: a deleted channel may still deliver what it holds, but nothing is promised);
+# read by runtime.live_activity.
+channel_delete_after_seconds = 3600
 # File that keeps the last state pushed (and whether an activity is live), relative to [run] data_dir, so a restarted
 # watchdog neither starts a second activity nor repeats an event; written before each push; read by
 # runtime.live_activity.

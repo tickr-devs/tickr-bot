@@ -215,6 +215,18 @@ every release.
 9. Schedule the jobs with systemd timers (below). Stop the bot with
    `docker compose -f /srv/tickr/etc/compose.yaml stop bot`; logs with `... logs -f bot`.
    Before rebooting the server, the same rule as the Mac: wait for the `bot-exit` line.
+   After a reboot the API, the chart feed, the watchdog and the path units start by themselves.
+   The bot does not: its container has no restart policy, and no timer catches up a start missed
+   while the server was down (`Persistent=false`). What to do for each timed job:
+   - bot (`[runtime] bot_start_local`): on a day with a session, once that time has passed, press
+     Start in the app ("Bot start on the server" below). Only when the API does not answer, use
+     `sudo systemctl start tickr-bot.service`: it skips Start's checks and does not clear an
+     operator stop, which then refuses the start. Before that time the timer starts the bot; on
+     a day without a session the job exits without starting it.
+   - preflight (`preflight_start_local`): nothing, the bot job runs it again first.
+   - nightly-fetch (`nightly_fetch_start_local`): the next night's run also reads the missed days.
+     To run it the same night: `sudo systemctl start tickr-nightly-fetch.service` (it refuses
+     inside the bot's trading day).
 
 ### Rendered units (`render-systemd`) and the server deploy
 
@@ -560,7 +572,9 @@ Nothing on a server that is down can tell anyone, so the alarm for it runs in AW
 - The watchdog writes that file (`runtime/offsite.py`): the Telegram text and one ready push per
   device, the alert push to each `alert` token and, while a Live Activity is live, its red
   silent-bot alarm (reason `bot_silent`, the last content pushed) to each `activity_update`
-  token, each with its token's `expires_at`. Device tokens only; no credential is in it. It is
+  token, each with its token's `expires_at`, and the same alarm once to each broadcast channel
+  the card listens on (`channel_pushes`: push host, bundle id, channel; a card started by push
+  has no update token). Device tokens and channel ids only; no credential is in it. It is
   written when it changed and at least every `[offsite_alarm] refresh_seconds` (`written_at`);
   with `[offsite_alarm] enabled = false` the watchdog removes it at its start.
 - The function sends no push from a file older than its own limit (tickr-infra

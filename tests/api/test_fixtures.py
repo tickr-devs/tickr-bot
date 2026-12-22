@@ -381,6 +381,17 @@ def documents() -> dict[str, object]:
             command=CommandV1("3c9f1a7e-2d4b-4f8a-9e6c-1b5d7a3f9c2e", CommandKind.LIVE_ON,
                               T0, "api", environment="production", generation=3),
             warning=None),
+        # Settings > Devices: this iPhone, the Mac, a browser, and a sign-in older than the list.
+        "devices-v1": contract.DevicesV1(devices=(
+            contract.DeviceV1("3f1c9a7e2b5d4f8a9c0e1d2b3a4f5e6d", "app", "iPhone17,1", "iOS 26.1",
+                              "ios 1.0 (42)", T0 - timedelta(days=2), T0, True),
+            contract.DeviceV1("9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d", "app", "Mac16,10", "macOS 26.1",
+                              "macos 1.0 (42)", T0 - timedelta(days=2),
+                              T0 - timedelta(minutes=2), False),
+            contract.DeviceV1("0f1e2d3c4b5a69788796a5b4c3d2e1f0", "web", "Safari", "macOS", None,
+                              T0 - timedelta(hours=3), T0 - timedelta(minutes=25), False),
+            contract.DeviceV1("1a2b3c4d5e6f708192a3b4c5d6e7f809", None, None, None, None, None,
+                              None, False))),
         "session-v1.step-up-key": SessionV1(
             access_token="example-access-not-a-secret_0123456789-abcdef",
             access_expires_in=900,
@@ -755,7 +766,8 @@ def documents() -> dict[str, object]:
         "live-activity-v1": contract.LiveActivityV1(True, contract.LiveActivityContentV1(
             contract.LiveActivityState.OPEN, 4439, (contract.LiveActivityPositionV1(
                 "SMMT", Decimal("12.34"), Decimal("11.90"), None, -50, True),),
-            1764604800, None, None, 1764604801, None, 1764604802, 1764604817)),
+            1764604800, None, None, 1764604801, None, 1764604802, 1764604817),
+            {"development": "dHN0LXNyY2gtY2hubA=="}),
         # The silent bot's card at 07:10 New York: a pre-market position under the stop the bot
         # watches, so nothing protects it while the bot is silent.
         "live-activity-v1.silent-watched": contract.LiveActivityV1(

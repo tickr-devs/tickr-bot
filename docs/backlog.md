@@ -262,6 +262,19 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   181 cohort symbols) and growing through the day. Measure a full day's close times on the first
   captured day, then make the snapshot incremental if a close does not finish inside its minute.
   Status: proposed (Reviewer, 2026-11-27).
+- **R43** (part of R33) Real-day check of the live feature path, due before the model is switched
+  on (it blocks R33): replay one recorded open day (2026-11-17) through `tickr.model.parity` with
+  the merged code (Benzinga records kept as digests of the read fields, the harness history one
+  day at a time, the features read from the bot's own bar tape) and record byte parity with the
+  training features, close time per minute and peak memory. The same replay also feeds each
+  minute's bars into a `StreamBars` tape and compares `DayTable.rows_tape` with `DayTable.rows`
+  (equal rows, seconds and bytes of each). Measured so far only on synthetic days. The Mac copy
+  of the day's inputs is gone, and the full-market trades and quotes are in S3 Deep Archive
+  (16.4 GB). Two ways: (a) one Spot machine in AWS that reads the day's inputs from the research
+  bucket and runs the replay there, after a paid restore of the archived ticks, with the owner's
+  yes on the sum; (b) the Mac, after the same restore, a download of the day's inputs (an S3
+  download outside AWS, the owner's yes) and enough free disk for them. Status: waiting on the
+  owner (which way, and the sum).
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
   regular session; it does not wait for R27. It also removes the dropped T1's
@@ -312,12 +325,11 @@ Unattended days:
 - **T24** A watchdog that ended (crash, out-of-memory kill) stayed down until its next weekday timer,
   with no alert. #129: Docker restarts it (`restart: unless-stopped`), `tickr-watchdog.service`
   starts it at boot, and a run marker turns an unclean end into `watchdog-cannot-check` once a New
-  York day. Open: after the next server reboot, check that the watchdog container is up and that
-  the clean reboot left no `watchdog-unclean-end` line (Docker may try to start it before
-  `/run/tickr/env` exists; the unit then starts it). Smaller windows left: a second stop signal
-  inside the stop block ends with a traceback (marker already removed); a stop between
-  `alert_once` recording the day and sending leaves that day's unclean end in the journal only.
-  Status: done (#129), reboot check waiting on the next reboot.
+  York day. Checked on a real reboot (2026-12-22, release 3d12b66): the watchdog and every other
+  container and timer came back, with no `watchdog-unclean-end` line. Smaller windows left: a
+  second stop signal inside the stop block ends with a traceback (marker already removed); a stop
+  between `alert_once` recording the day and sending leaves that day's unclean end in the journal
+  only. Status: done (#129).
 - **T25** A refused Massive stream never retries: `model/stream.py` `_status` raises
   `ModelRefused("stream_refused")` on `auth_failed`, `max_connections` or `error`, and
   `MassiveFeed._run` ends its thread, so the `market-feed-down` fence stays until a restart. Fix:

@@ -330,6 +330,7 @@ class ApiConfig:
     web_activity_write_seconds: int
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
+    devices_enabled: bool
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int
@@ -667,6 +668,7 @@ class AlertsConfig:
     apns_team_id_variable: str
     apns_key_variable: str
     apns_hosts: dict[str, str]
+    apns_channel_hosts: dict[str, str]
     apns_topics: tuple[str, ...]
     apns_token_lifetime_seconds: int
 
@@ -689,6 +691,8 @@ class LiveActivityConfig:
     restart_after_seconds: int
     all_day: bool
     renew_after_seconds: int
+    channels: bool
+    channel_delete_after_seconds: int
     state_file: str
     test_seconds: int
     test_updates: int
@@ -1553,6 +1557,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] restart_after_seconds must be 0 (off) or above")
     if live.renew_after_seconds < 0:
         raise ConfigError("[live_activity] renew_after_seconds must be 0 (off) or above")
+    if live.channel_delete_after_seconds < 0:
+        raise ConfigError("[live_activity] channel_delete_after_seconds must be 0 or above")
     if live.test_seconds <= 0:
         raise ConfigError("[live_activity] test_seconds must be above 0")
     if live.test_updates < 0:
@@ -1567,6 +1573,8 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
     if not live.start_alert_title.strip() or not live.start_alert_body.strip():
         raise ConfigError("[live_activity] start_alert_title and start_alert_body must not be "
                           "empty")
+    if not all(_dialable(host) for host in alerts.apns_channel_hosts.values()):
+        raise ConfigError("[alerts] apns_channel_hosts: each value must be host or host:port")
     if not live.enabled:
         return
     if not alerts.apns_key_id_variable.strip():
@@ -1576,6 +1584,25 @@ def check_live_activity(live: LiveActivityConfig, alerts: AlertsConfig) -> None:
         raise ConfigError("[live_activity] app_bundle_id must be one of [alerts] apns_topics")
     if not live.attributes_type.strip() or not live.state_file.strip():
         raise ConfigError("[live_activity] attributes_type and state_file must not be empty")
+    if live.channels and not all(alerts.apns_channel_hosts.get(env, "").strip()
+                                 for env in alerts.apns_hosts):
+        raise ConfigError("[live_activity] channels needs [alerts] apns_channel_hosts to name a "
+                          "host for each environment of apns_hosts")
+
+
+# A management host as alerts._tls_connect dials it: "host" (port 443) or "host:port".
+_AUTHORITY = re.compile(r"[A-Za-z0-9.-]+(:([0-9]+))?")
+# The largest TCP port number (protocol constant).
+_TCP_PORT_MAX = 65535
+
+
+def _dialable(authority: str) -> bool:
+    """Whether `authority` is "host" or "host:port" with a port from 1 to 65535."""
+    match = _AUTHORITY.fullmatch(authority)
+    if match is None:
+        return False
+    port = match.group(2)
+    return port is None or 1 <= int(port) <= _TCP_PORT_MAX
 
 
 def check_history_share(orders: OrdersConfig, broker: BrokerProfileConfig, name: str,

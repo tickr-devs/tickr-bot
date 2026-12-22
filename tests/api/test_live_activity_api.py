@@ -20,6 +20,10 @@ CONTENT = {"state": "alarm", "day_pnl_cents": -120,
            "status_at": 1764604801}
 
 
+# GET /live-activity while none is live.
+NONE = {"active": False, "content": None, "channels": {}, "api_version": 1}
+
+
 def _state(settings, **fields) -> None:  # noqa: F811
     """The watchdog's state file, laid out as runtime.live_activity writes it."""
     document = {"version": contract.LIVE_ACTIVITY_STATE_VERSION, "active": True, "events": {},
@@ -42,19 +46,29 @@ def test_a_live_activity_is_served_as_last_pushed(api, settings):  # noqa: F811
     # reads them as their defaults.
     served = {**CONTENT, "silent_stops": None, "pushed_at": None, "refresh_at": None,
               "positions": [{**CONTENT["positions"][0], "stop_watched": False}]}
-    assert answer == {"active": True, "content": served, "api_version": 1}
+    assert answer == {"active": True, "content": served, "channels": {}, "api_version": 1}
+
+
+def test_the_live_activitys_channels_are_served(api, settings):  # noqa: F811
+    _state(settings, channels={"development": "dHN0LXNyY2gtY2hubA=="})
+    status, answer = _get(api[0])
+    assert status == 200 and errors(schema("live-activity-v1"), answer) == []
+    assert answer["channels"] == {"development": "dHN0LXNyY2gtY2hubA=="}
+    _state(settings, active=False, channels={"development": "dHN0LXNyY2gtY2hubA=="})
+    assert _get(api[0])[1]["channels"] == {}  # an ended card's channel is never handed out
 
 
 def test_no_state_file_or_an_ended_activity_serves_none(api, settings):  # noqa: F811
-    assert _get(api[0]) == (200, {"active": False, "content": None, "api_version": 1})
+    assert _get(api[0]) == (200, NONE)
     _state(settings, active=False)
-    assert _get(api[0]) == (200, {"active": False, "content": None, "api_version": 1})
+    assert _get(api[0]) == (200, NONE)
 
 
 def test_an_unknown_layout_is_unavailable_never_a_guess(api, settings):  # noqa: F811
     for fields in ({"version": contract.LIVE_ACTIVITY_STATE_VERSION + 1},
                    {"content": {**CONTENT, "state": "dancing"}},
-                   {"active": "yes"}):
+                   {"active": "yes"},
+                   {"channels": []}, {"channels": 0}, {"channels": {"development": None}}):
         _state(settings, **fields)
         status, answer = _get(api[0])
         assert (status, answer["error"]) == (503, "unavailable")
@@ -69,6 +83,6 @@ def test_none_is_served_while_the_feature_is_off(settings):  # noqa: F811
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
-        assert _get(server) == (200, {"active": False, "content": None, "api_version": 1})
+        assert _get(server) == (200, NONE)
     finally:
         server.shutdown()

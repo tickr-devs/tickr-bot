@@ -1,0 +1,45 @@
+{
+  "devices": [
+    {
+      "id": "3f1c9a7e2b5d4f8a9c0e1d2b3a4f5e6d",
+      "kind": "app",
+      "model": "iPhone17,1",
+      "os": "iOS 26.1",
+      "app": "ios 1.0 (42)",
+      "signed_in_at": "2026-11-14T15:00:00.123Z",
+      "last_active_at": "2026-11-16T15:00:00.123Z",
+      "this_device": true
+    },
+    {
+      "id": "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d",
+      "kind": "app",
+      "model": "Mac16,10",
+      "os": "macOS 26.1",
+      "app": "macos 1.0 (42)",
+      "signed_in_at": "2026-11-14T15:00:00.123Z",
+      "last_active_at": "2026-11-16T14:58:00.123Z",
+      "this_device": false
+    },
+    {
+      "id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+      "kind": "web",
+      "model": "Safari",
+      "os": "macOS",
+      "app": null,
+      "signed_in_at": "2026-11-16T12:00:00.123Z",
+      "last_active_at": "2026-11-16T14:35:00.123Z",
+      "this_device": false
+    },
+    {
+      "id": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+      "kind": null,
+      "model": null,
+      "os": null,
+      "app": null,
+      "signed_in_at": null,
+      "last_active_at": null,
+      "this_device": false
+    }
+  ],
+  "api_version": 1
+}
