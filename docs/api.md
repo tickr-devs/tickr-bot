@@ -1357,7 +1357,8 @@ a `settings-history-v1` document.
 - `settings-history-v1`: `versions[]`, oldest first, each with `version` (1, 2, ...), `kind`
   (`apply`, `rollback`, `promote`: the bot's start wrote pending changes), `at`, `device`
   (`local`, `phone`, `simulator`, `bot`: decided by the listener and the paired token's Host,
-  never by the request), `biometric_confirmed`, `rollback_to`, `state`, `files[]` (`owner`,
+  never by the request), `device_name` (the signed-in device's own name, for `phone`; null
+  otherwise and for versions journaled before the field), `biometric_confirmed`, `rollback_to`, `state`, `files[]` (`owner`,
   `file`, `digest_before`, `digest_after`) and `changes[]` (`owner`, `key`, `before`, `after`,
   `applies`, `state`: `written`, `pending`, `promoted`, `superseded`; `effective_after`;
   `settled_by`: the version that promoted or superseded a pending change).

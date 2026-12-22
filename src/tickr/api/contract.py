@@ -1704,6 +1704,9 @@ class SettingsVersionV1:
     state: SettingsVersionState
     files: tuple[SettingsVersionFileV1, ...]
     changes: tuple[SettingsVersionChangeV1, ...]
+    # The signed-in device's own name, as the bot's device list has it ("iPhone"). Null for the
+    # local port, the simulator, the bot itself and versions journaled before this field.
+    device_name: str | None = _added_later(None)
 
 
 @dataclass(frozen=True)

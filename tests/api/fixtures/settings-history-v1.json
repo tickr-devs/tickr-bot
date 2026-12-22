@@ -37,7 +37,8 @@
           "effective_after": "2026-11-16",
           "settled_by": 2
         }
-      ]
+      ],
+      "device_name": "iPhone"
     },
     {
       "version": 2,
@@ -66,7 +67,8 @@
           "effective_after": null,
           "settled_by": null
         }
-      ]
+      ],
+      "device_name": null
     },
     {
       "version": 3,
@@ -105,7 +107,8 @@
           "effective_after": null,
           "settled_by": null
         }
-      ]
+      ],
+      "device_name": null
     }
   ],
   "api_version": 1

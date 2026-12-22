@@ -442,7 +442,7 @@ def _rollback_changes(versions: tuple[SettingsVersionV1, ...], target: int) -> t
 
 
 def apply(paths: SettingsPaths, request: Request, device: SettingsDevice, now: datetime,
-          flat: Callable[[], str | None]) -> SettingsVersionV1:
+          flat: Callable[[], str | None], device_name: str | None = None) -> SettingsVersionV1:
     """Apply a draft or a rollback under the S5 rules, or raise ApplyRefused /
     SettingsUnavailable with nothing changed."""
     with _locked(paths):
@@ -495,7 +495,8 @@ def apply(paths: SettingsPaths, request: Request, device: SettingsDevice, now: d
                 else SettingsVersionKind.ROLLBACK)
         version = SettingsVersionV1(len(versions) + 1, kind, now, device,
                                     request.biometric_confirmed, request.rollback_to,
-                                    SettingsVersionState.WRITING, (), tuple(entries))
+                                    SettingsVersionState.WRITING, (), tuple(entries),
+                                    device_name)
         _check_promoted(paths, versions, entries, settles)
         return _commit(paths, versions, version, _writes(paths, entries), settles)
 

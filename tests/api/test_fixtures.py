@@ -223,7 +223,7 @@ _settings_version_1 = contract.SettingsVersionV1(
                                          Applies.AT_ONCE, SettingChangeState.WRITTEN, None, None),
         contract.SettingsVersionChangeV1("platform", "risk.max_daily_loss_usd", "50", "60",
                                          Applies.NEXT_SESSION, SettingChangeState.PROMOTED,
-                                         T0.date(), 2)))
+                                         T0.date(), 2)), "iPhone")
 
 
 def _broker() -> dict[str, object]:
