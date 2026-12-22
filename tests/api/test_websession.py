@@ -412,10 +412,12 @@ def test_a_browser_session_reads_its_own_device_list(settings, serve, provider):
                  web=replace(settings.web, read_routes=frozenset({"/devices"})))
     server = serve(on)
     cookie, _, _ = opened(server, provider)
-    resp, payload = web(server, "GET", "/devices", cookie)
-    assert resp.status == 200, payload
-    (row,) = doc(payload)["devices"]
+    with page(server, cookie) as ws:
+        answer = ask(ws, "r1", "GET", "/devices")
+    assert answer["status"] == 200, answer
+    (row,) = answer["body"]["devices"]
     assert (row["kind"], row["this_device"]) == ("web", True)
     server = serve(replace(on, devices_enabled=False))
     cookie, _, _ = opened(server, provider)
-    assert web(server, "GET", "/devices", cookie)[0].status == 404
+    with page(server, cookie) as ws:
+        assert ask(ws, "r1", "GET", "/devices")["status"] == 404

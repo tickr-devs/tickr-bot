@@ -214,7 +214,7 @@ Every sign-in records what the device says about itself, display only: at `POST 
 `Tickr-Device-OS` (`^(iOS|iPadOS|macOS) [0-9]+(\.[0-9]+){0,2}$`) and `Tickr-App`, each at most 32
 characters; at `POST /web/session` the browser and system named by its User-Agent, without
 versions. A value out of shape is dropped, never refused; a refresh replaces only values it sends in
-shape. `GET /devices` (on the live socket, or a browser session's read route when the site lists it)
+shape. `GET /devices` (on the live socket, a browser page's too when the site lists it as a read route)
 answers `devices-v1`: the sign-ins of the caller's own account, the caller first, then the most
 recently active, each with an opaque `id` stable over refreshes; no device name, token digest,
 address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devices?others=1` every
