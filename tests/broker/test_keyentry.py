@@ -6,6 +6,7 @@ import base64
 import json
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
@@ -64,18 +65,23 @@ def test_an_envelope_the_grant_does_not_name_is_not_opened():
 
 
 @pytest.mark.parametrize("content", [
-    b"not json", ["a"], {"app_key": "a"}, {**PAIR, "account": "1"}, {**PAIR, "app_secret": 7},
+    b"not json", json.dumps(PAIR).encode()[:-1], json.dumps(PAIR).encode() + b"\xff", b"null",
+    ["a"], {"app_key": "a"}, {**PAIR, "account": "1"}, {**PAIR, "app_secret": 7},
     {**PAIR, "app_key": " "}])
 def test_anything_but_a_key_pair_is_refused_without_its_content(content):
     with pytest.raises(EnvelopeRefused) as refused:
         _open(_seal(content))
-    assert refused.value.__cause__ is None
-    assert not any(value in refused.value.cause for value in PAIR.values())
+    error: BaseException | None = refused.value
+    while error is not None:  # the chain too: a parser's error holds the text it failed on
+        assert not any(value in repr(vars(error)) + str(error) for value in PAIR.values())
+        assert not isinstance(error, ValueError)
+        error = error.__context__
 
 
 def test_a_broken_or_foreign_envelope_is_refused():
-    with pytest.raises(EnvelopeRefused, match="not base64"):
-        _open("***")
+    for text in ("***", "\ud800", "\u00e9"):
+        with pytest.raises(EnvelopeRefused, match="not base64"):
+            OPENER.open(text, "e" * 43, *FOR)
     other = Opener(_pem(rsa.generate_private_key(public_exponent=65537, key_size=3072)))
     with pytest.raises(EnvelopeRefused, match="cannot be opened"):
         _open(_seal(opener=other))
@@ -87,3 +93,12 @@ def test_a_broken_or_foreign_envelope_is_refused():
 def test_a_weak_or_unreadable_worker_key_is_refused(pem):
     with pytest.raises(EnvelopeRefused, match="worker's key"):
         Opener(pem)
+
+
+def test_a_worker_key_of_an_unsupported_kind_is_refused(monkeypatch):
+    def unsupported(*_args, **_kwargs):
+        raise UnsupportedAlgorithm("curve")
+
+    monkeypatch.setattr(keyentry.serialization, "load_pem_private_key", unsupported)
+    with pytest.raises(EnvelopeRefused, match="not a readable"):
+        Opener(b"any")

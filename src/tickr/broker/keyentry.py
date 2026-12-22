@@ -17,6 +17,7 @@ import binascii
 import hashlib
 import json
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -60,7 +61,7 @@ class Opener:
     def __init__(self, private_pem: bytes) -> None:
         try:
             key = serialization.load_pem_private_key(private_pem, password=None)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, UnsupportedAlgorithm):
             raise EnvelopeRefused("the worker's key is not a readable private key") from None
         if not isinstance(key, rsa.RSAPrivateKey) or key.key_size < MIN_KEY_BITS:
             raise EnvelopeRefused(f"the worker's key is not RSA of {MIN_KEY_BITS} bits or more")
@@ -76,17 +77,15 @@ class Opener:
              generation: int | None) -> Candidate:
         """The key pair in `envelope`, if the grant names this envelope and it was sealed for
         this owner, environment and generation."""
-        if digest(envelope) != granted_digest:
-            raise EnvelopeRefused("the grant is for another envelope")
-        context = label(owner, environment, generation)
-        try:
+        try:  # first: only ASCII passes, so the digest below can always be taken
             sealed = base64.b64decode(envelope, validate=True)
         except (binascii.Error, ValueError):
             raise EnvelopeRefused("the envelope is not base64") from None
-        try:
-            content = json.loads(self._key.decrypt(sealed, _oaep(context)))
-        except ValueError:  # not for this key or label, or not JSON: one cause, no detail
-            raise EnvelopeRefused("the envelope cannot be opened for this change") from None
+        if digest(envelope) != granted_digest:
+            raise EnvelopeRefused("the grant is for another envelope")
+        content = self._content(sealed, label(owner, environment, generation))
+        if content is None:  # not for this key or label, or not JSON: one cause, no detail
+            raise EnvelopeRefused("the envelope cannot be opened for this change")
         if not isinstance(content, dict) or set(content) != FIELDS \
                 or not all(isinstance(value, str) for value in content.values()):
             raise EnvelopeRefused("the envelope does not hold a key pair")
@@ -94,3 +93,12 @@ class Opener:
             return Candidate(content["app_key"], content["app_secret"])
         except EnrollmentRefused as refused:
             raise EnvelopeRefused(refused.cause) from None
+
+    def _content(self, sealed: bytes, context: bytes) -> object:
+        """The JSON inside, or None. It returns instead of raising because a parser's error holds
+        the text it failed on, and a refusal raised while handling it would keep that error, the
+        key included, as its `__context__`."""
+        try:
+            return json.loads(self._key.decrypt(sealed, _oaep(context)))
+        except ValueError:
+            return None
