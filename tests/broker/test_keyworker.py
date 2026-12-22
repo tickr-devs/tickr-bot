@@ -90,6 +90,11 @@ class Store:
             raise OSError(f"could not write {candidate.app_secret}")
         self.kept[generation] = (candidate.app_key, account_id)
 
+    def keep_only(self, generation) -> None:
+        if self.fails:
+            raise OSError("could not delete")
+        self.kept = {g: key for g, key in self.kept.items() if g == generation}
+
 
 @pytest.fixture
 def state(tmp_path):
@@ -110,6 +115,10 @@ def desk():
 
 @pytest.fixture
 def worker(state, store):
+    return _worker(state, store)
+
+
+def _worker(state, store):
     book = AttemptBook(lambda _candidate: Check(),
                        lambda _owner, _env: state.read().generation or None,
                        pending_seconds=300, choose_seconds=300, handle_bytes=16, shown_digits=4,
@@ -237,3 +246,140 @@ def test_the_worker_takes_grants_for_its_environment_only(worker, desk, state, s
     with pytest.raises(ValueError, match="only"):
         KeyWorker("other", opener=OPENER, grant_key=worker._grant_key, rules=RULES,
                   book=worker._book, state=state, store=store)
+
+
+def _connected(worker, desk):
+    _select(worker, desk, _offered(worker, desk))
+    assert worker.adopted(1)
+
+
+def _never_asked() -> bool:
+    raise AssertionError("the broker must not be asked")
+
+
+def test_a_replaced_key_is_deleted_only_once_the_bot_runs_the_new_one(worker, desk, state, store):
+    _connected(worker, desk)
+    _select(worker, desk, _offered(worker, desk, 1), 1)
+    assert not worker.adopted(1)  # the bot still runs the old key
+    assert (set(store.kept), state.read().pending) == ({1, 2}, "replace")
+    assert worker.adopted(2)
+    assert (set(store.kept), state.read().pending) == ({2}, None)
+    assert not worker.adopted(2)  # nothing is under way
+
+
+def test_a_removal_at_once_deletes_the_key_when_the_bot_runs_without_it(
+        worker, desk, state, store):
+    _connected(worker, desk)
+    _offered(worker, desk, 1)
+    worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
+    record = state.read()
+    assert (record.generation, record.account_digest, record.pending) == (0, None, "remove_now")
+    assert worker.latest(desk.grant("read"), NOW) is None  # the key being checked is dropped
+    assert not worker.adopted(1)
+    assert set(store.kept) == {1}
+    assert worker.adopted(0)
+    assert (store.kept, state.read().pending) == ({}, None)
+
+
+def test_a_removal_when_flat_waits_for_the_broker(worker, desk, state):
+    _connected(worker, desk)
+    worker.advance_removal(_never_asked)  # no removal is under way
+    worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
+    worker.advance_removal(lambda: False)
+    assert (state.read().generation, state.read().pending) == (1, "remove_when_flat")
+    assert not worker.adopted(1)  # a restart while it waits does not end it
+    worker.advance_removal(lambda: True)
+    assert (state.read().generation, state.read().pending) == (0, "remove_when_flat")
+    worker.advance_removal(_never_asked)
+    assert worker.adopted(0)
+
+
+def test_a_waiting_removal_can_be_hastened_but_not_slowed(worker, desk, state):
+    _connected(worker, desk)
+    worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
+    with pytest.raises(KeyStateRefused, match="under way"):
+        worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
+    worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
+    assert (state.read().generation, state.read().pending) == (0, "remove_now")
+    with pytest.raises(KeyStateRefused, match="under way"):
+        worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
+
+
+def test_a_removal_a_crash_interrupted_is_finished(worker, desk, state):
+    _connected(worker, desk)
+    state.begin("remove_now", 1)
+    worker.advance_removal(_never_asked)
+    assert (state.read().generation, state.read().pending) == (0, "remove_now")
+
+
+def test_a_removal_that_does_not_fit_changes_nothing(worker, desk, state, store):
+    with pytest.raises(EnrollmentRefused, match="no key"):
+        worker.remove(desk.grant("remove", generation=None, mode="now"), NOW)
+    _connected(worker, desk)
+    view = _offered(worker, desk, 1)
+    before = state.read()
+    with pytest.raises(KeyStateRefused, match="changed since"):
+        worker.remove(desk.grant("remove", generation=2, mode="now"), NOW)
+    with pytest.raises(BrokerGrantRefused, match="not for remove"):
+        worker.remove(desk.grant("select", generation=1, attempt=view.attempt_id), NOW)
+    assert (state.read(), set(store.kept)) == (before, {1})
+    assert worker.latest(desk.grant("read"), NOW).state is AttemptState.VALID
+
+
+def test_a_failed_deletion_leaves_the_change_pending_and_is_tried_again(
+        worker, desk, state, store):
+    _connected(worker, desk)
+    worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
+    store.fails = True
+    with pytest.raises(OSError, match="delete"):
+        worker.adopted(0)
+    assert state.read().pending == "remove_now"
+    store.fails = False
+    assert worker.adopted(0)
+
+
+def test_a_change_a_crash_interrupted_ends_with_the_key_the_bot_runs(worker, desk, state, store):
+    _connected(worker, desk)
+    state.begin("replace", 1)
+    store.kept[2] = ("half-made change", "ACC")
+    assert worker.adopted(1)
+    assert (state.read().generation, state.read().pending, set(store.kept)) == (1, None, {1})
+
+
+@pytest.mark.parametrize("mode", ["now", "when_flat"])
+@pytest.mark.parametrize("generation", [1, 2])
+def test_no_removal_starts_while_a_new_key_waits_for_the_bot(
+        worker, desk, state, store, mode, generation):
+    _connected(worker, desk)
+    _select(worker, desk, _offered(worker, desk, 1), 1)
+    before, kept = state.read(), dict(store.kept)
+    with pytest.raises(KeyStateRefused, match="under way"):
+        worker.remove(desk.grant("remove", generation=generation, mode=mode), NOW)
+    assert (state.read(), store.kept) == (before, kept)
+
+
+def test_a_removal_that_already_took_the_key_out_is_not_hastened(worker, desk, state):
+    _connected(worker, desk)
+    worker.remove(desk.grant("remove", generation=1, mode="when_flat"), NOW)
+    worker.advance_removal(lambda: True)
+    before = state.read()
+    with pytest.raises(KeyStateRefused, match="changed since"):
+        worker.remove(desk.grant("remove", generation=1, mode="now"), NOW)
+    assert state.read() == before
+
+
+@pytest.mark.parametrize("mode", ["now", "when_flat"])
+def test_a_removal_repeated_after_a_restart_changes_nothing(worker, desk, state, store, mode):
+    _connected(worker, desk)
+    token = desk.grant("remove", generation=1, mode=mode)
+    worker.remove(token, NOW)
+    before, restarted = state.read(), _worker(state, store)
+    with pytest.raises(KeyStateRefused):
+        restarted.remove(token, NOW)
+    assert state.read() == before
+    worker.advance_removal(lambda: True)
+    assert worker.adopted(0)
+    _select(restarted, desk, _offered(restarted, desk))
+    assert restarted.adopted(state.read().generation)
+    with pytest.raises(KeyStateRefused, match="changed since"):
+        _worker(state, store).remove(token, NOW)

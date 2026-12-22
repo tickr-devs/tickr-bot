@@ -125,3 +125,29 @@ def test_a_state_that_cannot_be_written_is_a_typed_refusal(state, monkeypatch):
     with pytest.raises(KeyStateRefused, match="could not be written"):
         state.begin("connect", None)
     assert state.read() == before
+
+
+def test_only_a_waiting_removal_can_be_hastened(state):
+    state.begin("connect", None)
+    state.install("1", DIGEST)
+    state.settle()
+    state.begin("remove_when_flat", 1)
+    before = state.read()
+    for change, seen in (("remove_when_flat", 1), ("replace", 1), ("remove_now", 2)):
+        with pytest.raises(KeyStateRefused):
+            state.begin(change, seen)
+    assert state.read() == before
+    state.begin("remove_now", 1)
+    assert state.read() == replace(before, pending="remove_now", issued=before.issued + 1)
+
+
+def test_a_replacement_is_not_turned_into_a_removal(state):
+    state.begin("connect", None)
+    state.install("1", DIGEST)
+    state.settle()
+    state.begin("replace", 1)
+    before = state.read()
+    for change in ("remove_now", "remove_when_flat"):
+        with pytest.raises(KeyStateRefused, match="under way"):
+            state.begin(change, 1)
+    assert state.read() == before
