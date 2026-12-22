@@ -60,11 +60,13 @@ continuously: its timer starts it at `watchdog_start_local`):
   once more below `min_free_disk_mb` (where preflight refuses to start the bot); back above the
   warning level re-arms it.
 - the API's `device-session` alerts (a device signed in with tickr.bot, signed out, or signed
-  out by the bot) are relayed to Telegram: the API holds no credential variable, so it writes
-  them only to the alerts feed, which a device signed in with a stolen key could read too. Each
-  check reads the feed's new lines (from the offset kept in the state file; a first run starts
-  at the end, a shorter file from its start) and alerts every `device-session` line again, its
-  text marked `RELAYED` so the copy the watchdog's own alert adds to the feed is never relayed.
+  out by the bot) and `auth-authority` alerts (sign-ins refused or reconciled again by
+  tickr-auth's authority), `RELAYED_KINDS`, are relayed to Telegram: the API holds no credential
+  variable, so it writes them only to the alerts feed, which a device signed in with a stolen
+  key could read too. Each check reads the feed's new lines (from the offset kept in the state
+  file; a first run starts at the end, a shorter file from its start) and alerts every such line
+  again under its own kind, its text marked `RELAYED` so the copy the watchdog's own alert adds
+  to the feed is never relayed.
   A line that names the sign-in it is about (`device`: the family of one that just signed in)
   is pushed to every app but the tokens that sign-in registered, which needs no notification
   of what it did itself; a later sign-in under the same name is still pushed to.
@@ -478,11 +480,12 @@ class Sentinel:
         self.disk(now)
         self.relay()
 
-    # --- the API's device-session alerts, to Telegram ---------------------------------------
+    # --- the API's relayed alerts (RELAYED_KINDS), to Telegram ------------------------------
 
     def relay(self) -> None:
-        """Alert again each `device-session` line the API added to the alerts feed since the
-        last check; a feed that cannot be read is journaled and tried at the next check."""
+        """Alert again, under its own kind, each line of a `RELAYED_KINDS` kind the API added to
+        the alerts feed since the last check; a feed that cannot be read is journaled and tried
+        at the next check."""
         path = feed_path(self.config.root, self.config.run.data_dir, self.config.alerts)
         try:
             size = path.stat().st_size
@@ -512,7 +515,8 @@ class Sentinel:
             for kind in RELAYED_KINDS:
                 relayed = _relayed_text(raw, kind)
                 if relayed is not None:
-                    # The sign-in the line is about gets no push of it: it did that itself.
+                    # A device-session line's sign-in gets no push of it (it did that itself);
+                    # an auth-authority line names no device, so every app is pushed.
                     self.alert(kind, f"{RELAYED} {relayed[0]}", relayed[1])
 
     # --- the bot ---------------------------------------------------------------------------

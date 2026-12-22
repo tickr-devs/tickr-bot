@@ -963,6 +963,20 @@ def test_a_relayed_line_keeps_the_device_it_is_about(cfg, tmp_path, monkeypatch)
     assert seen == ["a1" * 16, None]
 
 
+def test_authority_lines_are_relayed_under_their_own_kind(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    feed_line(path, "auth-authority", "sign-ins refused", at="a")
+    feed_line(path, "device-session", "device 'mac' signed in", at="b")
+    feed_line(path, "auth-authority", f"{watchdog.RELAYED} sign-ins refused (at a)")
+    guard.relay()
+    assert recorder.shown == [
+        f"Tickr: auth-authority | {watchdog.RELAYED} sign-ins refused (at a)",
+        f"Tickr: device-session | {watchdog.RELAYED} device 'mac' signed in (at b)"]
+
+
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):
     path = feed(cfg)
     guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
