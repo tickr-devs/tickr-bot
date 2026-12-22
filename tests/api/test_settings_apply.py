@@ -9,7 +9,7 @@ import shutil
 import threading
 import tomllib
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -33,6 +33,7 @@ from tickr.api.settingsapply import (
     read_history,
 )
 from tickr.api.settingsview import SettingsUnavailable
+from tickr.calendar import NEW_YORK
 
 from .samples import T0, status
 from .schema_check import errors
@@ -558,3 +559,35 @@ def test_a_history_written_before_device_names_reads_them_as_null_and_goes_on(se
     assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
     before, after = _history(server)
     assert before == first and after["version"] == 2
+
+
+def _next_day_opens(server) -> str | None:
+    resp, payload = request(server, "GET", "/settings/values")
+    assert resp.status == 200
+    return doc(payload)["next_day_opens_at"]
+
+
+def test_the_next_days_opening_counts_the_windows_that_wait_for_it(served):
+    server, root = served
+    key = "session.premarket_enabled"
+    early, regular = (contract.format_time(datetime(2026, 11, 17, hour, minute, tzinfo=NEW_YORK))
+                      for hour, minute in ((4, 0), (9, 30)))
+    assert _next_day_opens(server) == early
+    # Turned off today: tomorrow opens at 09:30, although today's config still has the window.
+    assert _apply(server, ("platform", key, "false"))[0].status == 200
+    assert config.load(root / "config/bot.toml").session.premarket_enabled is True
+    assert _next_day_opens(server) == regular
+    # Written by a start while this API runs: the file is read, not the config it started with.
+    assert promote(_paths(server), T0 + timedelta(days=1)) is not None
+    assert _next_day_opens(server) == regular
+    assert _apply(server, ("platform", key, "true"), biometric=True)[0].status == 200
+    assert config.load(root / "config/bot.toml").session.premarket_enabled is False
+    assert _next_day_opens(server) == early
+
+
+def test_a_config_that_does_not_load_gives_no_next_opening(served):
+    server, root = served
+    path = root / "config/bot.toml"
+    path.write_text(re.sub(r"(?m)^flatten_minutes_before_close = \d+",
+                           "flatten_minutes_before_close = -1", path.read_text("utf-8")), "utf-8")
+    assert _next_day_opens(server) is None

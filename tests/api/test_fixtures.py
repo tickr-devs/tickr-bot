@@ -557,7 +557,8 @@ def documents() -> dict[str, object]:
             contract.SettingValueV1("platform", "risk.max_entry_rest_bars", None),
             contract.SettingValueV1("price-action-v3",
                                     "indicators.refuse_when_relative_volume_unavailable",
-                                    "true"))),
+                                    "true")),
+            datetime(2026, 11, 17, 9, 0, tzinfo=UTC)),
         # A loosening raise (next session, Face ID) and a tightening cut (at once).
         "settings-draft-v1": contract.SettingsDraftV1(True, (), (
             contract.SettingChangeV1("platform", "risk.max_daily_loss_usd", "50", "60", True,

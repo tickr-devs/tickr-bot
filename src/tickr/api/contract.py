@@ -1587,6 +1587,9 @@ class SettingsValuesV1:
 
     files: tuple[SettingsFileV1, ...]
     values: tuple[SettingValueV1, ...]
+    # When the bot's next trading day after today's date opens: a change that waits for the next
+    # session, made now, works from then. Null when the calendar or the config does not say.
+    next_day_opens_at: datetime | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
