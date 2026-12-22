@@ -421,3 +421,26 @@ def test_a_browser_session_reads_its_own_device_list(settings, serve, provider):
     cookie, _, _ = opened(server, provider)
     with page(server, cookie) as ws:
         assert ask(ws, "r1", "GET", "/devices")["status"] == 404
+
+
+def test_a_browser_page_signs_the_accounts_other_devices_out(settings, serve, provider,
+                                                             alerts):  # noqa: F811
+    on = replace(settings, devices_enabled=True,
+                 web=replace(settings.web, read_routes=frozenset({"/devices"})))
+    server = serve(on)
+    assert sign_in(server, grant(provider, sv=0), "Dana iPhone")[0].status == 200
+    cookie, name, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        rows = ask(ws, "r1", "GET", "/devices")["body"]["devices"]
+        assert [r["this_device"] for r in rows] == [True, False]
+        assert ask(ws, "d1", "DELETE", f"/devices?id={rows[0]['id']}")["status"] == 409
+        assert ask(ws, "d2", "DELETE", f"/devices?id={rows[1]['id']}")["status"] == 204
+    assert set(stored(on)) == {name}
+    assert any("signed out from another device" in text for _, text in alerts.shown)
+    # Over HTTP the cookie signs nothing out, and a page that does not read the list sends no
+    # DELETE at all.
+    assert web(server, "DELETE", "/devices?others=1", cookie)[0].status == 403
+    server = serve(replace(on, web=replace(settings.web, read_routes=frozenset({"/status"}))))
+    cookie, _, _ = opened(server, provider)
+    with page(server, cookie) as ws:
+        assert ask(ws, "d1", "DELETE", "/devices?others=1")["status"] == 404

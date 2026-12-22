@@ -2763,7 +2763,8 @@ class Handler(BaseHTTPRequestHandler):
                          access_expires_at=self.device_access_expires_at,
                          call=self._live_call, authorize=self._live_check,
                          readable=_web_readable(web) if page and web else _live_readable,
-                         writable=_web_writable if page else _live_writable, yields=page)
+                         writable=_web_writable(web) if page and web else _live_writable,
+                         yields=page)
         connection = live.Connection(self.connection, protocol, peer, settings,
                                      self.server.clock, self.server.live_epoch)
         refused = self.server.live.admit(connection)
@@ -3415,9 +3416,12 @@ def _web_readable(web: websession.WebRules) -> Callable[[str], bool]:
     return lambda target: target.split("?", 1)[0] in web.read_routes
 
 
-def _web_writable(method: str, path: str) -> bool:
-    """The one write of the site's page: the owner did something."""
-    return (method, path) == ("POST", websession.ACTIVE_ROUTE)
+def _web_writable(web: websession.WebRules) -> Callable[[str, str], bool]:
+    """The writes of the site's page: the owner did something, and, while the page reads the
+    device list, signing the account's other devices out."""
+    writes = {("POST", websession.ACTIVE_ROUTE)} | (
+        {("DELETE", DEVICES_ROUTE)} if DEVICES_ROUTE in web.read_routes else set())
+    return lambda method, path: (method, path) in writes
 
 
 def _live_answer(sent: list[tuple[int, bytes, str, dict[str, str]]]) -> live.Answer:
