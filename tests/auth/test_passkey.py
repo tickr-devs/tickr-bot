@@ -143,6 +143,35 @@ def test_import_checks_every_row():
             passkey.imported({**row, **bad}, {OWNER})
 
 
+
+def test_import_refuses_a_stored_credential_or_another_handle_and_imports_nothing(
+        cfg, setup, tmp_path, monkeypatch):
+    from tickr.auth import __main__ as cli
+    store, device = setup
+    monkeypatch.setattr(cli.config, "load", lambda path: cfg)
+
+    def row(credential, handle):
+        return {"account_id": OWNER, "credential_id": b64(credential), "user_handle": b64(handle),
+                "public_key": b64(Authenticator().cose()), "sign_count": 0,
+                "backup_eligible": True, "passwordless": True}
+
+    def run(rows, name):
+        export = tmp_path / name
+        export.write_text(json.dumps(rows))
+        return cli.main(["import-passkeys", "--file", str(export)])
+
+    for rows, message in (([row(b"new-key", HANDLE), row(CREDENTIAL, HANDLE)],
+                           "row 2: credential already in this store"),
+                          ([row(b"new-key", HANDLE), row(b"new-key", HANDLE)],
+                           "row 2: credential already in this store"),
+                          ([row(b"new-key", HANDLE), row(b"other-key", b"other-handle")],
+                           "row 2: the passkey's user handle is not its account's")):
+        with pytest.raises(SystemExit, match=message):
+            run(rows, f"refused-{len(message)}-{rows[1]['credential_id']}.json")
+        assert [k.credential_id for k in store.read().passkeys_of(OWNER)] == [CREDENTIAL]
+    assert run([row(b"new-key", HANDLE)], "good.json") == 0
+    assert len(store.read().passkeys_of(OWNER)) == 2
+
 # Through the HTTP service, ending at the bot's own grant check.
 
 @pytest.fixture

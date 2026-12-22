@@ -6,7 +6,8 @@
   is the one the bot lists in `[api] remote_signin_accounts` (the grant's `sub`).
 - `import-passkeys --file <export.json>`: add the login passkeys of a JSON export (a list of
   {account_id, credential_id, user_handle, public_key (COSE), sign_count, backup_eligible,
-  passwordless}, base64url bytes). The whole file is checked first; one bad row imports nothing.
+  passwordless}, base64url bytes). The whole file is checked first; one bad row, a credential
+  already stored or a user handle other than its account's imports nothing.
 - `list-passkeys --id <account id>`: each passkey's credential id (base64url), counter and
   last use.
 - `remove-passkey --credential <base64url id>`: withdraw one passkey at once; the account's
@@ -52,7 +53,7 @@ from tickr.auth import (
     server,
     syncsocket,
 )
-from tickr.auth.store import Account, Store
+from tickr.auth.store import Account, Store, StoreError
 
 DEFAULT_CONFIG = Path("config/auth.toml")
 SECRET_FILE_MODE = 0o600
@@ -151,8 +152,16 @@ def main(argv: list[str] | None = None) -> int:
                     keys.append(passkey.imported(row if isinstance(row, dict) else {}, known))
                 except ValueError as exc:
                     raise SystemExit(f"row {number}: {exc}; nothing imported") from None
-            for key in keys:
-                work.add_passkey(key, now)
+            for number, key in enumerate(keys, start=1):
+                # A credential already stored (a second run, or twice in the file) or a user
+                # handle other than its account's is a named refusal; the block rolls back.
+                if work.passkey(key.credential_id) is not None:
+                    raise SystemExit(f"row {number}: credential already in this store; "
+                                     "nothing imported")
+                try:
+                    work.add_passkey(key, now)
+                except StoreError as exc:
+                    raise SystemExit(f"row {number}: {exc}; nothing imported") from None
                 work.journal(now, "passkey_imported", key.account_id, "ok")
         print(f"imported {len(keys)} passkey(s)")
         return 0
