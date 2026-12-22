@@ -554,6 +554,8 @@ class MassiveConfig:
     stream_max_message_bytes: int
     stream_reconnect_seconds: Decimal
     stream_release_pause_seconds: Decimal
+    stream_refused_retry_seconds: Decimal
+    stream_refused_retry_max_seconds: Decimal
     stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
     bars_before_lookback_days: int
@@ -1181,6 +1183,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if (massive.http_timeout_seconds < 1 or massive.page_limit < 1 or massive.max_pages < 1
             or massive.stream_max_message_bytes < 1 or massive.stream_reconnect_seconds <= 0
             or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
+            or massive.stream_refused_retry_seconds <= 0
+            or massive.stream_refused_retry_max_seconds < massive.stream_refused_retry_seconds
             or massive.calendar_lookback_days < 1
             or not all(0 < q < 1 for q in massive.revision_report_quantiles)
             or massive.revision_poll_overlap_seconds < 0 or not massive.stock_types
@@ -1199,7 +1203,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
                           "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
-                          "stream_ack_timeout_seconds not below 0, stock_types not empty, "
+                          "stream_ack_timeout_seconds not below 0, stream_refused_retry_seconds "
+                          "above 0 and stream_refused_retry_max_seconds not below it, "
+                          "stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
                           "revision_poll_overlap_seconds at least 0, "
                           "bars_backfill_settle_seconds not below 0, bars_before_lookback_days "

@@ -494,11 +494,44 @@ def test_the_full_market_path_shares_the_connection(make):
 
 
 @pytest.mark.parametrize("status", ["auth_failed", "max_connections", "error"])
-def test_a_stream_level_refusal_stops_the_stream(make, status):
-    stream, stop, _, _, _ = make([Server([[{"ev": "status", "status": status}]])])
-    with pytest.raises(ModelRefused) as exc:
+def test_a_refused_connection_is_logged_and_tried_again(make, monkeypatch, caplog, status):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    refusal = {"ev": "status", "status": status, "message": "plan does not include this"}
+    stream, stop, _, _, made = make([Server([[refusal]], drop=True), Server([[AUTH]])])
+    with caplog.at_level("ERROR", logger="tickr.model.stream"):
         stream.run(stop)
-    assert exc.value.cause == "stream_refused" and exc.value.detail == status
+    assert len(made) == 2 and [link.cause for link in stream.links] == [status, "stopped"]
+    assert stream.refused == (1, status, "plan does not include this")
+    assert "plan does not include this" in caplog.text
+    pause = float(CFG.massive.stream_refused_retry_seconds)
+    assert [w for w in waits if w is not None][-1] == pause
+    assert made[1].sent[1]["action"] == "subscribe"  # the second connection logs in and follows
+
+
+def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, monkeypatch):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    first, top = 60, 150
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_refused_retry_seconds=first, stream_refused_retry_max_seconds=top,
+        stream_release_pause_seconds=70))
+    refused = [{"ev": "status", "status": "auth_failed", "message": "bad key"}]
+    servers = [Server([refused], drop=True) for _ in range(3)]
+    servers += [Server([[AUTH]], drop=True), Server([refused], drop=True), Server([[AUTH]])]
+    stream, stop, _, _, made = make(servers, cfg)
+    stream.run(stop)
+    pauses = [w for w in waits if w is not None and w >= 1]
+    # never below the release pause (70), doubled (120), capped (150); the login resets it,
+    # its drop waits the release pause, and the next refusal starts again at the first pause.
+    assert pauses == [70.0, 120.0, 150.0, 70.0, 70.0]
+    assert len(made) == 6
+
+
+def test_a_status_of_an_ended_connection_is_counted_not_obeyed(make):
+    stream, stop, _, _, _ = make([Server([[AUTH]])])
+    stream._status(0, {"status": "auth_failed", "message": "old"}, 1, 1)
+    assert stream.refused is None and stream.counts["stale_status"] == 1
 
 
 def test_events_before_login_are_counted_not_kept(make):

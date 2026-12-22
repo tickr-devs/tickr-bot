@@ -1281,6 +1281,16 @@ stream_reconnect_seconds = 5
 # and a client that retries at once can be refused for the allowance it just lost (max_connections); 30 is the top of
 # that window. Every second of it is inside the gap the decisions see; read by tickr.model.stream.
 stream_release_pause_seconds = 30
+# Seconds the shared stream (tickr.model.stream) waits before it connects again after Massive refused a connection
+# (status auth_failed, max_connections or error: a lapsed plan, a key without the stocks stream, a second connection).
+# The pause doubles after each refused connection in a row, up to stream_refused_retry_max_seconds, and is never below
+# stream_release_pause_seconds; a login resets it. A convenience pause, not a measured value: a refusal does not clear by
+# itself, so the retry only has to notice a renewed plan or key without a restart, while one login try a few minutes
+# apart costs nothing; read by tickr.model.stream.
+stream_refused_retry_seconds = 60
+# Longest pause, seconds, between connections Massive keeps refusing (see stream_refused_retry_seconds); at least that
+# key (config check). A convenience bound: a renewed plan is picked up within this long; read by tickr.model.stream.
+stream_refused_retry_max_seconds = 900
 # Seconds the shared stream (tickr.model.stream) waits for Massive's acknowledgment of a subscribe parameter before it
 # re-sends that parameter once on the same connection (logged), and again after the re-send before it closes the
 # connection and reconnects with every subscription (a controlled reconnect: the gap is recorded like any drop).
