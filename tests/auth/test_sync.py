@@ -74,6 +74,7 @@ def test_a_version_8_store_gets_a_generation_and_keeps_it(setup, cfg):
         work.db.execute("ALTER TABLE accounts DROP COLUMN changed_revision")
         work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
         work.db.execute("DROP TABLE enrollments")
+        work.db.execute("DROP TABLE enroll_challenges")
         work.db.execute("PRAGMA user_version = 8")
     store.open()
     first = store.read().authority()
@@ -92,6 +93,7 @@ def _back_to_version_10(store):
         work.db.execute("DROP TRIGGER outbox_revision_fixed")
         work.db.execute("ALTER TABLE outbox DROP COLUMN revision")
         work.db.execute("DROP TABLE enrollments")
+        work.db.execute("DROP TABLE enroll_challenges")
         work.db.execute("PRAGMA user_version = 10")
 
 
@@ -150,3 +152,25 @@ def test_an_email_or_a_passkey_changed_in_place_moves_the_revision(setup):
     with store.ceremony() as work:
         work.db.execute("UPDATE passkeys SET public_key = x'00'")
     assert revision(store) == start + 2
+
+
+def test_a_version_12_store_gets_enrollment_challenges_and_keeps_its_claim(setup):
+    store, _ = setup
+    now = datetime.now(UTC)
+    with store.ceremony() as work:  # back to version 12, with a claim made then
+        work.db.execute("DROP TABLE enroll_challenges")
+        work.db.execute("DROP TRIGGER enrollments_fixed")
+        work.db.execute("ALTER TABLE enrollments DROP COLUMN reservation")
+        work.db.execute("ALTER TABLE enrollments DROP COLUMN grant_sha256")
+        work.db.execute("INSERT INTO enrollments VALUES ('api', ?, ?, 0, ?)",
+                        ("d1" * 16, "c1" * 16, now.isoformat()))
+        work.db.execute("CREATE TRIGGER enrollments_fixed BEFORE UPDATE ON enrollments "
+                        "BEGIN SELECT RAISE(ABORT, 'an enrollment never changes'); END;")
+        work.db.execute("PRAGMA user_version = 12")
+    store.open()
+    reader = store.read()
+    assert reader.db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert reader.enrollment("api")[:2] == ("d1" * 16, "c1" * 16)
+    assert reader.db.execute("SELECT reservation, grant_sha256 FROM enrollments").fetchone() \
+        == ("", "")
+    assert reader.db.execute("SELECT COUNT(*) FROM enroll_challenges").fetchone() == (0,)

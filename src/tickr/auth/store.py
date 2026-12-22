@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
-SCHEMA_VERSION = 12  # PRAGMA user_version of a store this code reads and writes
+SCHEMA_VERSION = 13  # PRAGMA user_version of a store this code reads and writes
 EVENT_ID_BYTES = 16  # an outbox event id: 16 random bytes, 32 hex characters
 FILE_MODE = 0o600  # owner read/write only
 FOLDER_MODE = 0o700
@@ -256,6 +256,20 @@ BEGIN SELECT RAISE(ABORT, 'an enrollment never changes'); END;
 CREATE TRIGGER enrollments_kept BEFORE DELETE ON enrollments
 BEGIN SELECT RAISE(ABORT, 'an enrollment is never removed'); END;
 """
+# Added in version 13: the operator's one-use enrollment challenges (auth/enrollgrant.py), kept
+# as SHA-256 digests with what they were asked for, and on each enrollment the operator's
+# reservation and the digest of the grant that consumed its challenge.
+SCHEMA_13 = """
+CREATE TABLE enroll_challenges (
+  digest TEXT PRIMARY KEY,
+  recipient TEXT NOT NULL CHECK (length(recipient) > 0),
+  deployment TEXT NOT NULL CHECK (length(deployment) > 0),
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+ALTER TABLE enrollments ADD COLUMN reservation TEXT NOT NULL DEFAULT '';
+ALTER TABLE enrollments ADD COLUMN grant_sha256 TEXT NOT NULL DEFAULT '';
+"""
 # A version 1 challenges table gets the requester column; a new store has it already.
 MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFAULT '';"
                  + SCHEMA_2,
@@ -270,7 +284,8 @@ MIGRATIONS = {1: "ALTER TABLE challenges ADD COLUMN requester TEXT NOT NULL DEFA
               8: SCHEMA_9,
               9: SCHEMA_10,
               10: SCHEMA_11,
-              11: SCHEMA_12}
+              11: SCHEMA_12,
+              12: SCHEMA_13}
 # from version N to N + 1
 FRESH_VERSION = 2  # a new store is created at this version, then migrated like any other
 
@@ -499,10 +514,35 @@ class Ceremony:
         return None if row is None else (str(row[0]), str(row[1]), int(row[2]), str(row[3]))
 
     def claim_enrollment(self, recipient: str, deployment: str, claim: str, revision: int,
-                         now: datetime) -> None:
+                         now: datetime, reservation: str, grant_sha256: str) -> None:
         """Record the recipient's one enrollment (a second raises sqlite3.IntegrityError)."""
-        self.db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?, ?)",
-                        (recipient, deployment, claim, revision, now.isoformat()))
+        self.db.execute("INSERT INTO enrollments (recipient, deployment, claim, revision, "
+                        "claimed_at, reservation, grant_sha256) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (recipient, deployment, claim, revision, now.isoformat(), reservation,
+                         grant_sha256))
+
+    def enroll_challenge_pending(self, recipient: str, now: int) -> bool:
+        """Whether an unexpired enrollment challenge is out for `recipient`."""
+        return self.db.execute("SELECT 1 FROM enroll_challenges WHERE recipient = ? AND "
+                               "expires_at > ?", (recipient, now)).fetchone() is not None
+
+    def add_enroll_challenge(self, digest: str, recipient: str, deployment: str,
+                             expires_at: int, now: datetime) -> None:
+        """Keep one new challenge's digest; expired ones are removed first."""
+        self.db.execute("DELETE FROM enroll_challenges WHERE expires_at <= ?",
+                        (int(now.timestamp()),))
+        self.db.execute("INSERT INTO enroll_challenges VALUES (?, ?, ?, ?, ?)",
+                        (digest, recipient, deployment, expires_at, now.isoformat()))
+
+    def take_enroll_challenge(self, digest: str, recipient: str, deployment: str,
+                              not_after: int, now: int) -> bool:
+        """Consume the challenge `digest` when it was asked for this recipient and deployment,
+        is unexpired at `now` and expires no earlier than `not_after` (the grant's own
+        expiry); False, with nothing removed, otherwise."""
+        return self.db.execute(
+            "DELETE FROM enroll_challenges WHERE digest = ? AND recipient = ? AND "
+            "deployment = ? AND expires_at > ? AND expires_at >= ? RETURNING digest",
+            (digest, recipient, deployment, now, not_after)).fetchone() is not None
 
     def newest_events(self) -> list[Event]:
         """Each account's newest event, delivered or not (sent again at every start, so a

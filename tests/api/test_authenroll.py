@@ -25,6 +25,8 @@ from .test_session import settings as settings  # noqa: F401 - fixture
 
 DEPLOYMENT = "0123456789abcdef0123456789abcdef"
 CLAIM = "fedcba9876543210fedcba9876543210"
+GRANT = "eyJ2IjoxfQ.c2lnbmF0dXJl"  # shaped like a grant; tickr-auth (a stand-in here) checks it
+CHALLENGE = "A" * 43
 ROOT = Path(__file__).parents[2]
 
 
@@ -62,9 +64,9 @@ def enrolling(settings, tmp_path):  # noqa: F811
 
 def test_an_answer_bound_to_this_deployment_installs_its_snapshot(enrolling):
     issuer = Issuer(answer())
-    enrolled = authprovision.enroll(enrolling, issuer)
+    enrolled = authprovision.enroll(enrolling, GRANT, issuer)
     assert issuer.requests == [{"format": authprovision.ENROLL_REQUEST_FORMAT,
-                                "deployment": DEPLOYMENT, "recipient": "api"}]
+                                "deployment": DEPLOYMENT, "recipient": "api", "grant": GRANT}]
     assert enrolled.claim == CLAIM
     assert authsync.load(enrolling.auth_sync.checkpoint) == enrolled.checkpoint
     assert enrolled.checkpoint.generation == GEN and enrolled.checkpoint.revision == 5
@@ -79,7 +81,7 @@ def test_nothing_is_asked_while_the_request_could_not_succeed(enrolling, setting
     for configured, cause in cases:
         issuer = Issuer(answer())
         with pytest.raises(authprovision.ProvisionRefused) as refused:
-            authprovision.enroll(configured, issuer)
+            authprovision.enroll(configured, GRANT, issuer)
         assert refused.value.cause == cause and refused.value.claim is None
         assert issuer.requests == []
     sync.checkpoint.parent.mkdir(parents=True)
@@ -88,7 +90,7 @@ def test_nothing_is_asked_while_the_request_could_not_succeed(enrolling, setting
         make(sync.checkpoint)
         issuer = Issuer(answer())
         with pytest.raises(authprovision.ProvisionRefused) as refused:
-            authprovision.enroll(enrolling, issuer)
+            authprovision.enroll(enrolling, GRANT, issuer)
         assert refused.value.cause == authprovision.EXISTS and issuer.requests == []
         sync.checkpoint.unlink()
 
@@ -102,7 +104,7 @@ def test_nothing_is_asked_while_the_request_could_not_succeed(enrolling, setting
 ])
 def test_an_answer_out_of_shape_or_bound_elsewhere_installs_nothing(enrolling, text):
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling, Issuer(text))
+        authprovision.enroll(enrolling, GRANT, Issuer(text))
     assert refused.value.cause == authprovision.MALFORMED and refused.value.claim is None
     assert not enrolling.auth_sync.checkpoint.exists()
 
@@ -110,11 +112,14 @@ def test_an_answer_out_of_shape_or_bound_elsewhere_installs_nothing(enrolling, t
 @pytest.mark.parametrize(("cause", "state"), [
     ("bad_request", authprovision.UNTOUCHED), ("no_deployment", authprovision.UNTOUCHED),
     ("wrong_deployment", authprovision.UNTOUCHED), ("wrong_recipient", authprovision.UNTOUCHED),
+    ("no_operator_key", authprovision.UNTOUCHED), ("no_challenge", authprovision.UNTOUCHED),
+    ("bad_grant", authprovision.UNTOUCHED), ("bad_signature", authprovision.UNTOUCHED),
+    ("grant_expired", authprovision.UNTOUCHED),
     ("already_enrolled", authprovision.SPENT), ("a_newer_cause", authprovision.MAYBE_SPENT)])
 def test_a_refusal_of_tickr_auth_keeps_its_cause_and_says_what_it_spent(enrolling, cause, state):
     text = json.dumps({"format": authprovision.ENROLLMENT_FORMAT, "refused": cause})
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling, Issuer(text))
+        authprovision.enroll(enrolling, GRANT, Issuer(text))
     assert refused.value.cause == "issuer_" + cause and refused.value.claim is None
     assert refused.value.claim_state == state
 
@@ -122,7 +127,7 @@ def test_a_refusal_of_tickr_auth_keeps_its_cause_and_says_what_it_spent(enrollin
 def test_a_lost_answer_is_unanswered_never_asked_again(enrolling):
     issuer = Issuer(authsocket.FetchError(authsocket.TIMEOUT, sent=True))
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling, issuer)
+        authprovision.enroll(enrolling, GRANT, issuer)
     assert refused.value.cause == authprovision.UNANSWERED and len(issuer.requests) == 1
     assert refused.value.claim_state == authprovision.MAYBE_SPENT
     assert not enrolling.auth_sync.checkpoint.exists()
@@ -138,7 +143,7 @@ def test_a_socket_that_fails_before_the_request_left_spends_nothing(enrolling):
             listener.bind(str(sync.enroll.path))
             listener.listen(1)
         with pytest.raises(authprovision.ProvisionRefused) as refused:
-            authprovision.enroll(configured)
+            authprovision.enroll(configured, GRANT)
         assert refused.value.cause == authprovision.NOT_SENT
         assert refused.value.claim_state == authprovision.UNTOUCHED
     listener.close()
@@ -159,7 +164,7 @@ def test_a_peer_that_closes_after_the_request_may_have_spent_the_claim(enrolling
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling)
+        authprovision.enroll(enrolling, GRANT)
     thread.join(5)
     listener.close()
     assert refused.value.claim_state == authprovision.MAYBE_SPENT
@@ -175,7 +180,7 @@ def test_unusable_local_files_are_typed_and_keep_the_claim(enrolling, monkeypatc
 
     monkeypatch.setattr(server, "_pairing_lock", broken_lock)
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling, Issuer(answer()))
+        authprovision.enroll(enrolling, GRANT, Issuer(answer()))
     assert refused.value.cause == authprovision.LOCAL_IO and refused.value.claim == CLAIM
     monkeypatch.undo()
 
@@ -185,7 +190,7 @@ def test_unusable_local_files_are_typed_and_keep_the_claim(enrolling, monkeypatc
     monkeypatch.setattr(Path, "exists", unreadable)
     issuer = Issuer(answer())
     with pytest.raises(authprovision.ProvisionRefused) as before:
-        authprovision.enroll(enrolling, issuer)
+        authprovision.enroll(enrolling, GRANT, issuer)
     assert before.value.cause == authprovision.LOCAL_IO and issuer.requests == []
     assert before.value.claim_state == authprovision.UNTOUCHED
 
@@ -195,11 +200,11 @@ def test_a_refused_install_after_the_claim_names_the_claim(enrolling):
     enrolling.revocation_path.parent.mkdir(parents=True, exist_ok=True)
     enrolling.revocation_path.write_text(revocation.render(floors), "ascii")
     with pytest.raises(authprovision.ProvisionRefused) as refused:
-        authprovision.enroll(enrolling, Issuer(answer()))
+        authprovision.enroll(enrolling, GRANT, Issuer(answer()))
     assert refused.value.cause == authprovision.FLOOR_AHEAD and refused.value.claim == CLAIM
     bad = answer(snapshot={"generation": GEN})
     with pytest.raises(authprovision.ProvisionRefused) as malformed:
-        authprovision.enroll(enrolling, Issuer(bad))
+        authprovision.enroll(enrolling, GRANT, Issuer(bad))
     assert malformed.value.cause == authprovision.MALFORMED and malformed.value.claim == CLAIM
     assert not enrolling.auth_sync.checkpoint.exists()
 
@@ -224,7 +229,7 @@ def test_the_request_travels_over_the_enrollment_socket(enrolling):
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    enrolled = authprovision.enroll(enrolling)
+    enrolled = authprovision.enroll(enrolling, GRANT)
     thread.join(5)
     listener.close()
     assert json.loads(received[0])["deployment"] == DEPLOYMENT
@@ -246,23 +251,91 @@ def test_the_command_says_whether_the_claim_may_be_spent(enrolling, monkeypatch,
          "installed under claim " + CLAIM),
     ]
     for exc, said in refusals:
-        def refuse(settings, exc=exc):
+        def refuse(settings, grant, exc=exc):
             raise exc
         monkeypatch.setattr(authprovision, "enroll", refuse)
-        assert cli.auth_sync_enroll(enrolling) == 1
+        assert cli.auth_sync_enroll(enrolling, GRANT) == 1
         err = capsys.readouterr().err
         assert exc.cause in err and said in err
         assert ("recovery" in err) == (exc.claim_state != authprovision.UNTOUCHED
                                        and exc.cause != authprovision.NOT_DURABLE)
     monkeypatch.undo()
     real = authprovision.enroll
-    monkeypatch.setattr(authprovision, "enroll", lambda settings: real(settings, Issuer(answer())))
-    assert cli.auth_sync_enroll(enrolling) == 0
+    monkeypatch.setattr(authprovision, "enroll",
+                        lambda settings, grant: real(settings, grant, Issuer(answer())))
+    assert cli.auth_sync_enroll(enrolling, GRANT) == 0
     assert CLAIM in capsys.readouterr().out
 
 
-def test_a_request_with_a_real_deployment_fits_tickr_auth_s_limit():
+def test_a_request_with_a_real_deployment_and_the_longest_grant_fits_tickr_auth_s_limit():
     auth = tomllib.loads((ROOT / "config" / "auth.toml").read_text("utf-8"))["sync"]
+    longest = "a" * (authprovision.MAX_GRANT_CHARS - 2) + ".b"
     request = json.dumps({"format": authprovision.ENROLL_REQUEST_FORMAT, "deployment": DEPLOYMENT,
-                          "recipient": authsocket.RECIPIENT}, sort_keys=True)
+                          "recipient": authsocket.RECIPIENT, "grant": longest}, sort_keys=True)
     assert len(request.encode("ascii")) <= auth["max_request_bytes"]
+
+
+@pytest.mark.parametrize("grant", ["", "no-dot", "a.b.c", "a b.c", "a" * 1025 + ".b", None])
+def test_a_grant_out_of_shape_is_refused_before_anything_is_sent(enrolling, grant):
+    issuer = Issuer(answer())
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.enroll(enrolling, grant, issuer)
+    assert refused.value.cause == authprovision.BAD_GRANT and issuer.requests == []
+    assert refused.value.claim_state == authprovision.UNTOUCHED
+
+
+def challenge_answer(**change):
+    body = {"format": authprovision.CHALLENGE_FORMAT, "deployment": DEPLOYMENT,
+            "recipient": authsocket.RECIPIENT, "challenge": CHALLENGE, "expires_at": 1_800_000_000}
+    body.update(change)
+    return json.dumps(body)
+
+
+def test_a_challenge_is_asked_for_this_deployment_and_claims_nothing(enrolling):
+    issuer = Issuer(challenge_answer())
+    got = authprovision.challenge(enrolling, issuer)
+    assert got == authprovision.Challenge(CHALLENGE, 1_800_000_000)
+    assert issuer.requests == [{"format": authprovision.CHALLENGE_REQUEST_FORMAT,
+                                "deployment": DEPLOYMENT, "recipient": "api"}]
+    assert not enrolling.auth_sync.checkpoint.exists()
+
+
+@pytest.mark.parametrize("text", [
+    challenge_answer(deployment="1" * 32), challenge_answer(recipient="web"),
+    challenge_answer(challenge="short"), challenge_answer(expires_at=True),
+    challenge_answer(expires_at=1.5), challenge_answer(extra=1), "[]", "not json"])
+def test_a_challenge_answer_out_of_shape_is_malformed_and_spends_nothing(enrolling, text):
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.challenge(enrolling, Issuer(text))
+    assert refused.value.cause == authprovision.MALFORMED
+    assert refused.value.claim_state == authprovision.UNTOUCHED
+
+
+@pytest.mark.parametrize(("cause", "state"), [
+    ("challenge_pending", authprovision.UNTOUCHED), ("a_newer_cause", authprovision.UNTOUCHED),
+    ("already_enrolled", authprovision.SPENT)])
+def test_a_refused_challenge_never_spends_the_claim(enrolling, cause, state):
+    text = json.dumps({"format": authprovision.ENROLLMENT_FORMAT, "refused": cause})
+    with pytest.raises(authprovision.ProvisionRefused) as refused:
+        authprovision.challenge(enrolling, Issuer(text))
+    assert refused.value.cause == "issuer_" + cause and refused.value.claim_state == state
+    lost = Issuer(authsocket.FetchError(authsocket.TIMEOUT, sent=True))
+    with pytest.raises(authprovision.ProvisionRefused) as unanswered:
+        authprovision.challenge(enrolling, lost)
+    assert unanswered.value.claim_state == authprovision.UNTOUCHED
+
+
+def test_the_challenge_command_prints_only_the_challenge_and_its_expiry(enrolling, monkeypatch,
+                                                                        capsys):
+    monkeypatch.setattr(authprovision, "challenge",
+                        lambda settings: authprovision.Challenge(CHALLENGE, 1_800_000_000))
+    assert cli.auth_sync_challenge(enrolling) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out) == {"challenge": CHALLENGE, "expires_at": 1_800_000_000}
+
+    def refuse(settings):
+        raise authprovision.ProvisionRefused("issuer_challenge_pending")
+
+    monkeypatch.setattr(authprovision, "challenge", refuse)
+    assert cli.auth_sync_challenge(enrolling) == 1
+    assert "issuer_challenge_pending" in capsys.readouterr().err

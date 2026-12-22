@@ -274,30 +274,55 @@ no checkpoint, so it picks a provisioned file up without a restart, and stays `s
 until it applies a complete snapshot itself. That first snapshot comes from tickr-auth's
 explicit enrollment operation (`tickr.auth.sync.enroll`), never from a snapshot read: it is
 asked for on its own socket, `[sync] enroll_socket_file` beside the snapshot socket (made and
-peer-checked the same way, only while `[sync] enrollment_enabled`). The API's account sends one
-request, `{"format": "tickr-auth-enroll-request-v1", "deployment", "recipient"}`, naming this
-deployment (`[sync] deployment`, 32 hex digits; `"none"` refuses every request) and the logical
-recipient (`[sync] recipient`, `api`: Paper and Live share it). One write transaction refuses a
-recipient that already has a claim (`already_enrolled`), renders the snapshot and records the
-claim (table `enrollments`, never changed or removed), and commits before the answer
-`{"format": "tickr-auth-enrollment-v1", "deployment", "recipient", "claim", "snapshot"}` is
-sent; a lost answer leaves the claim, so no second first-use authorization is ever issued.
-On the API's side, `python -m tickr.api auth-sync-enroll` (`authprovision.enroll`) sends that
-request once over `[api] auth_sync_enroll_socket` (the same folder, peer uid and deadline as
-`auth_sync_socket`; `auth_sync_deployment` and `auth_sync_recipient` equal tickr-auth's). It
-asks nothing while sync is off, no deployment id is installed (`no_deployment`) or a file is at
-the checkpoint's path (`checkpoint_exists`), so a claim is never spent for nothing. The answer
-must carry this deployment, recipient and a 32-hex claim, or it is `enrollment_malformed`; a
-refusal of tickr-auth comes back as `issuer_<cause>`; no answer is `enrollment_unanswered`. Its
-snapshot then goes through `install`. Each refusal says what it did to the claim: nothing when
-the socket failed before the request left (`enrollment_not_sent`), a local file was unusable
-before asking (`local_io_failed`) or tickr-auth refused before claiming (`bad_request`,
-`no_deployment`, `wrong_deployment`, `wrong_recipient`), and the command may run again once the
-cause is fixed. Otherwise the claim may be (or, naming it, is) spent, `already_enrolled` meaning
-an earlier request holds it: the command is never run again then, the claim is resolved through
-recovery. `checkpoint_not_durable` installed the checkpoint: check the file and sync its folder. `enrollment_enabled = true` is refused at start until the operator record
-that proves an instance was never enrolled (outside both backup sets) exists; until then
-`auth_sync_enabled` stays false.
+peer-checked the same way, only while `[sync] enrollment_enabled`), in two requests, each
+naming this deployment (`[sync] deployment`, 32 hex digits; `"none"` refuses every request) and
+the logical recipient (`[sync] recipient`, `api`: Paper and Live share it).
+
+1. `{"format": "tickr-auth-enroll-challenge-request-v1", "deployment", "recipient"}` gets one
+   operator challenge (`sync.challenge`): 32 random bytes kept only as a SHA-256 digest with the
+   deployment, recipient and an expiry `[sync] enroll_challenge_seconds` ahead, answered as
+   `{"format": "tickr-auth-enroll-challenge-v1", "deployment", "recipient", "challenge",
+   "expires_at"}`. It is refused for a recipient that already has a claim (`already_enrolled`)
+   or an unexpired challenge (`challenge_pending`). It claims nothing and is not secret.
+2. The operator signs a grant for it (auth/enrollgrant.py) with the Ed25519 key only the
+   operator's machine holds; its public half is `[sync] enroll_public_key` (`"none"` refuses
+   every request, `no_operator_key`). The grant is `base64url(payload).base64url(signature)`
+   over `{"v": 1, "purpose": "tickr-auth-enroll", "deployment", "recipient", "reservation",
+   "challenge", "expires_at"}`; `reservation` is the operator's create-only reservation record.
+3. `{"format": "tickr-auth-enroll-request-v2", "deployment", "recipient", "grant"}`: the
+   signature is checked before any claim is read (`bad_signature`, `bad_grant`), then the
+   deployment, recipient and expiry (later than now, at most `enroll_challenge_seconds` ahead:
+   `grant_expired`). One write transaction refuses a recipient that already has a claim,
+   consumes the challenge (pending, unexpired, of this deployment and recipient and expiring no
+   earlier than the grant, else `no_challenge`), renders the snapshot and records the claim with
+   the reservation and the grant's digest (table `enrollments`, never changed or removed), and
+   commits before the answer `{"format": "tickr-auth-enrollment-v1", "deployment", "recipient",
+   "claim", "snapshot"}` is sent. A refused grant consumes nothing; a lost answer leaves the
+   claim, so no second first-use authorization is ever issued. The grant is not a secret: a
+   second delivery, a replay after the enrollment or a store restored to before the challenge
+   finds no pending challenge.
+
+On the API's side, `python -m tickr.api auth-sync-enroll --challenge` (`authprovision.challenge`)
+prints the challenge and its expiry as one JSON line, and `auth-sync-enroll --grant <grant>`
+(`authprovision.enroll`) sends the grant once over `[api] auth_sync_enroll_socket` (the same
+folder, peer uid and deadline as `auth_sync_socket`; `auth_sync_deployment` and
+`auth_sync_recipient` equal tickr-auth's). Neither asks anything while sync is off, no
+deployment id is installed (`no_deployment`) or a file is at the checkpoint's path
+(`checkpoint_exists`); a grant out of shape is refused before it is sent (`grant_malformed`). The
+answer must carry this deployment, recipient and a 32-hex claim, or it is
+`enrollment_malformed`; a refusal of tickr-auth comes back as `issuer_<cause>`; no answer is
+`enrollment_unanswered`. Its snapshot then goes through `install`. Each refusal says what it did
+to the claim: nothing for a challenge, nothing when the socket failed before the request left
+(`enrollment_not_sent`), a local file was unusable before asking (`local_io_failed`) or
+tickr-auth refused before claiming (`bad_request`, `no_deployment`, `wrong_deployment`,
+`wrong_recipient`, `no_operator_key`, `challenge_pending`, `no_challenge`, `bad_grant`,
+`bad_signature`, `grant_expired`), and the command may run again once the cause is fixed (with
+a new challenge once the old one expired). Otherwise the claim may be (or, naming it, is)
+spent, `already_enrolled` meaning an earlier request holds it: the command is never run again
+then, the claim is resolved through recovery. `checkpoint_not_durable` installed the checkpoint:
+check the file and sync its folder. `enrollment_enabled = true` is refused at start unless
+`deployment` and `enroll_public_key` are installed; until the operator's records and script are
+in place `auth_sync_enabled` stays false.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`

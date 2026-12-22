@@ -13,13 +13,16 @@ enforces, so it is no authority to start from. A running API picks the file up o
 use and stays stale until it applies a complete snapshot itself.
 
 `enroll` is the one source of that snapshot: tickr-auth's explicit enrollment operation, asked
-on its own socket (`[api] auth_sync_enroll_socket`), never by the poller. It refuses before
-asking while no deployment id is installed or a file is already at the checkpoint's path (a
-claim is never spent for nothing), sends {"format", "deployment", "recipient"} with the socket's
-deadline and outside every lock, checks that the answer is bound to this deployment and
-recipient, and installs its snapshot. tickr-auth commits the claim before it answers, so each
-refusal carries what it did to the claim (`claim_state`): untouched when nothing left this
-side or tickr-auth refused before claiming (run again once the cause is fixed); possibly or
+on its own socket (`[api] auth_sync_enroll_socket`), never by the poller, in two steps.
+`challenge` asks for one operator challenge (nothing is claimed; its answer is not secret and
+goes to the operator, who signs a grant for it with the key only the operator holds).
+`enroll` then sends that grant. Both refuse before asking while no deployment id is installed
+or a file is already at the checkpoint's path (a claim is never spent for nothing), send their
+request with the socket's deadline and outside every lock, and check that the answer is bound
+to this deployment and recipient; `enroll` installs its snapshot. tickr-auth commits the claim
+before it answers, so each refusal carries what it did to the claim (`claim_state`): untouched
+when nothing left this side or tickr-auth refused before claiming (a refused or unknown grant
+included: run again once the cause is fixed, with a new challenge if it expired); possibly or
 certainly spent after that (no answer, an answer out of shape, `already_enrolled`, a refused
 install), resolved through recovery, never by asking again; `checkpoint_not_durable` installed
 the checkpoint, so only its folder sync is left to check.
@@ -30,7 +33,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from tickr.api import authsocket, authsync, revocation
 
@@ -50,9 +53,12 @@ UNANSWERED = "enrollment_unanswered"
 MALFORMED = "enrollment_malformed"
 # tickr-auth refused the request; its cause follows this prefix (already_enrolled, ...).
 ISSUER_REFUSED = "issuer_"
-# tickr-auth's refusals made before it claims anything (auth/syncsocket.py `EnrollServer`).
+# tickr-auth's refusals made before it claims anything (auth/syncsocket.py `EnrollServer`,
+# auth/enrollgrant.py): a challenge never claims, and a refused grant consumes nothing.
 ISSUER_SPENDS_NOTHING = frozenset({"bad_request", "no_deployment", "wrong_deployment",
-                                   "wrong_recipient"})
+                                   "wrong_recipient", "no_operator_key", "challenge_pending",
+                                   "no_challenge", "bad_grant", "bad_signature",
+                                   "grant_expired"})
 ISSUER_ALREADY_ENROLLED = "already_enrolled"  # a claim exists from an earlier request
 
 # What a refusal did to tickr-auth's one claim (`ProvisionRefused.claim_state`).
@@ -120,11 +126,18 @@ def _install(settings: ApiSettings, text: str | bytes) -> authsync.Checkpoint:
     return checkpoint
 
 
-ENROLL_REQUEST_FORMAT = "tickr-auth-enroll-request-v1"  # protocol constant of a request
+CHALLENGE_REQUEST_FORMAT = "tickr-auth-enroll-challenge-request-v1"  # protocol constant
+ENROLL_REQUEST_FORMAT = "tickr-auth-enroll-request-v2"  # protocol constant of a grant request
+CHALLENGE_FORMAT = "tickr-auth-enroll-challenge-v1"  # protocol constant of a challenge answer
 ENROLLMENT_FORMAT = "tickr-auth-enrollment-v1"  # protocol constant of an answer
 ANSWER_FIELDS = frozenset({"format", "deployment", "recipient", "claim", "snapshot"})
+CHALLENGE_FIELDS = frozenset({"format", "deployment", "recipient", "challenge", "expires_at"})
 CLAIM = re.compile(r"[0-9a-f]{32}")  # a claim id (16 random bytes, hex; fullmatch)
+CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")  # 32 random bytes, unpadded base64url (fullmatch)
+GRANT = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")  # the operator's grant text (fullmatch)
+MAX_GRANT_CHARS = 1024  # tickr-auth refuses longer (auth/enrollgrant.py); not sent then
 ISSUER_CAUSE = re.compile(r"[a-z_]{1,32}")  # a refusal cause of tickr-auth (fullmatch)
+BAD_GRANT = "grant_malformed"  # the grant given to this command is not one grant text
 
 
 class Enrolled(NamedTuple):
@@ -132,41 +145,41 @@ class Enrolled(NamedTuple):
     checkpoint: authsync.Checkpoint
 
 
-def enroll(settings: ApiSettings,
-           exchange: Callable[[authsocket.Source, bytes | None], str] = authsocket.exchange,
+class Challenge(NamedTuple):
+    challenge: str  # unpadded base64url; not secret, for the operator to sign
+    expires_at: int  # Unix seconds
+
+
+Exchange = Callable[[authsocket.Source, bytes | None], str]
+
+
+def challenge(settings: ApiSettings, exchange: Exchange = authsocket.exchange) -> Challenge:
+    """Ask tickr-auth for one operator challenge; Challenge, or ProvisionRefused (a challenge
+    never claims, so every refusal leaves the claim untouched)."""
+    source, sync = _ready(settings)
+    answer = _ask(source, {"format": CHALLENGE_REQUEST_FORMAT, "deployment": sync.deployment,
+                           "recipient": sync.recipient}, untouched=True, exchange=exchange)
+    if not isinstance(answer, dict) or set(answer) != CHALLENGE_FIELDS \
+            or answer["format"] != CHALLENGE_FORMAT \
+            or answer["deployment"] != sync.deployment or answer["recipient"] != sync.recipient \
+            or not isinstance(answer["challenge"], str) \
+            or not CHALLENGE.fullmatch(answer["challenge"]) \
+            or type(answer["expires_at"]) is not int:
+        raise ProvisionRefused(MALFORMED)
+    return Challenge(answer["challenge"], answer["expires_at"])
+
+
+def enroll(settings: ApiSettings, grant: str, exchange: Exchange = authsocket.exchange,
            ) -> Enrolled:
-    """Ask tickr-auth for this API's one enrollment and install its snapshot; Enrolled, or
-    ProvisionRefused (`claim` set when tickr-auth's answer named one)."""
-    sync = settings.auth_sync
-    if sync is None or sync.enroll is None:
-        raise ProvisionRefused(SYNC_OFF)
-    if sync.deployment == authsocket.NO_DEPLOYMENT:
-        raise ProvisionRefused(NO_DEPLOYMENT)
-    try:
-        present = sync.checkpoint.exists() or sync.checkpoint.is_symlink()
-    except OSError:
-        raise ProvisionRefused(LOCAL_IO) from None
-    if present:
-        raise ProvisionRefused(EXISTS)  # checked before asking: no claim spent for nothing
-    request = json.dumps({"format": ENROLL_REQUEST_FORMAT, "deployment": sync.deployment,
-                          "recipient": sync.recipient}, sort_keys=True).encode("ascii")
-    try:
-        text = exchange(sync.enroll, request)
-    except authsocket.FetchError as exc:
-        if not exc.sent:
-            raise ProvisionRefused(NOT_SENT) from None
-        raise ProvisionRefused(UNANSWERED, claim_state=MAYBE_SPENT) from None
-    try:
-        answer = authsync.loads(text)
-    except authsync.SnapshotError:
-        raise ProvisionRefused(MALFORMED, claim_state=MAYBE_SPENT) from None
-    if isinstance(answer, dict) and set(answer) == {"format", "refused"} \
-            and answer["format"] == ENROLLMENT_FORMAT and isinstance(answer["refused"], str) \
-            and ISSUER_CAUSE.fullmatch(answer["refused"]):
-        refused = answer["refused"]
-        state = UNTOUCHED if refused in ISSUER_SPENDS_NOTHING \
-            else SPENT if refused == ISSUER_ALREADY_ENROLLED else MAYBE_SPENT
-        raise ProvisionRefused(ISSUER_REFUSED + refused, claim_state=state)
+    """Send the operator's grant for this API's one enrollment and install its snapshot;
+    Enrolled, or ProvisionRefused (`claim` set when tickr-auth's answer named one)."""
+    if not isinstance(grant, str) or len(grant) > MAX_GRANT_CHARS \
+            or not GRANT.fullmatch(grant):
+        raise ProvisionRefused(BAD_GRANT)  # checked before asking: nothing sent
+    source, sync = _ready(settings)
+    answer = _ask(source, {"format": ENROLL_REQUEST_FORMAT, "deployment": sync.deployment,
+                           "recipient": sync.recipient, "grant": grant}, untouched=False,
+                  exchange=exchange)
     if not isinstance(answer, dict) or set(answer) != ANSWER_FIELDS \
             or answer["format"] != ENROLLMENT_FORMAT \
             or answer["deployment"] != sync.deployment or answer["recipient"] != sync.recipient \
@@ -180,3 +193,44 @@ def enroll(settings: ApiSettings,
     except authsync.SnapshotError:
         raise ProvisionRefused(MALFORMED, claim) from None
     return Enrolled(claim, checkpoint)
+
+
+def _ready(settings: ApiSettings) -> tuple[authsocket.Source, Any]:
+    """The enrollment socket and the sync settings, or ProvisionRefused before asking."""
+    sync = settings.auth_sync
+    if sync is None or sync.enroll is None:
+        raise ProvisionRefused(SYNC_OFF)
+    if sync.deployment == authsocket.NO_DEPLOYMENT:
+        raise ProvisionRefused(NO_DEPLOYMENT)
+    try:
+        present = sync.checkpoint.exists() or sync.checkpoint.is_symlink()
+    except OSError:
+        raise ProvisionRefused(LOCAL_IO) from None
+    if present:
+        raise ProvisionRefused(EXISTS)  # checked before asking: no claim spent for nothing
+    return sync.enroll, sync
+
+
+def _ask(source: authsocket.Source, request: dict[str, object], untouched: bool,
+         exchange: Exchange = authsocket.exchange) -> object:
+    """tickr-auth's parsed answer to `request`, or ProvisionRefused: a refusal it sent, or a
+    failed exchange (after the request left, the claim may be spent unless `untouched`)."""
+    after_send = UNTOUCHED if untouched else MAYBE_SPENT
+    try:
+        text = exchange(source, json.dumps(request, sort_keys=True).encode("ascii"))
+    except authsocket.FetchError as exc:
+        if not exc.sent:
+            raise ProvisionRefused(NOT_SENT) from None
+        raise ProvisionRefused(UNANSWERED, claim_state=after_send) from None
+    try:
+        answer = authsync.loads(text)
+    except authsync.SnapshotError:
+        raise ProvisionRefused(MALFORMED, claim_state=after_send) from None
+    if isinstance(answer, dict) and set(answer) == {"format", "refused"} \
+            and answer["format"] == ENROLLMENT_FORMAT and isinstance(answer["refused"], str) \
+            and ISSUER_CAUSE.fullmatch(answer["refused"]):
+        refused = answer["refused"]
+        state = SPENT if refused == ISSUER_ALREADY_ENROLLED \
+            else UNTOUCHED if untouched or refused in ISSUER_SPENDS_NOTHING else MAYBE_SPENT
+        raise ProvisionRefused(ISSUER_REFUSED + refused, claim_state=state)
+    return answer

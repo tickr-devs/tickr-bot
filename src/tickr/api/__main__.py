@@ -10,12 +10,14 @@ are the bot's own names and refused). `devices` lists the paired devices and
 `revoke --name <device>` revokes one and drops its push tokens. Only SHA-256 digests are kept;
 nothing secret is printed.
 
-`auth-sync-enroll` asks tickr-auth, once, for this API's enrollment and installs its snapshot as
-the first authority checkpoint (api/authprovision.py `enroll`). It prints only the outcome and
-tickr-auth's claim id (not secret), and each refusal says what it did to the claim: nothing
-spent (run it again once the cause is fixed), possibly or certainly spent (never run it again;
-resolve it through recovery, docs/auth.md), or `checkpoint_not_durable` (installed: check the
-file and sync its folder).
+`auth-sync-enroll --challenge` asks tickr-auth for one operator challenge and prints it with its
+expiry as one JSON line (not secret: the operator signs a grant for it on the operator's own
+machine). `auth-sync-enroll --grant <grant>` then sends that grant, once, for this API's
+enrollment and installs its snapshot as the first authority checkpoint (api/authprovision.py
+`enroll`). It prints only the outcome and tickr-auth's claim id (not secret), and each refusal
+says what it did to the claim: nothing spent (run it again once the cause is fixed), possibly
+or certainly spent (never run it again; resolve it through recovery, docs/auth.md), or
+`checkpoint_not_durable` (installed: check the file and sync its folder).
 
 With `[chart] massive_enabled` GET /chart reads its bars through the chart feed process
 (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Massive client: this
@@ -33,6 +35,7 @@ deploy the release's compose.yaml again (docs/deploy-server.md).
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import sys
@@ -210,11 +213,23 @@ def _claim_advice(exc: authprovision.ProvisionRefused) -> str:
             "again: resolve it through recovery (docs/auth.md).")
 
 
-def auth_sync_enroll(settings: ApiSettings) -> int:
-    """`auth-sync-enroll`: 0 when installed, 1 when refused (the cause and, once a request was
-    sent, the claim's state)."""
+def auth_sync_challenge(settings: ApiSettings) -> int:
+    """`auth-sync-enroll --challenge`: 0 with the challenge printed, 1 when refused."""
     try:
-        enrolled = authprovision.enroll(settings)
+        got = authprovision.challenge(settings)
+    except authprovision.ProvisionRefused as exc:
+        print(f"auth-sync-enroll refused: {exc.cause}", file=sys.stderr)
+        print(_claim_advice(exc), file=sys.stderr)
+        return 1
+    print(json.dumps({"challenge": got.challenge, "expires_at": got.expires_at}))
+    return 0
+
+
+def auth_sync_enroll(settings: ApiSettings, grant: str) -> int:
+    """`auth-sync-enroll --grant`: 0 when installed, 1 when refused (the cause and, once a
+    request was sent, the claim's state)."""
+    try:
+        enrolled = authprovision.enroll(settings, grant)
     except authprovision.ProvisionRefused as exc:
         print(f"auth-sync-enroll refused: {exc.cause}", file=sys.stderr)
         print(_claim_advice(exc), file=sys.stderr)
@@ -237,6 +252,10 @@ def main(argv: list[str] | None = None) -> int:
                              "(unpair-simulator revokes it), or install the first authority "
                              "checkpoint from tickr-auth (auth-sync-enroll, once)")
     parser.add_argument("--name", help="the device to pair or revoke (pair, revoke)")
+    enrolling = parser.add_mutually_exclusive_group()
+    enrolling.add_argument("--challenge", action="store_true",
+                           help="ask tickr-auth for an operator challenge (auth-sync-enroll)")
+    enrolling.add_argument("--grant", help="the operator's signed grant (auth-sync-enroll)")
     parser.add_argument("--day", type=date.fromisoformat,
                         help="the past New York date to build (build-day, run by the API)")
     parser.add_argument("--today", type=date.fromisoformat,
@@ -245,6 +264,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == BUILD_DAY and (args.day is None or args.today is None
                                       or args.day >= args.today):
         parser.error(f"{BUILD_DAY} needs --day before --today")
+    if (args.command == AUTH_SYNC_ENROLL) != (args.challenge or args.grant is not None):
+        parser.error(f"{AUTH_SYNC_ENROLL} takes exactly one of --challenge or --grant, and "
+                     "only it")
     if args.command in ("pair", "revoke") and (args.name is None or not valid_name(args.name)):
         parser.error(f"{args.command} needs --name: letters, digits, space, dot, dash and "
                      "underscore, starting and ending with a letter or digit")
@@ -264,7 +286,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == BUILD_DAY:
             return build_day(settings, args.day, args.today)
         if args.command == AUTH_SYNC_ENROLL:
-            return auth_sync_enroll(settings)
+            if args.challenge:
+                return auth_sync_challenge(settings)
+            return auth_sync_enroll(settings, args.grant)
     except ReservedName as exc:
         print(f"{exc}.", file=sys.stderr)
         return 2

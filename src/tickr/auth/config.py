@@ -199,6 +199,8 @@ class SyncConfig:
     deployment: str
     recipient: str
     max_request_bytes: int
+    enroll_public_key: str
+    enroll_challenge_seconds: int
 
 
 @dataclass(frozen=True)
@@ -240,6 +242,7 @@ SENDER = re.compile(r"[a-z0-9.-]+@[a-z0-9.-]+\.[a-z]+")  # one plain lower-case 
 SUN_PATH_MAX = 107  # bytes of a Unix socket path (sockaddr_un.sun_path, 108 with its NUL)
 DEPLOYMENT = re.compile(r"[0-9a-f]{32}")  # a deployment id: 16 random bytes as hex (fullmatch)
 NO_DEPLOYMENT = "none"  # [sync] deployment while no deployment id is installed
+NO_OPERATOR_KEY = "none"  # [sync] enroll_public_key while no operator key is installed
 RECIPIENT = re.compile(r"[a-z]{1,32}")  # a recipient name (fullmatch)
 REGION = re.compile(r"[a-z]{2}(-[a-z]+)+-[0-9]")  # an AWS region name, e.g. us-east-1 (fullmatch)
 
@@ -408,8 +411,17 @@ def _check(cfg: AuthConfig) -> None:
         raise ConfigError(f'[sync] deployment: "{NO_DEPLOYMENT}" or 32 lowercase hex digits')
     if not RECIPIENT.fullmatch(cfg.sync.recipient):
         raise ConfigError("[sync] recipient: lowercase letters, 1 to 32")
-    if cfg.sync.enrollment_enabled:
-        # Enrollment needs the operator's record outside both backup sets first.
-        raise ConfigError("[sync] enrollment_enabled: the operator record is not built yet")
+    if cfg.sync.enroll_public_key != NO_OPERATOR_KEY:
+        from tickr.auth.enrollgrant import load_public_key  # cryptography only when set
+        try:
+            load_public_key(cfg.sync.enroll_public_key)
+        except ValueError as exc:
+            raise ConfigError(f'[sync] enroll_public_key: "{NO_OPERATOR_KEY}" or base64 of an '
+                              f"Ed25519 public key ({exc})") from None
+    if cfg.sync.enrollment_enabled and NO_DEPLOYMENT in (cfg.sync.deployment,
+                                                         cfg.sync.enroll_public_key):
+        # Enrollment needs the installed deployment id and the operator's key (the operator
+        # record outside both backup sets names both).
+        raise ConfigError("[sync] enrollment_enabled: needs deployment and enroll_public_key")
     if not cfg.server.path_prefix.startswith("/") or cfg.server.path_prefix.endswith("/"):
         raise ConfigError("[server] path_prefix: starts with / and does not end with /")

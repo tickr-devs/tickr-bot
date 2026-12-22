@@ -19,11 +19,14 @@ answer_timeout_seconds`.
 
 Enrollment (`EnrollServer`, only while `[sync] enrollment_enabled`) has its own socket,
 `[sync] enroll_socket_file` in the same folder, made and checked the same way, so no snapshot
-read can ever enroll. There the accepted peer sends one request, {"format", "deployment",
-"recipient"}, at most `[sync] max_request_bytes` and closes its side; it must name this
-deployment (`[sync] deployment`, refused while "none") and recipient (`[sync] recipient`). The
-answer is `sync.enroll`'s document, or {"format", "refused": cause}. The claim is committed
-before the answer is sent, so a lost answer never yields a second enrollment.
+read can ever enroll. There the accepted peer sends one request, at most `[sync]
+max_request_bytes`, and closes its side; it must name this deployment (`[sync] deployment`,
+refused while "none") and recipient (`[sync] recipient`). A challenge request {"format",
+"deployment", "recipient"} gets `sync.challenge`'s document; an enrollment request {"format",
+"deployment", "recipient", "grant"} carries the operator's signed grant for that challenge
+(auth/enrollgrant.py, checked against `[sync] enroll_public_key`) and gets `sync.enroll`'s
+document. Any refusal is {"format", "refused": cause}. The claim is committed before the answer
+is sent, so a lost answer never yields a second enrollment.
 """
 
 from __future__ import annotations
@@ -40,17 +43,28 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from tickr.auth import enrollgrant
 from tickr.auth.config import NO_DEPLOYMENT as DEPLOYMENT_NONE
-from tickr.auth.config import SyncConfig
+from tickr.auth.config import NO_OPERATOR_KEY, SyncConfig
 from tickr.auth.store import Store
-from tickr.auth.sync import ENROLLMENT_FORMAT, AlreadyEnrolled, enroll, snapshot
+from tickr.auth.sync import (
+    ENROLLMENT_FORMAT,
+    AlreadyEnrolled,
+    ChallengePending,
+    NoChallenge,
+    challenge,
+    enroll,
+    snapshot,
+)
 
 # struct ucred as SO_PEERCRED returns it on Linux: pid, uid, gid (protocol constant).
 PEERCRED = struct.Struct("3i")
 UID_FIELD = 1  # index of the uid in struct ucred
 SOCKET_MODE = 0o660  # owner and group may connect; others may not
-ENROLL_REQUEST_FORMAT = "tickr-auth-enroll-request-v1"  # protocol constant of a request
-REQUEST_FIELDS = frozenset({"format", "deployment", "recipient"})
+CHALLENGE_REQUEST_FORMAT = "tickr-auth-enroll-challenge-request-v1"  # protocol constant
+ENROLL_REQUEST_FORMAT = "tickr-auth-enroll-request-v2"  # protocol constant of a grant request
+CHALLENGE_FIELDS = frozenset({"format", "deployment", "recipient"})
+ENROLL_FIELDS = frozenset({"format", "deployment", "recipient", "grant"})
 
 # Causes an enrollment request is refused with (never with request data).
 BAD_REQUEST = "bad_request"  # not one bounded JSON object of the request format
@@ -58,6 +72,9 @@ NO_DEPLOYMENT = "no_deployment"  # [sync] deployment is "none": no deployment id
 WRONG_DEPLOYMENT = "wrong_deployment"
 WRONG_RECIPIENT = "wrong_recipient"
 ALREADY_ENROLLED = "already_enrolled"
+NO_KEY = "no_operator_key"  # [sync] enroll_public_key is "none": no grant can be checked
+CHALLENGE_PENDING = "challenge_pending"  # one unexpired challenge is out for the recipient
+NO_CHALLENGE = "no_challenge"  # the grant names no pending challenge (spent, expired, unknown)
 
 
 class SyncSocketError(Exception):
@@ -193,15 +210,33 @@ class EnrollServer(SnapshotServer):
         return self.rules.enroll_socket_file
 
     def answer(self, conn: socket.socket) -> None:
-        cause = self._check(self._request(conn))
+        request = self._request(conn)
+        cause = self._check(request)
         # The answer gets its own full bound, however late the request completed.
         conn.settimeout(self.rules.answer_timeout_seconds)
-        if cause is None:
+        if cause is None and request is not None:
             try:
-                document = enroll(self.store, self.rules.deployment, self.rules.recipient,
-                                  self._now())
+                if request["format"] == CHALLENGE_REQUEST_FORMAT:
+                    document = challenge(self.store, self.rules.deployment,
+                                         self.rules.recipient,
+                                         self.rules.enroll_challenge_seconds, self._now())
+                    self._log(f"auth sync: enrollment challenge for {self.rules.recipient} "
+                              "issued\n")
+                    self._send(conn, document, "challenge")
+                    return
+                text = request["grant"]
+                grant = enrollgrant.check(text, enrollgrant.load_public_key(
+                    self.rules.enroll_public_key), self.rules.deployment, self.rules.recipient,
+                    self.rules.enroll_challenge_seconds, self._now())
+                document = enroll(self.store, grant, text, self._now())
             except AlreadyEnrolled:
                 cause = ALREADY_ENROLLED
+            except ChallengePending:
+                cause = CHALLENGE_PENDING
+            except NoChallenge:
+                cause = NO_CHALLENGE
+            except enrollgrant.GrantRefused as exc:
+                cause = exc.cause
             else:
                 self._log(f"auth sync: enrollment of {self.rules.recipient} claimed\n")
                 self._send(conn, document, "enrollment")
@@ -234,13 +269,18 @@ class EnrollServer(SnapshotServer):
         return document if isinstance(document, dict) else None
 
     def _check(self, request: dict[str, object] | None) -> str | None:
-        if request is None or set(request) != REQUEST_FIELDS \
-                or request["format"] != ENROLL_REQUEST_FORMAT \
+        kind = None if request is None else request.get("format")
+        fields = {CHALLENGE_REQUEST_FORMAT: CHALLENGE_FIELDS,
+                  ENROLL_REQUEST_FORMAT: ENROLL_FIELDS}.get(kind) if isinstance(kind, str) \
+            else None
+        if request is None or fields is None or set(request) != fields \
                 or not isinstance(request["deployment"], str) \
                 or not isinstance(request["recipient"], str):
             return BAD_REQUEST
         if self.rules.deployment == DEPLOYMENT_NONE:
             return NO_DEPLOYMENT
+        if self.rules.enroll_public_key == NO_OPERATOR_KEY:
+            return NO_KEY
         if request["deployment"] != self.rules.deployment:
             return WRONG_DEPLOYMENT
         if request["recipient"] != self.rules.recipient:
