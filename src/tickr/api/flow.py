@@ -5,11 +5,12 @@ Read-only. Sources (docs/api.md, "GET /flow"):
   discovery pass, in the regular session and in an extended one the active strategy decides
   in); each chip's universe outcome is the one the bot recorded in `discovery.jsonl`
   (`recorded_outcomes`), so a later change of the allowed lists never rewrites a past day. A
-  symbol no pass record judged (a pass still running, or one that failed before its record) is
-  judged here with the discovery code itself (`merge`, `universe_cause`) and the configured
-  allowed lists; its row's exchange code is first read in the allowed lists' words
-  (listing-exchange MICs), since days captured from another list provider name the same
-  exchanges in that provider's codes (`LISTING_MIC`);
+  symbol no record made since its latest row names (its pass is still running or failed before
+  its record, or it is the second symbol of a conflicting instrument) is judged here with the
+  discovery code itself (`merge`, `universe_cause`) and the configured allowed lists; its row's
+  exchange code is first read in the allowed lists' words (listing-exchange MICs), since days
+  captured from another list provider name the same exchanges in that provider's codes
+  (`LISTING_MIC`);
 - strategy and risk stages: the decision file (active strategy);
 - order and stop stages: the bot database (trades, orders, journal), via `History.entries`;
 - reconcile: the bot's account and status files, which hold only the latest state.
@@ -24,7 +25,7 @@ from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from tickr.api import contract as api
 from tickr.api.causes import RowRefused, safe_cause
@@ -99,6 +100,11 @@ class _Passes:
         self.path = path
         self.lines = 0  # lines consumed, for error messages
         self._previous: tuple[ScreenerKind, datetime] | None = None
+
+    @property
+    def last_read_at(self) -> datetime | None:
+        """Receipt time of the last row added."""
+        return None if self._previous is None else self._previous[1]
 
     def add(self, text: str, passes: list[list[ScreenerRow]]) -> bool:
         """Parse one line into `passes`; True when it opened a new pass. Raises CaptureError."""
@@ -228,14 +234,26 @@ def chips(passes: Sequence[Sequence[ScreenerRow]], settings: DiscoverySettings,
     return state.chips(places)
 
 
-def recorded_outcomes(chip_list: tuple[api.FlowChipV1, ...],
-                      recorded: Mapping[str, str | None]) -> tuple[api.FlowChipV1, ...]:
-    """`chip_list` with the universe outcome the bot recorded that day (`recorded`: symbol ->
-    refusal, None when it passed) in place of the one judged here; a symbol without a record
-    keeps its own."""
-    return tuple(
-        c if recorded.get(c.symbol, c.excluded_cause) == c.excluded_cause
-        else replace(c, excluded_cause=recorded[c.symbol]) for c in chip_list)
+class UniverseOutcome(NamedTuple):
+    """The universe filter's answer in one recorded discovery pass."""
+
+    refusal: str | None  # `CAUSE: measured`; None when the symbol passed
+    at: datetime  # the end of that pass
+
+
+def recorded_outcomes(chip_list: tuple[api.FlowChipV1, ...], listed_at: Mapping[str, datetime],
+                      recorded: Mapping[str, UniverseOutcome]) -> tuple[api.FlowChipV1, ...]:
+    """`chip_list` with the universe outcome the bot recorded that day in place of the one
+    judged here. A record that ended before the symbol's latest row (`listed_at`) is of an
+    earlier pass and says nothing about that row: the chip keeps its own outcome."""
+    def judged(chip: api.FlowChipV1) -> api.FlowChipV1:
+        outcome = recorded.get(chip.symbol)
+        if (outcome is None or outcome.at < listed_at[chip.symbol]
+                or outcome.refusal == chip.excluded_cause):
+            return chip
+        return replace(chip, excluded_cause=outcome.refusal)
+
+    return tuple(judged(c) for c in chip_list)
 
 
 class ScreenerChips:
@@ -261,6 +279,8 @@ class ScreenerChips:
         self._splitter: _Passes | None = None
         self._key: tuple[object, ...] | None = None
         self._chips: tuple[api.FlowChipV1, ...] = ()
+        self._rows_at: dict[str, datetime] = {}  # receipt time of each symbol's latest row
+        self._listed_at: dict[str, datetime] = {}  # the same, as of `_chips`
 
     def release_past(self) -> None:
         """Drop the fold of a past day's file (one read without `open_tail`); today's is kept."""
@@ -269,8 +289,13 @@ class ScreenerChips:
                 self._reset(None)
 
     def chips(self, path: Path | None, open_tail: bool) -> tuple[api.FlowChipV1, ...]:
+        return self.listed(path, open_tail)[0]
+
+    def listed(self, path: Path | None,
+               open_tail: bool) -> tuple[tuple[api.FlowChipV1, ...], Mapping[str, datetime]]:
+        """The chips, and the receipt time of each one's latest row."""
         if path is None:
-            return chips([], self.settings, self.places)
+            return chips([], self.settings, self.places), {}
         with self._lock:
             try:
                 path = existing(path) or path  # archived meanwhile: its .gz twin
@@ -285,13 +310,14 @@ class ScreenerChips:
                     for rows in self._open:
                         state.fold(rows, self.settings)
                     self._chips = state.chips(self.places)
+                    self._listed_at = dict(self._rows_at)
                     self._key = key
             except OSError as exc:
                 raise CaptureError(f"capture file unreadable ({type(exc).__name__})") from exc
             except CaptureError:
                 self._reset(None)  # read the file anew next time
                 raise
-            return self._chips
+            return self._chips, self._listed_at
 
     def _read(self, path: Path, open_tail: bool) -> None:
         if self._splitter is None:
@@ -316,7 +342,11 @@ class ScreenerChips:
         """Parse one line; fold the pass it finished, if any. Raises CaptureError (the caller
         then reads the file anew)."""
         assert self._splitter is not None
-        if self._splitter.add(text, self._open) and len(self._open) > 1:
+        opened = self._splitter.add(text, self._open)
+        at = self._splitter.last_read_at
+        if at is not None:
+            self._rows_at[self._open[-1][-1].symbol] = at
+        if opened and len(self._open) > 1:
             finished = self._open.pop(0)
             self._state.fold(finished, self.settings)
 
