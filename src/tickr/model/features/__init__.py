@@ -244,6 +244,7 @@ def history(days: Iterable[tuple[str, Any]], splits: Mapping[str, Sequence[tuple
         last = day
         apply_splits(state, splits.get(day, ()))
         _, lastc, summ, mclose = _day2(bars_frame(rows, day), day, state, types, want=False)
+        del rows  # released before `days` reads the next day's frame
         state.prev.update(lastc)
         state.mprev.update(mclose)
         state.hist.append(summ)
