@@ -19,11 +19,12 @@ the day can read it (`day_records`):
 
 - every observer record (GET /observers lists each observer decision and replays the observers'
   day; they are about a tenth of the file);
-- of the active strategy's records, per symbol the first and the latest by record time, the
-  latest by (bar start, record time) and the latest in file order; every ENTER; and the newest
-  record with a measured quantity check. That is what /flow, /symbols, /movers, /watching and
-  /skipped read: for each such record its route answers exactly as from every record (ties go
-  as a stable sort of the whole file would take them).
+- of the active strategy's records, per symbol the first and the latest by record time
+  (/symbols, /movers) and the latest by (bar start, record time) (/watching); every ENTER
+  (/skipped, /flow's risk stage, /symbols' first taken entry); and the newest record with a
+  measured quantity check (`contract.sized_quantity`, /watching's latest size). /flow's
+  strategy stage needs only the symbols, which those keep. Every route answers from them exactly
+  as from every record (ties go as a stable sort of the whole file would take them).
 
 For the reads of one symbol (/decisions?symbol=, /explain) the byte offset of each of the
 symbol's lines is kept, and its lines are read again from the file.
@@ -48,6 +49,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import cast
 
+from tickr.api.contract import sized_quantity
 from tickr.archive import existing, lines_from, open_text
 from tickr.observers.log import DecisionLog, filter_keys
 from tickr.research.errors import RecordFileError
@@ -56,7 +58,6 @@ from tickr.strategy.base import Role, Verdict
 
 BadLine = tuple[int, str, str]  # line number, text and cause of a malformed line
 Kept = tuple[int, DecisionRecord]  # line number and record
-QUANTITY_RULE = "quantity"  # the sizing check `contract.latest_size` reads (contract.QUANTITY_RULE)
 OFFSETS = "q"  # array type code of the kept byte offsets: signed 64-bit
 Values = dict[tuple[type, str], object]  # (type, text) -> the one kept value
 
@@ -105,21 +106,15 @@ def _filtered(path: Path, records: tuple[DecisionRecord, ...] | list[DecisionRec
 @dataclass(slots=True)
 class _Symbol:
     """One symbol's kept active records (module text): first and latest by record time, latest
-    by (bar start, record time), latest in file order."""
+    by (bar start, record time)."""
 
     first: Kept
     latest: Kept
     latest_bar: Kept
-    last: Kept
 
 
 def _order(record: DecisionRecord) -> tuple[datetime, datetime]:
     return record.bar_start, record.time  # as contract._oldest_first sorts
-
-
-def _has_quantity(record: DecisionRecord) -> bool:
-    return any(c.rule == QUANTITY_RULE and c.measured is not None
-               for c in record.decision.checks)
 
 
 class _Today:
@@ -143,7 +138,7 @@ class _Today:
         kept = (number, record)
         found = self.symbols.get(record.symbol)
         if found is None:
-            self.symbols[record.symbol] = _Symbol(kept, kept, kept, kept)
+            self.symbols[record.symbol] = _Symbol(kept, kept, kept)
         else:
             if record.time < found.first[1].time:
                 found.first = kept
@@ -151,10 +146,9 @@ class _Today:
                 found.latest = kept
             if _order(record) >= _order(found.latest_bar[1]):
                 found.latest_bar = kept
-            found.last = kept
         if record.decision.verdict is Verdict.ENTER:
             self.enters.append(kept)
-        if _has_quantity(record) and (self.quantity is None
+        if sized_quantity(record) is not None and (self.quantity is None
                                       or _order(record) >= _order(self.quantity[1])):
             self.quantity = kept
 
@@ -163,7 +157,7 @@ class _Today:
         if self._active is None:
             kept = dict(self.enters)
             for found in self.symbols.values():
-                kept.update((found.first, found.latest, found.latest_bar, found.last))
+                kept.update((found.first, found.latest, found.latest_bar))
             if self.quantity is not None:
                 kept[self.quantity[0]] = self.quantity[1]
             self._active = tuple(kept[n] for n in sorted(kept))
@@ -275,7 +269,8 @@ class DecisionCache:
                 try:
                     found.append(record_from_mapping(json.loads(raw.decode("utf-8"))))
                 except ValueError as exc:  # changed under the offsets: refuse, never guess
-                    raise RecordFileError(path, 0, f"line at byte {offset}: {exc}") from exc
+                    raise RecordFileError(path, 0, f"line at byte {offset} unreadable: "
+                                          f"{type(exc).__name__}") from exc
         return found
 
     def _read_on(self, path: str) -> None:

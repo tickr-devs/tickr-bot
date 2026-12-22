@@ -21,7 +21,7 @@ from tickr.strategy.base import Check, Decision, Role, Verdict
 
 from .test_decisions import ACTIVE, BAR, DAY, FAIL, PASS, _observer, _record
 
-QUANTITY = "quantity"  # contract.QUANTITY_RULE
+QUANTITY = contract.QUANTITY_RULE
 FILTERS = [{}, {"role": Role.ACTIVE}, {"role": Role.OBSERVER}, {"symbol": "ABCD"},
            {"symbol": "WXYZ", "role": Role.ACTIVE}]
 
@@ -33,8 +33,8 @@ def log(tmp_path):
 
 def _kept(records):
     """The active records the day routes read (api.decision_cache module text), by brute force:
-    per symbol the first and latest by time (stable sort), the latest by (bar start, time) and
-    the latest in file order; every ENTER; the newest with a measured quantity check."""
+    per symbol the first and latest by time (stable sort) and the latest by (bar start, time);
+    every ENTER; the newest whose last quantity check is measured."""
     records = list(records)
     keep = {i for i, r in enumerate(records) if r.decision.verdict is Verdict.ENTER}
     by_time = sorted(range(len(records)), key=lambda i: records[i].time)
@@ -42,9 +42,14 @@ def _kept(records):
     for symbol in {r.symbol for r in records}:
         mine = [i for i in range(len(records)) if records[i].symbol == symbol]
         keep |= {[i for i in by_time if i in mine][0], [i for i in by_time if i in mine][-1],
-                 [i for i in by_bar if i in mine][-1], mine[-1]}
-    sized = [i for i in by_bar if any(c.rule == QUANTITY and c.measured is not None
-                                      for c in records[i].decision.checks)]
+                 [i for i in by_bar if i in mine][-1]}
+
+    def last_quantity(i):
+        found = [c for c in records[i].decision.checks if c.rule == QUANTITY]
+        return found[-1] if found else None
+
+    sized = [i for i in by_bar if last_quantity(i) is not None
+             and last_quantity(i).measured is not None]
     keep |= set(sized[-1:])
     return tuple(records[i] for i in sorted(keep))
 
@@ -265,6 +270,7 @@ def test_a_busy_symbol_keeps_only_what_the_routes_read(log):
     kept = DecisionCache(log).day_records(DAY, DAY, Role.ACTIVE)
     everything = log.records(DAY, role=Role.ACTIVE)
     assert kept == (everything[0], enter, everything[-1])  # first, the ENTER, the latest
+    assert len(kept) == 3
 
 
 def _random_day(rng: random.Random) -> list[DecisionRecord]:
@@ -281,8 +287,11 @@ def _random_day(rng: random.Random) -> list[DecisionRecord]:
                    if role is Role.ACTIVE else Verdict.WATCH)
         admission = (rng.choice((Admission.TAKEN, Admission.REFUSED, Admission.NOT_EVALUATED))
                      if verdict is Verdict.ENTER else Admission.NOT_APPLICABLE)
-        checks = (PASS, FAIL) + ((Check(QUANTITY, Decimal(rng.randrange(1, 50)), "<=", None,
-                                        True),) if rng.random() < 0.2 else ())
+        sized = Check(QUANTITY, Decimal(rng.randrange(1, 50)), "<=", None, True)
+        unsized = Check(QUANTITY, None, "<=", None, False)
+        draw = rng.random()  # some sized, some with the rule twice where the last one decides
+        checks = (PASS, FAIL) + ((sized,) if draw < 0.15 else (sized, unsized) if draw < 0.25
+                                 else (unsized, sized) if draw < 0.3 else ())
         priced = verdict is Verdict.ENTER
         decision = Decision(*ACTIVE, symbol, verdict, checks,
                             entry_low=Decimal("12") if priced else None,
@@ -301,9 +310,14 @@ def test_every_day_route_answers_from_the_kept_records_as_from_all(log, seed):
     assert len(kept) < len(everything) and kept == _kept(everything)
     reconciled = contract.FlowReconcileV1(None, "x", None, None, None, "x")
     folded = symbols.DiscoveryFolded()
+    with_movers = symbols.DiscoveryFolded()
+    for symbol in sorted({r.symbol for r in everything}):  # the `watching` flag reads the latest
+        with_movers.movers[symbol] = symbols._Mover(BAR, Decimal(12), Decimal(1), Decimal(1),
+                                                    Decimal(1), Decimal(1), (), True)
     for build in (lambda r: contract.watching_document(DAY, r, 4, 4),
                   lambda r: contract.skipped_document(DAY, r, 4),
                   lambda r: symbols.symbols_document(DAY, folded, (), r, (), 4),
+                  lambda r: symbols.movers_document(DAY, with_movers, None, r),
                   lambda r: flow.flow_document("sandbox", DAY, (), r, (), reconciled),
                   contract.latest_size):
         assert build(kept) == build(everything)
