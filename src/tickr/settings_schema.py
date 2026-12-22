@@ -10,9 +10,8 @@ Words, kinds, units, apply timing and rules live here. A record's `minimum` is s
 are product choices, each setting's `step` and any `maximum`, live in config/settings_schema.toml
 and `load` joins them to the records (rule 6).
 
-First slice: the [risk] owner settings in config/bot.toml except planned_loss_usd and
-position_notional_cap_usd (moving in another change), and the price-action-v3 parameters except
-its [sizing] table.
+The records: the [risk] owner settings and the [session] switches of config/bot.toml, and the
+price-action-v3 parameters.
 """
 
 from __future__ import annotations
@@ -173,12 +172,21 @@ PA3 = "price-action-v3"
 _P = PLATFORM
 _PROTECT = Applies.AT_ONCE  # tightening protection applies at once; loosening, next session (S5)
 _FLAT = Applies.WHEN_FLAT  # strategy parameters apply when flat, by a safe restart (S5)
+_NEXT = Applies.NEXT_SESSION  # waits for the first start on a later date in both directions
 _UP = Loosens.RAISE
 _DOWN = Loosens.LOWER
 _NO = Loosens.NEVER
 
 RECORDS: tuple[Setting, ...] = (
     # Platform [risk], config/bot.toml.
+    Setting(_P, "risk.planned_loss_usd", Kind.DECIMAL, Unit.USD, "risk.position",
+            "Planned loss of one trade at its stop; every position is sized from it.",
+            "Pérdida prevista de una operación en su stop; con ella se dimensiona cada posición.",
+            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False),
+    Setting(_P, "risk.position_notional_cap_usd", Kind.DECIMAL, Unit.USD, "risk.position",
+            "Largest value of one position when it is opened.",
+            "Valor máximo de una posición al abrirla.",
+            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False),
     Setting(_P, "risk.max_daily_loss_usd", Kind.DECIMAL, Unit.USD, "risk.daily_loss",
             "Daily loss ceiling: today's net realized loss plus open reservations plus the new "
             "trade's planned loss.",
@@ -241,6 +249,16 @@ RECORDS: tuple[Setting, ...] = (
             "Tiempo entre lecturas de instantánea del símbolo de una entrada activa mientras su "
             "cotización en streaming es demasiado antigua.",
             _FLAT, _NO, minimum=D(0), minimum_inclusive=False),
+    # Platform [session], config/bot.toml. The hours of a running day never change: turning a
+    # window off could leave its trades without their flatten.
+    Setting(_P, "session.premarket_enabled", Kind.BOOL, Unit.SWITCH, "session.windows",
+            "Trade in the pre-market, before the regular session opens.",
+            "Operar en el premercado, antes de la apertura de la sesión regular.",
+            _NEXT, _UP),
+    Setting(_P, "session.postmarket_enabled", Kind.BOOL, Unit.SWITCH, "session.windows",
+            "Trade after the regular session closes.",
+            "Operar tras el cierre de la sesión regular.",
+            _NEXT, _UP),
     # Strategy price-action-v3, strategies/price-action-v3/strategy.toml.
     Setting(PA3, "indicators.fast_ema_period", Kind.INT, Unit.BARS, "strategy.indicators",
             "Fast exponential moving average length.",

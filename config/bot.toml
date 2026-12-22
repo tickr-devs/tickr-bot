@@ -178,7 +178,7 @@ half_days_enabled = false
 # are handed over at the boundary (09:30 to a broker stop, 16:00 to the bot-watched stop; a still-working entry is
 # cancelled there); false = every window flattens itself; read by risk.timers.
 carry_across_sessions = true
-# Trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
+# true = trade in the pre-market (calendar premarket_open to regular_open, 04:00-09:30 ET); read by risk.timers.
 premarket_enabled = true
 # Pre-market: first entry this many minutes after the pre-market opens (0 = 04:00 ET: entries from the
 # market's open); read by risk.timers.
@@ -193,7 +193,7 @@ premarket_flatten_minutes_before_close = 5
 # Pre-market: share of the planned loss per trade and of the notional cap an entry may use (1.0 = normal size, as in
 # the regular session); read by risk.timers.
 premarket_size_fraction = 1.0
-# Trade in the post-market (calendar regular_close to extended_close, 16:00-20:00 ET, 13:00-17:00 on half days); read
+# true = trade in the post-market (calendar regular_close to extended_close, 16:00-20:00 ET, 13:00-17:00 on half days); read
 # by risk.timers.
 postmarket_enabled = true
 # Post-market: first entry this many minutes after the regular close (0 = 16:00 ET: entries from the post-market's

@@ -58,7 +58,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
@@ -259,8 +259,8 @@ class Evaluator:
         money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
         sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
         DAILY_CEILING), so the refusal is recorded once, by the platform."""
-        room = daily_loss_room(self.engine, self.config, now)
-        if room is None or room < self.config.risk.min_daily_room_usd:
+        room = daily_loss_room(self.engine, self.desk.in_force, now)
+        if room is None or room < self.desk.in_force.risk.min_daily_room_usd:
             return None
         return room
 
@@ -657,7 +657,7 @@ class Evaluator:
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
         context = SymbolContext(symbol, bars, prior, quote, position, self._budget,
-                                session_open, SizingLimits.of(self.config.risk),
+                                session_open, SizingLimits.of(self.desk.in_force.risk),
                                 extended=self._session is not ScreenerSession.REGULAR,
                                 series=series)
         try:
@@ -679,8 +679,10 @@ class Evaluator:
         self.desk.on_decision(decision, bar_start=last.start, quote=quote,
                               now=self.now(), last_bar=last,
                               previous_quote=previous)
+        # Observers size on the values their recorded settings version names: the started ones.
         self.contexts.append(ObserverFeed(
-            context, kept.first, kept.count, kept.fresh, kept.restarts,
+            replace(context, sizing=SizingLimits.of(self.config.risk)),
+            kept.first, kept.count, kept.fresh, kept.restarts,
             self._whole(symbol, kept.session_open, last.start) if series is not None
             else lambda whole=(bars, prior, kept.count): whole))
 

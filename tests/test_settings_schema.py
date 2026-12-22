@@ -77,10 +77,9 @@ def test_every_record_is_complete(spec):
     assert spec.owner == schema.PLATFORM or spec.applies is Applies.WHEN_FLAT
 
 
-def test_keys_are_unique_and_the_moving_sizing_keys_stay_out():
+def test_keys_are_unique_and_a_strategy_has_no_sizing_of_its_own():
     keys = [(s.owner, s.key) for s in SETTINGS]
     assert len(keys) == len(set(keys))
-    assert not {"risk.planned_loss_usd", "risk.position_notional_cap_usd"} & {k for _, k in keys}
     assert not [k for _, k in keys if k.startswith("sizing.")]
 
 
@@ -145,6 +144,12 @@ def test_loosening_protection_waits_for_the_next_session_and_needs_face_id():
     cooldown = specs["risk.symbol_cooldown_after_loss_enabled"]
     assert schema.change_effect(cooldown, True, False).needs_face_id
     assert not schema.change_effect(cooldown, False, True).needs_face_id
+    for key in ("session.premarket_enabled", "session.postmarket_enabled"):
+        # A running day keeps its hours in both directions; only trading more needs Face ID.
+        assert schema.change_effect(specs[key], False, True) == schema.ChangeEffect(
+            Applies.NEXT_SESSION, needs_face_id=True)
+        assert schema.change_effect(specs[key], True, False) == schema.ChangeEffect(
+            Applies.NEXT_SESSION, needs_face_id=False)
     ema = schema.settings_of(SETTINGS, schema.PA3)["indicators.fast_ema_period"]
     assert not ema.needs_face_id
     assert schema.change_effect(ema, 9, 12) == schema.ChangeEffect(

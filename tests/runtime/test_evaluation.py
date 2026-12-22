@@ -48,7 +48,7 @@ from tickr.runtime.massive_bars import BarsRefused
 from tickr.runtime.preload import PRELOAD
 from tickr.runtime.screeners import ScreenerRecorder
 from tickr.store import Store
-from tickr.strategy.base import Check, Decision, SymbolContext, Verdict
+from tickr.strategy.base import Check, Decision, SizingLimits, SymbolContext, Verdict
 from tickr.types import Bar, Quote
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -612,6 +612,22 @@ def test_the_strategy_sizes_into_the_daily_room_only_above_the_minimum(tmp_path,
     assert context.loss_budget_usd == budget
 
 
+def test_a_tightened_loss_per_trade_and_position_cap_size_the_next_evaluation(tmp_path):
+    rig = Rig(tmp_path)
+    rig.symbol("ABC")
+    tighter = replace(CFG.risk, planned_loss_usd=D(20), position_notional_cap_usd=D(400))
+    rig.evaluator.desk.adopt(tighter, None)
+    rig.evaluator.tick(Market(["ABC"]))
+    (context,) = rig.strategy.seen
+    # Sized on the values admission checks, so a tightening makes entries smaller, not refused.
+    assert (context.sizing.planned_loss_usd, context.sizing.notional_cap_usd) == (D(20), D(400))
+    assert rig.evaluator.desk.limits.planned_loss_usd == D(20)
+    # An observer keeps the limits its recorded settings version names: the started ones.
+    (feed,) = rig.evaluator.contexts
+    assert feed.context.sizing == SizingLimits.of(CFG.risk)
+    assert replace(feed.context, sizing=context.sizing) == context
+
+
 def _reads_take(rig: Rig, delay: timedelta, quote_on_the_way: bool) -> None:
     """Make the bar read last `delay`, optionally with an L1 quote arriving during it."""
     read = rig.source.session_bars
@@ -973,6 +989,17 @@ def test_a_held_position_is_decided_only_on_a_fresh_quote(tmp_path, held):
     (context,) = rig.strategy.seen
     assert (context.position is not None) is held
     assert (context.quote is None) is held
+
+
+def test_a_tightened_quote_age_leaves_the_exit_of_an_open_trade_as_it_was(tmp_path):
+    rig = Rig(tmp_path)
+    rig.symbol("ABC")
+    _held(rig, "ABC")
+    rig.evaluator.desk.adopt(replace(CFG.risk, max_quote_age_seconds=D(1)), None)
+    _reads_take(rig, timedelta(seconds=2), quote_on_the_way=False)
+    rig.evaluator.tick(Market([]))
+    (context,) = rig.strategy.seen
+    assert context.position is not None and context.quote is not None
 
 
 def test_a_held_position_keeps_a_fresh_quote(tmp_path):

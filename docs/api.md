@@ -1286,8 +1286,8 @@ a journal row or a database row; applying a draft, its history and rollback are 
   of the right kind with a present value: `current` and `draft` (TOML text), `changed` (false
   when the draft repeats the present value), `applies`, `needs_face_id` and
   `requires_retraining`. A change that loosens protection applies at `next_session` and needs
-  Face ID; any other change follows the setting's `applies` (backlog
-  S5).
+  Face ID; any other change follows the setting's `applies` without Face ID (backlog S5), which
+  for the `[session]` windows is `next_session` as well.
 
 ### Owner settings: apply, history, rollback
 
@@ -1314,6 +1314,10 @@ a `settings-history-v1` document.
     (else `403 biometric_required`) and is journaled `pending` with `effective_after` (today's
     New York date): the bot writes it at its first start on a later date, before it loads its
     config, so a restart on the same day never takes it;
+  - a setting whose own `applies` is `next_session` (`session.premarket_enabled`,
+    `session.postmarket_enabled`) waits the same way in both directions: turning a window off is
+    journaled `pending` too, but needs no Face ID. So a pending change does not by itself mean
+    Face ID: `needs_face_id` of the draft says it;
   - a model or strategy setting (`when_flat`) is written only while the bot is shown flat:
     its status lists no position and no open reservation (a working entry reserves its planned
     loss), and it is fresh, or the bot is stopped with no process holding its lock. Otherwise

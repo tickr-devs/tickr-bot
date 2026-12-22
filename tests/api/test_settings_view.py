@@ -75,8 +75,7 @@ def test_schema_lists_every_record_with_its_bounds_step_and_effects(served):
     loaded = schema.load(ROOT / "config" / "settings_schema.toml")
     assert [(s["owner"], s["key"]) for s in body["settings"]] == [(s.owner, s.key)
                                                                    for s in loaded]
-    daily = body["settings"][0]
-    assert daily["key"] == "risk.max_daily_loss_usd"
+    (daily,) = [s for s in body["settings"] if s["key"] == "risk.max_daily_loss_usd"]
     assert (daily["kind"], daily["unit"], daily["applies"], daily["loosens"]) == (
         "decimal", "usd", "at_once", "raise")
     assert daily["needs_face_id"] is True and daily["requires_retraining"] is False
@@ -141,7 +140,7 @@ def test_a_draft_reports_when_each_change_applies_and_which_needs_face_id(served
     (schema.PLATFORM, "risk.max_quote_age_seconds", "1" * 40 + ".5", "WRONG_TYPE"),
     (schema.PLATFORM, "risk.max_daily_loss_usd", "50.5", "OFF_STEP"),
     (schema.PLATFORM, "risk.symbol_cooldown_after_loss_enabled", "yes", "WRONG_TYPE"),
-    (schema.PLATFORM, "risk.planned_loss_usd", "50", "ENGINEERING_KEY"),
+    (schema.PLATFORM, "risk.planned_loss_percent", "1", "ENGINEERING_KEY"),
     (schema.PLATFORM, "risk.no_such_key", "50", "UNKNOWN_KEY"),
     (schema.PLATFORM, "run.environment", '"production"', "CLOSED_KEY"),
     (schema.PLATFORM, "environments.production.trading_enabled", "true", "CLOSED_KEY"),

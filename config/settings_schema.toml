@@ -12,6 +12,14 @@
 
 # Owner platform: config/bot.toml.
 
+[platform."risk.planned_loss_usd"]
+# Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
+step = 1
+
+[platform."risk.position_notional_cap_usd"]
+# Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
+step = 1
+
 [platform."risk.max_daily_loss_usd"]
 # Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
 step = 1

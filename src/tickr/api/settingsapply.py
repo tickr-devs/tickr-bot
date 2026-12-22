@@ -13,6 +13,8 @@ Apply rules (backlog S5), per changed key, from
 - a change that loosens protection (`next_session`) needs `biometric_confirmed` and waits: it is
   journaled `pending`, and the bot writes it at its first start on a later New York date
   (`promote_at_start`), so a restart on the same day never picks it up;
+- a change of a setting recorded `next_session` (the `[session]` windows) that does not loosen
+  waits the same way, without `biometric_confirmed`: a running day keeps its hours;
 - a model or strategy setting (`when_flat`) is written only while the bot is flat (its status
   shows no position and no open reservation); it reaches the bot through a safe restart (stop-bot,
   start-bot: normal startup and reconciliation). Nothing is reloaded in a running bot;
