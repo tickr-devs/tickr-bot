@@ -262,18 +262,19 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   181 cohort symbols) and growing through the day. Measure a full day's close times on the first
   captured day, then make the snapshot incremental if a close does not finish inside its minute.
   Status: proposed (Reviewer, 2026-11-27).
-- **R43** (part of R33) Real-day check of the live feature path, before the model is switched on:
-  replay one recorded open day (2026-11-17) with the merged code (Benzinga records kept as
-  digests of the read fields, the harness history one day at a time, the features read from the
-  bot's own bar tape) and record byte parity with the training features, close time per minute
-  and peak memory, with the tape path against the frame path
-  (`model-live-features/time-profile/tape.py`). Measured so far only on synthetic days. The Mac
-  copy of the day's inputs is gone, and the full-market trades and quotes are in S3 Deep Archive
-  (16.4 GB). Two ways: (a) a Spot machine in AWS as the earlier cloud replay, after a paid
-  restore of the archived ticks, with the owner's yes on the sum; (b) the Mac, after the same
-  restore, a download of the day's inputs (an S3 download outside AWS, the owner's yes) and
-  enough free disk for them. Status: waiting on the owner (which way, and the sum), not before
-  the model is to be switched on.
+- **R43** (part of R33) Real-day check of the live feature path, due before the model is switched
+  on (it blocks R33): replay one recorded open day (2026-11-17) through `tickr.model.parity` with
+  the merged code (Benzinga records kept as digests of the read fields, the harness history one
+  day at a time, the features read from the bot's own bar tape) and record byte parity with the
+  training features, close time per minute and peak memory. The same replay also feeds each
+  minute's bars into a `StreamBars` tape and compares `DayTable.rows_tape` with `DayTable.rows`
+  (equal rows, seconds and bytes of each). Measured so far only on synthetic days. The Mac copy
+  of the day's inputs is gone, and the full-market trades and quotes are in S3 Deep Archive
+  (16.4 GB). Two ways: (a) one Spot machine in AWS that reads the day's inputs from the research
+  bucket and runs the replay there, after a paid restore of the archived ticks, with the owner's
+  yes on the sum; (b) the Mac, after the same restore, a download of the day's inputs (an S3
+  download outside AWS, the owner's yes) and enough free disk for them. Status: waiting on the
+  owner (which way, and the sum).
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
   regular session; it does not wait for R27. It also removes the dropped T1's
