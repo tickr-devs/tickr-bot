@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import re
 import shutil
 import threading
@@ -18,7 +19,12 @@ from tickr import config, overrides
 from tickr import settings_schema as schema
 from tickr.api import contract
 from tickr.api.contract import BotState
-from tickr.api.server import make_server, settings_from_config
+from tickr.api.server import (
+    make_remote_server,
+    make_server,
+    pair_simulator,
+    settings_from_config,
+)
 from tickr.api.settingsapply import (
     SettingsPaths,
     edited,
@@ -30,6 +36,8 @@ from tickr.api.settingsview import SettingsUnavailable
 
 from .samples import T0, status
 from .schema_check import errors
+from .test_live import ask, frames, open_live
+from .test_remote import NOW, REMOTE, paired
 from .test_server import Clock, doc, request
 from .test_server import schema as contract_schema
 
@@ -485,3 +493,55 @@ def test_apply_refuses_a_closed_or_unclassified_key_and_writes_nothing(served, k
     assert ("CLOSED_KEY" if key != "no_such_table.key" else "UNKNOWN_KEY") in body["cause"]
     assert (root / "config/bot.toml").read_bytes() == before
     assert _history(server) == []
+
+
+def test_a_change_over_the_remote_port_keeps_the_signed_in_devices_name(served):
+    local, _ = served
+    settings = replace(local.settings, remote_hosts=(REMOTE,), remote_port=0)
+    first = make_server(settings, Clock(NOW))
+    server = make_remote_server(first)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        def body(**asked):
+            return {**asked, "base": _base(local), "biometric_confirmed": True}
+
+        # A paired phone sends its changes over the live socket; the Simulator over plain HTTP.
+        with open_live(server, paired(server, settings, "iPhone")) as ws:
+            frames(ws, "hello")
+            for n, (path, asked) in enumerate((("apply", {"changes": [_change(SLOTS, "5")]}),
+                                               ("rollback", {"version": 0}))):
+                answer = ask(ws, f"s{n}", "POST", f"/settings/{path}", body=body(**asked))
+                assert answer["status"] == 200, answer
+        token = json.loads(pair_simulator(settings).read_text("ascii"))["token"]
+        resp, payload = request(server, "POST", "/settings/apply",
+                                body(changes=[_change(SLOTS, "4")]),
+                                host=f"{settings.host}:{server.server_port}",
+                                headers={"Authorization": f"Bearer {token}"})
+        assert resp.status == 200, payload
+    finally:
+        server.shutdown()
+        server.server_close()
+        first.server_close()
+    assert _apply(local, ("platform", SLOTS, "3"))[0].status == 200
+    assert [(v["kind"], v["device"], v["device_name"]) for v in _history(local)] == [
+        ("apply", "phone", "iPhone"), ("rollback", "phone", "iPhone"),
+        ("apply", "simulator", None), ("apply", "local", None)]
+
+
+def _change(key: str, value: str) -> dict[str, str]:
+    return {"owner": "platform", "key": key, "value": value}
+
+
+def test_a_history_written_before_device_names_reads_them_as_null_and_goes_on(served):
+    server, _ = served
+    assert _apply(server, ("platform", SLOTS, "5"))[0].status == 200
+    path = server.settings.settings_history
+    old = json.loads(path.read_text("utf-8"))
+    for version in old["versions"]:
+        del version["device_name"]
+    path.write_text(json.dumps(old), "utf-8")
+    (first,) = _history(server)
+    assert first["device_name"] is None
+    assert _apply(server, ("platform", SLOTS, "4"))[0].status == 200
+    before, after = _history(server)
+    assert before == first and after["version"] == 2
