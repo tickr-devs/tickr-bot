@@ -69,9 +69,11 @@ channel only (`stream_consumer_failed`); an unreadable frame stops the stream as
 does. A refusal status (`auth_failed`, `max_connections`, `error`) ends only its connection: the
 status and Massive's message text are logged, and the stream connects again after a pause that
 starts at `[massive] stream_refused_retry_seconds` and doubles after each refused connection up
-to `stream_refused_retry_max_seconds` (never below the release pause); a login resets it. A
-refused stream is down like a dropped one, so the bot's `market-feed-down` fence and its one
-alert cover the whole episode.
+to `stream_refused_retry_max_seconds` (never below the release pause). Only a connection that
+logged in and ended without a refusal resets it: a refusal after a login (`max_connections`
+when another client takes the key) keeps growing it. A refusal is judged against the latest
+connection even when its socket already closed (the status can still wait in the router), and
+only a connection of the current try counts: a try whose connect fails is a plain drop.
 """
 
 from __future__ import annotations
@@ -349,7 +351,8 @@ class SharedStream:
         self._ws: Any = None  # the socket once logged in
         # (connection, status, message) of the refusal that ended the latest connection
         self.refused: tuple[int, str, str] | None = None
-        self._refused_in_row = 0  # refused connections since the last login (the retry pause)
+        self._refused_in_row = 0  # refused connections since the last good one (retry pause)
+        self._authed = 0  # the latest connection that logged in
         self._lock = threading.RLock()
         self.router = Lane("router", self._route, mono)
         self.lanes = {
@@ -604,13 +607,13 @@ class SharedStream:
                 recv_mono: int) -> None:
         status, text = str(message.get("status")), str(message.get("message"))
         self.statuses.append((recv_ns, status, text))
-        if not self._current(conn):
+        if status in STREAM_REFUSALS and conn == self._conn:
+            self._refuse(conn, status, text)  # also when its socket has just closed
+        elif not self._current(conn):
             self.counts["stale_status"] += 1  # of a connection that has ended
-        elif status in STREAM_REFUSALS:
-            self._refuse(conn, status, text)
         elif status == "auth_success":
             with self._lock:
-                self._refused_in_row = 0
+                self._authed = conn
                 self._ws = self._live[1] if self._live else None
                 if self._ws is not None:
                     self._login(self._ws)
@@ -707,6 +710,7 @@ class SharedStream:
         try:
             while not stop.is_set():
                 cause = "closed"
+                tried = self._conn  # a connection of this try is numbered above it
                 try:
                     self.session(stop)
                 except ModelRefused:
@@ -717,13 +721,20 @@ class SharedStream:
                     cause = type(exc).__name__
                 # A refusal status can still wait in the router when Massive closed the socket
                 # right after it: route what this connection received before judging the end.
-                self.router.wait_caught_up(self.clock(), float(self.m.stream_reconnect_seconds))
+                if not self.router.wait_caught_up(self.clock(),
+                                                  float(self.m.stream_reconnect_seconds)):
+                    log.warning("stream: the router is still behind %.0f s after connection %d "
+                                "ended; the end is judged as a drop", float(
+                                    self.m.stream_reconnect_seconds), self._conn)
                 if self.router.failed is not None:
                     raise self.router.failed
-                refused = self.refused is not None and self.refused[0] == self._conn
+                ours = self._conn > tried
+                refused = ours and self.refused is not None and self.refused[0] == self._conn
                 if refused:
                     cause = self.refused[1]  # type: ignore[index]
-                if self.links:
+                elif ours and self._authed == self._conn:
+                    self._refused_in_row = 0  # logged in and ended without a refusal
+                if ours:  # a try whose connect failed opened no link of its own
                     self.links[-1].cause = "stopped" if stop.is_set() else cause
                 if stop.is_set():
                     return

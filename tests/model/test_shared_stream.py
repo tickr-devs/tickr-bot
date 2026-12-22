@@ -89,6 +89,24 @@ class Server:
         raise TimeoutError
 
 
+class Closing(Server):
+    """Sends its frames, then the connection drops at once, without waiting for the router;
+    `closed` is set once the stream has left the connection."""
+
+    def __init__(self, frames, closed):
+        super().__init__(frames)
+        self.closed = closed
+
+    def recv(self, timeout):
+        if self.incoming:
+            return self.incoming.pop(0)
+        raise ConnectionError("closed by the server")
+
+    def __exit__(self, *exc):
+        self.closed.set()
+        return False
+
+
 @pytest.fixture
 def make(monkeypatch):
     monkeypatch.setenv(CFG.massive.api_key_variable, KEY)
@@ -528,8 +546,68 @@ def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, m
     assert len(made) == 6
 
 
+def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monkeypatch):
+    """Massive sends the status and closes at once: the drop is raised while the status still
+    waits in the router, and the end is still judged a refusal."""
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
+    closed = threading.Event()
+    stream, stop, _, _, made = make([Closing([[refusal]], closed), Server([[AUTH]])])
+    original = stream._route
+
+    def held(item, recv_ns):  # the router reaches the status only after the socket ended
+        assert closed.wait(WAIT)
+        original(item, recv_ns)
+
+    stream.router.handle = held
+    stream.run(stop)
+    assert stream.links[0].cause == "auth_failed" and stream.refused == (1, "auth_failed",
+                                                                          "bad key")
+    assert float(CFG.massive.stream_refused_retry_seconds) in waits
+
+
+def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_release_pause_seconds=5, stream_refused_retry_seconds=60,
+        stream_refused_retry_max_seconds=900))
+    refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
+
+    tries = itertools.count()
+
+    def connect_fails(made):
+        if next(tries) == 1:  # the try after the refused connection
+            raise OSError("no route")
+
+    stream, stop, _, _, _ = make([Server([[refusal]], drop=True), Server([[AUTH]])], cfg,
+                                 on_connect=connect_fails)
+    stream.run(stop)
+    assert [w for w in waits if w is not None and w >= 1] == [60.0, 5.0]
+    assert [link.cause for link in stream.links] == ["auth_failed", "stopped"]
+    assert stream.counts["refused_auth_failed"] == 1
+
+
+def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
+    """`max_connections` sent to a logged-in connection (another client took the key): only a
+    connection that ended without a refusal resets the pause."""
+    waits = []
+    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
+    cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
+        CFG0.massive, stream_refused_retry_seconds=60, stream_refused_retry_max_seconds=900,
+        stream_release_pause_seconds=5))
+    kicked = [[AUTH], [{"ev": "status", "status": "max_connections", "message": "second"}]]
+    servers = [Server(kicked, drop=True) for _ in range(3)]
+    servers += [Server([[AUTH]], drop=True), Server(kicked, drop=True), Server([[AUTH]])]
+    stream, stop, _, _, _ = make(servers, cfg)
+    stream.run(stop)
+    assert [w for w in waits if w is not None and w >= 1] == [60.0, 120.0, 240.0, 5.0, 60.0]
+
+
 def test_a_status_of_an_ended_connection_is_counted_not_obeyed(make):
     stream, stop, _, _, _ = make([Server([[AUTH]])])
+    stream.run(stop)  # connection 1; a status of connection 0 comes late
     stream._status(0, {"status": "auth_failed", "message": "old"}, 1, 1)
     assert stream.refused is None and stream.counts["stale_status"] == 1
 
