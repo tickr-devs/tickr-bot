@@ -13,11 +13,13 @@ a WebSocket: Massive allows one stocks socket per account, and the bot holds it.
   (half days included); a bar outside the day's sessions (a print before 04:00 or after 20:00
   ET), or on a day the calendar refuses, is left out: no chart day holds it.
 - D: split-adjusted daily bars of the `count` calendar days before `end` (at most `count` bars),
-  without a session label. A settled day's bar starts at New York midnight of its date. The bar
-  of the day still in progress comes stamped inside the day before (21:00 ET): when it is the
-  newest bar, `end`'s New York date is a trading day whose pre-market has opened, and no bar
-  of that date came, it is today's partial bar and is moved to today's midnight. Any other bar
-  not at midnight names no date it can be placed on and is left out, never shown on a wrong day.
+  without a session label. A settled day's bar starts at New York midnight of its date. A fresh
+  day's bar comes stamped 21:00 ET of the evening before, and keeps that stamp into the next
+  day (Monday's was still stamped Sunday 21:00 at 04:20 ET on Tuesday). Both stamps fall on the
+  bar's own date in UTC, so a bar stamped the evening before is moved to New York midnight of
+  its UTC date, when that is a trading day whose pre-market has opened and no settled bar of
+  that date came. Any other bar not at midnight names no date it can be placed on and is left
+  out, never shown on a wrong day.
 
 Bars start strictly before `end` and come oldest first, at most `count` of them. A failed or
 unreadable read is `HistoryUnavailable` with one cause; nothing is retried.
@@ -125,25 +127,29 @@ class MassiveHistory:
         return [SessionBar(b, label) for b, label in labelled if label is not None]
 
     def _dated(self, bars: list[Bar], end: datetime) -> list[Bar]:
-        """Daily bars at New York midnight; the newest bar, stamped in the day before `end`'s
-        date, moved to that date's midnight when it is today's open day (module docstring)."""
-        dated = [b for b in bars if _at_ny_midnight(b.start)]
-        if not bars or _at_ny_midnight(bars[-1].start):
-            return dated
-        newest = bars[-1]
-        today = ny_date_of(end)
-        midnight = datetime.combine(today, time(), NEW_YORK)
-        if dated and ny_date_of(dated[-1].start) >= today:
-            return dated
-        if not midnight - timedelta(days=1) < newest.start < midnight:
-            return dated
+        """Daily bars at New York midnight, each on the date its stamp names (module
+        docstring); a bar that names no date it can be placed on is left out. Two bars
+        stamped in one evening both stay: the chart refuses two bars on one date."""
+        settled = {ny_date_of(b.start) for b in bars if _at_ny_midnight(b.start)}
+        dated = []
+        for bar in bars:
+            if _at_ny_midnight(bar.start):
+                dated.append(bar)
+                continue
+            day = bar.start.astimezone(UTC).date()
+            if day not in settled and self._stamped_the_evening_before(bar.start, day, end):
+                dated.append(replace(bar, start=datetime.combine(day, time(), NEW_YORK)))
+        return dated
+
+    def _stamped_the_evening_before(self, start: datetime, day: date, end: datetime) -> bool:
+        """Whether `start` lies in the New York day before `day` and `day` is a trading day
+        whose pre-market has opened by `end`."""
+        if ny_date_of(start) != day - timedelta(days=1):
+            return False
         try:
-            session = self._day(today)
+            return end >= self._day(day).premarket_open
         except CalendarRefused:
-            return dated
-        if end < session.premarket_open:
-            return dated
-        return [*dated, replace(newest, start=midnight)]
+            return False
 
     def _day(self, day: date) -> MarketDay:
         """The calendar's trading day (CalendarRefused on a weekend or holiday); a calendar that

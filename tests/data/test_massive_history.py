@@ -125,7 +125,37 @@ def test_the_open_days_bar_is_moved_to_todays_midnight():
     assert daily([row(d) for d in [*SETTLED, OPEN_DAY]]) == [*SETTLED, MONDAY_MIDNIGHT]
 
 
+TUESDAY = datetime(2026, 12, 8, 5, 0, tzinfo=UTC)
+
+
 @pytest.mark.parametrize(("rows", "end", "kept"), [
+    # 04:20 ET on Tuesday: Monday's bar still has its evening stamp and Tuesday has none yet
+    ([*SETTLED, OPEN_DAY], datetime(2026, 12, 8, 9, 20, tzinfo=UTC), [*SETTLED, MONDAY_MIDNIGHT]),
+    # later on Tuesday, before Monday's bar settles: both have an evening stamp
+    ([*SETTLED, OPEN_DAY, datetime(2026, 12, 8, 2, 0, tzinfo=UTC)],
+     datetime(2026, 12, 8, 15, 0, tzinfo=UTC), [*SETTLED, MONDAY_MIDNIGHT, TUESDAY]),
+    # Monday's bar settled, Tuesday's fresh
+    ([*SETTLED, MONDAY_MIDNIGHT, datetime(2026, 12, 8, 2, 0, tzinfo=UTC)],
+     datetime(2026, 12, 8, 15, 0, tzinfo=UTC), [*SETTLED, MONDAY_MIDNIGHT, TUESDAY]),
+    # on Saturday, Friday's bar still has its evening stamp
+    ([SETTLED[0], datetime(2026, 12, 4, 2, 0, tzinfo=UTC)],
+     datetime(2026, 12, 5, 15, 0, tzinfo=UTC), SETTLED),
+    # summer time: 21:00 in New York is 01:00 UTC
+    ([datetime(2026, 7, 14, 1, 0, tzinfo=UTC)], datetime(2026, 7, 15, 12, 0, tzinfo=UTC),
+     [datetime(2026, 7, 14, 4, 0, tzinfo=UTC)]),
+])
+def test_a_bar_stamped_the_evening_before_is_dated_by_its_utc_date(rows, end, kept):
+    assert daily([row(d) for d in rows], end) == kept
+
+
+def test_two_bars_stamped_in_one_evening_are_both_kept_for_the_chart_to_refuse():
+    rows = [row(OPEN_DAY), row(OPEN_DAY + timedelta(minutes=30))]
+    assert daily(rows) == [MONDAY_MIDNIGHT, MONDAY_MIDNIGHT]
+
+
+@pytest.mark.parametrize(("rows", "end", "kept"), [
+    # stamped inside the trading day itself
+    ([*SETTLED, datetime(2026, 12, 7, 14, 30, tzinfo=UTC)], END, SETTLED),
     # before Monday's pre-market opens (03:59 ET)
     ([*SETTLED, OPEN_DAY], datetime(2026, 12, 7, 8, 59, tzinfo=UTC), SETTLED),
     # end on Sunday: not a trading day
@@ -133,8 +163,9 @@ def test_the_open_days_bar_is_moved_to_todays_midnight():
      SETTLED),
     # stamped two days back, not in the day before
     ([*SETTLED, datetime(2026, 12, 5, 2, 0, tzinfo=UTC)], END, SETTLED),
-    # not the newest bar: today's own bar at midnight came after it
+    # a settled midnight bar of the same date wins over the evening stamp, in either order
     ([SETTLED[0], OPEN_DAY, MONDAY_MIDNIGHT], END, [SETTLED[0], MONDAY_MIDNIGHT]),
+    ([SETTLED[0], MONDAY_MIDNIGHT, OPEN_DAY], END, [SETTLED[0], MONDAY_MIDNIGHT]),
 ])
 def test_a_daily_bar_not_at_new_york_midnight_is_otherwise_left_out(rows, end, kept):
     assert daily([row(d) for d in rows], end) == kept

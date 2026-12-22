@@ -1932,7 +1932,8 @@ from the bot's capture). Code: `src/tickr/api/chart.py`; settings: `[chart]` in 
 - Source: the chart feed (`python -m tickr.chartfeed`) reads Massive's REST aggregates
   (`tickr.data.massive_history`) with the Massive API key, one request per uncached session or
   per daily range, never a WebSocket and never Webull. Unadjusted minute bars, split-adjusted
-  daily bars. A failed read of any session refuses the answer (`503 unavailable`, no chart with
+  daily bars, each on the UTC date of its stamp (a fresh day's bar comes stamped 21:00 ET of the
+  evening before, and may keep that stamp into the next day). A failed read of any session refuses the answer (`503 unavailable`, no chart with
   a gap); the sessions read before it stay cached. Nothing is queued or retried.
 - Off: `[chart] massive_enabled = false` answers every chart `503 unavailable` with that cause.
   Until the feed has stated it serves, `/chart` answers `503` "starting"; if it cannot be built,
