@@ -3,14 +3,14 @@
 
 A change goes in steps, each a whole new file renamed into place:
 
-1. `begin` marks it pending, which closes the trading gate for entries, and gives out the number
+1. `begin` marks it pending, which closes the trading gate, and gives out the number
    a new key will have;
 2. `install` names that generation as the active one, or `clear` says no key is connected; both stay
    pending, because no process runs the new state yet;
 3. `settle` ends it, once the caller has checked that what is active is what the file says. It
    also ends a change given up before step 2.
 
-A worker that dies in between leaves the change pending, so entries stay closed until someone
+A worker that dies in between leaves the change pending, so the gate stays closed until someone
 settles it. A generation is given out once, even if its change is given up: a process still
 running with an old key must not pass for one that runs the new key, and a key stored for a
 change that failed must not be taken for the next one.

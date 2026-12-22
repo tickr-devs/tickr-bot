@@ -25,12 +25,13 @@ environment, and today's keys come from the bot's env file.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders.
 5. The owner picks the account by a one-use handle, with a grant for that.
-6. The worker writes the change as pending, which stops entries, stores the key under a new
+6. The worker writes the change as pending, which closes the trading gate, stores the key under a new
    generation and names it in the key state (`broker/keyworker.py`). The old key stays in the
    store. The change ends once a restarted bot reads the chosen account with the new key; every
    other stored key is deleted just before that.
 
-Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
+Removing the key takes a grant of its own, for one of two ways. Both close the trading gate at
+once.
 `remove_now` takes the key out of the key state in the same step: a position that is still open
 keeps only the stops already at the broker. `remove_when_flat` waits until the broker shows no
 position, no working order and no order with an unknown outcome, and can be turned into
@@ -42,7 +43,7 @@ key at the broker.
 
 | If | Then |
 |---|---|
-| The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). The worker forgets spent grants when it restarts; inside a grant's lifetime a repeated new-key request then checks the same key again, and a repeated account choice finds no attempt. A read can be repeated and has no effect: the worker asks the broker at its own pace. |
+| The API is taken over | It sees sealed text only. It can drop a request, not read a key, put another in its place (the grant names the digest) or repeat one (a grant is spent once). The worker forgets spent grants when it restarts; inside a grant's lifetime a repeated new-key request then checks the same key again, a repeated account choice finds no attempt, and a repeated removal is refused before it touches anything, because the change is pending or the key it names is no longer the active one. A read can be repeated and has no effect: the worker asks the broker at its own pace. |
 | Someone seals their own key to the public key | No grant names it, so it is never opened. |
 | An envelope is sent for another owner, environment or generation | It does not open: they are its OAEP label. |
 | The grant key is stolen | The thief can make the worker check a key of theirs. Production still needs the owner authorization file, which names the account. |
@@ -68,10 +69,15 @@ entry and `broker/keystate.py` is what writes it. No key and no account id is in
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
 
-A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
+A worker that stops halfway leaves `pending` set, so the gate stays closed until the change is
 settled.
 
 ## Not yet done
+
+A pending change closes the gate for every send today, exits and stops included. Before
+`credential_state_file` is set, the gate has to let protective sends through while the bot still
+runs the key it was started with; without that, `remove_when_flat` and a replacement leave an open
+position with only the stops already at the broker.
 
 The worker process and its socket, where it stores the key and its private key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
