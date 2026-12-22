@@ -1508,9 +1508,10 @@ name, `tests/test_config.py`.)
   `status.trading_gate` (codes under "Reason codes").
 - `environments[]`, in config order: `name`, `loaded`, `trading_enabled`,
   `requires_owner_authorization`; `keys_present`: the app key, app secret and account
-  variables are all set in the API process (true), some are (false), none is (null: the API
-  job is started without other environments' credentials, so it cannot tell). Names only:
-  values are never read or served (rule 4). `gate`: `trading_gate()` itself run on a copy of
+  variables are all set. The API process holds none of them, so it is what the latest preflight
+  (which runs with the credentials) wrote in its record: true all, false not all, null when no
+  preflight has recorded it. An API process that does hold some answers for itself. Names only:
+  values are never read, recorded or served (rule 4). `gate`: `trading_gate()` itself run on a copy of
   the loaded config whose `[run] environment` names this section, so it says exactly what the
   gate would say if this environment were loaded. `authorization`: null when the section
   requires none; otherwise `file` (relative to the repo root, `""` when none is set),
@@ -1528,11 +1529,12 @@ name, `tests/test_config.py`.)
   - `preflight`: the latest preflight record (as GET /system `morning_check`): `pass` when it
     ran today (New York) and was `ready`, `fail` when it ran today and failed, `unknown` when
     it ran on another day (`value` its date), had no session, or none is recorded.
-  - `unattended_safeguard`: the watchdog launchd job's latest start (as GET /system
-    `host.watchdog.started_day`): `pass` today, `fail` never, `unknown` on an earlier day or on
-    a host without machine services (`[api] system_services = "none"`).
+  - `unattended_safeguard`: the watchdog's latest session-day start by its journal, on every
+    host: `pass` when it started today and its run marker (`[runtime] watchdog_running_file`) is
+    there, `fail` when it never started or was stopped today, `unknown` when the latest start is
+    of an earlier day (`value` its date).
   Then, for each environment that requires owner authorization:
-  - `keys`: `keys_present` (`unknown` when null).
+  - `keys`: `keys_present` (`fail` when false, `unknown` when null).
   - `trading_enabled`: its `[environments.<name>] trading_enabled`.
   - `authorization`: its `authorization.valid`, with the gate's cause.
 

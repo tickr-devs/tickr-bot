@@ -1569,7 +1569,7 @@ watchdog_state_file = "watchdog-state.json"
 # Watchdog run marker, relative to data_dir: written when the watchdog starts, removed when a stop signal (SIGTERM,
 # SIGINT) ends it. Found at a start, the previous run ended any other way (a crash, an out-of-memory kill), its checks
 # stopped until Docker started it again, and it alerts watchdog-cannot-check once a New York day; read by
-# runtime.__main__ (watchdog).
+# runtime.__main__ (watchdog) and the api server (GET /readiness).
 watchdog_running_file = "watchdog-running.json"
 # Seconds after the bot process took its lock (the lock file's time) during which a live bot without a fresh status, or
 # still "starting", counts as starting, not hung: covers the token wait (token_check_duration_seconds of every
@@ -1636,8 +1636,9 @@ discovery_stop_seconds = 2
 # `tickr run` refuses, until `tickr clear-stop`; read by runtime.stopmarker (bot, preflight, cli).
 stop_marker_file = "stopped-by-operator.json"
 # Record of the last preflight (the morning preflight job and the bot job's own), relative to data_dir: its time,
-# outcome and checks, replaced atomically after each run (a failed write is printed, never stops the job); read by
-# runtime (writer) and the api server (GET /system).
+# outcome, checks and which environments have their credential variables set (yes or no), replaced atomically after each
+# run (a failed write is printed, never stops the job); read by runtime (writer) and the api server (GET /system, GET
+# /readiness).
 preflight_result_file = "preflight.json"
 # Run facts file, relative to data_dir: facts of the running bot that change seldom (the live protection values in
 # force for new entries, the settings versions of the run and of the trades its status shows), replaced atomically at

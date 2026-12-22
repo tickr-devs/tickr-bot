@@ -12,7 +12,8 @@ evidence checks (clean days, today's preflight, the watchdog) are of the loaded 
 where the bot runs now.
 
 Nothing here writes: not the config, not the authorization file (the owner creates it by hand),
-not the bot's files. Credential variables are checked by NAME for presence only (rule 4).
+not the bot's files. Credential variables are checked by NAME for presence only (rule 4); the API
+process holds no broker credential, so what it cannot see itself the latest preflight's record says.
 """
 
 from __future__ import annotations
@@ -28,24 +29,23 @@ from tickr.api import contract as api
 from tickr.api import reasons
 from tickr.api.causes import safe_cause
 from tickr.api.history import HistoryUnavailable
-from tickr.api.system import NO_HOST, _watchdog, morning_check
+from tickr.api.system import _read_json, _watchdog, morning_check
 from tickr.calendar import ny_date_of
 from tickr.config import (
-    SYSTEM_SERVICES_MAC,
     Config,
     EnvironmentConfig,
     GateResult,
-    WebullConnectionConfig,
     _authorization_valid,
     credential_state,
     trading_gate,
 )
-from tickr.runtime.preflight import record_path
+from tickr.runtime.preflight import RECORD_SCHEMA_VERSION, keys_present, record_path
 
-NOT_HELD = ("this process holds none of them (the API job is started without other "
-            "environments' credentials); that environment's preflight checks them")
-SOME_HELD = "only some of them are set"
+NOT_HELD = ("this process holds none of them (the API job is started without broker "
+            "credentials) and no preflight has recorded whether they are set")
+NOT_ALL_SET = "not all of them are set"
 NEVER_STARTED = "the watchdog has not started yet"
+NOT_RUNNING = "the watchdog started today and was stopped"
 PREFLIGHT_FAILED = (api.PreflightOutcome.FAILED, api.PreflightOutcome.CONFIG_INVALID)
 
 # Counts the loaded environment's clean days now; raises HistoryUnavailable (or OSError) when
@@ -59,7 +59,7 @@ class ReadinessSettings:
     clean_days: int  # [api] readiness_clean_days
     preflight_record: Path
     watchdog_journal: Path
-    host: str  # [api] system_services
+    watchdog_running: Path  # there from the watchdog's start until a stop signal ends it
 
     @classmethod
     def from_config(cls, config: Config) -> ReadinessSettings:
@@ -67,7 +67,8 @@ class ReadinessSettings:
                    preflight_record=record_path(config),
                    watchdog_journal=config.root / config.run.data_dir
                    / config.runtime.watchdog_journal_file,
-                   host=config.api.system_services)
+                   watchdog_running=config.root / config.run.data_dir
+                   / config.runtime.watchdog_running_file)
 
 
 def readiness_document(settings: ReadinessSettings, served_at: datetime,
@@ -75,7 +76,8 @@ def readiness_document(settings: ReadinessSettings, served_at: datetime,
                        ) -> api.ReadinessV1:
     cfg = settings.config
     today = ny_date_of(served_at)
-    environments = tuple(_environment(cfg, name, environ) for name in cfg.environments)
+    recorded = _recorded_keys(settings.preflight_record)
+    environments = tuple(_environment(cfg, name, environ, recorded) for name in cfg.environments)
     checklist = [_clean(settings, today, clean_days), _preflight(settings, today),
                  _safeguard(settings, today)]
     for env in environments:
@@ -96,20 +98,28 @@ def _gate(result: GateResult) -> api.Gate:
     return api.Gate(result.open, result.cause, reason.code, reason.params)
 
 
-def _keys(env: WebullConnectionConfig, environ: Mapping[str, str]) -> bool | None:
-    names = (env.app_key_variable, env.app_secret_variable, env.account_variable)
-    present = [bool(environ.get(name)) for name in names]
-    return True if all(present) else None if not any(present) else False
+def _recorded_keys(record: Path) -> dict[str, bool]:
+    """What the latest preflight, which runs with the credentials, recorded per environment;
+    empty when there is no record, it cannot be read, or it is from before it said so."""
+    try:
+        body = _read_json(record, RECORD_SCHEMA_VERSION)
+    except (OSError, ValueError):
+        return {}
+    said = body.get("keys_present") if body else None
+    if not isinstance(said, dict):
+        return {}
+    return {name: value for name, value in said.items() if isinstance(value, bool)}
 
 
-def _environment(cfg: Config, name: str,
-                 environ: Mapping[str, str]) -> api.EnvironmentReadinessV1:
+def _environment(cfg: Config, name: str, environ: Mapping[str, str],
+                 recorded: Mapping[str, bool]) -> api.EnvironmentReadinessV1:
     env = cfg.environments[name]
     as_loaded = _as_loaded(cfg, name)
+    held = keys_present(cfg.webull_connections[name], environ)
     return api.EnvironmentReadinessV1(
         name=name, loaded=name == cfg.environment_name, trading_enabled=env.trading_enabled,
         requires_owner_authorization=env.requires_owner_authorization,
-        keys_present=_keys(cfg.webull_connections[name], environ),
+        keys_present=recorded.get(name) if held is None else held,
         gate=_gate(trading_gate(as_loaded)),
         authorization=(_authorization(as_loaded, env) if env.requires_owner_authorization
                        else None))
@@ -186,8 +196,6 @@ def _preflight(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
 
 def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1:
     name = settings.config.environment_name
-    if settings.host != SYSTEM_SERVICES_MAC:
-        return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, UNKNOWN, cause=NO_HOST)
     watchdog = _watchdog(settings.watchdog_journal, 0)
     if watchdog.cause is not None:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, UNKNOWN,
@@ -196,6 +204,8 @@ def _safeguard(settings: ReadinessSettings, today: date) -> api.ReadinessCheckV1
     if started is None:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, FAIL, cause=NEVER_STARTED)
     value = started.isoformat()
+    if started == today and not settings.watchdog_running.is_file():
+        return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, FAIL, value, NOT_RUNNING)
     if started == today:
         return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, PASS, value)
     return _check(api.ReadinessCode.UNATTENDED_SAFEGUARD, name, UNKNOWN, value,
@@ -208,7 +218,7 @@ def _target(env: api.EnvironmentReadinessV1) -> list[api.ReadinessCheckV1]:
     keys = (_check(api.ReadinessCode.KEYS, name, PASS) if env.keys_present else
             _check(api.ReadinessCode.KEYS, name, UNKNOWN, cause=NOT_HELD)
             if env.keys_present is None else
-            _check(api.ReadinessCode.KEYS, name, FAIL, cause=SOME_HELD))
+            _check(api.ReadinessCode.KEYS, name, FAIL, cause=NOT_ALL_SET))
     enabled = (_check(api.ReadinessCode.TRADING_ENABLED, name, PASS) if env.trading_enabled
                else _check(api.ReadinessCode.TRADING_ENABLED, name, FAIL,
                            cause=f"[environments.{name}] trading_enabled is false"))

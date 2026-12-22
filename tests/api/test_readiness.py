@@ -16,9 +16,14 @@ from tickr import config
 from tickr.api import contract
 from tickr.api.contract import ReadinessCode, ReadinessState
 from tickr.api.history import HistoryUnavailable
-from tickr.api.readiness import NOT_HELD, ReadinessSettings, readiness_document
+from tickr.api.readiness import (
+    NOT_ALL_SET,
+    NOT_HELD,
+    NOT_RUNNING,
+    ReadinessSettings,
+    readiness_document,
+)
 from tickr.api.server import make_server, settings_from_config
-from tickr.api.system import NO_HOST
 from tickr.runtime.preflight import Check, CheckName, PreflightCause, PreflightJob, PreflightResult
 from tickr.runtime.preflight import record_text as preflight_record
 
@@ -189,7 +194,7 @@ def test_clean_days_against_the_config(cfg):
     assert (check.state, check.cause) == (UNKNOWN, "database unreadable: locked")
 
 
-def _preflight(cfg, passed: bool, at=T0) -> None:
+def _preflight(cfg, passed: bool, at=T0, environ=None) -> None:
     checks = (Check(CheckName.CONFIG, True, "valid"),) if passed else (
         Check(CheckName.TOKEN, False, "TimeoutError", PreflightCause.TOKEN_UNUSABLE),)
     result = PreflightResult(checks, session_today=True, environment=cfg.environment_name,
@@ -197,7 +202,7 @@ def _preflight(cfg, passed: bool, at=T0) -> None:
     path = ReadinessSettings.from_config(cfg).preflight_record
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(preflight_record(result, PreflightJob.PREFLIGHT, at,
-                                     at + timedelta(seconds=40)))
+                                     at + timedelta(seconds=40), environ or {}))
 
 
 @pytest.mark.parametrize(("passed", "at", "state"), [
@@ -210,27 +215,54 @@ def test_preflight_is_todays_record(cfg, passed, at, state):
         assert check.cause == "preflight failed: token-unusable"
 
 
-def _watchdog(cfg, day: str) -> None:
+@pytest.mark.parametrize(("set_", "state"), [(3, PASS), (2, FAIL), (0, FAIL)])
+def test_keys_the_api_does_not_hold_are_what_the_preflight_recorded(cfg, set_, state):
+    target = _target(cfg)
+    connection = cfg.webull_connections[target]
+    names = (connection.app_key_variable, connection.app_secret_variable,
+             connection.account_variable)
+    _preflight(cfg, passed=True, environ=dict.fromkeys(names[:set_], "a-secret-value"))
+    assert "a-secret-value" not in ReadinessSettings.from_config(cfg).preflight_record.read_text()
+    document = _doc(cfg)
+    check = _check(document, ReadinessCode.KEYS)
+    assert (check.state, check.cause) == (state, None if state is PASS else NOT_ALL_SET)
+    assert next(e for e in document.environments if e.name == target).keys_present is (set_ == 3)
+
+
+@pytest.mark.parametrize("keys", [None, [], {"another": True}, "yes"])
+def test_a_record_that_does_not_say_leaves_the_keys_unknown(cfg, keys):
+    _preflight(cfg, passed=True)
+    path = ReadinessSettings.from_config(cfg).preflight_record
+    body = json.loads(path.read_text())
+    body["keys_present"] = keys
+    path.write_text(json.dumps(body))
+    check = _check(_doc(cfg), ReadinessCode.KEYS)
+    assert (check.state, check.cause) == (UNKNOWN, NOT_HELD)
+
+
+def _watchdog(cfg, day: str, running: bool = True) -> None:
     path = ReadinessSettings.from_config(cfg).watchdog_journal
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"record": "watchdog-start", "day": day, "checks": []}) + "\n")
+    if running:
+        ReadinessSettings.from_config(cfg).watchdog_running.write_text("{}")
 
 
 @pytest.mark.parametrize(("day", "state"), [(None, FAIL), ("2026-11-13", UNKNOWN),
                                             (T0.date().isoformat(), PASS)])
 def test_unattended_safeguard_is_the_watchdog_started_today(cfg, day, state):
-    # The shipped config names no host services (the server); this case is a Mac.
-    mac = replace(cfg, api=replace(cfg.api, system_services=config.SYSTEM_SERVICES_MAC))
+    # The shipped config is the server's, without host services: the journal answers there too.
+    assert cfg.api.system_services != config.SYSTEM_SERVICES_MAC
     if day is not None:
-        _watchdog(mac, day)
-    check = _check(_doc(mac), ReadinessCode.UNATTENDED_SAFEGUARD)
+        _watchdog(cfg, day)
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
     assert check.state is state and check.value == day
 
 
-def test_a_machine_without_host_services_cannot_prove_the_safeguard(cfg):
-    plain = replace(cfg, api=replace(cfg.api, system_services="none"))
-    check = _check(_doc(plain), ReadinessCode.UNATTENDED_SAFEGUARD)
-    assert (check.state, check.cause) == (UNKNOWN, NO_HOST)
+def test_a_watchdog_stopped_today_is_no_safeguard(cfg):
+    _watchdog(cfg, T0.date().isoformat(), running=False)
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.cause) == (FAIL, NOT_RUNNING)
 
 
 def test_without_an_environment_that_requires_authorization_only_evidence_is_listed(cfg):
