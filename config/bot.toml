@@ -750,7 +750,7 @@ web_signin_clients = ["tickr-web"]
 # Name of the browser session cookie; the __Host- prefix makes the browser require Secure, Path=/ and no Domain;
 # read by the api server.
 web_cookie_name = "__Host-tickr_session"
-# A browser session ends after this long without owner activity (a request with X-Tickr-Activity), seconds: 12 hours;
+# A browser session ends after this long without owner activity (POST /web/session/active on its live socket), seconds: 12 hours;
 # read by the api server.
 web_idle_seconds = 43200
 # A browser session ends this long after sign-in whatever happens, seconds: 7 days; read by the api server.
@@ -760,8 +760,8 @@ web_absolute_seconds = 604800
 web_activity_write_seconds = 300
 # How long a browser may cache a CORS preflight answer (Access-Control-Max-Age), seconds; read by the api server.
 web_cors_max_age_seconds = 600
-# GET paths a browser session may read; nothing else (no command, no Live, no settings change) is reachable with the
-# cookie; read by the api server.
+# GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
+# change) is reachable with the cookie; read by the api server.
 web_read_routes = ["/status", "/account"]
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
@@ -844,11 +844,12 @@ poll_seconds = 3
 max_request_body_bytes = 1024
 # Seconds either API port waits for a client's next bytes (request line, headers, body) before closing the connection, so an idle or slow connection cannot hold a server thread forever; read by the api server.
 request_timeout_seconds = 10
-# The apps' live socket, GET /live on the remote port (api/live.py, docs/api.md "Live socket"); every key read by
-# the api server. Most sockets open at once over every device; one more is refused with 503 before the upgrade.
+# The live socket of the apps and of the site's page, GET /live on the remote port (api/live.py, docs/api.md "Live
+# socket"); every key read by the api server. Most sockets open at once over every device; one more is refused with
+# 503 before the upgrade, but an app's takes the place of the oldest page's (close 4409).
 live_max_sockets = 8
 # Most sockets one device keeps open; its next upgrade closes its oldest one (close 4409), so an app that relaunched
-# is never locked out by its own dead socket.
+# is never locked out by its own dead socket. The windows of one browser share its session, so they are one device.
 live_max_sockets_per_device = 2
 # Seconds between two beats on a socket: a beat frame with each watch's last build time, and a WebSocket ping.
 live_beat_seconds = 5
