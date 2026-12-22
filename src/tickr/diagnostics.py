@@ -116,6 +116,9 @@ def build(cfg: Config, config_path: Path, out: Path, *, now: datetime, days: int
         path = config_dir / name
         if path.is_file() and not path.is_symlink():
             parts[f"config/{name}"] = path.read_bytes()
+    owner = data / cfg.api.settings_overrides_file  # settings changed from the apps: no secret
+    if owner.is_file() and not owner.is_symlink():
+        parts[f"config/{owner.name}"] = owner.read_bytes()
     for path in _plain_files(data / cfg.run.diagnostics_logs_dir):
         if LOG_NAME.match(path.name) and _within(path, since):
             parts[f"logs/{path.name}"] = path.read_bytes()

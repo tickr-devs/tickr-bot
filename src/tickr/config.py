@@ -20,6 +20,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, get_type_hints
 
+from tickr import overrides
+
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
 PERCENT_WHOLE = 100  # unit factor: a whole in percent
@@ -374,6 +376,7 @@ class ApiConfig:
     replay_settings_file: str
     settings_schema_file: str
     settings_history_file: str
+    settings_overrides_file: str
     observer_trades_max_rows: int
     journal_rows: int
     start_bot_command: tuple[str, ...]
@@ -1089,13 +1092,28 @@ def beside(config_path: Path, given: Path | None, name: str) -> Path:
 
 
 def load(path: Path | str, root: Path | str | None = None) -> Config:
-    """Load and validate `config/bot.toml`. `root` is the repo root for relative paths."""
+    """Load and validate `config/bot.toml` with the owner's settings over it (`effective`).
+    `root` is the repo root for relative paths."""
     path = Path(path)
-    return loads(path.read_bytes(), path, root)
+    return loads(effective(path, root), path, root)
+
+
+def effective(path: Path, root: Path | str | None = None) -> bytes:
+    """The text of `path` with the settings changed from the apps over it (tickr.overrides):
+    what the bot runs on, and what `Config.digest` is the SHA-256 of."""
+    try:
+        return overrides.Effective(root_of(path, root))(path)
+    except overrides.OverridesRefused as exc:
+        raise ConfigError(str(exc)) from exc
+
+
+def root_of(path: Path, root: Path | str | None = None) -> Path:
+    """The repo root for relative paths: `root`, else the parent of the config folder."""
+    return Path(root) if root is not None else path.resolve().parent.parent
 
 
 def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Config:
-    """`load` on bytes already read from `path` (one read, so the digest and the values come
+    """`load` on bytes already read by `effective` (one read, so the digest and the values come
     from the same bytes: the running bot's live protection check, runtime/liveprotection.py)."""
     try:
         data = tomllib.loads(raw_bytes.decode("utf-8"))
@@ -1449,6 +1467,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
+    if not PLAIN_FILE.match(built["api"].settings_overrides_file):
+        raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
+                          "folder")
     if not built["alerts"].feed_file.strip():
         raise ConfigError("[alerts] feed_file must name a file")
     alerts_cfg = built["alerts"]
@@ -1493,7 +1514,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         environments=environments,
         webull_connections=webull_connections,
         brokers=brokers,
-        root=Path(root) if root is not None else path.resolve().parent.parent,
+        root=root_of(path, root),
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         renamed_keys=tuple(renamed),
     )

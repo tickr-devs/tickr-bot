@@ -6,6 +6,7 @@ written is never read half old, half new."""
 from __future__ import annotations
 
 import json
+import shutil
 import threading
 from dataclasses import replace
 from datetime import timedelta
@@ -16,7 +17,7 @@ import pytest
 from api.schema_check import errors  # tests/ is on the path: each test package sits in it
 from baseline import write_baseline
 
-from tickr import config, settings_version
+from tickr import config, overrides, settings_version
 from tickr.api import contract as api
 from tickr.api.history import trade_strategy
 from tickr.api.settingsapply import edited
@@ -260,6 +261,29 @@ def test_a_file_caught_half_written_is_invalid_never_a_torn_mix(tmp_path):
     second = protection.check(NOW + timedelta(seconds=1))
     assert isinstance(second, Adoption)
     assert second.changes == ((CEILING, D(300), D(250)),)
+
+
+def test_an_apps_tightening_is_adopted_and_refused_owner_settings_are_reported_once(tmp_path):
+    rig = Rig(tmp_path)
+    before = rig.path.read_bytes()
+    owner = overrides.location(before, tmp_path)
+    owner.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
+    protection = LiveProtection(replace(rig.cfg, root=tmp_path), rig.path)
+    owner.write_text(overrides.text_of({SLOTS: "2"}), "utf-8")
+    assert isinstance(protection.check(NOW), Adoption)
+    assert protection.risk.max_open_positions == 2 and rig.path.read_bytes() == before
+    owner.write_text('[platform]\n"run.environment" = 1\n', "utf-8")
+    found = protection.check(NOW)
+    assert isinstance(found, Ignored)
+    assert (found.digest, found.cause) == (None, IgnoredCause.INVALID)
+    assert protection.check(NOW) is None
+    assert protection.risk.max_open_positions == 2
+    owner.write_text(overrides.text_of({SLOTS: "2"}), "utf-8")
+    rig.path.write_bytes(before + b"# \xff\n")  # not UTF-8: invalid, never an error in the loop
+    found = protection.check(NOW)
+    assert isinstance(found, Ignored) and found.cause is IgnoredCause.INVALID
+    assert protection.risk.max_open_positions == 2
 
 
 def test_no_torn_read_while_the_settings_api_writes_the_file(tmp_path):

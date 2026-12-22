@@ -343,15 +343,17 @@ Exit: the items above merged and released, and the model trading Sandbox days un
 ## v3: Settings from the apps
 
 Goal: the owner configures and runs the bot from the Mac and iPhone apps like a user; no owner
-setting needs a config file. Until then settings change only in `config/bot.toml` by pull request,
+setting needs a config file. Until the screens (S6) ship, settings change only in `config/bot.toml` by pull request,
 whose history is the change history. Order: design first, then macOS, then iOS.
 
 - **S2** Three classes: owner settings (about 20 platform keys plus model settings) in the
   apps; engineering settings (about 210 keys) file only; closed settings (environment, Production
   authorization, secrets) never changeable from an app.
 - **S4** (W9, W10) Settings API: schema, current values, validate a draft, apply, history, rollback; every
-  change journaled with time and device. Status: read and validate done in #773; apply, history and
-  rollback (old repo #804) closed unmerged at the repo split: to be redone in tickr-bot (needs an independent review).
+  change journaled with time and device. Status: read, validate, apply, history and rollback are in the
+  API (`docs/api.md`, "Owner settings"); a platform change is kept in the owner's settings file in the data
+  folder, over `config/bot.toml`, so it works on the server and survives a deploy. A strategy setting is still
+  written to `strategies/<folder>/strategy.toml`, which the server's image does not keep: not offered in the apps.
 - **S6** App screens: Protection, Model (mockup v126), Rules in force (every limit with its level and value),
   Change history; a "platform rule" label and value on every refusal; a count of entries the platform
   stopped, by cause.

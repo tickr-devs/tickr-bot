@@ -125,16 +125,20 @@ def sections_of(text: str) -> tuple[ConfigSectionV1, ...]:
 
 
 def config_document(path: Path, root: Path, loaded_digest: str) -> ConfigV1:
-    """The file at `path` now; `root` is what the shown path is relative to. The full path never
-    leaves the API (the phone may read this), not even inside an error."""
-    raw = path.read_bytes()
+    """The file at `path` now, with the owner's settings over it (tickr.overrides); `root` is
+    what the shown path is relative to. The full path never leaves the API (the phone may read
+    this), not even inside an error."""
+    try:
+        raw = config_module.effective(path, root)
+    except ConfigError:  # the owner's settings are refused: shown without them, with the cause
+        raw = path.read_bytes()
     try:
         shown = path.resolve().relative_to(root.resolve()).as_posix()
     except ValueError:
         shown = path.name
     error = None
     try:
-        config_module.load(path)
+        config_module.load(path, root)
     except (ConfigError, tomllib.TOMLDecodeError, UnicodeDecodeError, InvalidOperation,
             OSError) as exc:
         error = (str(exc) or type(exc).__name__).replace(str(path), shown)

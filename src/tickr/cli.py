@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tickr import config as config_module
+from tickr import overrides
 from tickr.broker import registry
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
@@ -1026,6 +1027,9 @@ def _run(path: Path) -> int:
             print(note, file=sys.stderr, flush=True)
         if written:
             cfg = config_module.load(path)
+        if owner_values := overrides.current(cfg):
+            print("settings: changed from the apps, over the config file: " + ", ".join(
+                f"{k} = {v}" for k, v in owner_values.items()), file=sys.stderr, flush=True)
         strategy = service.strategy_id(cfg)
         version = _code_version(cfg)
         store = Store.open(database, busy_timeout_seconds=cfg.run.database_busy_timeout_seconds,

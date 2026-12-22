@@ -1293,7 +1293,14 @@ a journal row or a database row; applying a draft, its history and rollback are 
 
 The rest of backlog S4 with the apply rules of S5. Code: `src/tickr/api/settingsapply.py`. The
 owner files (the config file this API was started with, `strategies/<folder>/strategy.toml`)
-stay the single source of truth; the journal is `<data_dir>/<[api] settings_history_file>`,
+stay the single source of truth, with one layer over the config file: platform changes are kept
+in `<data_dir>/<[api] settings_overrides_file>` (`src/tickr/overrides.py`) and never written to
+`config/bot.toml`, which a deploy replaces and the server mounts read-only. Every load of the
+config file (bot, API, watchdog, preflight) lays these values over it and validates the result as
+one file, and every digest here is of the two together. The loader itself refuses the whole
+configuration when that file holds anything but platform owner settings of the schema with a
+value of their kind within the bounds and on the step of `[api] settings_schema_file`, whoever
+wrote it. The journal is `<data_dir>/<[api] settings_history_file>`,
 a `settings-history-v1` document.
 
 - POST /settings/apply takes the validate body plus `base` (each owner file's `digest` from GET
@@ -1326,12 +1333,12 @@ a `settings-history-v1` document.
 - Writes are atomic and journaled first: under an exclusive lock (`<history file>.lock`; held by
   another writer: `409 conflict`, nothing changed) every listed owner file must still have its
   `base` digest (else `409`: read GET /settings/values again); each candidate file must load
-  with the bot's own loaders (`config.load` on a temp copy beside `bot.toml`; a strategy file
+  with the bot's own loaders (`config.loads` on the config's new text; a strategy file
   through its strategy's `create` and history check from a temp folder beside its folder),
   else `400` `<file> would not load: <the loader's cause>` with nothing written or journaled
   (also for the bot's start writing pending changes, which then stay pending); the version is
-  recorded `writing`, each file is replaced in one rename with only the value of its key's line changed
-  (comments and every other line stay; an edit that would change anything else is refused),
+  recorded `writing`, each file is replaced in one rename (a strategy file with only the value of its
+  key's line changed; an edit that would change anything else is refused),
   then the version is `done`. A writer that stopped in between is settled by the next one from
   the file digests: `done`, `not_written` (pending changes it settled become pending again) or
   `unknown` (a file holds neither digest).
@@ -1339,7 +1346,7 @@ a `settings-history-v1` document.
   tightening of protection was written to a file while the bot may be running (its last status
   is not `stopped`, or a process holds its lock). The bot reads those settings at its start.
 - Protection tightened while running (`src/tickr/runtime/liveprotection.py`): once per loop
-  pass, before any strategy work, the bot reads `config/bot.toml` and compares its SHA-256 with
+  pass, before any strategy work, the bot reads its config with the owner's settings over it and compares its SHA-256 with
   the last one it examined. A new version is validated exactly as at startup, from the same
   bytes it digested (a file caught half-written is invalid, never a torn mix). It is adopted
   only when it differs from the last valid version it examined (at first: the config it started
