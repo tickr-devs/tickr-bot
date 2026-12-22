@@ -203,9 +203,10 @@ def test_an_unreadable_checkpoint_is_its_own_standing(tmp_path):
     assert authpoll.standing_text(r.condition()) == authpoll.STANDING[s.UNREADABLE]
 
 
-def test_the_api_s_authority_alert_settles_background_sends_under_the_alert_lock(tmp_path):
-    """Through the API's own feed-only channels (sent in the background): the same text twice
-    in a row is one feed line, and a later standing text is written too."""
+def test_the_api_s_authority_alert_settles_and_logs_sends_under_the_alert_lock(
+        tmp_path, capsys):
+    """Through the API's own feed-only channels (sent in the background): the next call logs
+    the finished send's real outcome, and every alerter call holds the alert lock."""
     import threading
     from types import SimpleNamespace
 
@@ -214,16 +215,33 @@ def test_the_api_s_authority_alert_settles_background_sends_under_the_alert_lock
     lock = threading.Lock()
     server = SimpleNamespace(alerter=alerter, alert_lock=lock)
     cli.authority_alert(server, "a (since 1)")
-    for thread in threading.enumerate():
-        if thread is not threading.current_thread() and thread.daemon:
-            thread.join(2)
-    cli.authority_alert(server, "a (since 1)")
+    alerter._channels.wait()  # this alerter's background write only
     cli.authority_alert(server, "b (since 2)")
-    for thread in threading.enumerate():
-        if thread is not threading.current_thread() and thread.daemon:
-            thread.join(2)
-    cli.authority_alert(server, "c (since 3)")  # settles the earlier sends
-    texts = [line.split('"text": "')[1].split('"')[0]
-             for line in path.read_text("utf-8").splitlines()]
-    assert texts[:2] == ["a (since 1)", "b (since 2)"]
+    err = capsys.readouterr().err
+    assert "alert auth-authority sending" in err and "alert auth-authority shown" in err
+    assert "a (since 1)" in path.read_text("utf-8")
+
+    broken = Alerter(CONFIG, "Tickr",
+                     Channels((), ((FEED, FeedNotifier(tmp_path / "missing" / "dir" / "x")),)))
+    (tmp_path / "missing").write_text("a file where the folder should be", "utf-8")
+    server.alerter = broken
+    cli.authority_alert(server, "c (since 3)")
+    broken._channels.wait()
+    cli.authority_alert(server, "d (since 4)")
+    assert "alert auth-authority failed" in capsys.readouterr().err
+
+    held = []
+
+    class Recording:
+        def alert(self, kind, text, origin=None):
+            held.append(("alert", lock.locked()))
+            return alerter.alert(kind, text, origin)
+
+        def completed(self):
+            held.append(("completed", lock.locked()))
+            return []
+
+    server.alerter = Recording()
+    cli.authority_alert(server, "e (since 5)")
+    assert held == [("completed", True), ("alert", True), ("completed", True)]
     assert not lock.locked()

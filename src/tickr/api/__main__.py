@@ -108,8 +108,11 @@ def _api_notifier(cfg: config_module.Config) -> Notifier | None:
 
 def authority_alert(server: ApiServer, text: str) -> None:
     """One `auth-authority` alert from the poller's thread, under the API's alert lock like
-    every other caller of its alerter; earlier sends are settled first so a finished one never
-    suppresses this text, and every outcome is logged. Raises what the alerter raises."""
+    every other caller of its alerter. Earlier sends are settled first, so a finished send of
+    the same text suppresses it only for `[alerts] dedupe_window_seconds`, never for the life of
+    the process; a change is never dropped, as each standing text carries its own time
+    (`authpoll.Poller.check_standing`). Every outcome is logged. Raises what the alerter
+    raises."""
     alerter = server.alerter
     if alerter is None:
         return
