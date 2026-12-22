@@ -544,7 +544,10 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
   7.30 USD a month, not approved), or the public endpoint with a host job that refreshes its
   addresses and the firewall rules; (2) an IAM principal limited to FromAddress signin@tickr.bot,
   with owner-run steps to create and rotate its key; (3) the activation pull request, with an
-  independent review. Status: waiting on the owner (resume after the model is trained).
+  independent review. Status: deferred to the move to Production. The sign-in cutover goes
+  ahead without it: passkey and password only, `[email] enabled` stays false; nothing else in
+  tickr-auth sends mail (password and recovery-code requests use the address only as the
+  account's name and budget key). Before Production: pick (1), then (2) and (3).
 - **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
