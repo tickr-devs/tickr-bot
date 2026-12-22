@@ -504,6 +504,11 @@ class ModelConfig:
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
+    entry_heads: tuple[str, ...]
+    exit_head: str
+    entry_level: str
+    exit_level: str
+    entry_stop_fraction: str
 
 
 @dataclass(frozen=True)
@@ -896,6 +901,22 @@ def live_wait_seconds(model: ModelConfig) -> Decimal | None:
     return value if value.is_finite() and value >= 0 else None
 
 
+def check_model_levels(model: ModelConfig) -> None:
+    """[model] entry_level, exit_level and entry_stop_fraction: each empty (not fixed yet) or a
+    number in 0..1 written as text."""
+    for key in ("entry_level", "exit_level", "entry_stop_fraction"):
+        text = getattr(model, key)
+        if text == "":
+            continue
+        try:
+            value = Decimal(text)
+        except ArithmeticError:
+            value = Decimal("NaN")
+        if not (value.is_finite() and Decimal(0) <= value <= Decimal(1)):
+            raise ConfigError(f"[model] {key} must be empty (not fixed yet) or a number in 0..1 "
+                              "written as text")
+
+
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
 BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
 
@@ -1161,6 +1182,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
+    check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]
     if trailing.enabled:
