@@ -560,7 +560,9 @@ Nothing on a server that is down can tell anyone, so the alarm for it runs in AW
 - The watchdog writes that file (`runtime/offsite.py`): the Telegram text and one ready push per
   device, the alert push to each `alert` token and, while a Live Activity is live, its red
   silent-bot alarm (reason `bot_silent`, the last content pushed) to each `activity_update`
-  token, each with its token's `expires_at`. Device tokens only; no credential is in it. It is
+  token, each with its token's `expires_at`, and the same alarm once to each broadcast channel
+  the card listens on (`channel_pushes`: push host, bundle id, channel; a card started by push
+  has no update token). Device tokens and channel ids only; no credential is in it. It is
   written when it changed and at least every `[offsite_alarm] refresh_seconds` (`written_at`);
   with `[offsite_alarm] enabled = false` the watchdog removes it at its start.
 - The function sends no push from a file older than its own limit (tickr-infra

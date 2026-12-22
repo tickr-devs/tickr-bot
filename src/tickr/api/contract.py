@@ -2578,10 +2578,14 @@ class LiveActivityContentV1:
 class LiveActivityV1:
     """GET /live-activity: the Live Activity the watchdog last pushed, so the iPhone app can show
     the same card at once when it has none (swiped away, or ended by a reinstall). `content` is
-    the last content-state pushed while an activity is live; null when none is live."""
+    the last content-state pushed while an activity is live; null when none is live.
+    `channels`: the APNs broadcast channel the live activity listens on, by APNs environment (the
+    app build's aps-environment), so a card the app starts itself listens on the same one; empty
+    when none is live or it listens on none (its pushes then go to its update token)."""
 
     active: bool
     content: LiveActivityContentV1 | None
+    channels: dict[str, str] = field(default_factory=dict, metadata={ADDED_AFTER_V1: True})
     api_version: int = _const(API_VERSION)
 
 
@@ -4390,7 +4394,20 @@ def read_live_activity(path: Path | str) -> LiveActivityV1:
     if not active:
         return LiveActivityV1(False, None)
     return LiveActivityV1(True, from_jsonable(LiveActivityContentV1, raw.get("content"),
-                                              "$.content"))
+                                              "$.content"),
+                          live_activity_channels(raw.get("channels")))
+
+
+def live_activity_channels(value: object) -> dict[str, str]:
+    """The state file's `channels` (APNs environment -> broadcast channel id): absent or null is
+    none; anything but a table of non-empty texts raises ContractError."""
+    if value is None:
+        return {}
+    if not (isinstance(value, dict) and all(
+            isinstance(env, str) and env and isinstance(channel, str) and channel
+            for env, channel in value.items())):
+        raise ContractError("live activity state file: channels is not a table of names")
+    return dict(value)
 
 
 def read_account(path: Path | str) -> AccountV1:

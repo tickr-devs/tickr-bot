@@ -22,5 +22,8 @@
     "pushed_at": 1764604802,
     "refresh_at": 1764604817
   },
+  "channels": {
+    "development": "dHN0LXNyY2gtY2hubA=="
+  },
   "api_version": 1
 }

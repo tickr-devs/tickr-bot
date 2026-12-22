@@ -1682,7 +1682,9 @@ The iPhone Live Activity of a trading day. Code: `src/tickr/runtime/live_activit
 content-state types are `LiveActivityContentV1` in the contract. `GET /live-activity` serves what
 the watchdog last pushed (`live-activity-v1`, read from `[live_activity] state_file`): the app
 starts the same card at once when it opens with none on the phone, and the watchdog's pushes then
-update it through the new activity's token. While `enabled` is off it serves none, without
+update it through the new activity's token, or through `channels` (added after version 1
+shipped): the broadcast channel the live card listens on, by APNs environment, which a card the
+app starts itself listens on too; empty when none is live or the card listens on none. While `enabled` is off it serves none, without
 reading the file, since no publisher runs to update or end it. On
 (`[live_activity] enabled = true`); config load refuses `enabled = true` while the
 `[alerts] apns_*_variable` name no variable or `app_bundle_id` is not one of `apns_topics`.
@@ -1697,6 +1699,18 @@ reading the file, since no publisher runs to update or end it. On
   goes to the `activity_start` tokens, update and end to the `activity_update` tokens, of that
   bundle id only. One attempt per device, never retried; `410` or `BadDeviceToken` drops the
   token, and every `end` (flat outside the bot's day, a clean stop, a renewal) drops the `activity_update` tokens it was sent to, whether or not APNs accepted it, so no later update reaches the ended card; updates and keep-alives then wait until the new activity's token is registered. An update no device took (no `activity_update` token yet, as right after an end or a push-to-start before the app registers the new activity's token, or each token answered `410` or `BadDeviceToken` and was dropped) is not marked sent: the next look sends the change once a token is registered. Any other failure (an outage, `429`, a bad key) keeps it marked sent, never pushed again. Each push is one `live-activity` line in the watchdog journal.
+- Broadcast channel (`[live_activity] channels`, iOS 18 and later; the app's bundle id needs the
+  Broadcast capability): at each new card's start the watchdog makes one channel per APNs
+  environment of the start tokens (`POST /1/apps/<bundle>/channels` on `[alerts]
+  apns_channel_hosts`, storage policy 0) and the start names it (`aps.input-push-channel`).
+  Every later push of that card (update, keep-alive, silent alarm, end) goes once to each channel
+  (`POST /4/broadcasts/apps/<bundle>` on `apns_hosts`, headers `apns-channel-id` and
+  `apns-expiration: 0`), as well as to any `activity_update` token, so a card started by push
+  needs no update token from the app. A start again of the live card keeps its channel; an
+  ended card's channel is deleted (`DELETE`, 404 counts as gone) at the first start
+  `channel_delete_after_seconds` after its end. A channel APNs does not make leaves that start
+  on the update-token way, its cause on the start's journal line; a channel is named in the
+  journal by `short_hash` only.
 - Payload: `aps {timestamp, event, content-state}`; on `start` also `attributes-type`
   (`[live_activity] attributes_type`), `attributes` `{}` and `alert` `{title, body}`
   (`start_alert_title`, `start_alert_body`: iOS starts an activity by push only with an alert that has both); on `start`

@@ -270,6 +270,22 @@ APNS_GONE = 410  # the device token is no longer active for the topic
 APNS_BAD_DEVICE_TOKEN = "BadDeviceToken"
 APNS_EXPIRED_TOKEN = "ExpiredProviderToken"
 APNS_REASON = re.compile(r"^[A-Za-z]{1,64}$")  # Apple's reasons are one CamelCase word
+# Apple, "Sending broadcast push notification requests to APNs" and "Sending channel management
+# requests to APNs": a Live Activity's broadcast push goes to the push host at this path plus the
+# bundle id, naming its channel in the header below; a channel is made (201, its id in that same
+# header of the answer) and deleted (204) at the channel path on the environment's management
+# host. The channel's push type, Apple's spelling.
+APNS_BROADCAST_PATH = "/4/broadcasts/apps/"
+APNS_CHANNELS_PATH = "/1/apps/{bundle}/channels"
+APNS_CHANNEL_HEADER = "apns-channel-id"
+APNS_EXPIRATION_HEADER = "apns-expiration"
+APNS_NO_EXPIRATION = "0"  # deliver once, store nothing (the only value a no-storage channel takes)
+APNS_CHANNEL_PUSH_TYPE = "LiveActivity"
+APNS_CREATED = 201
+APNS_DELETED = 204
+APNS_NOT_FOUND = 404  # a channel delete that finds none: it is gone all the same
+# A channel id as APNs gives it: base64 (Apple: "don't make assumptions on the channel ID size").
+APNS_CHANNEL_ID = re.compile(r"^[A-Za-z0-9+/=_-]+$")
 JWT_ALGORITHM = "ES256"
 ES256_COORDINATE_BYTES = 32
 H2_READ_BYTES = 65535  # one socket read: the HTTP/2 default flow-control window
@@ -372,13 +388,19 @@ class ProviderToken:
 
 # One HTTP/2 POST: (host, path, headers, body, timeout seconds) -> (status, response body).
 Transport = Callable[[str, str, list[tuple[str, str]], bytes, float], tuple[int, bytes]]
+# One HTTP/2 request that also answers with its headers: (method, host[:port], path, headers,
+# body, timeout seconds) -> (status, response headers, response body); the channel management.
+Request = Callable[[str, str, str, list[tuple[str, str]], bytes, float],
+                   tuple[int, dict[str, str], bytes]]
 Connect = Callable[[str, float], Any]
 
 
-def _tls_connect(host: str, timeout: float) -> ssl.SSLSocket:
+def _tls_connect(authority: str, timeout: float) -> ssl.SSLSocket:
+    """A TLS connection agreeing to HTTP/2 to `authority`, "host" (port 443) or "host:port"."""
+    host, _, port = authority.partition(":")
     context = ssl.create_default_context()
     context.set_alpn_protocols([APNS_ALPN])
-    raw = socket.create_connection((host, APNS_PORT), timeout=timeout)
+    raw = socket.create_connection((host, int(port) if port else APNS_PORT), timeout=timeout)
     try:
         sock = context.wrap_socket(raw, server_hostname=host)
     except BaseException:
@@ -392,24 +414,34 @@ def _tls_connect(host: str, timeout: float) -> ssl.SSLSocket:
 
 def h2_post(host: str, path: str, headers: list[tuple[str, str]], body: bytes,
             timeout: float, connect: Connect = _tls_connect) -> tuple[int, bytes]:
-    """One POST on a new HTTP/2 connection, closed after the answer. Raises NotifyError (the
-    stream or connection ended without an answer, or an answer without a numeric status),
-    OSError or an h2 error."""
+    """One POST on a new HTTP/2 connection, closed after the answer (`h2_request`)."""
+    status, _headers, data = h2_request("POST", host, path, headers, body, timeout, connect)
+    return status, data
+
+
+def h2_request(method: str, authority: str, path: str, headers: list[tuple[str, str]],
+               body: bytes, timeout: float,
+               connect: Connect = _tls_connect) -> tuple[int, dict[str, str], bytes]:
+    """One request on a new HTTP/2 connection to `authority` ("host" or "host:port"), closed
+    after the answer: its status, its headers and its body. Raises NotifyError (the stream or
+    connection ended without an answer, or an answer without a numeric status), OSError or an
+    h2 error."""
     import h2.config
     import h2.connection
     import h2.events
-    sock = connect(host, timeout)
+    sock = connect(authority, timeout)
     try:
         conn = h2.connection.H2Connection(
             h2.config.H2Configuration(client_side=True, header_encoding="utf-8"))
         conn.initiate_connection()
         stream = conn.get_next_available_stream_id()
-        conn.send_headers(stream, [(":method", "POST"), (":scheme", "https"),
-                                   (":authority", host), (":path", path), *headers,
+        conn.send_headers(stream, [(":method", method), (":scheme", "https"),
+                                   (":authority", authority), (":path", path), *headers,
                                    ("content-length", str(len(body)))])
         conn.send_data(stream, body, end_stream=True)
         sock.sendall(conn.data_to_send())
         status: int | None = None
+        answered_headers: dict[str, str] = {}
         data = bytearray()
         while True:
             chunk = sock.recv(H2_READ_BYTES)
@@ -417,7 +449,8 @@ def h2_post(host: str, path: str, headers: list[tuple[str, str]], body: bytes,
                 raise NotifyError("apns closed the connection before answering")
             for event in conn.receive_data(chunk):
                 if isinstance(event, h2.events.ResponseReceived) and event.stream_id == stream:
-                    answered = dict(event.headers).get(":status")
+                    answered_headers = {str(k): str(v) for k, v in event.headers}
+                    answered = answered_headers.get(":status")
                     if not (isinstance(answered, str) and answered.isdigit()):
                         raise NotifyError("apns answered without a numeric status")
                     status = int(answered)
@@ -427,7 +460,7 @@ def h2_post(host: str, path: str, headers: list[tuple[str, str]], body: bytes,
                 elif isinstance(event, h2.events.StreamEnded) and event.stream_id == stream:
                     if status is None:
                         raise NotifyError("apns ended the stream without a status")
-                    return status, bytes(data)
+                    return status, answered_headers, bytes(data)
                 elif isinstance(event, h2.events.StreamReset) and event.stream_id == stream:
                     raise NotifyError(f"apns reset the stream (HTTP/2 error {event.error_code})")
                 elif isinstance(event, h2.events.ConnectionTerminated):
@@ -516,12 +549,13 @@ class ApnsClient:
     def __init__(self, config: AlertsConfig, store: PushTokenStore,
                  environ: Mapping[str, str] = os.environ, transport: Transport = h2_post,
                  clock: Callable[[], float] = time.time,
-                 ended: EndedSink = _ignore_ended) -> None:
+                 ended: EndedSink = _ignore_ended, request: Request = h2_request) -> None:
         self._config = config
         self._ended = ended
         self._store = store
         self._environ = environ
         self._transport = transport
+        self._request = request
         self._timeout = float(config.notification_timeout_seconds)
         self._clock = clock
         self._provider = ProviderToken(config, environ, clock)
@@ -649,6 +683,87 @@ class ApnsClient:
             if removed:
                 return f"{text} (token removed)"
         return text
+
+
+    # ------------------------------------------------------------ broadcast channels
+
+    def _answer(self, status: int, body: bytes) -> str:
+        reason = _apns_reason(body)
+        if reason == APNS_EXPIRED_TOKEN:
+            self._provider.forget()
+        return f"HTTP {status}" + (f" {reason}" if reason else "")
+
+    def _manage(self, method: str, environment: str, bundle_id: str,
+                headers: list[tuple[str, str]], body: bytes) -> tuple[int, dict[str, str], bytes]:
+        """One channel management request for `bundle_id` in `environment`; NotifyError when it
+        cannot be sent or gets no answer (the cause, never the provider token)."""
+        if bundle_id not in self._config.apns_topics:
+            raise NotifyError("topic-refused: the bundle id is not in [alerts] apns_topics")
+        host = self._config.apns_channel_hosts.get(environment)
+        if host is None:
+            raise NotifyError("environment-unknown: not a key of [alerts] apns_channel_hosts")
+        jwt = self._provider.get()
+        path = APNS_CHANNELS_PATH.format(bundle=bundle_id)
+        try:
+            return self._request(method, host, path,
+                                 [("authorization", f"bearer {jwt}"), *headers], body,
+                                 self._timeout)
+        except NotifyError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - OSError, an h2 error: only the type
+            raise NotifyError(f"apns did not answer: {type(exc).__name__}") from None
+
+    def create_channel(self, environment: str, bundle_id: str, storage_policy: int) -> str:
+        """A new broadcast channel for `bundle_id`'s Live Activities in `environment` (a channel
+        of one environment takes no push of the other), with Apple's message storage policy
+        `storage_policy` (0: nothing stored, 1: the most recent message); its id. NotifyError when
+        APNs made none (the HTTP status and Apple's reason)."""
+        body = json.dumps({"message-storage-policy": storage_policy,
+                           "push-type": APNS_CHANNEL_PUSH_TYPE},
+                          separators=(",", ":"), sort_keys=True).encode("utf-8")
+        status, headers, answer = self._manage(
+            "POST", environment, bundle_id, [("content-type", "application/json")], body)
+        if status != APNS_CREATED:
+            raise NotifyError(f"channel not made: {self._answer(status, answer)}")
+        channel = headers.get(APNS_CHANNEL_HEADER, "")
+        if not APNS_CHANNEL_ID.match(channel):
+            raise NotifyError("channel not made: the answer names no channel id")
+        return channel
+
+    def delete_channel(self, environment: str, bundle_id: str, channel: str) -> None:
+        """Delete broadcast channel `channel`; one APNs no longer knows (404) is gone all the
+        same. NotifyError for any other failure."""
+        status, _headers, answer = self._manage(
+            "DELETE", environment, bundle_id, [(APNS_CHANNEL_HEADER, channel)], b"")
+        if status not in (APNS_DELETED, APNS_NOT_FOUND):
+            raise NotifyError(f"channel not deleted: {self._answer(status, answer)}")
+
+    def broadcast(self, environment: str, bundle_id: str, channel: str, payload: bytes, *,
+                  push_type: str, priority: str) -> str | None:
+        """One Live Activity push on broadcast channel `channel` of `bundle_id` in `environment`,
+        to every activity listening on it; delivered once and never stored (expiration 0). The
+        error text (the HTTP status and Apple's reason), or None when APNs accepted it."""
+        if bundle_id not in self._config.apns_topics:
+            return "topic-refused: the bundle id is not in [alerts] apns_topics"
+        host = self._config.apns_hosts.get(environment)
+        if host is None:
+            return "environment-unknown: not a key of [alerts] apns_hosts"
+        try:
+            jwt = self._provider.get()
+        except NotifyError as exc:
+            return str(exc)
+        headers = [("authorization", f"bearer {jwt}"), (APNS_CHANNEL_HEADER, channel),
+                   ("apns-push-type", push_type), ("apns-priority", priority),
+                   (APNS_EXPIRATION_HEADER, APNS_NO_EXPIRATION),
+                   ("content-type", "application/json")]
+        try:
+            status, body = self._transport(host, APNS_BROADCAST_PATH + bundle_id, headers,
+                                           payload, self._timeout)
+        except NotifyError as exc:
+            return str(exc)
+        except Exception as exc:  # noqa: BLE001 - OSError, an h2 error: only the type
+            return f"apns did not answer: {type(exc).__name__}"
+        return None if status == HTTP_OK else self._answer(status, body)
 
 
 class ApnsNotifier:
