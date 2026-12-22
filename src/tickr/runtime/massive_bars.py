@@ -105,7 +105,6 @@ VALUES = 5  # open, high, low, close, volume: numbers per bar on a tape
 AM_KEYS = ("o", "h", "l", "c", "v")  # Massive AM message: open, high, low, close, volume
 AGG_KEYS = ("o", "h", "l", "c", "v")  # Massive REST aggregate: the same letters
 
-
 class _Tape:
     """One symbol's bars of the day as plain numbers: minute starts (Unix ms) ascending, five
     values per bar (open, high, low, close, volume, as the message carried them) and which of
@@ -198,6 +197,7 @@ class StreamBars:
         # the bot starts mid-day: everything before the first bar it receives is a hole
         self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
+        self._revision = 0  # changes of any tape that were not appends at its end (feature_read)
         self.counts: collections.Counter[str] = collections.Counter()
 
     # --- the stream side (model.stream.GapBarSink) ------------------------------------------
@@ -232,7 +232,7 @@ class StreamBars:
             tape = self._tapes.get(symbol)
             if tape is None:
                 tape = self._tapes[symbol] = _Tape()
-            tape.put(start_ms, values, whole)
+            self._put(tape, start_ms, values, whole)
             if self._latest_ms is None or start_ms > self._latest_ms:
                 self._latest_ms = start_ms
             for hole in self._holes:
@@ -255,9 +255,16 @@ class StreamBars:
         open_hole = next((h for h in self._holes if h.last_ms is None), None)
         self._day, self._latest_ms = day, None
         self._tapes, self._repaired, self._holes = {}, {}, []
+        self._revision += 1
         if open_hole is not None:
             self._holes.append(Hole(self._day_start_ms(), open_hole.down_ns, open_hole.cause,
                                     up_ns=open_hole.up_ns))
+
+    def _put(self, tape: _Tape, start_ms: int, values: Sequence[float], whole: int) -> None:
+        """Under the lock: `tape.put`, counting a change that was not an append."""
+        before = tape.revision
+        tape.put(start_ms, values, whole)
+        self._revision += tape.revision - before
 
     def down(self, down: int, cause: str) -> None:
         """The connection dropped at `down` (wall ns): a hole opens from the latest minute
@@ -284,6 +291,33 @@ class StreamBars:
         bar since it came back), else None. Per-symbol repairs are the reads' business."""
         with self._lock:
             return "bars_gap" if any(h.last_ms is None for h in self._holes) else None
+
+    # --- the model's read (tickr.model.features.incremental.BarTape) ----------------------
+
+    def feature_read(self, day: str, first_ms: int, end_ms: int,
+                     symbols: Sequence[str] | None = None) -> tuple[Any, int, int]:
+        """One consistent read for the model's features: the bars starting in [first_ms,
+        end_ms) of `symbols` (None = every symbol) as tape slices, one (symbol, starts, values,
+        whole) per symbol with bars there, minutes ascending (the model builds its frame from
+        them, `features.incremental.tape_frame`; this module stays free of numpy and pandas),
+        the count of every symbol's bars starting before `first_ms`, and the revision (changes
+        that were not appends at a tape's end, a day's turn included). Another day than `day`
+        refuses (`live_day_mismatch`)."""
+        with self._lock:
+            self._follow_clock()
+            if self._day.isoformat() != day:
+                raise ModelRefused("live_day_mismatch", f"bars {self._day}, day {day}")
+            before = sum(bisect.bisect_left(t.starts, first_ms) for t in self._tapes.values())
+            names = self._tapes if symbols is None else [s for s in symbols if s in self._tapes]
+            parts = []
+            for symbol in names:
+                tape = self._tapes[symbol]
+                i, j = tape.span(first_ms, end_ms)
+                if j > i:
+                    parts.append((symbol, tape.starts[i:j], tape.values[i * VALUES:j * VALUES],
+                                  tape.whole[i:j]))
+            revision = self._revision
+        return parts, before, revision
 
     # --- the reads (data.base.MarketData) ---------------------------------------------------
 
@@ -368,7 +402,7 @@ class StreamBars:
                 if tape is None:
                     tape = self._tapes[symbol] = _Tape()
                 for start_ms, values, whole in got:  # REST wins where it has the minute; a
-                    tape.put(start_ms, values, whole)  # delivered bar it lacks stays
+                    self._put(tape, start_ms, values, whole)  # delivered bar it lacks stays
                 self._repaired.setdefault(symbol, set()).add(index)
         if failed is not None:
             raise failed

@@ -151,3 +151,134 @@ def test_the_minute_s_bounds_and_receipts_hold_as_in_the_context(world):
     got = table.rows(late, 340, _cutoff(today, 340))
     _same(got, _whole(late, today, 340, state, None))
     _same(_whole(late.drop(index=spy), today, 340, state, None), got)
+
+
+# --- the bot's bar tape (rows_tape) ---------------------------------------------------------
+
+
+def _tape(today):
+    """The bot's bar tape of `today`, made before the day began."""
+    from pathlib import Path
+
+    from tickr import config
+    from tickr.calendar import SessionCalendar
+    from tickr.runtime.massive_bars import StreamBars
+
+    root = Path(__file__).resolve().parents[2]
+    cfg = config.load(root / "config" / "bot.toml")
+    calendar = SessionCalendar.load(root / "config" / "calendar")
+    begin = pd.Timestamp(today, tz=features.NEW_YORK) + pd.Timedelta(hours=3)  # 03:00
+
+    class Clock:
+        at = begin.value
+
+        def __call__(self):
+            return self.at
+
+    clock = Clock()
+    tape = StreamBars(cfg, calendar, lambda _s: True, reference=object(), clock=clock)
+    clock.at = (begin + pd.Timedelta(hours=1)).value  # 04:00: the day's bars from here
+    return tape, clock
+
+
+def _feed(tape, clock, bars):
+    """The bars as AM messages, in minute order (sym, v, o, c, h, l, s)."""
+    for r in bars.sort_values("window_start", kind="stable").itertuples(index=False):
+        tape.add({"sym": r.ticker, "v": r.volume.item() if hasattr(r.volume, "item")
+                  else r.volume, "o": float(r.open), "c": float(r.close), "h": float(r.high),
+                  "l": float(r.low), "s": int(r.window_start) // 10**6}, clock())
+
+
+def _through(bars, today, a, b):
+    """The bars of table minutes a+1 .. b."""
+    start = pd.Timestamp(today, tz=features.NEW_YORK).value
+    edge = [start + (features.DAY_START_MINUTE + m + 1) * features.NS_PER_MINUTE for m in (a, b)]
+    return bars[(bars.window_start >= (edge[0] if a >= 0 else 0))
+                & (bars.window_start < edge[1])]
+
+
+def test_the_tape_gives_the_rows_of_the_whole_market_prefix(world):
+    """Read from the bot's bar tape, minute after minute: the same rows as the whole-day call."""
+    today, bars, state, want = world
+    tape, clock = _tape(today)
+    table = incremental.DayTable(_context(today), state, None)
+    rows, last = 0, -1
+    for m in MINUTES:
+        _feed(tape, clock, _through(bars, today, last, m))
+        rows += _same(table.rows_tape(tape, m, _cutoff(today, m)), want[m])
+        last = m
+    assert rows > 0 and table.rebuilds == 0
+    with pytest.raises(ModelRefused) as e:
+        table.rows(_cut(bars, today, 954), 954, _cutoff(today, 954))
+    assert e.value.cause == "bar_source_mixed"
+
+
+def test_the_tape_frame_is_the_flat_file_frame(world):
+    today, bars, _, _ = world
+    tape, clock = _tape(today)
+    part = _through(bars, today, -1, 340)
+    _feed(tape, clock, part)
+    parts, before, _ = tape.feature_read(today, 0, 2**62)
+    got = incremental.tape_frame(parts)
+    key = ["ticker", "window_start"]
+    want = part[list(features.BAR_COLUMNS)].sort_values(key).reset_index(drop=True)
+    pd.testing.assert_frame_equal(got.sort_values(key).reset_index(drop=True), want,
+                                  check_exact=True)
+    assert before == 0 and tape.feature_read(today, 2**62, 2**62, [])[1] == len(part)
+
+
+def test_a_late_or_corrected_bar_on_the_tape_starts_the_market_part_again(world):
+    today, bars, state, _ = world
+    tape, clock = _tape(today)
+    table = incremental.DayTable(_context(today), state, None)
+    _feed(tape, clock, _through(bars, today, -1, 340))
+    table.rows_tape(tape, 340, _cutoff(today, 340))
+    early = _through(bars, today, -1, 340).iloc[[0]].copy()
+    early["close"] *= 1.01  # a corrected bar of a consumed minute
+    _feed(tape, clock, early)
+    _feed(tape, clock, _through(bars, today, 340, 341))
+    cut = _cut(bars, today, 341).copy()
+    hit = (cut.ticker == early.ticker.iloc[0]) & (cut.window_start == early.window_start.iloc[0])
+    cut.loc[hit, "close"] = early.close.iloc[0]
+    _same(table.rows_tape(tape, 341, _cutoff(today, 341)), _whole(cut, today, 341, state, None))
+    assert table.rebuilds == 1
+
+
+def test_a_bar_that_arrives_while_the_chunks_are_read_refuses_the_minute(world):
+    today, bars, state, _ = world
+    tape, clock = _tape(today)
+    _feed(tape, clock, _through(bars, today, -1, 340))
+    late = _through(bars, today, 340, 341)
+    _feed(tape, clock, late.iloc[1:])
+
+    class Arriving:
+        """The tape, with the minute's last bar arriving during the first chunk read."""
+
+        def feature_read(self, day, first, end, symbols=None):
+            got = tape.feature_read(day, first, end, symbols)
+            if symbols:  # a chunk read
+                _feed(tape, clock, late.iloc[:1])
+            return got
+
+    table = incremental.DayTable(_context(today), state, None)
+    table.rows_tape(tape, 340, _cutoff(today, 340))
+    with pytest.raises(ModelRefused) as e:
+        table.rows_tape(Arriving(), 341, _cutoff(today, 341))
+    assert e.value.cause == "bars_changed_during_close"
+    _feed(tape, clock, _through(bars, today, 341, 342))
+    _same(table.rows_tape(tape, 342, _cutoff(today, 342)),
+          _whole(_cut(bars, today, 342), today, 342, state, None))
+
+
+def test_a_tape_with_no_bar_yet_has_no_row_and_another_day_refuses(world):
+    today, bars, state, _ = world
+    tape, clock = _tape(today)
+    table = incremental.DayTable(_context(today), state, None)
+    assert table.rows_tape(tape, 0, _cutoff(today, 0)) is None
+    with pytest.raises(ModelRefused) as e:
+        tape.feature_read(DAYS[0], 0, 2**62)
+    assert e.value.cause == "live_day_mismatch"
+    _feed(tape, clock, _through(bars, today, -1, 340))  # minute 0's bars came late: rebuilt
+    _same(table.rows_tape(tape, 340, _cutoff(today, 340)),
+          _whole(_cut(bars, today, 340), today, 340, state, None))
+    assert table.rebuilds == 1
