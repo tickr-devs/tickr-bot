@@ -817,6 +817,10 @@ account_file = "account.json"
 # bot after each read of the account list ([orders] balance_read_seconds) and each change of whether a choice is
 # accepted; served at GET /broker-accounts by the api server.
 broker_accounts_file = "broker-accounts.json"
+# The broker keys per environment as clients may see them (broker-v1: the key's last four characters, the masked
+# account, whether its reads succeed; never a key, a secret or an account id), relative to data_dir; written by the bot
+# when it changes; served at GET /broker by the api server.
+broker_file = "broker.json"
 # Account document older than this many seconds is shown as stale; keep it above [orders] reconcile_interval_seconds; read by the api server.
 account_stale_seconds = 30
 # Command folder, relative to data_dir; the API writes into <commands_dir>/inbox, the bot consumes from there; read by the api server and the bot.

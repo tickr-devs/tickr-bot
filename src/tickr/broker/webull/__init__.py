@@ -56,6 +56,7 @@ from tickr.broker.webull.sdk import (
     SdkTransport,
     WebullSettings,
     _no_token_hook,
+    app_key_endings,
 )
 from tickr.broker.webull.wire import (
     ACCOUNT_FREE_ROUTES,
@@ -104,6 +105,7 @@ __all__ = [
     "WebullBroker",
     "WebullSettings",
     "WireResponse",
+    "app_key_endings",
     "bot_adapters",
     "broker_from_config",
     "budget_from_config",

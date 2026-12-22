@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import time
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -55,6 +55,7 @@ from tickr.runtime.account import (
 )
 from tickr.runtime.account_choice import AccountChoices
 from tickr.runtime.alerts import AlertKind
+from tickr.runtime.broker_keys import BrokerKeys
 from tickr.runtime.dayend import DayEnd
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
@@ -180,6 +181,8 @@ class ServicePaths:
     watchdog_extended_restart: Path | None = None
     # The broker key's accounts (broker-accounts-v1); None: never written (tools, some tests).
     broker_accounts: Path | None = None
+    # The broker keys per environment (broker-v1); None: never written (tools, some tests).
+    broker: Path | None = None
 
     @classmethod
     def from_config(cls, config: Config) -> ServicePaths:
@@ -188,7 +191,8 @@ class ServicePaths:
         return cls(data / config.api.status_file, commands / api.INBOX,
                    commands / api.PROCESSED, data / config.api.account_file,
                    entry_restart_file(config), data, data / config.runtime.run_facts_file,
-                   extended_restart_file(config), data / config.api.broker_accounts_file)
+                   extended_restart_file(config), data / config.api.broker_accounts_file,
+                   data / config.api.broker_file)
 
 
 def _no_quote(symbol: str) -> Quote | None:  # noqa: ARG001 - no market: no quote for any
@@ -238,6 +242,7 @@ class Service:
                  observers: ObserverSet | None = None,
                  watch: Watch | None = None,
                  account_reads: AccountReads | None = None,
+                 key_endings: Mapping[str, str | None] | None = None,
                  quote_file: QuoteFile | None = None,
                  chart_file: ChartLiveFile | None = None,
                  disk_free: DiskFree = disk_free,
@@ -290,6 +295,9 @@ class Service:
         # The broker account the operator chooses (choose-account, broker-accounts-v1).
         self.account_choices = AccountChoices(self.config, engine, account_reads,
                                               paths.broker_accounts, now)
+        # The broker keys as clients may see them (broker-v1).
+        self.broker_keys = BrokerKeys(engine, account_reads, paths.broker, key_endings,
+                                      self.account_choices.chosen_missing)
         # The live quotes file, written on its own thread (display only); the loop journals its
         # write failures.
         self.quote_file = quote_file
@@ -1457,6 +1465,7 @@ class Service:
         while not should_stop():
             self.process_commands()
             self.account_choices.write(self._stopping())
+            self.broker_keys.write()
             self.carry_out_stop()
             if self.stopped_by is not None:
                 break  # an operator stop-bot: nothing more this run, straight to the drain

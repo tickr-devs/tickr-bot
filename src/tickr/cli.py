@@ -9,7 +9,7 @@ import signal
 import sqlite3
 import sys
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -178,6 +178,9 @@ class RunAdapters:
     # The minute-bar sink of the run's Massive stream, built on the run's calendar; None when
     # the run reads no bars from the stream (the demo's and the tests' fakes).
     stream_bars: Callable[[SessionCalendar], GapBarSink] | None = None
+    # The last four characters of each environment's app key (broker-v1); None when there is no
+    # real broker, which writes no broker file.
+    key_endings: Mapping[str, str | None] | None = None
 
 
 def _configured_run_adapters(cfg: config_module.Config,
@@ -203,6 +206,7 @@ def _configured_run_adapters(cfg: config_module.Config,
                              on_error=on_stream_error)
 
     return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
+                       key_endings=registry.adapter(cfg).app_key_endings(cfg),
                        on_feed=on_feed,
                        stream_bars=stream_bars)
 
@@ -1141,7 +1145,8 @@ def _run(path: Path) -> int:
                                   paths=service.ServicePaths.from_config(cfg), market=market,
                                   evaluator=evaluator, entries_off=entries_off,
                                   observers=observers, watch=watch,
-                                  account_reads=account_reads, quote_file=quote_file,
+                                  account_reads=account_reads, key_endings=adapters.key_endings,
+                                  quote_file=quote_file,
                                   chart_file=chart_file,
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)),

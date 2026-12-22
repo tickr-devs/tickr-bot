@@ -345,6 +345,7 @@ class ApiConfig:
     status_file: str
     account_file: str
     broker_accounts_file: str  # broker-accounts-v1, relative to data_dir
+    broker_file: str  # broker-v1, relative to data_dir
     account_stale_seconds: Decimal
     commands_dir: str
     status_stale_seconds: Decimal

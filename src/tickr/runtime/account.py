@@ -74,6 +74,7 @@ class Balances:
     # until one succeeds or when the broker lists none to choose from.
     accounts: tuple[AccountChoice, ...] | None = None
     accounts_read_at: datetime | None = None
+    accounts_failing: bool = False  # the latest read of that list failed
 
 
 class AccountReads:
@@ -134,9 +135,11 @@ class AccountReads:
                 accounts = self._broker.account_choices()
             except BrokerError as exc:
                 self._report(ACCOUNTS_READ_FAILED, exc)
+                self._update(accounts_failing=True)
             else:
                 self._recovered(ACCOUNTS_READ_FAILED)
-                self._update(accounts=tuple(accounts), accounts_read_at=now)
+                self._update(accounts=tuple(accounts), accounts_read_at=now,
+                             accounts_failing=False)
         try:
             balance = self._broker.balance()
         except BrokerError as exc:

@@ -648,6 +648,24 @@ def test_body_shorter_than_its_length_is_dropped_and_queues_nothing(settings):
         server.server_close()
 
 
+def test_the_broker_keys_are_served_as_the_bot_wrote_them(api, settings):
+    server, _ = api
+    resp, payload = request(server, "GET", "/broker")
+    assert resp.status == 503 and doc(payload)["error"] == "unavailable"
+    written = contract.BrokerV1((contract.BrokerEnvironmentV1(
+        "sandbox", False, contract.BrokerKeyV1("8K2Q", "\u2022\u2022\u2022\u20224417", 0, T0,
+                                               contract.BrokerKeyState.WORKING, None),
+        None, None, None),))
+    contract.write_broker(settings.broker_path, written)
+    resp, payload = request(server, "GET", "/broker")
+    answer = doc(payload)
+    assert resp.status == 200 and errors(schema("broker-v1"), answer) == []
+    assert contract.from_jsonable(contract.BrokerV1, answer) == written
+    assert request(server, "GET", "/broker?x=1")[0].status == 400
+    settings.broker_path.write_text("{")
+    assert request(server, "GET", "/broker")[0].status == 503
+
+
 def test_broker_accounts_are_served_as_the_bot_wrote_them(api, settings):
     server, _ = api
     resp, payload = request(server, "GET", "/broker-accounts")

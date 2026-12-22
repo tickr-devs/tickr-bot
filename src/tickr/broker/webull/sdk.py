@@ -22,6 +22,7 @@ from tickr.broker.webull.wire import (
     WireResponse,
     parse_json,
 )
+from tickr.config import Config
 
 log = logging.getLogger(__name__)
 
@@ -64,11 +65,25 @@ def silence_sdk_loggers() -> None:
         sdk_logger.setLevel(LOGGING_OFF)
 
 
+KEY_ENDING = 4  # characters of an app key a client may see (broker-v1 `key_last4`)
+
+
 def _read_credential(name: str) -> str:
     value = os.environ.get(name)
     if not value:
         raise AdapterConfigError(f"credential variable {name} is not set")
     return value
+
+
+def app_key_endings(config: Config) -> dict[str, str | None]:
+    """The last four characters of every Webull environment's app key, the only part of a
+    credential that leaves this process; null where its credential variables are not all set."""
+    endings: dict[str, str | None] = {}
+    for name, env in config.webull_connections.items():
+        held = all(os.environ.get(variable) for variable in (
+            env.app_key_variable, env.app_secret_variable, env.account_variable))
+        endings[name] = (_read_credential(env.app_key_variable)[-KEY_ENDING:] if held else None)
+    return endings
 
 
 # The SDK's token state that waits for the owner in the Webull app (docs/webull-facts.md).
