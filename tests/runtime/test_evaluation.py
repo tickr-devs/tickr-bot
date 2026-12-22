@@ -1385,18 +1385,19 @@ def test_a_restart_mark_never_repeats_after_a_symbol_is_forgotten(tmp_path):
     assert back.first == 0 and back.restarts != first.restarts
 
 
-def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
-    """Away for longer than the two minutes a series is kept, a symbol keeps its base: it comes
-    back with the session's bars folded into a copy of it, the same values as a series built
-    afresh, and no second history read."""
+def test_a_symbol_back_after_minutes_away_reads_on_from_its_series(tmp_path):
+    """Away for minutes, a symbol keeps its base and its series: it comes back with only the
+    bars it missed folded in, the same values as a series built afresh, no second history
+    read, and the observers get those bars on from where they were."""
     rig = _series_rig(tmp_path)
     rig.symbol("ABC")
     rig.evaluator.tick(Market(["ABC"]))
+    first = rig.evaluator.contexts[0]
     for minute in (1, 2, 3, 4):
         rig.now = NOW + timedelta(minutes=minute)
         rig.evaluator.tick(Market([]))
     kept = rig.evaluator._kept["ABC"]
-    assert kept.base is not None and kept.series is None  # only the base while away
+    assert kept.base is not None and kept.series is not None and kept.fresh == ()
     rig.source.add_bars([Bar("ABC", OPEN + timedelta(minutes=6), D(11), D("11.5"),
                              D("10.5"), D(11), D(5000))])
     rig.now = NOW + timedelta(minutes=5)
@@ -1412,7 +1413,9 @@ def test_a_symbol_back_after_minutes_away_reads_no_history_again(tmp_path):
     built = fresh.strategy.seen[-1].series
     assert (back.count, back.session_count, back.ema(2), back.atr(3), back.tail()) == (
         built.count, built.session_count, built.ema(2), built.atr(3), built.tail())
-    assert rig.evaluator.contexts[0].first == 0  # the observers take it whole
+    feed = rig.evaluator.contexts[0]
+    assert feed.restarts == first.restarts and feed.first == first.count  # read on
+    assert [b.start for b in feed.fresh] == [b.start for b in back.tail()[-2:]]
 
 
 def test_the_base_serves_every_window_of_its_trading_day_only(tmp_path):
