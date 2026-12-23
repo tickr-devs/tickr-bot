@@ -250,6 +250,13 @@ def _broker() -> dict[str, object]:
         "broker-v1.remove-when-flat": contract.BrokerV1((replace(paper, change=removing),)),
         "broker-v1.disconnected": contract.BrokerV1((
             replace(paper, active=None), replace(live, active=None, live_ready=False))),
+        "broker-key-answer-v1": contract.BrokerKeyAnswerV1(None, contract.BrokerKeyAttemptV1(
+            "Zk3xQ0", contract.BrokerKeyAttemptState.VALID, "7Z1A", None,
+            T0 + timedelta(minutes=5), (contract.BrokerKeyChoiceV1(
+                "h1Vb9", "Margin \u00b7 \u2022\u2022\u2022\u2022 4417"),)), 4, None),
+        "broker-key-answer-v1.refused": contract.BrokerKeyAnswerV1(contract.BrokerKeyCauseV1(
+            contract.BrokerKeyCause.CHANGE_UNDER_WAY,
+            "another key change is under way (replace)"), None, None, None),
         "broker-v1.live-on": contract.BrokerV1((paper, replace(live, live_on=True))),
     }
 

@@ -21,8 +21,9 @@ environment, and today's keys come from the bot's env file.
    could name its own and read what is sealed to it.
 2. The owner confirms with a fresh passkey. tickr-auth signs a broker grant for one action,
    environment and key generation; for a new key it also names the envelope's digest.
-   With it comes a grant that only reads, for the ten minutes a change may take.
-3. The API relays envelope and grant to the worker. It decides nothing about them.
+   With it comes a grant that only reads, for as long as a change may take.
+3. The API relays envelope and grant to the worker (`api/keyrelay.py`, `POST /broker/key` on the
+   page's live socket). It decides nothing about them.
 4. The worker checks the grant itself (`api/brokergrant.py`), spends it, opens the envelope and
    starts an attempt (`broker/enrollment.py`): read-only broker calls, no orders
    (`broker/webull/keycheck.py`). The broker's silence is no verdict: it is asked again until the
@@ -64,6 +65,9 @@ key at the broker.
 - RSA-OAEP, SHA-256 for both hash and MGF1, a key of 3072 bits or more.
 - Label (UTF-8 lines, no trailing newline): `tickr-broker-key/v1`, the owner's account id, the
   environment, the active generation the page showed (`none` for the first key).
+- The page takes the account id from `GET /broker` (`owner`) and the generation from the
+  `generation` of `active` there, `none` when `active` is null. An API that names either wrongly gets
+  an envelope that does not open: the grant tickr-auth signs names the real ones.
 - Sent as standard base64. The grant's `envelope` is base64url SHA-256 of that text, unpadded.
 
 ## The stored keys
@@ -175,5 +179,5 @@ refuses folders that differ from this table (`keys-folder-unsafe`).
 
 ## Not yet done
 
-The server's side in tickr-infra, the API's relay on the page's live socket, and the page itself.
-Before any of it is switched on, the whole path gets a security review of its own.
+The server's side in tickr-infra and the page itself. Before any of it is switched on, the whole
+path gets a security review of its own.

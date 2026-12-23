@@ -232,6 +232,16 @@
         "additionalProperties": false
       }
     },
+    "owner": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "api_version": {
       "type": "integer",
       "const": 1

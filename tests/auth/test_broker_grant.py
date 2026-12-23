@@ -225,6 +225,7 @@ def test_both_sides_name_the_grant_alike(cfg):
             cfg.broker.read_lifetime_seconds) == (
         keys["grant_audience"], keys["grant_max_lifetime_seconds"],
         keys["read_grant_max_lifetime_seconds"])
-    assert keys["approve_seconds"] + keys["choose_seconds"] <= cfg.broker.read_lifetime_seconds
+    assert (keys["approve_seconds"] + keys["choose_seconds"]
+            + cfg.broker.grant_lifetime_seconds) <= cfg.broker.read_lifetime_seconds
     # The worker's attempt id (broker/enrollment.py) is one this side takes.
     assert keygrant.ATTEMPT.fullmatch(secrets.token_urlsafe(keys["handle_bytes"]))

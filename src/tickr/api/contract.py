@@ -1076,11 +1076,82 @@ class BrokerEnvironmentV1:
     live_on: bool | None
 
 
+class BrokerKeyAttemptState(StrEnum):
+    """How far the check of an entered key is (broker/enrollment.py AttemptState)."""
+
+    PENDING = "pending"  # the broker is asked; the owner approves the key in the broker's app
+    VALID = "valid"  # approved: `choices` holds the accounts to choose from
+    REFUSED = "refused"  # `cause` says why
+    EXPIRED = "expired"
+    SUPERSEDED = "superseded"  # a newer request took its place
+    SELECTED = "selected"  # an account was chosen; `generation` and `pending` say what became of it
+
+
+class BrokerKeyCause(StrEnum):
+    """Why a key change was refused, for the page's own words; `text` is the fallback."""
+
+    KEY_REFUSED = "key_refused"  # the broker does not accept the key
+    KEY_MALFORMED = "key_malformed"
+    NO_ACCOUNT = "no_account"  # the key reaches no account the bot can trade
+    NOT_APPROVED = "not_approved"  # not approved in the broker's app in time
+    NOT_CHOSEN = "not_chosen"  # no account was chosen in time
+    REPLACED = "replaced"  # a newer request took its place
+    BROKER_SILENT = "broker_silent"  # the broker did not answer; the same key may be tried again
+    KEY_CHANGED = "key_changed"  # the connected key is not the one the page showed
+    CHANGE_UNDER_WAY = "change_under_way"
+    CONFIRM_AGAIN = "confirm_again"  # the passkey confirmation expired, was used or does not fit
+    OTHER = "other"
+
+
+@dataclass(frozen=True)
+class BrokerKeyCauseV1:
+    code: BrokerKeyCause
+    text: str
+
+
+@dataclass(frozen=True)
+class BrokerKeyChoiceV1:
+    """An account of a checked key. `handle` works once, `label` holds the masked number."""
+
+    handle: str
+    label: str
+
+
+@dataclass(frozen=True)
+class BrokerKeyAttemptV1:
+    """The check of the latest entered key. `deadline`: when the state it is in ends by itself."""
+
+    attempt_id: str
+    state: BrokerKeyAttemptState
+    key_last4: str
+    cause: BrokerKeyCauseV1 | None
+    deadline: datetime
+    choices: tuple[BrokerKeyChoiceV1, ...]
+
+
+@dataclass(frozen=True)
+class BrokerKeyAnswerV1:
+    """POST /broker/key (the site's page, live socket only): the credentials worker's answer.
+    `refused`: nothing was done, and why. Otherwise `create` answers `attempt`; `read` answers
+    `attempt`, `generation` (the connected key's) and `pending` (the change under way), each null
+    when there is none; `select` answers the new `generation`; `remove` answers all null."""
+
+    refused: BrokerKeyCauseV1 | None
+    attempt: BrokerKeyAttemptV1 | None
+    generation: int | None
+    pending: BrokerChangeKind | None
+    api_version: int = _const(API_VERSION)
+
+
 @dataclass(frozen=True)
 class BrokerV1:
     """GET /broker: the owner's broker keys per environment."""
 
     environments: tuple[BrokerEnvironmentV1, ...]
+    # The tickr.bot account id the asking device signed in with, added by the API: the site's page
+    # seals a key for it (docs/broker-keys.md, "The envelope"). Null for a device with no such
+    # sign-in and in the bot's own file. Added after v1 shipped.
+    owner: str | None = _added_later(None)
     api_version: int = _const(API_VERSION)
 
 
@@ -3970,6 +4041,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
+    "broker-key-answer-v1": BrokerKeyAnswerV1,
     "pending-commands-v1": PendingCommandsV1,
     "error-v1": ErrorV1,
     "days-v1": DaysV1,
