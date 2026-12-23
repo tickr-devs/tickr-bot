@@ -1,0 +1,254 @@
+"""The trained model's decisions in the trading loop: scores of a closed minute in, the entry desk
+out.
+
+Not wired: `[model] enabled` is refused true, and `tickr run` builds the active strategy's
+`runtime.evaluation.Evaluator`. `ModelEvaluator` has the same face for the loop (`tick`, `desk`,
+`watch`, `contexts`, `evaluated_at`), so one of the two decides a run, never both.
+
+The scores are computed elsewhere, off the loop, and only taken here (`ScoreSource.take` never
+waits). Each pass, while the loop may run strategy work (runtime/protection.py):
+
+- A new minute's scores are put in order: the open positions first, a held symbol without a score
+  with that cause, then the others from the highest entry score down, so when several cross in
+  one minute the best is asked first. Each goes through `model.decide.ModelDecider` with the
+  quote of that instant, the platform's sizing limits and the day's loss room, and to the desk:
+  admission, the stop, the flatten and the exit path stay the platform's.
+- A decision that leaves an order needing the loop (an entry sent, an exit asked) ends the pass;
+  the rest goes on in the next pass that may run, while its minute is still the current one.
+- A minute's scores are current until the next minute ends. Symbols left then, and scores that
+  arrive later than that, are decided for the record only (`EntryDesk.record_late`): nothing is
+  sent, no exit is asked, and a crossing is spent, because the rule is the first crossing of the
+  day. The minute is journaled (`model-scores-late`).
+- Every held symbol's decision and every crossing is recorded like a strategy's decision. The
+  other symbols are not recorded one by one: a `model-minute` journal row counts them by cause.
+- A day's crossings are journaled before their decision is acted on and read back at a restart,
+  so a symbol never enters a second time in one day because the bot started again.
+- An exception in one symbol's decision is journaled (`strategy-error`) and the next goes on; a
+  source that failed is journaled once with its cause (`model-scores-failed`) and gives no more
+  scores: no entries, and positions stay under their stops and the flatten.
+
+The loop's lists and the discovery go on as they do beside a strategy (they feed the apps), and
+decide nothing here. Observers get no contexts: they read bars the model path does not build."""
+
+from __future__ import annotations
+
+import collections
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Protocol
+
+from tickr.broker.base import BrokerError
+from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
+from tickr.config import Config
+from tickr.data.base import MarketData, MarketDataError
+from tickr.engine.core import Engine
+from tickr.model.decide import ModelDecider, Score
+from tickr.observers.runner import ObserverFeed
+from tickr.risk.timers import trading_windows, window_at
+from tickr.runtime.entries import EntryDesk
+from tickr.runtime.evaluation import (
+    STRATEGY_ERROR,
+    CandidateSource,
+    loss_budget,
+    open_positions,
+)
+from tickr.runtime.market import StreamInbox
+from tickr.runtime.protection import busy
+from tickr.strategy.base import PositionView, SizingLimits, Verdict
+from tickr.types import Bar
+
+M1 = timedelta(minutes=1)
+MODEL_CROSSING = "model-crossing"
+MODEL_MINUTE = "model-minute"
+SCORES_LATE = "model-scores-late"
+SCORES_FAILED = "model-scores-failed"
+
+
+@dataclass(frozen=True)
+class ScoredMinute:
+    """The scores of the minute that started at `bar_start`, one per symbol the model has a row
+    for (or a refused row)."""
+
+    bar_start: datetime
+    scores: Mapping[str, Score]
+
+
+class ScoreSource(Protocol):
+    """Where the scores come from. `failed` is why it will give no more, None while it works."""
+
+    @property
+    def failed(self) -> str | None: ...
+
+    def take(self) -> ScoredMinute | None:
+        """The oldest scored minute not taken yet, or None. Never waits."""
+        ...
+
+
+@dataclass
+class _Minute:
+    """A minute being decided: what is left of it, in order, and what was counted so far."""
+
+    bar_start: datetime
+    left: collections.deque[Score]
+    counts: collections.Counter[str] = field(default_factory=collections.Counter)
+
+
+class ModelEvaluator:
+    """See the module docstring. `decider` makes the decider of one trading day."""
+
+    def __init__(self, engine: Engine, config: Config, source: MarketData, *,
+                 scores: ScoreSource, decider: Callable[[], ModelDecider], desk: EntryDesk,
+                 inbox: StreamInbox, calendar: SessionCalendar,
+                 now: Callable[[], datetime]) -> None:
+        self.engine = engine
+        self.config = config
+        self.source = source
+        self.scores = scores
+        self.desk = desk
+        self.inbox = inbox
+        self.calendar = calendar
+        self.now = now
+        self.watch: set[str] = set()  # none: the score source follows its own symbols
+        self.contexts: list[ObserverFeed] = []  # none: module text
+        self.evaluated_at: datetime | None = None
+        self._make = decider
+        self._decider: ModelDecider | None = None
+        self._day: str | None = None  # New York date of `_decider`
+        self._minute: _Minute | None = None
+        self._discovered: datetime | None = None
+        self._failed = False
+
+    def _journal(self, kind: str, body: dict[str, object], key: str | None = None) -> None:
+        with self.engine.store.transaction():
+            self.engine.store.append(kind, body, key=key, run_id=self.engine.run_id)
+
+    # --- the loop's pass --------------------------------------------------------------------
+
+    def tick(self, market: CandidateSource) -> None:
+        now = self.now()
+        self.evaluated_at = now
+        self._lists(market, now)
+        if self.scores.failed is not None and not self._failed:
+            self._failed = True
+            self._journal(SCORES_FAILED, {"cause": self.scores.failed})
+        while True:
+            if self._minute is None:
+                scored = self.scores.take()
+                if scored is None:
+                    return
+                self._minute = self._ordered(scored)
+            if not self._decide(self._minute):
+                return  # an order needs the loop; the rest of the minute waits
+            self._minute = None
+
+    def _lists(self, market: CandidateSource, now: datetime) -> None:
+        """The lists' discovery once a minute, as beside a strategy; outside the regular session
+        the screener round."""
+        try:
+            day = self.calendar.day_at(now)
+        except CalendarRefused:
+            return
+        if not day.in_regular_session(now):
+            market.record_screeners(day, now)
+        minute = now.replace(second=0, microsecond=0)
+        if minute != self._discovered and self._window_open(day, now) is not None:
+            self._discovered = minute
+            market.discover()
+        market.collect()
+
+    def _window_open(self, day: MarketDay, at: datetime) -> datetime | None:
+        try:
+            window = window_at(trading_windows(day, self.config.session), at)
+        except CalendarRefused:
+            return None
+        return None if window is None else window.opens
+
+    def _ordered(self, scored: ScoredMinute) -> _Minute:
+        held = open_positions(self.engine)
+        minute = self._table_minute(scored.bar_start)
+        first = [scored.scores.get(s) or Score(s, minute, refused="no_row") for s in sorted(held)]
+        day = scored.bar_start.astimezone(NEW_YORK).date().isoformat()
+        if day != self._day:
+            self._decider, self._day = self._make(), day
+            for row in self.engine.store.journal(MODEL_CROSSING, day):
+                self._decider.crossed[row.body["symbol"]] = row.body["minute"]
+        assert self._decider is not None
+        rank = self._decider.entry_score
+        rest = sorted((s for s in scored.scores.values() if s.symbol not in held),
+                      key=lambda s: (-(rank(s) or Decimal(0)), s.symbol))
+        return _Minute(scored.bar_start, collections.deque([*first, *rest]))
+
+    def _table_minute(self, bar_start: datetime) -> int:
+        """The minute as the model counts it, from 04:00 New York."""
+        opens = self.calendar.day_at(bar_start).premarket_open
+        return (bar_start - opens) // M1
+
+    # --- one minute -------------------------------------------------------------------------
+
+    def _decide(self, minute: _Minute) -> bool:
+        """Decide what is left of `minute`; False when an order now needs the loop."""
+        positions = open_positions(self.engine)
+        budget = loss_budget(self.engine, self.desk.in_force, self.now())
+        left = len(minute.left)
+        late = 0
+        while minute.left:
+            score = minute.left.popleft()
+            is_late = self.now() >= minute.bar_start + 2 * M1
+            late += is_late
+            try:
+                acted = self._symbol(score, minute, positions.get(score.symbol), budget, is_late)
+            except Exception as exc:  # noqa: BLE001 - one symbol's bug never ends the loop
+                self._journal(STRATEGY_ERROR, {"symbol": score.symbol,
+                                               "error": type(exc).__name__, "detail": str(exc)})
+                acted = True  # it may have sent before it failed
+            if acted and busy(self.engine) is not None and minute.left:
+                if late:
+                    self._late(minute, late, left)
+                return False
+        if late:
+            self._late(minute, late, left)
+        self._journal(MODEL_MINUTE, {"bar_start": minute.bar_start.isoformat(),
+                                     "symbols": dict(sorted(minute.counts.items()))})
+        return True
+
+    def _late(self, minute: _Minute, late: int, left: int) -> None:
+        self._journal(SCORES_LATE, {"bar_start": minute.bar_start.isoformat(), "late": late,
+                                    "of": left})
+
+    def _symbol(self, score: Score, minute: _Minute, position: PositionView | None,
+                budget: Decimal | None, late: bool) -> bool:
+        """One symbol's decision, recorded when it is a held one or a crossing; True when it
+        went to the desk."""
+        assert self._decider is not None and self._day is not None
+        quote, previous = self.inbox.latest_and_previous(score.symbol)
+        crossed = score.symbol in self._decider.crossed
+        decision = self._decider.decide(score, quote, position,
+                                        SizingLimits.of(self.desk.in_force.risk), budget)
+        crossing = not crossed and score.symbol in self._decider.crossed
+        decisive = decision.decisive
+        minute.counts[str(decision.verdict) if decisive is None or decisive.passed
+                      else decisive.note or decisive.rule] += 1
+        if crossing:
+            self._journal(MODEL_CROSSING, {"symbol": score.symbol, "minute": score.minute},
+                          key=self._day)
+        if position is None and not crossing:
+            return False
+        if late:
+            self.desk.record_late(decision, bar_start=minute.bar_start, now=self.now())
+            return False
+        last = (self._last_bar(score.symbol, minute.bar_start)
+                if decision.verdict is Verdict.ENTER else None)
+        self.desk.on_decision(decision, bar_start=minute.bar_start, quote=quote, now=self.now(),
+                              last_bar=last, previous_quote=previous)
+        return True
+
+    def _last_bar(self, symbol: str, bar_start: datetime) -> Bar | None:
+        """The decision's own minute bar, the price collar's reference; None (the collar then
+        refuses the entry) when it cannot be read."""
+        try:
+            read = self.source.session_bars([symbol], bar_start, bar_start + M1, {})[symbol]
+        except (MarketDataError, BrokerError):
+            return None
+        return read.bars[-1] if read.bars else None

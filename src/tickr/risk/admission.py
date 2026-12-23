@@ -22,7 +22,7 @@ from tickr.risk.equity import effective_limit
 from tickr.risk.locks import check_streak, check_weekly
 from tickr.risk.sizing import check_size
 from tickr.risk.timers import TradingWindow, WindowKind, trading_windows, window_at
-from tickr.strategy.base import Decision, Verdict
+from tickr.strategy.base import MODEL_STRATEGY, Decision, Verdict
 from tickr.types import Bar, Quote, Tradability, TradabilityState
 
 C = AdmissionCause
@@ -95,7 +95,8 @@ class AdmissionLimits:
             broker_read_max_age_seconds=config.orders.broker_read_max_age_seconds,
             buying_power_max_age_seconds=risk.buying_power_max_age_seconds,
             session=session,
-            active_strategy=config.strategy.active,
+            active_strategy=(MODEL_STRATEGY if config.model.enabled
+                             else config.strategy.active),
             symbol_cooldown_minutes_after_loss=(
                 risk.symbol_cooldown_minutes_after_loss
                 if risk.symbol_cooldown_after_loss_enabled else None),
