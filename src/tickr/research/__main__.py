@@ -16,7 +16,6 @@ from pathlib import Path
 from tickr import config as bot_config
 from tickr.calendar import CalendarRefused, SessionCalendar
 from tickr.config import ConfigError
-from tickr.data.capture import CaptureError, read_captured_bars
 from tickr.replay.__main__ import platform_sizing, session_clock, strategy_factory
 from tickr.replay.bars import load_bars
 from tickr.replay.errors import ReplayError
@@ -207,16 +206,6 @@ def _bars(paths: Sequence[Path]) -> dict[str, tuple[Bar, ...]]:
 def _captured(what: str, paths: Sequence[Path], keys: frozenset[str]) -> None:
     """Refuse capture files (quotes, bars) holding a receipt in the sealed exam window."""
     refuse_sealed(what, days=capture_times(paths, keys))
-
-
-def _captured_bars(paths: Sequence[Path]) -> None:
-    """Refuse captured bar files holding a bar in the sealed exam window."""
-    for path in paths:
-        try:
-            read = read_captured_bars(path)
-        except CaptureError as exc:
-            raise ResearchError(str(exc)) from exc
-        refuse_sealed("--bars", days=[start for _, start in read.bars])
 
 
 def _fill_quality(args: argparse.Namespace) -> dict:

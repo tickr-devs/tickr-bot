@@ -119,10 +119,9 @@ def _decisions(tmp_path, days, name="decisions.jsonl"):
 
 def _capture(tmp_path, days):
     w = CaptureWriter(tmp_path / "cap", "massive")
-    paths = {"quotes": [], "bars": []}
+    paths = {"quotes": []}
     for day in days:
         t0 = datetime.combine(day, time(10), NY).astimezone(UTC)
-        w.bars([b for b in series("09:58", BARS[:2], day=day)], "massive", t0)
         w.on_quote(Quote("ABC", D("10.00"), D("10.02"), D(1), D(1), t0, t0))
         for kind in paths:
             paths[kind].append(str(tmp_path / "cap" / day.isoformat() / f"{kind}.jsonl"))
