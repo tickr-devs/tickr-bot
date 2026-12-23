@@ -25,6 +25,7 @@ def _copy(tmp_path: Path, text: str | None = None) -> Path:
     (tmp_path / "config").mkdir()
     target = tmp_path / "config" / "bot.toml"
     target.write_text(text if text is not None else BOT.read_text("utf-8"), "utf-8")
+    shutil.copy(ROOT / "config" / "settings_schema.toml", tmp_path / "config")
     return target
 
 
@@ -550,12 +551,58 @@ def _enabled_gated(tmp_path: Path) -> config.Config:
 
 
 def _authorize(cfg: config.Config, **overrides: str) -> None:
-    record = {"environment": cfg.environment_name, "config_digest": cfg.digest,
+    record = {"environment": cfg.environment_name,
+              "config_digest": config.config_digests(cfg).fixed,
               "approved_on": "2026-11-14", "statement": "I approve."}
     record.update(overrides)
     path = cfg.root / cfg.environment.authorization_file
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join(f'{k} = "{v}"\n' for k, v in record.items()), "utf-8")
+    path.write_text("revision = 1\n"
+                    + "".join(f'{k} = "{v}"\n' for k, v in record.items()), "utf-8")
+
+
+@pytest.mark.parametrize("revision", ["0", "-1", "true", '"1"', "1.0"])
+def test_gate_refuses_an_authorization_without_a_revision_number(tmp_path, revision):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    path = cfg.root / cfg.environment.authorization_file
+    path.write_text(path.read_text("utf-8").replace("revision = 1", f"revision = {revision}"),
+                    "utf-8")
+    assert _code(cfg) == "authorization_no_revision"
+
+
+def _changed(cfg: config.Config, old: str, new: str) -> config.Config:
+    path = cfg.root / "config" / "bot.toml"
+    text = path.read_text("utf-8")
+    assert text.count(old) == 1
+    path.write_text(text.replace(old, new), "utf-8")
+    return config.load(path)
+
+
+def test_an_authorization_outlives_only_changes_the_owner_makes_in_an_app(tmp_path):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    before = config.config_digests(cfg)
+    slots = _changed(cfg, f"max_open_positions = {cfg.risk.max_open_positions}",
+                     "max_open_positions = 1")
+    assert config.trading_gate(slots).open
+    after = config.config_digests(slots)
+    assert (after.fixed == before.fixed, after.limits == before.limits) == (True, False)
+    rest = _changed(slots, f"max_entry_rest_bars = {cfg.risk.max_entry_rest_bars}",
+                    f"max_entry_rest_bars = {cfg.risk.max_entry_rest_bars + 1}")
+    assert config.config_digests(rest) == after  # an app may change it, and it is no money limit
+    noted = _changed(rest, "\n[run]\n", "\n# a comment changes no value\n[run]\n")
+    assert config.config_digests(noted) == after
+    own = _changed(noted, f'data_dir = "{cfg.run.data_dir}"', 'data_dir = "elsewhere"')
+    assert config.config_digests(own).limits == after.limits
+    assert _code(own) == "authorization_digest_mismatch"
+
+
+def test_an_unreadable_settings_schema_closes_an_authorized_gate(tmp_path):
+    cfg = _enabled_gated(tmp_path)
+    _authorize(cfg)
+    lost = replace(cfg, api=replace(cfg.api, settings_schema_file="config/none.toml"))
+    assert _code(lost) == "authorization_not_checked"
 
 
 def test_gate_requires_authorization_file(tmp_path):
@@ -594,7 +641,7 @@ def test_gate_refuses_extra_fields(tmp_path):
     path.write_text(path.read_text("utf-8") + 'extra = "x"\n', "utf-8")
     assert not config.trading_gate(cfg).open
     assert gate_reason(config.trading_gate(cfg).cause).params == {
-        "keys": "approved_on, config_digest, environment, statement"}
+        "keys": "approved_on, config_digest, environment, revision, statement"}
 
 
 def test_source_never_names_environments():

@@ -876,6 +876,7 @@ def test_the_bots_grace_period_is_the_exit_timeout_from_config_only(config_path,
                         "TICKR_KEYS_OFF=true\n"
                         "TICKR_KEY_FILES=\n"
                         "TICKR_KEY_NAMES=\n"
+                        "TICKR_AUTHORIZATION_HOST=/srv/tickr/authorization\n"
                         f"TICKR_IMAGE={IMAGE}\n")
     compose = (ROOT / "ops" / "docker" / "compose.yaml").read_text("utf-8")
     # compose reads the rendered value and holds no number of its own.
@@ -1259,7 +1260,8 @@ COMPOSE_VALUES = {"TICKR_CONFIG_HOST": "/srv/tickr/etc/bot.toml",
                   "TICKR_KEYS_HANDOVER": "/run/tickr-keys/handover",
                   "TICKR_KEYS_REPORT": "/run/tickr-keys/report",
                   "TICKR_KEYS_OFF": "false",
-                  "TICKR_KEY_FILES": "", "TICKR_KEY_NAMES": ""}
+                  "TICKR_KEY_FILES": "", "TICKR_KEY_NAMES": "",
+                  "TICKR_AUTHORIZATION_HOST": "/srv/tickr/authorization"}
 
 
 def _compose_config(*args: str, **values: str) -> subprocess.CompletedProcess:

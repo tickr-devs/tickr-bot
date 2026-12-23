@@ -83,6 +83,14 @@ def test_keys_are_unique_and_a_strategy_has_no_sizing_of_its_own():
     assert not [k for _, k in keys if k.startswith("sizing.")]
 
 
+def test_the_dollar_settings_their_percents_and_the_position_count_are_money_limits():
+    assert {s.key for s in SETTINGS if s.money_limit} == {
+        s.key for s in SETTINGS if s.owner == schema.PLATFORM
+        and s.unit is schema.Unit.USD} | {
+            "risk.max_open_positions", "risk.planned_loss_percent",
+            "risk.position_notional_cap_percent", "risk.max_daily_loss_percent"}
+
+
 def test_rules_name_schema_keys_on_the_left_and_existing_keys_on_the_right():
     for rule in schema.RULES:
         assert rule.left in schema.settings_of(SETTINGS, rule.owner)

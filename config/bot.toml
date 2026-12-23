@@ -1542,6 +1542,10 @@ bot_exit_timeout_seconds = 120
 # today's; the largest is 292 MB, measured at 1.22 MB of memory per MB of file once parsed) plus its idle size, about
 # 0.8 GB; the rest stays for the bot and the watchdog. Read by runtime.systemd (render-systemd).
 api_memory_limit_mb = 1024
+# Host folder of the owner authorizations ([environments.*] authorization_file, written by `tickr
+# authorize-environment`), mounted read-only into the bot's jobs and the API at /app/authorization; Docker makes it,
+# empty and owned by root, when it is missing; read by render-systemd (limits.env TICKR_AUTHORIZATION_HOST).
+authorization_host_dir = "/srv/tickr/authorization"
 # Seconds after a forwarded SIGTERM before the supervisor alerts "bot did not stop" (must be below bot_exit_timeout_seconds); read by runtime.supervisor.
 stop_alert_after_seconds = 90
 # Preflight job start, server local time HH:MM, before bot_start_local, weekdays below; read by runtime.jobtimes when

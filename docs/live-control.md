@@ -91,8 +91,10 @@ One SQLite file, created owner-only (0600) before SQLite opens it; rollback jour
 
 ## Not yet done
 
-Wiring into the broker adapter and the engine, the owner-authorization writer, importing session
-floors from tickr-auth, config keys for intent lifetime and proof retention, and the API routes.
+Wiring into the broker adapter and the engine, importing session floors from tickr-auth, config keys
+for intent lifetime and proof retention, and the API routes. The owner authorization is written by
+`tickr authorize-environment` (`src/tickr/live/authorize.py`, `docs/deploy-server.md`); its
+`revision` field, which only rises, is the authorization revision of the authority.
 
 The wiring must settle, with tests:
 

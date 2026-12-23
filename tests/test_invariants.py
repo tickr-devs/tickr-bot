@@ -471,7 +471,7 @@ def gated_repo(tmp_path: Path, authorization: str | None) -> Path:
     if authorization is not None:
         path = cfg.root / cfg.environment.authorization_file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(authorization.replace("{digest}", cfg.digest)
+        path.write_text(authorization.replace("{digest}", config.config_digests(cfg).fixed)
                         .replace("{env}", cfg.environment_name), "utf-8")
     return bot_toml
 
@@ -479,9 +479,9 @@ def gated_repo(tmp_path: Path, authorization: str | None) -> Path:
 INVALID_AUTHORIZATIONS = {
     "missing": None,
     "stale-digest": ('environment = "{env}"\nconfig_digest = "' + "0" * 64 + '"\n'
-                     'approved_on = "2026-11-14"\nstatement = "I approve."\n'),
+                     'approved_on = "2026-11-14"\nstatement = "I approve."\nrevision = 1\n'),
     "other-environment": ('environment = "elsewhere"\nconfig_digest = "{digest}"\n'
-                          'approved_on = "2026-11-14"\nstatement = "I approve."\n'),
+                          'approved_on = "2026-11-14"\nstatement = "I approve."\nrevision = 1\n'),
     "not-toml": "this is not toml = = =",
 }
 

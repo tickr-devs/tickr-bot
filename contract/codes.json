@@ -430,6 +430,14 @@
     "keys"
    ]
   ],
+  "authorization_no_revision": [
+   []
+  ],
+  "authorization_not_checked": [
+   [
+    "cause"
+   ]
+  ],
   "authorization_not_toml": [
    []
   ],

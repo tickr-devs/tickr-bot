@@ -1237,6 +1237,36 @@ def _check_config(path: Path) -> int:
     return 1 if problems else 0
 
 
+def _authorize(args: argparse.Namespace) -> int:
+    """Shows what the record will name, and writes it only when the owner types the
+    environment's name (docs/deploy-server.md)."""
+    from tickr.live import authorize
+
+    cfg = config_module.load(args.config)
+    try:
+        found = authorize.draft(cfg, args.environment, datetime.now(UTC))
+        print(f"environment: {found.environment}")
+        print(f"broker key: ••••{found.key.key_last4} (generation {found.key.generation}) of the "
+              f"account {found.key.account_label}")
+        print(f"owner of the key: Tickr account {found.key.owner}")
+        print(f"most lost in a day: {cfg.risk.max_daily_loss_usd} USD, largest position: "
+              f"{cfg.risk.position_notional_cap_usd} USD (both can be changed in the app)")
+        print("This allows trading with real money once live trading is turned on.")
+        try:
+            typed = input(f"Type {found.environment} to authorize: ")
+        except EOFError:  # no terminal to type in (docker run without -it)
+            typed = ""
+        if typed.strip() != found.environment:
+            print("nothing was written")
+            return 1
+        authorize.write(found)
+    except authorize.AuthorizeRefused as exc:
+        print(f"refused: {exc}")
+        return 1
+    print(f"written: {found.path}, revision {found.revision}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tickr")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
@@ -1332,6 +1362,10 @@ def main(argv: list[str] | None = None) -> int:
                           "shares and orders the broker's traded account does not hold or know "
                           "(a paper account's reset) (docs/operations.md)")
     gone.add_argument("trade_ids", nargs="+", help="the open trades to close, e.g. t232")
+    authorize = sub.add_parser("authorize-environment", help="write the owner authorization of an "
+                               "environment that requires one, for the broker key and the "
+                               "configuration in place now (docs/deploy-server.md)")
+    authorize.add_argument("environment", help="the environment's name in [environments]")
     sub.add_parser("clear-stop", help="allow starts again after an operator stop-bot command")
     sub.add_parser("probe-news-delay", help="read-only, runs until Ctrl-C: polls Massive news, "
                    "Benzinga news and earnings and records each record's receipt time "
@@ -1394,6 +1428,8 @@ def main(argv: list[str] | None = None) -> int:
             return _resolve_order(args)
         if args.command == "close-gone":
             return _close_gone(args)
+        if args.command == "authorize-environment":
+            return _authorize(args)
         if args.command == "clear-stop":
             return _clear_stop(args.config)
         if args.command == "check-config":

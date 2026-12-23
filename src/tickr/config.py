@@ -16,12 +16,13 @@ import re
 import tomllib
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, get_type_hints
 
-from tickr import overrides
+from tickr import overrides, settings_schema
 
 HISTORY_ROUTE = "/trading/orders/historical-orders/list"
 SECONDS_PER_MINUTE = 60
@@ -610,6 +611,7 @@ class RuntimeConfig:
     supervisor_poll_seconds: Decimal
     bot_exit_timeout_seconds: int
     api_memory_limit_mb: int
+    authorization_host_dir: str
     stop_alert_after_seconds: int
     preflight_start_local: str
     bot_start_local: str
@@ -818,6 +820,7 @@ class Config:
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
     root: Path
     digest: str
+    text: bytes = field(repr=False)  # what `digest` is the SHA-256 of
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
     renamed_keys: tuple[str, ...] = ()
 
@@ -1578,6 +1581,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         brokers=brokers,
         root=root_of(path, root),
         digest=hashlib.sha256(raw_bytes).hexdigest(),
+        text=raw_bytes,
         renamed_keys=tuple(renamed),
     )
 
@@ -1721,6 +1725,67 @@ class GateResult:
     cause: str
 
 
+@dataclass(frozen=True)
+class ConfigDigests:
+    """Two SHA-256 fingerprints of the values of a configuration (comments do not count), split by
+    who may change them while live trading is on."""
+
+    # Every value no app can change, without the name of the running environment: what an owner
+    # authorization is for.
+    fixed: str
+    # The money limits (settings_schema `money_limit`) in force: what live trading is on with.
+    limits: str
+
+
+def config_digests(config: Config) -> ConfigDigests:
+    """Raises SchemaUnreadable when the settings schema, which says who may change what, is
+    unusable."""
+    try:
+        fixed, limits = _config_values(config.text, config.root / config.api.settings_schema_file)
+        # The values in force, not the text's: a running bot adopts a tightened limit
+        # (runtime/liveprotection.py).
+        return ConfigDigests(fixed, _values_digest(
+            {key: getattr(config.risk, key.removeprefix(RISK_PREFIX)) for key in limits}))
+    except (OSError, ValueError) as exc:
+        raise SchemaUnreadable(f"settings schema unreadable: {type(exc).__name__}") from exc
+
+
+class SchemaUnreadable(ConfigError):
+    """The settings schema cannot be read; `cause` holds no path and no text of the file."""
+
+    @property
+    def cause(self) -> str:
+        return str(self)
+
+
+RISK_PREFIX = "risk."  # every money limit is a [risk] key
+RUN_ENVIRONMENT = "run.environment"  # the record names its environment in a field of its own
+
+
+@lru_cache(maxsize=1)  # the running bot asks at every send, about one text
+def _config_values(text: bytes, schema_file: Path) -> tuple[str, tuple[str, ...]]:
+    """The digest of the values no app can change, and the keys of the money limits."""
+    values = settings_schema.flatten(tomllib.loads(text.decode("utf-8"), parse_float=Decimal))
+    owners = settings_schema.settings_of(settings_schema.load(schema_file),
+                                         settings_schema.PLATFORM)
+    limits = tuple(k for k, s in owners.items() if s.money_limit)
+    if other := [k for k in limits if not k.startswith(RISK_PREFIX)]:
+        raise ValueError(f"money limits outside [risk]: {', '.join(other)}")
+    return _values_digest({k: v for k, v in values.items()
+                           if k not in owners and k != RUN_ENVIRONMENT}), limits
+
+
+def _values_digest(values: Mapping[str, object]) -> str:
+    text = "\n".join(f"{key} = {values[key]!r}" for key in sorted(values))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# Fields of an owner authorization file, and those that bind it to a committed broker key.
+AUTHORIZATION_FIELDS = frozenset({"environment", "config_digest", "approved_on", "statement",
+                                  "revision"})
+AUTHORIZATION_KEY_FIELDS = frozenset({"owner", "account_digest", "generation"})
+
+
 def _authorization_valid(config: Config, env: EnvironmentConfig,
                          key: Mapping[str, object] | None) -> GateResult:
     """`key`: what the record must say of the broker key; None = keys are not committed here."""
@@ -1733,15 +1798,21 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
         record = tomllib.loads(path.read_text("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return GateResult(False, "owner authorization file is not valid TOML")
-    required = {"environment", "config_digest", "approved_on", "statement"}
+    required = AUTHORIZATION_FIELDS
     if key is not None:  # bound to the committed key: a new key or account voids it
-        required |= {"owner", "account_digest", "generation"}
+        required |= AUTHORIZATION_KEY_FIELDS
     if set(record) != required:
         return GateResult(False, "owner authorization file must have exactly: " + ", ".join(
             sorted(required)))
     if record["environment"] != config.environment_name:
         return GateResult(False, "owner authorization is for another environment")
-    if record["config_digest"] != config.digest:
+    if type(record["revision"]) is not int or record["revision"] < 1:
+        return GateResult(False, "owner authorization has no revision number")
+    try:
+        digest = config_digests(config).fixed
+    except ConfigError as exc:
+        return GateResult(False, f"owner authorization cannot be checked: {exc}")
+    if record["config_digest"] != digest:
         return GateResult(False, "owner authorization does not match the current config digest")
     if key is not None and (type(record["generation"]) is not int  # TOML true == 1
                             or any(record[name] != value for name, value in key.items())):
@@ -1782,7 +1853,8 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
     return env
 
 
-def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
+def trading_gate(config: Config, *, protective: bool = False,
+                 started_now: bool = False) -> GateResult:
     """The single decision whether this process may send trading requests. The broker adapter
     checks it before every send (place, cancel, stop replace).
 
@@ -1790,16 +1862,19 @@ def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
     cancel). The broker key state can close the gate during a session, and a position the bot
     holds then still needs its stop and its exit, so such a send needs only the key this process
     was started with, not taken out by the owner (`_protective_key`). Everything else that
-    closes the gate closes it for these sends too."""
+    closes the gate closes it for these sends too.
+
+    `started_now`: the answer for a bot started now, asked by a process that runs no broker key
+    (the API, for GET /readiness): the committed key stands for the one it would run. Never
+    asked before a send."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
     key: dict[str, object] | None = None
     if env.credential_state_file:
-        read = credential_state(config, env)
+        read = (committed_key if started_now else credential_state)(config, env)
         if isinstance(read, CredentialState):
-            key = {"owner": read.owner, "account_digest": read.account_digest,
-                   "generation": read.generation}
+            key = read.bound
         else:
             running = _protective_key(config, env) if protective else None
             if running is None:
@@ -1814,6 +1889,7 @@ CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state 
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
                                    "issued", "account_digest", "key_last4", "account_label",
                                    "pending", "changing_since"})
+SHOWN_OF_KEY = ("key_last4", "account_label")
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 
@@ -1824,12 +1900,35 @@ class CredentialState:
     owner: str
     generation: int
     account_digest: str
+    key_last4: str  # what may be shown of the key
+    account_label: str  # the account's number, masked
+
+    @property
+    def bound(self) -> dict[str, object]:
+        """What an owner authorization must say of this key (AUTHORIZATION_KEY_FIELDS)."""
+        return {"owner": self.owner, "account_digest": self.account_digest,
+                "generation": self.generation}
 
 
 def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
     """The committed key, or the closed gate that says why entries cannot use it: the file is
     missing or malformed, a change is pending, no key is connected, or this process runs another
     generation than the committed one (a restart is pending). Never guessed."""
+    key = committed_key(config, env)
+    if isinstance(key, GateResult):
+        return key
+    running = os.environ.get(env.generation_variable)
+    if running is None:
+        return GateResult(False, f"broker key generation variable {env.generation_variable} is "
+                                 "not set")
+    if not (running.isascii() and running.isdigit()) or int(running) != key.generation:
+        return GateResult(False, f"restart pending: broker key generation {key.generation} is "
+                                 "committed, this process runs another")
+    return key
+
+
+def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | GateResult:
+    """`credential_state` without the question which key this process runs."""
     path = Path(env.credential_state_file)
     try:
         record = json.loads(path.read_text("utf-8"))
@@ -1854,16 +1953,10 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
     if generation == 0:
         return GateResult(False, "no broker key is connected")
     if not isinstance(owner, str) or not owner or not isinstance(digest, str) \
-            or not ACCOUNT_DIGEST.match(digest):
+            or not ACCOUNT_DIGEST.match(digest) \
+            or not all(isinstance(record[shown], str) and record[shown] for shown in SHOWN_OF_KEY):
         return GateResult(False, "broker credential state is malformed")
-    running = os.environ.get(env.generation_variable)
-    if running is None:
-        return GateResult(False, f"broker key generation variable {env.generation_variable} is "
-                                 "not set")
-    if not (running.isascii() and running.isdigit()) or int(running) != generation:
-        return GateResult(False, f"restart pending: broker key generation {generation} is "
-                                 "committed, this process runs another")
-    return CredentialState(owner, generation, digest)
+    return CredentialState(owner, generation, digest, *(record[shown] for shown in SHOWN_OF_KEY))
 
 
 REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once
