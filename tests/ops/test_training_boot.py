@@ -557,10 +557,20 @@ def test_an_unreadable_run_tag_ends_the_machine_before_any_admission(tmp_path):
 
 @pytest.mark.parametrize("run", [
     "Models/Train/66abbd33/run/p1", "Models/Exit/66abbd3/run/p1", "Models/Exit/66abbd33/run/P1",
-    "Models/Exit/66abbd33/run/p1/../x",
+    "Models/Exit/66abbd33/run/p1/../x", "Models/Exit/66abbd33/run/p1\nx",
+    "x\nModels/Exit/66abbd33/run/p1",
+    "l1/search/66abbd3/run/p1", "jobs/j",
 ])
-def test_a_run_tag_of_another_shape_keeps_the_group_controls(tmp_path, run):
+def test_a_run_tag_of_another_shape_ends_the_machine_before_any_admission(tmp_path, run):
     r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
                    curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest(), run=run))
+    assert not (tmp_path / "work/ran").exists() and _own_end_only(read)
+    assert read("cause").split(" ", 1)[1].startswith("boot-mismatch the tickr:run tag is neither")
+    assert "until" not in read("calls") and "s3 cp s3://b/scripts/" not in read("calls")
+
+
+def test_a_run_of_the_earlier_layout_keeps_the_group_controls(tmp_path):
+    r, read = _run(tmp_path, scripts={f"job-{TOKEN}.sh": RAN}, dispatch_boot="required",
+                   curl=_imds_tags(TOKEN, hashlib.md5(RAN.encode()).hexdigest(), run=OLD_RUN))
     assert (tmp_path / "work/ran").exists()
     assert "s3 cp s3://b/jobs/j/until -" in read("calls") and "/ctl/" not in read("calls")

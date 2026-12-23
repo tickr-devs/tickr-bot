@@ -39,7 +39,8 @@ echo "bucket=${bucket}" > /work/README
 # The wrapper runs it only while s3://${bucket}/jobs/${job}/until holds a future Unix time
 # (written after the owner's yes on a named sum) and no jobs/${job}/done exists (for a pilot
 # machine of a run under Models/Entry/ or Models/Exit/: that run's <run>/ctl/until and done).
-# Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt, written
+# Why the wrapper stopped a machine's job is in jobs/${job}/stop-<instance id>.txt (for a run under
+# Models/: <run>/ctl/stop-<instance id>.txt), written
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
 # job-stopped (the job wrote /work/STOP itself), failure-limit, boot-mismatch (a dispatch's own
@@ -155,10 +156,11 @@ spot_notice() {
   notice=$(imds spot/instance-action)
 }
 # A pilot machine's controls: its tickr:run tag, read before any admission. A run under
-# Models/{Entry,Exit}/<8 hex>/run/<tag> keeps its until and done under <run>/ctl; a tag of any other
-# shape keeps the group's controls (the runs under l1/search/ that the launcher of their time
-# started). A run tag that cannot be read is retried, then the machine ends itself: it never
-# falls back to the group's controls, which may belong to another run.
+# Models/{Entry,Exit}/<8 hex>/run/<tag> keeps its until, done and stop records under <run>/ctl; a
+# run under l1/search/<8 hex>/run/<tag> (the launcher of that layout) keeps the group's controls.
+# The whole tag must have one of these two shapes. A tag of any other shape, or one that cannot be
+# read after its retries, ends the machine: it never falls back to the group's controls, which may
+# belong to another run.
 if [ "${dispatch_boot}" = required ]; then
   run=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -167,9 +169,13 @@ if [ "${dispatch_boot}" = required ]; then
     sleep 3
   done
   [ -n "$run" ] || { record_stop boot-mismatch "no tickr:run tag from the metadata service"; shutdown -h now; exit 0; }
-  if printf '%s\n' "$run" | grep -qxE 'Models/(Entry|Exit)/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*'; then
+  if [[ "$run" =~ ^Models/(Entry|Exit)/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*$ ]]; then
     K=$run/ctl
     M=s3://${bucket}/$K
+  elif ! [[ "$run" =~ ^l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*$ ]]; then
+    record_stop boot-mismatch "the tickr:run tag is neither Models/{Entry,Exit}/<8 hex>/run/<tag> nor l1/search/<8 hex>/run/<tag>"
+    shutdown -h now
+    exit 0
   fi
 fi
 # Before the job starts: an unknown deadline is waited out the same way, one check a minute.
