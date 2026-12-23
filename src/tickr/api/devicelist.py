@@ -10,16 +10,26 @@ The list holds the sign-ins of the caller's own account only. Each row has an op
 of the sign-in's refresh family, so the list never shows a device name, a token digest or the
 family itself; DELETE /devices names a row by that id. No address and no place is kept or shown
 here.
+
+Signing devices out has its own budget per calling sign-in (`SignOutBudget`): one sign-in, a
+stolen one too, cannot send DELETE /devices without bound, and spending its budget never blocks
+the account's other devices from signing it out.
 """
 
 from __future__ import annotations
 
 import hashlib
+import math
 import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from tickr.api import devices
+from tickr.api.authlimit import MIN_RETRY_AFTER_SECONDS
 from tickr.api.contract import DevicesV1, DeviceV1
 
 # The apps' own headers, sent on the sign-in and refresh routes only (their docs/api.md
@@ -125,3 +135,34 @@ def names(mine: Mine, wanted: str | None, caller: str) -> tuple[str, ...] | None
         return tuple(name for name, _ in mine.rows if name != caller)
     found = tuple(name for name, session in mine.rows if row_id(session) == wanted)
     return found or None
+
+
+class SignOutBudget:
+    """At most `limit` DELETE /devices calls per sign-in (its refresh family) in any
+    `window_seconds`, in memory and shared by both listeners. `take` counts a call before it acts,
+    whatever its answer (204, 404 or 409), so probing ids spends the budget too; a sign-in over it
+    is refused until its oldest counted call leaves the window. Memory: one entry per sign-in that
+    called within the window."""
+
+    def __init__(self, limit: int, window_seconds: int,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self._limit = limit
+        self._window = window_seconds
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._calls: dict[str, deque[float]] = {}
+
+    def take(self, caller: str) -> int | None:
+        """Count one call of `caller`: None when it may go ahead, else the whole seconds (at
+        least one) until it may."""
+        with self._lock:
+            now = self._clock()
+            for other in [a for a, calls in self._calls.items() if calls[-1] <= now - self._window]:
+                del self._calls[other]  # every call of that sign-in has left the window
+            calls = self._calls.setdefault(caller, deque())
+            while calls and calls[0] <= now - self._window:
+                calls.popleft()
+            if len(calls) >= self._limit:
+                return max(MIN_RETRY_AFTER_SECONDS, math.ceil(calls[0] + self._window - now))
+            calls.append(now)
+            return None

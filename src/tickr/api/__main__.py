@@ -25,7 +25,7 @@ While the feed has not started GET /chart answers 503 "starting"; while it is of
 cause.
 
 At its start `serve` checks which credential variables it holds (names only): any at all (its
-container gets none) raise the `api-credentials-unexpected` alert (the alerts feed file) and a
+container gets none) raise the `api-credentials-unexpected` alert (the feed file; relayed) and a
 line in its log naming them; the API still serves. Its compose service is then stale or edited:
 deploy the release's compose.yaml again (docs/deploy-server.md).
 """
@@ -101,8 +101,8 @@ def unexpected_credentials(cfg: config_module.Config,
 
 
 def _api_notifier(cfg: config_module.Config) -> Notifier | None:
-    """The alerts feed file only: the API runs without any credential variable, so it has no
-    Telegram token or chat id (the alert is also a line in api.log and on stderr)."""
+    """The alerts feed file only (the watchdog relays it): the API holds no credential variable, so
+    no Telegram token or chat id (the alert is also a line in api.log and on stderr)."""
     return Channels((), ((FEED, FeedNotifier(feed_path(cfg.root, cfg.run.data_dir, cfg.alerts))),))
 
 

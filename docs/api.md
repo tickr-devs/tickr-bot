@@ -217,7 +217,10 @@ address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devi
 one but the caller, each exactly as `DELETE /session` would (sockets closed, push tokens dropped,
 `device-session` alert), in one registry write, `204`. `404` for an id the account does not have,
 `409` for the caller's own row (use `DELETE /session`) or a caller that is not a bound sign-in,
-`400` for any other query. The apps send it as plain HTTP with the bearer token, like `DELETE
+`400` for any other query, `429 sign_out_rate_limited` with `Retry-After` once the calling sign-in made
+`[api] device_sign_out_limit` such calls (whatever their answers) within
+`device_sign_out_window_seconds`; each sign-in has its own budget, so the account's other devices
+can always sign a busy one out. The apps send it as plain HTTP with the bearer token, like `DELETE
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
@@ -248,8 +251,8 @@ Turning sign-in on: tickr.bot's grant key (RSA 3072, RS256) is shipped at `remot
 `https://tickr.bot/api/app/grant-key.pem` (there is no JWKS); `tests/api/test_signin.py` checks
 that its RFC 7638 thumbprint is the `kid` of tickr.bot's grants. A new key on the site means a new
 file here, its thumbprint in that test, and a restart. Make sure the watchdog runs:
-it relays every `device-session` and `auth-authority` alert from the alerts feed to Telegram (the API holds no
-credential variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
+it relays every alert the API raises from the alerts feed to Telegram (the API holds no credential
+variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
 account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
 is read from the checkout the running code is loaded from (`tickr.version.CODE_ROOT`, `/app` in the
 release image, which carries `config/`), never from the data root, so it ships with the code of
@@ -488,6 +491,7 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 `too_many_pending` 429,
 `auth_rate_limited` 429 with `Retry-After` (remote port: too many failed authentications from this address, see
 "Failed authentication limit"),
+`sign_out_rate_limited` 429 with `Retry-After` (too many `DELETE /devices` calls from this sign-in, see "The device list" under "Remote access"),
 `conflict` 409 (an `Idempotency-Key` already used for another command; a Lab replay that cannot
 start now; an alert routing write refused),
 `app_update_required` 409 (remote port: the app build is older than the oldest this bot serves, see
