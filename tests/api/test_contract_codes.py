@@ -20,7 +20,7 @@ from tickr.api import reasons
 from tickr.api.contract import OWN_TRADE_OPEN, UNKNOWN_CAUSE, BotState, NotReachedCause, RefusalCode
 from tickr.data.discovery import Cause
 from tickr.engine.core import Fence
-from tickr.risk.causes import AdmissionCause
+from tickr.risk.causes import SYMBOL_COOLDOWN, AdmissionCause
 from tickr.runtime.live_activity import BOT_ANSWERING, BOT_SILENT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -107,7 +107,8 @@ def document() -> dict:
         "spike_rules": sorted(rules),
         "not_reached_causes": sorted(c.value for c in NotReachedCause),
         "entry_block_causes": sorted(causes | not_running | {OWN_TRADE_OPEN}),
-        "admission_causes": sorted(AdmissionCause.__members__),
+        # With the retired cause: the apps keep its words for the days that recorded it.
+        "admission_causes": sorted({*AdmissionCause.__members__, SYMBOL_COOLDOWN}),
         # UNKNOWN (a cause the API cannot read exactly) has no words on purpose: the apps show
         # "Other reason" for it, as for a code from a newer bot.
         "refusal_codes": sorted({code.value for code in RefusalCode} - {UNKNOWN_CAUSE}),
@@ -130,4 +131,4 @@ def test_codes_file_is_current():
 
 
 def test_every_refusal_reason_is_an_admission_cause():
-    assert set(document()["refusal_reasons"]) <= AdmissionCause.__members__.keys()
+    assert set(document()["refusal_reasons"]) <= set(document()["admission_causes"])

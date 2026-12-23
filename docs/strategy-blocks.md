@@ -27,5 +27,4 @@ platform's proof that the bars hold the whole session from the regular open
 than asked). A missing 09:30 bar is not a refusal: minutes without trades have no bar, about
 one thin stock in ten has none at 09:30, and every block counts time by
 the clock, not by bars. Any `[[exit]]` block firing answers EXIT. The
-platform's rules still apply on top: slots, daily loss ceiling, symbol pause after a loss,
-last entry time, session flatten, a broker stop for every position.
+platform's rules still apply on top: slots, daily loss ceiling, last entry time, session flatten, a broker stop for every position.

@@ -3,8 +3,7 @@
 A made-up trading day, so every screen of the macOS and iOS apps can be looked at with full data
 and live events (open position with its stop, wins and losses, daily room near the ceiling in
 the morning, decisions and their
-checks, skipped signals for "Not taken" (ZNTH's re-breakout inside its cooldown after a loss is
-refused, with the cooldown's `until`), the Overview's live flow and "Watching closely", observers
+checks, skipped signals for "Not taken", the Overview's live flow and "Watching closely", observers
 with their simulated day results, account, past days for the day picker, performance in R over
 the demo sessions, minute bars).
 
@@ -131,9 +130,9 @@ nothing else changes, the bot is the real one. One cycle, in minutes from its st
 | --- | --- | --- |
 | 0-5 | `win` breaks out, alone for three bars | ENTER in minute 1-3: entry sent, filled, broker stop placed and verified; flow stages advance, position appears |
 | 3-5 | `busy` breaks out | ENTER refused `POSITION_LIMIT_REACHED` (the one place is taken): refused tray, "Not taken" |
-| 3-5 | `cooldown` (last cycle's `loss` symbol) wins its loss back fast | a fast mover: mostly past the strategy's price window, so watched and not chased; refused for the taken place when it fits |
+| 3-5 | `rebound` (last cycle's `loss` symbol) wins its loss back fast | a fast mover: mostly past the strategy's price window, so watched and not chased; refused for the taken place when it fits |
 | 5:05 | flatten (everything) | operator command toast, exit `operator-flatten` with a win, day result and curve move |
-| 5-6 | `win`, `busy`, `cooldown` fall back | nothing to buy: their recent highs stay above the price |
+| 5-6 | `win`, `busy`, `rebound` fall back | nothing to buy: their recent highs stay above the price |
 | 5-8 | `loss` breaks out, alone for three bars; collapses at 8-9 | entry, fill, stop verified, then `stopped-out`: a loss, daily room shrinks |
 | 7-9 | `blocked` breaks out, falls at 9-10 | refused `ENTRY_STOP_SET` (sometimes `POSITION_LIMIT_REACHED` first, while `loss` is held) |
 | 8:10 / 9:50 | entry-stop on / off | entries pill and entry block change, command toasts |
@@ -143,7 +142,7 @@ reconciliation every 10 s (account and reconcile ages), the observer decides on 
 
 The bot holds one position, and the cycle is written for who gets that one place. It plays the
 same on every run and every date: the noise is fixed by `[market] texture_seed`. Whether the
-cycle works still depends on that draw (another seed can let a "cooldown" symbol take the place
+cycle works still depends on that draw (another seed can let a "rebound" symbol take the place
 of "loss"), so the live-loop test and the CI fixture build check the seed in use. The rules are in
 the comment above `[live] roles` in `config/demo.toml`: only the symbol meant to be bought rises
 while the place is free; it rises at the pace the strategy's entry window takes; no leg is so fast

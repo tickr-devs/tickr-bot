@@ -22,9 +22,12 @@ import stat
 import uuid
 from dataclasses import astuple, dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from tickr.broker.enrollment import one_line
-from tickr.broker.keystore import StoredKey
+
+if TYPE_CHECKING:  # the watchdog reads the handover and must start without the crypto package
+    from tickr.broker.keystore import StoredKey
 
 FILE_MODE = 0o640  # the worker writes, the bot's group reads
 OTHERS = 0o007  # permission bits of everyone else
@@ -53,8 +56,8 @@ class Names:
 
 
 def handed(folder: Path, environment: str, generation_name: str) -> int | None:
-    """The generation of the key the bot's next start would load; None: no key, or not known. The
-    lines with the key itself are passed over."""
+    """The generation of the key the bot's next start would load; 0: no key; None: not known.
+    The lines with the key itself are passed over."""
     try:
         with open(folder / f"{environment}.env", encoding="ascii") as lines:
             for line in lines:
@@ -62,6 +65,8 @@ def handed(folder: Path, environment: str, generation_name: str) -> int | None:
                 if name == generation_name:
                     number = value.strip("'")
                     return int(number) if number.isdigit() else None
+    except FileNotFoundError:
+        return 0
     except (OSError, UnicodeDecodeError):
         pass
     return None

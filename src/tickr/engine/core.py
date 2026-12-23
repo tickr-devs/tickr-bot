@@ -429,6 +429,15 @@ def order_from_row(row: Any) -> OrderRow:
     )
 
 
+def live_orders_in(store: Store) -> list[OrderRow]:
+    """The live orders (`OrderRow.live`) of a database, in send order; also for a read-only one."""
+    rows = store.query(
+        f"SELECT * FROM orders WHERE send_state IN ({marks(_LIVE_SEND)}) "
+        f"AND (broker_state IS NULL OR broker_state IN ({marks(_NOT_TERMINAL)})) "
+        "AND operator_resolved_at IS NULL ORDER BY rowid", (*_LIVE_SEND, *_NOT_TERMINAL))
+    return [order_from_row(r) for r in rows]
+
+
 def trade_from_row(row: Any) -> TradeRow:
     return TradeRow(
         trade_id=row["trade_id"], symbol=row["symbol"], state=TradeState(row["state"]),
@@ -1133,11 +1142,7 @@ class Engine:
         order. The loop's reads go through here, not `orders()`, so a step reads what today's
         work holds open and never the closed history (backlog T17): the states are indexed
         and finished orders are never decoded."""
-        rows = self.store.query(
-            f"SELECT * FROM orders WHERE send_state IN ({marks(_LIVE_SEND)}) "
-            f"AND (broker_state IS NULL OR broker_state IN ({marks(_NOT_TERMINAL)})) "
-            "AND operator_resolved_at IS NULL ORDER BY rowid", (*_LIVE_SEND, *_NOT_TERMINAL))
-        return [order_from_row(r) for r in rows]
+        return live_orders_in(self.store)
 
     def orders_by_id(self, client_order_ids: Iterable[str]) -> dict[str, OrderRow]:
         """Our records of these client order ids, whatever their age (a broker row of an

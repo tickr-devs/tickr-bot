@@ -1,5 +1,5 @@
 """More rehearsals through the real `tickr run`: partial fills, the exit teardown and its
-cancel-vs-fill races, the daily ceiling over a day with a win, the per-symbol pause, the
+cancel-vs-fill races, the daily ceiling over a day with a win, the next signal after a loss, the
 unprotected-position safeguard and a partial entry at the end of the day. Restarts are in
 test_scenarios_restarts.py, odd broker answers in test_scenarios_broker.py.
 
@@ -198,42 +198,24 @@ def test_a_win_offsets_losses_then_trades_shrink_and_stop_at_the_ceiling(tmp_pat
     records_agree(r, ex)
 
 
-# --- the per-symbol pause after a loss ---------------------------------------------------------
+# --- after a loss ------------------------------------------------------------------------------
 
 
-def test_a_symbol_pauses_30_minutes_after_a_loss_others_trade_on(tmp_path, monkeypatch):
-    """AAA is stopped out at 09:50, then runs up again all morning. Its signals are refused for
-    30 minutes (also across a bot restart) while BBB is bought and stopped out meanwhile; the
-    first AAA signal after the pause is taken."""
+def test_a_symbol_stopped_out_is_bought_again_on_its_next_signal(tmp_path, monkeypatch):
+    """AAA is stopped out at 09:50, then runs up again: the first ENTER after the loss is taken."""
     r = Rehearsal(tmp_path, monkeypatch, start="09:43")
     ex = scripted(r)
     add(r, "AAA", "20", breakout("09:30", "09:45", "24.50"), ("09:50", "09:51", D(21), HOT),
         ("09:52", "10:30", D("32.40"), HOT))
-    add(r, "BBB", "20", breakout("09:49", "10:04", "24.50"), ("10:08", "10:09", D(21), HOT))
-    assert r.run_until("10:12") == 0
     assert r.run_until("10:22") == 0
 
-    first, bbb, again = r.trades()
-    assert (first["symbol"], first["close_cause"]) == ("AAA", "stopped-out")
-    assert (bbb["symbol"], bbb["close_cause"]) == ("BBB", "stopped-out")
-    assert again["symbol"] == "AAA"
+    first, again = r.trades()
+    assert (first["symbol"], first["close_cause"], again["symbol"]) == ("AAA", "stopped-out", "AAA")
     loss_at = datetime.fromisoformat(first["closed_at"])
-    pause = timedelta(minutes=r.config.risk.symbol_cooldown_minutes_after_loss)
-    aaa = [d for d in r.decisions() if d["symbol"] == "AAA" and d["verdict"] == "ENTER"
-           and datetime.fromisoformat(d["time"]) > loss_at]
-    paused = [d for d in aaa if d["refusal_cause"]
-              and d["refusal_cause"].startswith("SYMBOL_COOLDOWN")]
-    # Refused at about +10 minutes, while nothing else was held, and on after the restart.
-    assert any(datetime.fromisoformat(d["time"]) - loss_at <= timedelta(minutes=10)
-               for d in paused)
-    assert any(datetime.fromisoformat(d["time"]) > datetime.fromisoformat(bbb["closed_at"])
-               for d in paused)
-    assert all(datetime.fromisoformat(d["time"]) < loss_at + pause for d in paused)
-    taken = [d for d in aaa if d["admission"] == "taken"]
-    assert len(taken) == 1 and datetime.fromisoformat(taken[0]["time"]) >= loss_at + pause
-    assert datetime.fromisoformat(again["opened_at"]) - (loss_at + pause) < timedelta(minutes=1)
-    # BBB was bought while AAA paused: the pause is per symbol.
-    assert loss_at < datetime.fromisoformat(bbb["opened_at"]) < loss_at + pause
+    signals = [d for d in r.decisions() if d["verdict"] == "ENTER"
+               and datetime.fromisoformat(d["time"]) > loss_at]
+    assert signals[0]["admission"] == "taken"
+    assert datetime.fromisoformat(again["opened_at"]) - loss_at < timedelta(minutes=30)
     assert len(ex.of("AAA", OrderType.LIMIT)) == 2
 
 

@@ -80,14 +80,12 @@ def small(scenario_path: Path):
     full = load(scenario_path)
     breakout = SymbolPlan("AAA", D(20), D(3000), ScreenerKind.GAINERS, (
         ("09:30", "09:45", D("24.50"), HOT), ("10:30", "10:32", D(21), HOT)))
-    # Today AAA breaks out again inside its 30-minute pause after the stop-out: refused.
-    again = replace(breakout, legs=(*breakout.legs, ("10:36", "10:52", D("24.80"), HOT)))
     held = SymbolPlan("BBB", D(30), D(3000), ScreenerKind.GAINERS, (
         ("10:40", "10:55", D("34.50"), HOT),))
     # Breaks out while BBB is held: admission refuses it (one position at a time).
     late = SymbolPlan("CCC", D(40), D(3000), ScreenerKind.GAINERS, (
         ("11:05", "11:20", D("46.00"), HOT),))
-    return replace(full, past=((breakout,),), today=(again, held, late), clock="11:30",
+    return replace(full, past=((breakout,),), today=(breakout, held, late), clock="11:30",
                    texture=Texture(*(D(0),) * 6, 1),
                    commands=(DemoCommand("10:35", api.CommandKind.ENTRY_STOP_ON, None),
                              DemoCommand("10:38", api.CommandKind.ENTRY_STOP_OFF, None)))
@@ -336,20 +334,12 @@ def test_demo_day_runs_the_real_bot_and_the_api_serves_it(tmp_path):
         skipped = _get(server, "/skipped")
         assert skipped["day"] == FRIDAY.isoformat()
         assert skipped["signals"] and {(s["symbol"], s["admission"])
-                                       for s in skipped["signals"]} == {("AAA", "refused"),
-                                                                        ("CCC", "refused")}
+                                       for s in skipped["signals"]} == {("CCC", "refused")}
         assert all(s["refusal"] and s["entry_price"] for s in skipped["signals"])
         # Each skipped signal has its prices after and its simulated what-if.
         assert all(s["prices_after"][0]["price"] and s["what_if"]["result_gross_usd"]
                    and s["what_if"]["cause"] is None for s in skipped["signals"])
-        assert {s["refusal"]["code"] for s in skipped["signals"]} == {
-            "SYMBOL_COOLDOWN", "POSITION_LIMIT_REACHED"}
-        # The cooldown refusal carries its times: 30 minutes from AAA's stop-out.
-        cooldown = next(s["refusal"] for s in skipped["signals"]
-                        if s["refusal"]["code"] == "SYMBOL_COOLDOWN")
-        since, until = api.parse_time(cooldown["since"]), api.parse_time(cooldown["until"])
-        assert (until - since).total_seconds() == cfg.risk.symbol_cooldown_minutes_after_loss * 60
-        assert since == day_trade.closed_at.replace(microsecond=since.microsecond)
+        assert {s["refusal"]["code"] for s in skipped["signals"]} == {"POSITION_LIMIT_REACHED"}
         # The Overview's live flow and "Watching closely".
         flow = _get(server, "/flow")
         assert {c["symbol"] for c in flow["chips"]} == {"AAA", "BBB", "CCC"}
@@ -596,7 +586,7 @@ def test_bad_live_loop_is_refused(tmp_path, old, new, cause):
 
 
 def test_a_loop_symbol_moving_again_before_its_leg_ends_is_refused(tmp_path):
-    # FYRE is the "loss" symbol of the first cycle and must not also be its "cooldown" symbol.
+    # FYRE is the "loss" symbol of the first cycle and must not also be its "rebound" symbol.
     with pytest.raises(ScenarioError, match="FYRE.*before its leg"):
         load(_loop_file(tmp_path, 'symbols = ["MVLD", "FYRE"', 'symbols = ["FYRE", "FYRE"'))
 

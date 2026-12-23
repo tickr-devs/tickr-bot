@@ -36,11 +36,11 @@ def test_without_the_file_the_config_is_the_shipped_one_byte_for_byte(tmp_path):
 def test_the_values_stand_over_the_file_and_the_digest_covers_both(owner, tmp_path):
     owner.write_text(overrides.text_of({
         SLOTS: "7", QUOTE_AGE: "4.50",
-        "risk.symbol_cooldown_after_loss_enabled": "false"}), "utf-8")
+        "session.premarket_enabled": "false"}), "utf-8")
     cfg = config.load(BOT, tmp_path)
     assert cfg.risk.max_open_positions == 7
     assert cfg.risk.max_quote_age_seconds == Decimal("4.5")
-    assert cfg.risk.symbol_cooldown_after_loss_enabled is False
+    assert cfg.session.premarket_enabled is False
     assert cfg.digest == hashlib.sha256(config.effective(BOT, tmp_path)).hexdigest()
     assert cfg.digest != hashlib.sha256(BOT.read_bytes()).hexdigest()
 

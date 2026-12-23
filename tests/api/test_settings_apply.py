@@ -252,7 +252,7 @@ def test_rollback_restores_the_values_of_an_earlier_version(served):
 
 def _retire(server, key: str) -> None:
     """Rename `key` to a setting the bot no longer has, as files of an older version hold it."""
-    (gone,) = schema.RETIRED
+    gone = min(schema.RETIRED)
     for path in (_paths(server).history, _owner_file(server)):
         if path.exists():
             path.write_text(path.read_text("utf-8").replace(key, gone), "utf-8")

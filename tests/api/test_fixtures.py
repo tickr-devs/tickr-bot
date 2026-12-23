@@ -143,7 +143,7 @@ from .schema_check import errors
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 LIMIT_CAUSE = "POSITION_LIMIT_REACHED: 1 open position(s), limit 1"
-# As admission records it: New York offsets, microseconds (risk/admission.py _check_cooldown).
+# As past days recorded it (New York offsets, microseconds); no check writes it any more.
 COOLDOWN_CAUSE = ("SYMBOL_COOLDOWN: ZNTH closed at a loss at 2026-11-16T10:14:07.250000-05:00; "
                   "no entry before 2026-11-16T10:44:07.250000-05:00")
 POLL = Decimal("3")
