@@ -43,7 +43,7 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8, T10 and X3 turned on |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; X3 turned on |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
 | **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
@@ -300,12 +300,6 @@ All sessions:
   which model fixed-time exits only as targets. Status: decided, not started.
 
 Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
-- **T8** Tradability and halts: instrument profile `status` and trade-instrument
-  `trade_policy`/`forbid_reason` (CLOSE_ONLY, DENIED, HALTED) refuse entries with a typed cause and
-  never block exits; probe first how a halt and the LULD band show in snapshot, profile and stream
-  (old #158). A halt with a position open follows Q2. Status: merged off (old repo #800); the owner runs the probe, then the check is turned on. Before Production it also gates price-action-v3's spike setup, which
-  enters right after a sharp move, where LULD pauses are most likely (review of #476).
-  Moved from v1 (built, switched off) on 2026-11-28.
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
   LIMIT one tick through the bid, re-price every 10 s at most 6 times, never worse than 0.5 ATR from
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
@@ -314,15 +308,14 @@ Built and switched off, turned on in v2 once the owner gives the probe or the nu
   optional and not needed for X4. Status: merged off (old repo #813); the owner
   reconfirms the 4 numbers.
   Moved from v1 (built, switched off) on 2026-11-28.
-- **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
-  and the previous quote. Status: merged off (old repo #807); the owner picks the width.
-  Moved from v1 (built, switched off) on 2026-11-28.
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product
   name, which needs no translation). Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
-  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
+  out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: done
+  (a paired device's own token is served from a blocked address, `api/authlimit.py`). tickr-auth's own
+  per-address budgets ([limits] in `config/auth.toml`) guard a fresh sign-in and are unchanged.
 - **T22** The API's own alerts (old repo #874, #875) reached only the server's feed file, but for
   device sign-ins and tickr-auth's authority. Status: done (the watchdog relays every kind the API
   raises to Telegram and push; blocked addresses of one check as one message).

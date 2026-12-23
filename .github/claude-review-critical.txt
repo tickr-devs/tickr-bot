@@ -28,6 +28,7 @@ src/tickr/settings_schema.py
 config/settings_schema.toml
 # Sign-in and its configuration.
 src/tickr/auth/*
+src/tickr/localsocket.py
 config/auth.toml
 config/signin/*
 # How the bot and the sign-in service start, restart and receive their secrets on the server.

@@ -306,10 +306,23 @@ def test_a_signed_out_tab_never_spends_the_shared_address_budget(settings, serve
     server = serve(settings)
     for _ in range(settings.auth_failures + 2):  # opening with no cookie
         assert turned_away(server) == live.ACCESS_EXPIRED
-    assert opened(server, provider)[0]  # the budget is untouched: a sign-in still works
+    cookie = opened(server, provider)[0]  # the budget is untouched: a sign-in still works
     for _ in range(settings.auth_failures + 1):  # a cookie that matches nothing does count
         code = turned_away(server, "__Host-tickr_session=forged")
     assert code == live.TOO_MANY
+    assert reads(server, cookie)  # the signed-in browser behind that address still opens it
+
+
+def test_a_blocked_address_takes_each_credential_only_where_it_belongs(settings, serve, provider):  # noqa: F811
+    server = serve(replace(settings, auth_failures=1))
+    cookie, _, _ = opened(server, provider)
+    token = doc(sign_in(server, grant(provider, sv=0))[1])["access_token"]
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 401
+    assert remote(server, "GET", "/status", token="wrong")[0].status == 429  # blocked
+    # A browser's secret is known but is no bearer token; an app's token is never a cookie.
+    resp, payload = remote(server, "GET", "/status", token=cookie.split("=", 1)[1])
+    assert resp.status == 401 and "not a bearer token" in doc(payload)["cause"]
+    assert turned_away(server, f"__Host-tickr_session={token}") == live.TOO_MANY
 
 
 def test_a_lapsed_browser_session_is_removed_at_the_next_sign_in(settings, serve, provider):  # noqa: F811

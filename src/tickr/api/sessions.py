@@ -73,20 +73,13 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
             token_bytes: int) -> tuple[tuple[Device, ...], Issued]:
     """The registry with the presented refresh token's device given a new pair, and that pair.
     Raises RefreshRefused; when it names a revoked device, the caller removes it."""
-    family, sep, secret = presented.partition(SEPARATOR)
-    if not sep or not FAMILY.match(family) or not secret:
-        raise RefreshRefused("not a refresh token")
-    device = next((d for d in devices if d.session is not None and d.session.family == family),
-                  None)
-    if device is None or device.session is None:
-        raise RefreshRefused("this refresh token belongs to no signed-in device; sign in again")
-    session = device.session
+    device, session = signed_in(devices, presented)
     if not hmac.compare_digest(digest(presented), session.refresh_sha256):
         raise RefreshRefused("this refresh token was used already, so a copy of it may exist: "
                              "the device is signed out; sign in again", device.name, reused=True)
     if now >= session.refresh_expires_at or now >= session.expires_at:
         raise RefreshRefused("the sign-in has expired; sign in again", device.name)
-    issued, renewed = _pair(family, now, session.expires_at, lifetimes, token_bytes)
+    issued, renewed = _pair(session.family, now, session.expires_at, lifetimes, token_bytes)
     # The step-up key, the binding and the device's record belong to the sign-in, not to one
     # token pair: a refresh keeps them.
     fresh = replace(device, sha256=digest(issued.access_token),
@@ -95,6 +88,19 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
                                     security_version=session.security_version,
                                     about=session.about))
     return tuple(fresh if d.name == device.name else d for d in devices), issued
+
+
+def signed_in(devices: tuple[Device, ...], presented: str) -> tuple[Device, Session]:
+    """The device whose sign-in the refresh token `presented` names, and that sign-in; whether the
+    token is its current one is not checked. Raises RefreshRefused, naming no device, for a
+    malformed token or one of no sign-in here."""
+    family, sep, secret = presented.partition(SEPARATOR)
+    if not sep or not FAMILY.match(family) or not secret:
+        raise RefreshRefused("not a refresh token")
+    for device in devices:
+        if device.session is not None and device.session.family == family:
+            return device, device.session
+    raise RefreshRefused("this refresh token belongs to no signed-in device; sign in again")
 
 
 def access_expired(device: Device, now: datetime) -> bool:
