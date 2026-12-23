@@ -2,7 +2,7 @@
 
 stdlib only. Binds a loopback address and refuses any request whose Host (or Origin, when sent)
 is not in the configured allowlist, which blocks DNS rebinding and cross-site requests from a
-browser. Remote access (the phone, through an HTTPS proxy on this Mac such as `tailscale serve`)
+browser. Remote access (the phone, through an HTTPS proxy on this machine, Caddy on the server)
 has its own loopback listener, `[api] remote_port`: every request there must carry the paired
 bearer token of a paired device whatever its Host, and its Host must be one of the names in
 `[api] remote_hosts_file`. Several devices can be paired, each with its own token, revoked one by
@@ -3661,7 +3661,7 @@ def pair_simulator(settings: ApiSettings) -> Path:
     The token opens that loopback address only. The phone's token is untouched. Nothing secret
     is printed or logged. Returns the file's path."""
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first (the remote port is off without it)")
     token = secrets.token_urlsafe(settings.token_bytes)
     address = f"http://{settings.host}:{settings.remote_port}"
@@ -3697,7 +3697,7 @@ def pair(settings: ApiSettings, name: str, now: datetime | None = None) -> Path:
                          "only, starting and ending with a letter or digit")
     devices.refuse_reserved(name)
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first")
     now = now or _now()
     code = secrets.token_urlsafe(settings.token_bytes)

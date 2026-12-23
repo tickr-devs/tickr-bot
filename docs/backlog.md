@@ -223,7 +223,8 @@ Items from earlier versions of this file that are built:
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
 - **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: waiting on the owner.
+  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
+  on the server, where Caddy forwards api.tickr.bot to it).
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
@@ -342,7 +343,8 @@ Unattended days:
 - **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
   day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
   per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
-  needs a design choice first. Status: proposed.
+  needs a design choice first. Status: done (`DecisionCache.day_records`: a past day keeps only the
+  records its route reads, a symbol's records are read by offsets).
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
   done: the rest screen by the bot's schedule and the last trading day as history (tickr-ios#21,
   #32, #210). Left: (1) `schedule.run_started_at` is decoded but both apps pass `runStartedAt: nil`

@@ -158,6 +158,12 @@ The limit-exit chase (`[exit_chase]`, `tickr.engine.chase`, backlog X3, shipped 
 - Sandbox post-market fills are slow and uneven (2026-12-02, SOFI): the probe's closing SELL LIMIT, session ALL, 13.45
   against a bid near 13.7 stayed `SUBMITTED` with 0 filled for 30 s and was cancelled; the same order 4 minutes later
   filled at once at 13.76. A post-market exit cannot count on a fill within `[orders] max_exit_seconds`.
+- The same over the bot's own exits, 2026-12-07 to 2026-12-16 (123 SELL LIMIT attempts, session ALL, 32 trades): Sandbox
+  leaves a sell limit below the standing bid unfilled for minutes, then fills it at that bid. MDT, 2026-12-14: bid 93.20
+  unchanged for over an hour, 26 limits from 92.73 down to 90.40, prints at 93.52-93.54 in the same minutes, filled at
+  93.20. By the age of the quote behind the limit: up to 10 s, 24 of 35 attempts filled; 10 min and more, 2 of 60. In 15
+  of the 92 unfilled attempts at least our quantity printed at or above our limit. A lower limit does not fill sooner
+  there, so these exits say nothing about the exit price rule; it is measured again in Production.
 - So no broker-side stop works outside the regular session (both extended sessions probed): protection there is the bot's own (decisions.md
   2026-11-16 and 2026-12-02). A GTC CORE stop is accepted after the close; whether it survives to the next regular session and
   works there is UNPROVEN. Evidence: the Mac, `data/probes/2026-11-16/extended-000643/` (2026-11-16); the server,
