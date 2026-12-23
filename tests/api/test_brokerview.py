@@ -14,8 +14,8 @@ from tickr.api.contract import BrokerChangeKind, BrokerChangeState, BrokerKeySta
 from tickr.api.server import settings_from_config
 from tickr.broker.keystate import KeyState, KeyStateRefused
 
-from .test_server import api as api  # noqa: F401 - fixtures used below
 from .test_server import ROOT, doc, request
+from .test_server import api as api  # noqa: F401 - fixtures used below
 from .test_server import settings as settings  # noqa: F401
 
 T0 = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
