@@ -834,11 +834,13 @@ def test_the_bots_own_block_after_refused_stops_is_reminded_apart(cfg, tmp_path,
     assert ("new entries are paused since Mon Nov 16 07:00 ET by your command" in shown) is paused
 
 
-def test_a_hold_set_after_the_reminder_time_waits_for_the_next_day(cfg, tmp_path):
-    _pause(cfg, REMIND + timedelta(hours=2))
+@pytest.mark.parametrize(("fence", "text"), [(Fence.ENTRY_STOP, "paused"),
+                                             (Fence.STOPS_REFUSED, "blocked new entries")])
+def test_a_hold_set_after_the_reminder_time_waits_for_the_next_day(cfg, tmp_path, fence, text):
+    _pause(cfg, REMIND + timedelta(hours=2), fence)
     assert _reminders(cfg, tmp_path, REMIND + timedelta(hours=3)) == []
     (shown,) = _reminders(cfg, tmp_path, REMIND + timedelta(days=1))
-    assert "paused since Mon Nov 16 11:00 ET" in shown and "stopped" not in shown
+    assert f"{text} since Mon Nov 16 11:00 ET" in shown and "stopped" not in shown
 
 
 def test_no_hold_no_reminder_and_an_unreadable_database_is_tried_again(cfg, tmp_path):
@@ -864,7 +866,7 @@ def test_an_unreadable_database_does_not_hide_the_stop(cfg, tmp_path):
     stopmarker.write(cfg, "cmd-1", REMIND - timedelta(hours=1))
     (shown,) = _reminders(cfg, tmp_path, REMIND, REMIND + timedelta(minutes=1))
     assert "the bot is stopped since" in shown
-    assert "whether new entries are paused too could not be read" in shown
+    assert "whether new entries are paused or blocked too could not be read" in shown
 
 
 def test_low_disk_alerts_once_per_level_and_again_after_recovery(cfg, tmp_path):

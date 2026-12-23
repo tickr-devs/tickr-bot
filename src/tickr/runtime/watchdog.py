@@ -123,7 +123,7 @@ JOURNAL_FAILED = "watchdog-journal-failed"
 CHANNEL_REFUSED = "watchdog-alert-channel-refused"
 DISK = "watchdog-disk"
 STATE_FAILED = "watchdog-state-failed"
-HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the entry-stop fence could not be read
+HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the fences that hold entries could not be read
 HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
@@ -639,13 +639,13 @@ class Sentinel:
         self.journal.write(BOT_DOWN, {"at": now.isoformat(), "finding": key})
         self.alert_once("bot_down", key, AlertKind.BOT_DOWN, text)
 
-    # --- the operator's stop and entry-stop ------------------------------------------------
+    # --- what holds trading until the operator ends it -------------------------------------
 
     def operator_hold(self, now: datetime) -> None:
         """The day's one reminder of what holds trading until the operator ends it, set before the
         reminder time: their stop, their entry-stop, the bot's own stops-refused. An unreadable
-        database is journaled: a stop is reminded of anyway, saying that the pause could not be
-        read; without a stop it is tried again at the next check."""
+        database is journaled: a stop is reminded of anyway, saying that the pause and the
+        block could not be read; without a stop it is tried again at the next check."""
         local = now.astimezone(NEW_YORK)
         day = local.date().isoformat()
         at = jobtimes.hold_reminder(self.config.runtime)
@@ -672,7 +672,7 @@ class Sentinel:
                                                  "error": type(exc).__name__})
             if not parts:
                 return
-            parts.append("whether new entries are paused too could not be read")
+            parts.append("whether new entries are paused or blocked too could not be read")
         self._hold_checked = day
         paused, refused_at = holds.get(Fence.ENTRY_STOP), holds.get(Fence.STOPS_REFUSED)
         if paused is not None and paused < due:
