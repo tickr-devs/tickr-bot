@@ -15,6 +15,7 @@ import pytest
 
 from tickr.auth import config, syncsocket
 from tickr.auth.sync import snapshot
+from tickr.localsocket import SOCKET_MODE, LocalSocketError
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 
@@ -45,7 +46,7 @@ def ask(path) -> bytes:
 
 def test_the_api_s_uid_gets_the_snapshot_and_the_socket_is_owner_and_group_only(server, setup):
     server.bind()
-    assert stat.S_IMODE(os.stat(server.path).st_mode) == syncsocket.SOCKET_MODE
+    assert stat.S_IMODE(os.stat(server.path).st_mode) == SOCKET_MODE
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.connect(str(server.path))
         server.answer_one()
@@ -80,12 +81,12 @@ def test_a_stale_socket_is_replaced_and_anything_else_is_refused(server, tmp_pat
     server.bind()  # the leftover socket of an earlier run
     server.path.unlink()
     server.path.write_text("not a socket")
-    with pytest.raises(syncsocket.SyncSocketError, match="not a socket"):
+    with pytest.raises(LocalSocketError, match="not a socket"):
         server.bind()
     link = tmp_path / "link"
     link.symlink_to(server.rules.socket_dir)
     server.rules = replace(server.rules, socket_dir=str(link))
-    with pytest.raises(syncsocket.SyncSocketError, match="not a folder"):
+    with pytest.raises(LocalSocketError, match="not a folder"):
         server.bind()
 
 
@@ -103,7 +104,7 @@ def test_a_running_server_answers_and_stops(server):
 
 def test_a_socket_outside_the_reader_s_group_is_refused_and_removed(server):
     server.rules = replace(server.rules, reader_gid=server.rules.reader_gid + 1)
-    with pytest.raises(syncsocket.SyncSocketError, match="setgid"):
+    with pytest.raises(LocalSocketError, match="setgid"):
         server.bind()
     assert not server.path.exists()
 
