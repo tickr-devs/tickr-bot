@@ -92,7 +92,8 @@ def test_no_answer_later_only_means_ask_again():
                       listed=[CheckUnavailable(), [{"account_label": "no id"}], ACCOUNTS])
     check = WebullKeyCheck(session)
     assert check.begin() is TokenState.PENDING
-    assert [check.poll() for _ in range(3)] == [TokenState.PENDING] * 3
+    assert [check.poll() for _ in range(3)] \
+        == [TokenState.PENDING, TokenState.LISTING, TokenState.LISTING]
     assert check.poll() is TokenState.APPROVED
     assert session.asked.count("checked") == 2  # an approved token is not asked about again
 

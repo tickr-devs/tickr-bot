@@ -66,7 +66,9 @@ def silence_sdk_loggers() -> None:
         sdk_logger.setLevel(LOGGING_OFF)
 
 
-KEY_REFUSED_STATUSES = frozenset({401, 403})  # HTTP: the key pair itself is not accepted
+# HTTP: the key pair itself is not accepted (docs/webull-facts.md "A key that is not accepted",
+# UNPROVEN).
+KEY_REFUSED_STATUSES = frozenset({401, 403})
 KEY_ENDING = 4  # characters of an app key a client may see (broker-v1 `key_last4`)
 
 
@@ -172,7 +174,10 @@ class CandidateSession:
         from webull.core.http.initializer.config.config_operation import ConfigOperation
 
         body = self._ask(lambda: ConfigOperation(self._client).get_config())
-        return bool(body.get("token_check_enabled", False))
+        needed = body.get("token_check_enabled")
+        if not isinstance(needed, bool):
+            raise CheckUnavailable("the config answer does not say whether a token is needed")
+        return needed
 
     def create_token(self) -> Token:
         return self._token(lambda operation: operation.create_token(None))

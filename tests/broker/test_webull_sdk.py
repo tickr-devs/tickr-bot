@@ -328,6 +328,20 @@ def test_an_answer_that_is_no_token_is_one_of_two_causes(env, monkeypatch, answe
     assert TOKEN not in str(refused.value) and refused.value.__context__ is None
 
 
+@pytest.mark.parametrize(("body", "needed"), [
+    ({"token_check_enabled": False}, False), ({"token_check_enabled": True}, True),
+    ({}, None), ({"error_code": "X"}, None), ({"token_check_enabled": "false"}, None),
+    ({"token_check_enabled": None}, None), ({"token_check_enabled": 0}, None)])
+def test_only_a_plain_yes_or_no_says_whether_a_token_is_needed(env, monkeypatch, body, needed):
+    wire = install(monkeypatch, {"/openapi/config": [(200, body)]})
+    if needed is None:
+        with pytest.raises(CheckUnavailable):
+            candidate(env).token_needed()
+    else:
+        assert candidate(env).token_needed() is needed
+    assert len(wire.calls) == 1
+
+
 def test_a_candidate_never_goes_to_another_host(env, monkeypatch):
     wire = install(monkeypatch, {})
     with pytest.raises(AdapterConfigError):

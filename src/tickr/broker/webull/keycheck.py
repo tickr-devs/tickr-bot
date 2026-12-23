@@ -2,10 +2,10 @@
 which in an environment with token checking the owner approves in the Webull app, then the
 account list. Nothing here can place, cancel or replace an order.
 
-The broker being busy or silent for a moment is no verdict on the key: `poll` says "pending"
-again and the attempt's own deadline ends the waiting. Only the broker's refusal, or a token that
-turned invalid, ends it sooner. `begin` is asked once and says so when it got no answer: the owner
-is still looking at the page and can press again.
+The broker being busy or silent for a moment is no verdict on the key: `poll` says "pending",
+or "listing" once the key is approved, and the attempt's own deadline ends the waiting. Only the
+broker's refusal, or a token that turned invalid, ends it sooner. `begin` is asked once and says
+so when it got no answer: the owner is still looking at the page and can press again.
 
 The token stays in memory here and goes to the sealed store with the key. Not wired: no process
 builds this.
@@ -86,7 +86,7 @@ class WebullKeyCheck:
             return self._state()
         except KeyRefused:
             return TokenState.REFUSED
-        except CheckUnavailable:
+        except CheckUnavailable:  # from the token question: the owner's approval is still open
             return TokenState.PENDING
 
     def accounts(self) -> Sequence[BrokerAccount]:
@@ -114,7 +114,7 @@ class WebullKeyCheck:
             try:
                 rows = account_rows(self._session.account_list())
             except (CheckUnavailable, BrokerError):  # no answer, or not an account list
-                return TokenState.PENDING
+                return TokenState.LISTING
             self._accounts = tuple(
                 BrokerAccount(row.account_id, row.number, row.label or row.account_class,
                               tradable=row.account_class == TRADED_ACCOUNT_CLASS)

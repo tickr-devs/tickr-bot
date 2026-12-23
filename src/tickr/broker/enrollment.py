@@ -68,7 +68,8 @@ class TokenState(Enum):
     """What the validator knows about the candidate's access token."""
 
     PENDING = "pending"  # waiting for the owner to approve it in the broker app
-    APPROVED = "approved"
+    LISTING = "listing"  # approved, but the broker has not given the account list yet
+    APPROVED = "approved"  # and the accounts are read
     REFUSED = "refused"  # the broker rejected the key or the token
 
 
@@ -165,6 +166,7 @@ class _Attempt:
     deadline: datetime
     state: AttemptState = AttemptState.PENDING
     cause: str | None = None
+    approved: bool = False  # in the broker app, or the broker asks for no approval
     handles: dict[str, BrokerAccount] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
 
@@ -248,8 +250,9 @@ class AttemptBook:
         attempt = self._get(attempt_id)
         if attempt.state is AttemptState.PENDING:
             if now >= attempt.deadline:
-                self._finish(attempt, AttemptState.EXPIRED,
-                             "not approved in the broker app in time")
+                self._finish(attempt, AttemptState.EXPIRED, (
+                    "approved, but the broker gave no account list in time" if attempt.approved
+                    else "not approved in the broker app in time"))
             else:
                 self._call(attempt, now, lambda: self._validator(attempt).poll())
         elif attempt.state is AttemptState.VALID and now >= attempt.deadline:
@@ -337,6 +340,7 @@ class AttemptBook:
         return attempt.validator
 
     def _apply(self, attempt: _Attempt, token: TokenState, now: datetime) -> None:
+        attempt.approved = token in (TokenState.LISTING, TokenState.APPROVED)
         if token is TokenState.REFUSED:
             self._finish(attempt, AttemptState.REFUSED, "the broker refused the key")
         elif token is TokenState.APPROVED:

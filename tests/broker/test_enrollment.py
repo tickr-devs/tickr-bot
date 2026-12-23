@@ -95,6 +95,15 @@ def test_not_approved_in_time_expires_and_drops_the_key():
     assert b.book._attempts[view.attempt_id].candidate is None
 
 
+def test_an_approved_key_whose_accounts_never_come_is_not_called_unapproved():
+    b = Book(FakeValidator([TokenState.PENDING, TokenState.LISTING, TokenState.LISTING]))
+    view = b.book.create(OWNER, ENV, KEY, T0)
+    assert b.book.advance(view.attempt_id, T0).state is AttemptState.PENDING
+    view = b.book.advance(view.attempt_id, T0 + timedelta(seconds=PENDING))
+    assert (view.state, view.cause) \
+        == (AttemptState.EXPIRED, "approved, but the broker gave no account list in time")
+
+
 def test_valid_attempt_expires_when_nobody_chooses():
     b = Book(approved(MARGIN))
     view = b.book.create(OWNER, ENV, KEY, T0)
