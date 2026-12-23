@@ -249,7 +249,9 @@ wrapper and no job script:
   after finding positive evidence of its end (CloudTrail's TerminateInstances answer for that id,
   or the console), by removing the id from the heartbeat's `pending` while the schedule is
   disabled, and writing the dispatch's end receipt from that evidence. For every ended machine with a run and a dispatch tag
-  it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only): sorted JSON of its
+  it stores an end receipt `<run>/dispatch/<dispatch>.end` (create-only; the run is
+  `Models/Entry|Exit/<8 hex>/run/<tag>` or, for runs of the earlier layout,
+  `l1/search/<8 hex>/run/<tag>`; any other run tag gets no receipt): sorted JSON of its
   basis, the instance, run, token and end time, with no slack added. Basis `ec2`: EC2's
   termination time. Basis `terminal_observed_by`: a machine that shut itself down shows only
   "User initiated" with no date (StateReason Client.InstanceInitiatedShutdown), the normal end of

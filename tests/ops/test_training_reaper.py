@@ -446,6 +446,45 @@ def test_an_end_receipt_is_written_once(env):
     assert hb2["confirmed"] == [] and hb2["pending"] == {}
 
 
+@pytest.mark.parametrize(
+    "run_tag",
+    [
+        "Models/Entry/ae11f791/run/search-plan-t2-entry",
+        "Models/Exit/22932bdc/run/search-plan-t2-exit",
+        "l1/search/45dc0627/run/search-plan-xs1-p1",
+    ],
+)
+def test_a_run_of_either_store_layout_gets_its_end_receipt_under_the_run(env, run_tag):
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2(
+        [inst("i-a", "terminated", kill_at="1", run=run_tag, token="t2-e1-a1-fleet-r1", reason=t)]
+    )
+    s3 = FakeS3()
+    hb = run(ec2, s3)
+    key = run_tag + "/dispatch/t2-e1-a1-fleet-r1.end"
+    assert hb["ends_written"] == [key] and hb["errors"] == []
+    assert s3.objects[key] == reaper.end_receipt("i-a", run_tag, "t2-e1-a1-fleet-r1", NOW)
+
+
+@pytest.mark.parametrize(
+    "run_tag",
+    [
+        "Models/Other/ae11f791/run/x",
+        "Models/Exit/ae11f79/run/x",
+        "Models/Exit/ae11f791/fits/x",
+        "Models/Exit/ae11f791/run/x/ctl",
+        "l1/xs2/8e1d2eb5/run/x",
+        "models/exit/ae11f791/run/x",
+    ],
+)
+def test_a_run_tag_of_any_other_shape_gets_no_receipt(env, run_tag):
+    t = "User initiated (2027-01-15 08:00:00 GMT)"
+    ec2 = FakeEC2([inst("i-a", "terminated", kill_at="1", run=run_tag, token="t1", reason=t)])
+    s3 = FakeS3()
+    hb = run(ec2, s3)
+    assert hb["ends_written"] == [] and not [k for k in s3.objects if k.endswith(".end")]
+
+
 def test_no_end_is_written_without_a_time_or_a_valid_run_and_token(env):
     ok = "Service initiated (2027-01-15 08:00:00 GMT)"
     ec2 = FakeEC2(
@@ -495,6 +534,14 @@ def test_the_iam_policy_limits_the_reaper():
     assert 'variable = "ec2:ResourceTag/tickr:job"' in term
     assert 'variable = "ec2:ResourceTag/tickr:owner"' in term
     assert "/dispatch/*.end" in policy and "secret" not in tf.lower()
+    for sid in ("ReadItsLastHeartbeatAndExistingEndRecords", "EndRecordsAndHeartbeat"):
+        part = policy.split(f'"{sid}"', 1)[1].split("statement {", 1)[0]
+        ends = re.findall(r'research\.arn\}/([^"]+/dispatch/\*\.end)"', part)
+        assert sorted(ends) == [
+            "Models/Entry/*/run/*/dispatch/*.end",
+            "Models/Exit/*/run/*/dispatch/*.end",
+            "l1/search/*/run/*/dispatch/*.end",
+        ]
     lst = policy.split('sid       = "TellAMissingHeartbeat"', 1)[1].split("statement {", 1)[0]
     assert 'variable = "s3:prefix"' in lst
     assert "values   = [var.reaper_heartbeat_key, var.reaper_obligation_prefix]" in lst

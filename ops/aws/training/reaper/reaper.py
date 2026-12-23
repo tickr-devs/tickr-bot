@@ -82,7 +82,9 @@ LIVE = ("pending", "running", "stopping", "stopped")
 READ_TERMINATED = "terminated without a termination time"
 GONE = ("shutting-down", "terminated")  # states an instance never leaves except to terminated
 CONTRACT = 4  # heartbeat and end receipt layout; a launcher refuses any other value
-RUN_RE = re.compile(r"l1/search/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
+# a run of the rebuilt store (Models/Entry|Exit/<8 hex>/run/<tag>) or of the layout before it
+# (l1/search/<8 hex>/run/<tag>); its end receipts go to <run>/dispatch/<token>.end
+RUN_RE = re.compile(r"(?:Models/(?:Entry|Exit)|l1/search)/[0-9a-f]{8}/run/[a-z0-9][a-z0-9-]*")
 TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*")
 WHEN_RE = re.compile(r"\((\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) GMT\)")
 
