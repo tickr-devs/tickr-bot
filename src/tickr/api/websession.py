@@ -23,10 +23,12 @@ the browser preflights it; CORS answers only that origin. The page reads over th
 takes no header of the page's own, the exact Origin, which no page can choose, is what keeps
 other sites out. That socket reads and watches only the GET routes in `[api] web_read_routes`
 and runs nothing but ACTIVE_ROUTE; while it reads /devices, DELETE /devices (signing the
-account's other devices out); and while it reads /account/onboarding, POST
-/account/onboarding/tour-seen (marking the account's first-run tour seen). Live trading and
-commands are never reachable from a web session. A web session's secret is never accepted as a
-bearer token, and an app's bearer token never opens a web route.
+account's other devices out); while it reads /account/onboarding, POST
+/account/onboarding/tour-seen (marking the account's first-run tour seen); and, while `[api]
+web_broker_keys_enabled`, POST /broker/key, which the credentials worker carries out only with a
+grant of a fresh passkey (api/keyrelay.py). Live trading and commands are never reachable from a
+web session. A web session's secret is never accepted as a bearer token, and an app's bearer token
+never opens a web route.
 """
 
 from __future__ import annotations
@@ -36,7 +38,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from http.cookies import CookieError, SimpleCookie
 
-from tickr.api import signin
+from tickr.api import keyrelay, signin
 from tickr.api.devices import WEB_PREFIX, Device, Session, digest
 from tickr.api.sessions import FAMILY_BYTES
 
@@ -62,6 +64,8 @@ class WebRules:
     activity_write_seconds: int
     cors_max_age_seconds: int
     read_routes: frozenset[str]  # GET paths the page's live socket may read and watch
+    # where POST /broker/key on that socket goes; None while [api] web_broker_keys_enabled is false
+    keys: keyrelay.RelaySettings | None = None
 
 
 def new_device(now: datetime, rules: WebRules, token_bytes: int) -> tuple[Device, str]:

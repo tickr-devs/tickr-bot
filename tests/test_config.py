@@ -308,8 +308,10 @@ def test_a_close_may_wait_for_no_history_but_not_a_negative_time(tmp_path, value
         "grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
         "answer_timeout_seconds", "socket_backlog", "max_request_bytes", "loop_seconds",
         "approve_seconds", "choose_seconds", "handle_bytes", "shown_digits",
-        "report_max_age_seconds", "reader_uid")),
-    ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
+        "report_max_age_seconds", "reader_uid", "worker_uid",
+        "relay_timeout_seconds")),
+    ("loop_seconds", "-5"), ("worker_uid", "-1"), ("relay_timeout_seconds", "-5"),
+    ("report_max_age_seconds", "5"),
     *((key, '"run/keys"') for key in (
         "socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir")),
     ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])

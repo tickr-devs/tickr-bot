@@ -378,7 +378,9 @@ a failed `feed` channel like any other.
 ### `risk-command-used`
 
 The API raises one of these for every accepted command that raises risk: `entry-stop` with
-`off` (entries allowed again) and `start-bot`. The alert names the paired device (the name
+`off` (entries allowed again), `start-bot`, and a broker key entered, chosen or removed on the
+site (also when its answer was lost and it may have been carried out). The alert names the paired
+device or browser (the name
 `python -m tickr.api devices` lists, or `local` for the local port), the port (local or
 remote) and the time; never a token. If you did not do this, the device's token is stolen or
 the phone is not yours: revoke that device now (`python -m tickr.api revoke --name <device>`),

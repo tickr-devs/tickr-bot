@@ -48,10 +48,12 @@ class BrokerGrantRefused(Exception):
 
 
 class Action(StrEnum):
-    READ = "read"  # GET /broker: masked state only
-    CREATE = "create"  # POST /broker/attempts: a new candidate key
-    SELECT = "select"  # POST /broker/attempts/<id>/select: choose its account
-    REMOVE = "remove"  # POST /broker/remove
+    """The steps of a key change, `action` of POST /broker/key (api/keyrelay.py)."""
+
+    READ = "read"  # the latest attempt and the key state, masked
+    CREATE = "create"  # a new candidate key
+    SELECT = "select"  # its account; the key takes the active one's place
+    REMOVE = "remove"  # the active key, now or when flat
 
 
 class RemoveMode(StrEnum):

@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "tickr:broker-key-answer-v1",
+  "title": "BrokerKeyAnswerV1",
+  "type": "object",
+  "properties": {
+    "refused": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "key_refused",
+                "key_malformed",
+                "no_account",
+                "not_approved",
+                "not_chosen",
+                "replaced",
+                "broker_silent",
+                "key_changed",
+                "change_under_way",
+                "confirm_again",
+                "other"
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "text"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempt": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "attempt_id": {
+              "type": "string"
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "valid",
+                "refused",
+                "expired",
+                "superseded",
+                "selected"
+              ]
+            },
+            "key_last4": {
+              "type": "string"
+            },
+            "cause": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "enum": [
+                        "key_refused",
+                        "key_malformed",
+                        "no_account",
+                        "not_approved",
+                        "not_chosen",
+                        "replaced",
+                        "broker_silent",
+                        "key_changed",
+                        "change_under_way",
+                        "confirm_again",
+                        "other"
+                      ]
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "text"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "deadline": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$"
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "handle": {
+                    "type": "string"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "handle",
+                  "label"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "attempt_id",
+            "state",
+            "key_last4",
+            "cause",
+            "deadline",
+            "choices"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "pending": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "replace",
+            "remove_when_flat",
+            "remove_now"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "api_version": {
+      "type": "integer",
+      "const": 1
+    }
+  },
+  "required": [
+    "refused",
+    "attempt",
+    "generation",
+    "pending",
+    "api_version"
+  ],
+  "additionalProperties": false
+}
