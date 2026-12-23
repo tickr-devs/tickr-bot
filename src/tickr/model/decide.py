@@ -18,7 +18,8 @@ The rules are the bundles' own (`tickr.model.rules`): what was evaluated is what
   (`SizingLimits`) and the day's loss room over the distance to that rounded stop.
 - EXIT. A held symbol exits (the whole position) at the first minute with the exit head's
   probability >= the exit level, or, when the version has these rules, with the bid at its profit
-  target or its longest hold over; those two need no score. Its stop
+  target or its longest hold over; those two need no score. A HOLD names the one that could not
+  be checked (`quote_missing`, `held_minutes_unknown`). Its stop
   and the flatten stay the platform's: at the same instant they win over this exit, and the
   platform never sends a second sell while one is outstanding.
 - A head's probability that is not a finite number in 0..1 is no score for that head
@@ -82,37 +83,49 @@ class ModelDecider:
         """The decision of one symbol at the score's minute. `quote`: the platform's usable
         quote (None = none); `position`: the held position (None = flat); `loss_room_usd`: the
         room the daily loss ceiling leaves (None = no cap); `session`: the one the minute is in
-        (None = none the platform trades in, which its admission refuses); `held_minutes`: since
-        the position's entry minute (None = not known)."""
-        ruled = None if position is None else self._ruled_exit(score, quote, position,
-                                                               held_minutes)
-        if ruled is not None:
-            return ruled
-        if score.refused is not None or not score.p:
-            cause = score.refused or "no_score"
-            checks = [Check("score", None, "present", None, False, cause)]
-            return self._decision(score.symbol, Verdict.HOLD if position else Verdict.IGNORE,
-                                  checks)
+        by the calendar (None = outside the trading day, where admission refuses);
+        `held_minutes`: since the position's entry minute (None = not known)."""
         if position is not None:
-            return self._exit(score, position)
+            return self._held(score, quote, position, held_minutes)
+        if score.refused is not None or not score.p:
+            return self._decision(score.symbol, Verdict.IGNORE, [self._no_score(score)])
         if session is not None and session not in self.entry.sessions:
             return self._decision(score.symbol, Verdict.IGNORE, [
                 Check("session", None, "traded", None, False, "session_not_traded")])
         return self._entry(score, quote, sizing, loss_room_usd)
 
-    def _ruled_exit(self, score: Score, quote: Quote | None, position: PositionView,
-                    held_minutes: int | None) -> Decision | None:
-        """The exit at the version's profit target or longest hold, None when neither is due."""
-        target, longest = self.exits.profit_target, self.exits.max_minutes
-        if target is not None and quote is not None:
-            price = position.entry_price * (Decimal(1) + target)
-            if quote.bid >= price:
-                return self._decision(score.symbol, Verdict.EXIT, [
-                    Check("profit_target", quote.bid, ">=", price, True)])
-        if longest is not None and held_minutes is not None and held_minutes >= longest:
-            return self._decision(score.symbol, Verdict.EXIT, [
-                Check("max_minutes", Decimal(held_minutes), ">=", Decimal(longest), True)])
-        return None
+    @staticmethod
+    def _no_score(score: Score) -> Check:
+        return Check("score", None, "present", None, False, score.refused or "no_score")
+
+    @staticmethod
+    def _usable(quote: Quote | None) -> bool:
+        return quote is not None and Decimal(0) < quote.bid <= quote.ask
+
+    def _held(self, score: Score, quote: Quote | None, position: PositionView,
+              held_minutes: int | None) -> Decision:
+        """The first exit that is due: the version's profit target, its longest hold, its head."""
+        rules = []
+        if self.exits.profit_target is not None:
+            price = position.entry_price * (Decimal(1) + self.exits.profit_target)
+            rules.append(
+                Check("profit_target", quote.bid, ">=", price, quote.bid >= price)
+                if quote is not None and self._usable(quote)
+                else Check("profit_target", None, ">=", price, False, "quote_missing"))
+        if self.exits.max_minutes is not None:
+            longest = Decimal(self.exits.max_minutes)
+            rules.append(
+                Check("max_minutes", None, ">=", longest, False, "held_minutes_unknown")
+                if held_minutes is None else
+                Check("max_minutes", Decimal(held_minutes), ">=", longest,
+                      held_minutes >= longest))
+        scored = (self._no_score(score) if score.refused is not None or not score.p
+                  else self._exit_head(score))
+        due = next((c for c in (*rules, scored) if c.passed), None)
+        if due is not None:  # the decisive check is the passing one, kept for the record
+            return self._decision(score.symbol, Verdict.EXIT, [due])
+        return self._decision(score.symbol, Verdict.HOLD,
+                              [scored, *(c for c in rules if c.note)])
 
     def _head(self, score: Score, head: str) -> Decimal | str:
         """The head's probability, or the cause of none: `head_missing`, or `score_invalid` for
@@ -136,16 +149,12 @@ class ModelDecider:
             ent *= float(p)
         return Decimal(repr(ent))
 
-    def _exit(self, score: Score, position: PositionView) -> Decision:
+    def _exit_head(self, score: Score) -> Check:
         head, level = self.exits.head, self.exits.level
         p = self._head(score, head)
         if isinstance(p, str):
-            return self._decision(score.symbol, Verdict.HOLD, [
-                Check(f"p_{head}", None, "valid", None, False, p)])
-        passed = p >= level
-        check = Check(f"p_{head}", p, ">=", level, passed)
-        # EXIT when the check passes: the decisive check is the passing one, kept for the record
-        return self._decision(score.symbol, Verdict.EXIT if passed else Verdict.HOLD, [check])
+            return Check(f"p_{head}", None, "valid", None, False, p)
+        return Check(f"p_{head}", p, ">=", level, p >= level)
 
     def _entry(self, score: Score, quote: Quote | None, sizing: SizingLimits | None,
                loss_room_usd: Decimal | None) -> Decision:
@@ -166,7 +175,7 @@ class ModelDecider:
         if not crossed:
             return self._decision(symbol, Verdict.IGNORE, checks)
         self.crossed[symbol] = score.minute
-        if quote is None or not Decimal(0) < quote.bid <= quote.ask:
+        if quote is None or not self._usable(quote):
             checks.append(Check("quote", None, "usable", None, False, "quote_missing"))
             return self._decision(symbol, Verdict.IGNORE, checks)
         if sizing is None:

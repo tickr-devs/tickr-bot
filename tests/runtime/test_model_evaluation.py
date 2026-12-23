@@ -193,6 +193,39 @@ def test_a_held_position_exits_on_the_exit_head_before_any_entry(tmp_path):
     assert trade.symbol == "AAA" and trade.exit_requested == "strategy-exit"
 
 
+@pytest.mark.parametrize("premarket", [False, True])
+def test_a_session_the_version_does_not_name_spends_no_crossing(tmp_path, premarket):
+    """Whether or not the platform trades the pre-market."""
+    rig = Rig(tmp_path, cfg=replace(CFG, session=replace(CFG.session,
+                                                         premarket_enabled=premarket)))
+    early = BAR.replace(hour=8)
+    rig.now = early + M1 + timedelta(seconds=20)
+    rig.minute(early, AAA=(0.9, 0.0))
+    rig.tick()
+    assert rig.engine.trades() == [] and rig.store.journal(MODEL_CROSSING) == []
+    (row,) = rig.store.journal(MODEL_MINUTE)
+    assert row.body["symbols"] == {"session_not_traded": 1}
+    rig.now = NOW
+    rig.minute(AAA=(0.3, 0.0))
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["AAA"]
+
+
+def test_an_old_quote_reaches_no_profit_target(tmp_path):
+    rig = Rig(tmp_path, exits=replace(EXITS, profit_target=D("0.01")))
+    rig.minute(AAA=(0.3, 0.0))
+    rig.tick()
+    rig.fill(rig.engine.trades()[0])
+    for k, sold in ((1, None), (2, "strategy-exit")):
+        rig.now += M1
+        rig.minute(BAR + k * M1, AAA=(0.0, 0.0))
+        at = rig.now if sold else NOW
+        rig.inbox.on_quote_withdrawn("AAA")
+        rig.inbox.on_quote(Quote("AAA", D("10.20"), D("10.21"), D(1), D(1), at, at))
+        rig.tick()
+        assert rig.engine.trades()[0].exit_requested == sold
+
+
 def test_a_held_symbol_without_a_score_holds_with_its_cause(tmp_path):
     rig = Rig(tmp_path)
     rig.minute(AAA=(0.3, 0.0))

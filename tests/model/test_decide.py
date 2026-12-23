@@ -163,4 +163,16 @@ def test_the_version_s_profit_target_and_longest_hold_exit_without_a_score():
     assert at("10.19", 29).verdict is Verdict.HOLD and at("10.19", None).verdict is Verdict.HOLD
     for got, rule in ((at("10.20", 29), "profit_target"), (at("10.19", 30), "max_minutes")):
         assert got.verdict is Verdict.EXIT and got.checks[-1].rule == rule
-    assert d.decide(gone, None, HELD, SIZING, held_minutes=29).verdict is Verdict.HOLD
+
+
+def test_a_rule_that_cannot_be_checked_does_not_exit_and_the_hold_names_it():
+    d = ModelDecider(ENTRY, dataclasses.replace(EXITS, profit_target=D("0.02"), max_minutes=30),
+                     "v")
+    low, crossed = _score(0.0, 0.0), dataclasses.replace(QUOTE, bid=D("10.40"), ask=D("10.30"))
+    for quote in (None, crossed):
+        got = d.decide(low, quote, HELD, SIZING, held_minutes=None)
+        assert got.verdict is Verdict.HOLD and got.decisive.rule == "p_exdn"
+        assert [(c.rule, c.note) for c in got.checks[1:]] == [
+            ("profit_target", "quote_missing"), ("max_minutes", "held_minutes_unknown")]
+    assert len(d.decide(low, QUOTE, HELD, SIZING, held_minutes=1).checks) == 1
+    assert d.decide(low, None, HELD, SIZING, held_minutes=30).verdict is Verdict.EXIT

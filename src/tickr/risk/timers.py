@@ -116,6 +116,16 @@ def window_at(windows: tuple[TradingWindow, ...], instant: datetime) -> TradingW
     return next((w for w in windows if w.contains(instant)), None)
 
 
+def session_at(day: MarketDay, instant: datetime) -> WindowKind | None:
+    """The session of the day `instant` is in by the calendar, enabled or not; None outside the
+    trading day."""
+    if not day.in_trading_day(instant):
+        return None
+    if instant < day.regular_open:
+        return WindowKind.PRE
+    return WindowKind.REGULAR if instant < day.regular_close else WindowKind.POST
+
+
 def current_window(calendar: SessionCalendar | None, session: SessionConfig,
                    instant: datetime) -> WindowKind | None:
     """The kind of the enabled window `instant` falls in, or None: outside every enabled

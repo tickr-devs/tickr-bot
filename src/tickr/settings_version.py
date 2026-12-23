@@ -8,8 +8,8 @@ The bot computes it; nobody names it. It is a SHA-256 (hex) over a canonical tex
   counts, and the part grows with the schema.
 - `model`: what decides entries. With `[model] enabled = true`, the identity and manifest hash of
   the verified entry and exit bundles (`tickr.model.bundle.Bundle.manifest_sha256`; the manifest
-  pins the sha256 of every model file) and the `[model]` heads and levels (`MODEL_RULES`) their
-  scores are read with. With it false, the active strategy's resolved values (`read_values`),
+  pins the sha256 of every model file and carries the rules its scores are read with,
+  `tickr.model.rules`). With it false, the active strategy's resolved values (`read_values`),
   until backlog R28 removes the hand-written strategies. An observer's part is always its own
   strategy's values.
 
