@@ -2022,12 +2022,14 @@ authorization_file = ""
 # generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
 # file alone and no generation is checked; read by the trading gate.
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_SANDBOX_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "sandbox-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
@@ -2048,12 +2050,14 @@ authorization_file = "authorization/production.toml"
 # generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
 # file alone and no generation is checked; read by the trading gate.
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "production-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;

@@ -93,10 +93,14 @@ it means that nothing runs the key any more.
 
 ## What the bot does on a change
 
-`runtime/key_change.py` looks at the key state on every loop pass. A new committed key makes the
-bot ask for its own restart, once, as soon as it has no open trade and no live order; until then
-it keeps the key it was started with, because the new key may be for another account. A bot that
-is not running picks the key up at its next start. A key that was taken out ends the bot. An
+`runtime/key_change.py` looks at the key state on every loop pass. While the committed key
+is not the one it runs, the bot asks for its own restart as soon as the handover file holds that
+key and it has no open trade and no live order; until then it keeps the key it was started with,
+because the other key may be for another account. That also covers a key committed while the bot
+was starting, and a start that got a key the worker then never committed. It asks once for each
+pair of the two keys, across restarts (journal `key-restart-requested`): a start that still did
+not load the key is journaled as `key-change-failed` and entries stay closed. A bot that is not
+running picks the key up at its next start. A key that was taken out ends the bot. An
 account chosen in the app (`choose-account`) counts only for the key it was chosen under, so a
 new key trades the account picked with it.
 

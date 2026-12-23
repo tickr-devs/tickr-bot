@@ -1,10 +1,13 @@
 """The bot's side of a broker key change (docs/broker-keys.md), once per loop pass:
 
 - it reports what the credentials worker needs to end the change (`broker/keyreport.py`);
-- a new key was committed: it asks for its own restart, which loads that key, as soon as it has no
-  open trade and no live order. Until then it keeps protecting and selling on the key it holds,
-  because the new one may be for another account. It asks once, and never for a key that was
-  committed before it started: the start did not get that key, and another would not either;
+- another key than its own is the committed one: it asks for its own restart as soon as the next
+  start would load that key and it has no open trade and no live order. Until then it keeps
+  protecting and selling on the key it holds, because the other may be for another account. How
+  this process missed the key does not matter: it was committed after the start, or while the bot
+  was starting, or the start got a key that was then never committed. It asks once for each pair of
+  its own and the committed key, across restarts (the journal says which): a start that did not
+  load the committed key would not load it the next time either;
 - its key was taken out: it ends. Nothing may be sent any more, and the key should be in no
   process.
 
@@ -21,12 +24,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from tickr.broker import keyreport
+from tickr.broker import keyhandover, keyreport
 from tickr.engine.core import BrokerView, Engine
 from tickr.runtime.restartrequest import RestartRequestRefused, request_path, write_request
 
-KEY_CHANGE_FAILED = "key-change-failed"  # journal row: what could not be written
-KEY_RESTART = "key-restart-requested"  # journal row: the generation the restart is for
+KEY_CHANGE_FAILED = "key-change-failed"  # journal row: what could not be done
+KEY_RESTART = "key-restart-requested"  # journal row: the key it ran, and the one it restarts for
+NOT_LOADED = "KeyNotLoaded"  # that row's error: the restart did not bring the committed key
 RESTART_CAUSE = "broker-key"  # the restart request's cause (one word)
 
 
@@ -45,7 +49,13 @@ class KeyChange:
         self._now = now
         running = os.environ.get(config.environment.generation_variable, "")
         self._running = int(running) if running.isascii() and running.isdigit() else 0
-        self._answered = None if folder is None else self._numbers("generation")
+        self._handover = Path(config.broker_keys.handover_dir)
+        self._variable = config.environment.generation_variable
+        # The committed keys earlier runs with this key restarted for; empty without site keys.
+        self._tried = frozenset() if folder is None else frozenset(
+            row.body["generation"] for row in engine.store.journal(KEY_RESTART)
+            if row.body["running"] == self._running)
+        self._asked: int | None = None  # the committed key this run asked its restart for
         self._issued: int | None = None  # the latest change seen
         self._seen_with: BrokerView | None = None  # the broker read before it was seen
         self._failing: set[str] = set()
@@ -65,19 +75,27 @@ class KeyChange:
         committed = self._numbers("generation")
         if committed == 0:
             return self._running != 0
-        if committed not in (None, self._running, self._answered) \
-                and not self._engine.trades() and not self._engine.live_orders():
-            self._restart(committed)
+        if committed not in (None, self._running, self._asked):
+            self._move_to(committed)
         return False
+
+    def _move_to(self, committed: int) -> None:
+        """Restart for the committed key, unless something is held or it cannot be loaded yet."""
+        if committed in self._tried:
+            self._failed("restart", NOT_LOADED)
+        elif not self._engine.trades() and not self._engine.live_orders() \
+                and keyhandover.handed(self._handover, self._engine.config.environment_name,
+                                       self._variable) == committed:
+            self._restart(committed)
 
     def _restart(self, generation: int) -> None:
         if not self._try("restart request", lambda: write_request(
                 request_path(self._engine.config), self._now().astimezone(UTC), RESTART_CAUSE)):
             return
-        self._answered = generation
+        self._asked = generation
         with self._engine.store.transaction():
-            self._engine.store.append(KEY_RESTART, {"generation": generation},
-                                      run_id=self._engine.run_id)
+            self._engine.store.append(KEY_RESTART, {
+                "running": self._running, "generation": generation}, run_id=self._engine.run_id)
 
     def _flat(self, view: BrokerView | None) -> bool:
         """Everything counts, the owner's own trades too: without the key nobody here could
@@ -98,11 +116,15 @@ class KeyChange:
         try:
             write()
         except (OSError, RestartRequestRefused) as exc:
-            if what not in self._failing:
-                with self._engine.store.transaction():
-                    self._engine.store.append(KEY_CHANGE_FAILED, {
-                        "what": what, "error": type(exc).__name__}, run_id=self._engine.run_id)
-            self._failing.add(what)
+            self._failed(what, type(exc).__name__)
             return False
         self._failing.discard(what)
         return True
+
+    def _failed(self, what: str, error: str) -> None:
+        """Journaled once per stretch of failures."""
+        if what not in self._failing:
+            with self._engine.store.transaction():
+                self._engine.store.append(KEY_CHANGE_FAILED, {"what": what, "error": error},
+                                          run_id=self._engine.run_id)
+        self._failing.add(what)

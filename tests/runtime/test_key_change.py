@@ -7,12 +7,19 @@ import json
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
+from pathlib import Path
 
 import pytest
 
 from tickr.broker import keyreport
 from tickr.broker.keystate import KeyState
-from tickr.runtime.key_change import KEY_CHANGE_FAILED, KEY_RESTART, RESTART_CAUSE, KeyChange
+from tickr.runtime.key_change import (
+    KEY_CHANGE_FAILED,
+    KEY_RESTART,
+    NOT_LOADED,
+    RESTART_CAUSE,
+    KeyChange,
+)
 from tickr.runtime.restartrequest import request_path
 
 from .test_account_choice import CFG, Bot
@@ -41,8 +48,16 @@ def state(tmp_path):
 def bot(tmp_path, monkeypatch):
     monkeypatch.setenv(CFG.environment.generation_variable, "2")
     env = replace(CFG.environment, credential_state_file=STATE)
-    return Bot(tmp_path, cfg=replace(CFG, root=tmp_path,
+    keys = replace(CFG.broker_keys, handover_dir=str(tmp_path))
+    return Bot(tmp_path, cfg=replace(CFG, root=tmp_path, broker_keys=keys,
                                      environments={**CFG.environments, NAME: env}))
+
+
+def _hand(bot, generation):
+    """What the bot's next start would load."""
+    folder = Path(bot.cfg.broker_keys.handover_dir)
+    (folder / f"{NAME}.env").write_text(
+        f"KEY='a'\n{CFG.environment.generation_variable}='{generation}'\n")
 
 
 @pytest.fixture
@@ -144,8 +159,9 @@ def test_text_that_is_no_report(folder, bot, raw):
     assert keyreport.read(folder, NAME, bot.now, FRESH) is None
 
 
-def _commit(state, generation):
-    """The worker commits keys until this generation."""
+def _commit(state, generation, bot):
+    """The worker hands over and commits keys until this generation."""
+    _hand(bot, generation)
     while state.read().generation < generation:
         state.begin("connect", state.read().generation or None)
         state.install("1", "a" * 64)
@@ -156,7 +172,7 @@ def _commit(state, generation):
 @pytest.fixture
 def running(bot, folder, state):
     """A bot that was started with the committed key, generation 2."""
-    _commit(state, 2)
+    _commit(state, 2, bot)
     return KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
 
 
@@ -168,19 +184,20 @@ def _requests(bot):
 def test_a_new_key_restarts_the_bot_once(running, bot, state):
     assert not running.step() and _requests(bot) is None
     state.settle()
-    _commit(state, 3)
+    _commit(state, 3, bot)
     assert not running.step() and _requests(bot) == RESTART_CAUSE
     request_path(bot.cfg).unlink()  # the host took it
     running.step()
     assert _requests(bot) is None
-    assert [row.body for row in bot.store.journal(KEY_RESTART)] == [{"generation": 3}]
+    assert [row.body for row in bot.store.journal(KEY_RESTART)] == [
+        {"running": 2, "generation": 3}]
 
 
 @pytest.mark.parametrize("held", ["trades", "live_orders"])
 def test_a_bot_that_holds_something_finishes_it_on_the_old_key_first(running, bot, state,
                                                                     monkeypatch, held):
     state.settle()
-    _commit(state, 3)
+    _commit(state, 3, bot)
     monkeypatch.setattr(bot.engine, held, lambda: ["one"])
     assert not running.step() and _requests(bot) is None
     monkeypatch.undo()
@@ -188,15 +205,47 @@ def test_a_bot_that_holds_something_finishes_it_on_the_old_key_first(running, bo
     assert _requests(bot) == RESTART_CAUSE
 
 
-def test_a_start_that_missed_the_committed_key_does_not_restart_for_ever(bot, folder, state):
-    _commit(state, 3)  # this process still got generation 2
-    late = KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
-    assert not late.step() and _requests(bot) is None
+def test_a_start_that_never_gets_the_committed_key_restarts_once_in_all(bot, folder, state):
+    _commit(state, 3, bot)  # committed while this process was starting with generation 2
+    for start in range(3):
+        late = KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
+        assert not late.step() and not late.step()
+        assert _requests(bot) == (RESTART_CAUSE if start == 0 else None)
+        request_path(bot.cfg).unlink(missing_ok=True)
+        assert [row.body for row in bot.store.journal(KEY_CHANGE_FAILED)] == [
+            {"what": "restart", "error": NOT_LOADED}] * start
+    state.settle()
+    _commit(state, 4, bot)  # another key is tried again
+    assert not late.step() and _requests(bot) == RESTART_CAUSE
+
+
+def test_a_start_with_a_key_that_was_never_committed_gets_the_committed_one(bot, folder, state,
+                                                                           monkeypatch):
+    _commit(state, 2, bot)
+    state.settle()
+    number = state.begin("replace", 2)
+    _hand(bot, number)  # the worker stops here, before it names the new key
+    monkeypatch.setenv(CFG.environment.generation_variable, str(number))
+    early = KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
+    assert not early.step() and _requests(bot) is None  # a restart would load the same key
+    _hand(bot, 2)  # the worker is back and hands over the committed key
+    assert not early.step() and _requests(bot) == RESTART_CAUSE
+
+
+def test_a_bot_without_a_site_key_runs_on_and_takes_the_first_one(bot, folder, state,
+                                                                 monkeypatch):
+    monkeypatch.delenv(CFG.environment.generation_variable)
+    first = KeyChange(bot.engine, folder, lambda: True, lambda: bot.now)
+    assert not first.step() and not first.step() and _requests(bot) is None
+    _commit(state, 1, bot)
+    assert not first.step() and _requests(bot) == RESTART_CAUSE
+    request_path(bot.cfg).unlink()
+    assert not first.step() and _requests(bot) is None
 
 
 def test_a_restart_that_could_not_be_asked_for_is_asked_for_again(running, bot, state):
     state.settle()
-    _commit(state, 3)
+    _commit(state, 3, bot)
     control = request_path(bot.cfg).parent
     control.rmdir()
     running.step()

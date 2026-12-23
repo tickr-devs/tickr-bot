@@ -52,6 +52,21 @@ class Names:
     generation: str
 
 
+def handed(folder: Path, environment: str, generation_name: str) -> int | None:
+    """The generation of the key the bot's next start would load; None: no key, or not known. The
+    lines with the key itself are passed over."""
+    try:
+        with open(folder / f"{environment}.env", encoding="ascii") as lines:
+            for line in lines:
+                name, _, value = line.rstrip("\n").partition("=")
+                if name == generation_name:
+                    number = value.strip("'")
+                    return int(number) if number.isdigit() else None
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
 class Handover:
     """The file of one environment. `reader_gid`: the group of the bot's account, which the
     folder must have, with its setgid bit, so the files get it."""

@@ -545,6 +545,20 @@ def test_cli_run_stops_on_sigterm(tmp_path, monkeypatch):
     store.close()
 
 
+def test_cli_run_records_that_its_broker_key_was_taken_out(tmp_path, monkeypatch):
+    bot_toml = copy_config(tmp_path)
+    monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda cfg, on_error, on_token: cli.RunAdapters(
+        FakeBroker(), FakeMarketData(), lambda: None, lambda: None))
+    monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
+    monkeypatch.setattr(cli, "SLEEP", lambda seconds: pytest.fail("a second pass"))
+    monkeypatch.setattr(service.KeyChange, "step", lambda self: True)
+    assert cli.main(["--config", str(bot_toml), "run"]) == 0
+    database, _ = cli.data_paths(config.load(bot_toml))
+    store = Store.open(database, busy_timeout_seconds=0)
+    assert store.last_run()["end_cause"] == "stopped (broker key removed)"
+    store.close()
+
+
 def test_cli_run_marks_its_start_and_stop_in_the_capture(tmp_path, monkeypatch):
     from tickr.data.capture import EVENTS_FILE, CaptureWriter
     bot_toml = copy_config(tmp_path)

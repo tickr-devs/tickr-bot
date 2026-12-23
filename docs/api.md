@@ -921,7 +921,8 @@ own). Null: a choice is accepted. Apps show their own words per code, never the 
 
 **choose-account** is refused with that cause, or when the handle is not in the latest list, or
 its account is not `tradable`. Otherwise the bot writes the choice file (`[environments.<name>]
-account_choice_file`, the handle only, mode 0600). When the account is already in use nothing
+account_choice_file`, the handle and, for a key entered on the site, that key's number, mode
+0600). When the account is already in use nothing
 more happens. Else the bot sets the fence `account-changing` (no new entry on the old account)
 and writes its own restart request (`runtime/restartrequest.py`, cause `account-chosen`); the
 next start reads the list and names the chosen account in every request, so nothing read or
@@ -938,7 +939,8 @@ open trade or a live order, those are on the chosen account, which no request ca
 start is refused, never carried on against the configured account. The operator then puts the
 key that reaches that account back, or closes the position in the broker's app and deletes the
 choice file. The bot never moves to another account by itself while a choice
-exists. Without a choice file the account is the one the connection's `account_variable` names.
+exists. Without a choice file, or with one made under another broker key, the account is the one
+the connection's `account_variable` names.
 
 The watchdog, `require-flat` and the manual commands resolve the same account as the run. A
 chosen account missing from the list, or a list that cannot be read, is a failed read for them
