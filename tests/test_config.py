@@ -339,6 +339,15 @@ def test_the_model_relay_needs_a_bound_and_a_pace(tmp_path, key):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    ("process_lead_minutes", "0"), ("process_nice", "-1"), ("process_nice", "20"),
+    ("live_tick_dir", '"../data"'), ("live_tick_dir", '""')])
+def test_the_model_process_keys_are_bounded(tmp_path, key, value):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
                                           ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
 def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):

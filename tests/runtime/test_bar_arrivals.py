@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from tickr import cli, config
@@ -51,6 +52,32 @@ def test_bars_and_drops_read_back_with_their_receipts(tmp_path):
     assert got.outages == [(AT + 2 * NS, AT + 6 * NS, "drop")]
     assert got.spans == [(AT, AT + 9 * NS)]
     assert (got.ends, got.truncated, got.unreadable, errors) == (["end"], 0, 0, [])
+
+
+def test_a_drop_that_no_reconnect_ended_lasts_to_the_end_of_the_file(tmp_path):
+    cfg, log, _ = recorder(tmp_path, lambda: AT + 9 * NS)
+    log.add(bar(), AT)
+    log.down(AT + 2 * NS, "closed")
+    log.down(AT + 4 * NS, "refused")  # the reconnect failed: still the same drop
+    log.stop()
+    got = arrival.read_captures(arrival.day_captures(cfg, "2026-12-07"))
+    assert got.outages == [(AT + 2 * NS, AT + 9 * NS, "closed")]
+
+
+def test_the_report_counts_the_last_minute_of_a_day_the_bot_recorded(tmp_path):
+    """The capture runs to its stop record, not to the last bar a second after the close."""
+    day = SessionCalendar.load(ROOT / "config" / "calendar").day(datetime.date(2026, 12, 7))
+    close = int(day.extended_close.timestamp()) * NS
+    cfg, log, _ = recorder(tmp_path, lambda: close + 90 * NS)
+    log.add(bar(), AT)
+    log.add(bar(start_ns=close - 60 * NS), close + NS)
+    log.stop()
+    flat = pd.DataFrame({"ticker": ["AAA", "BBB"], "window_start": [close - 60 * NS] * 2,
+                         "open": 1.0, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 10})
+    post = arrival.report(arrival.read_captures(arrival.day_captures(cfg, "2026-12-07")), flat,
+                          day, cfg.massive.arrival_report_points_seconds)["sessions"]["post"]
+    assert post["outside_capture"] == 0
+    assert [post["points"][-1][k] for k in ("reference", "present", "never")] == [2, 1, 1]
 
 
 def test_a_new_york_midnight_starts_a_new_file(tmp_path):
@@ -118,6 +145,8 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     sinks = adapters.stream_bars(SessionCalendar.load(ROOT / "config" / "calendar"))
     assert [type(s).__name__ for s in sinks.others] == ["GuardedTotals"] + (
         ["BarArrivals"] if enabled else [])
+    adapters.on_feed(SimpleNamespace(
+        ticks=SimpleNamespace(), stream=SimpleNamespace(bars_live_since=lambda at: at - NS)))
     now = time.time_ns()
     day = datetime.datetime.fromtimestamp(now / NS, NEW_YORK).date().isoformat()
     if enabled:  # `stop` alone would write the drop too: the start is the record's own
@@ -132,6 +161,7 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     if enabled:
         got = arrival.read_captures(files)
         assert got.ends == ["end"] and got.outages[0][2] == "drop"
+        assert got.spans[0][0] == now + 1 - NS  # since when the run's own stream delivered
 
 
 def test_every_message_drop_and_gap_reaches_all_three_sinks():

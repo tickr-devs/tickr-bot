@@ -8,7 +8,12 @@ The file is in that probe's capture format (`tickr.model.arrival`), one per run 
 under `[massive] arrival_dir`, so `tickr report-feed-arrival` reads it as it reads the probe's.
 
 A training row may only use a bar the live bot had in hand at the decision; this is the record
-that says when that was. Nothing reads it while the bot runs and no decision depends on it.
+that says when that was. The model's process builds the previous session from it when that day's
+published file is not there yet (`tickr.model.serve`), so a file says from when on it is whole: its
+start record carries `live`, the acknowledgment of the bars on the connection that delivered the
+first record (`live_since`). The day's first bar arrives a minute after the day opens; `live` tells
+a bot that listened since the evening before from one that started late. No decision of the
+running day depends on the file.
 
 The stream's bar lane only appends to a list; a thread of its own writes the list to the file
 and flushes it every `[massive] arrival_flush_seconds`, so a killed bot loses at most the bars of
@@ -46,6 +51,9 @@ class BarArrivals:
         self.cfg = cfg
         self.clock = clock
         self._on_error = on_error
+        # `SharedStream.bars_live_since` of the bot's stream, given once it is built; without it a
+        # file claims nothing before its first record
+        self.live_since: Callable[[int], int | None] = lambda _at_ns: None
         self._lock = threading.Lock()  # the waiting records
         self._file_lock = threading.Lock()  # the open file: the thread and `stop`
         self._waiting: list[Record] = []
@@ -66,8 +74,9 @@ class BarArrivals:
         self._keep(arrived, "bar", {"msg": {k: message[k] for k in KEPT_KEYS if k in message}})
 
     def down(self, down: Any, cause: str) -> None:
-        """Nothing: the drop is written when it ends (`gap`), as the capture format has it. A
-        drop that never ends shows as a file whose last bar is old."""
+        """The drop's start, in the file of the day it began: its end (`gap`) may come in the
+        next day's file, or never."""
+        self._keep(down, "down", {"down": down, "cause": cause})
 
     def gap(self, down: Any, up: Any, cause: str) -> None:
         self._keep(up, "gap", {"down": down, "up": up, "cause": cause})
@@ -77,9 +86,13 @@ class BarArrivals:
 
     # --- the file ---------------------------------------------------------------------------
 
+    @staticmethod
+    def _new_york(at_ns: int) -> datetime:
+        return datetime.fromtimestamp(at_ns / NS_PER_S, UTC).astimezone(NEW_YORK)
+
     def _open(self, at_ns: int) -> arrival.Capture:
         """The capture of the New York day of `at_ns`; a new day ends the file before it."""
-        start = datetime.fromtimestamp(at_ns / NS_PER_S, UTC).astimezone(NEW_YORK)
+        start = self._new_york(at_ns)
         day = start.date().isoformat()
         if self._capture is not None and day != self._day:
             self._end(at_ns, "day-end")
@@ -89,7 +102,8 @@ class BarArrivals:
                 float(self.cfg.massive.arrival_flush_seconds), self.clock, time.monotonic_ns)
             self._day = day
             self._capture.write("start", {"w": at_ns, "day": day, "provider": "massive",
-                                          "stream": "bot"}, mono=at_ns)
+                                          "stream": "bot", "live": self.live_since(at_ns)},
+                                mono=at_ns)
         return self._capture
 
     def _end(self, at_ns: int, cause: str) -> None:
@@ -99,7 +113,9 @@ class BarArrivals:
             capture.close()
 
     def write(self) -> None:
-        """Write every waiting record (one failure ends the recording, see the module)."""
+        """Write every waiting record, then end the file of a day that is over: nothing arrives
+        in the night, and only the stop record says that the recorder ran past the last bar. One
+        failure ends the recording, see the module."""
         with self._file_lock:
             with self._lock:
                 records, self._waiting = self._waiting, []
@@ -108,6 +124,10 @@ class BarArrivals:
             try:
                 for at_ns, kind, fields in records:
                     self._open(at_ns).write(kind, {"w": at_ns, **fields}, mono=at_ns)
+                now = self.clock()
+                today = self._new_york(now).date().isoformat()
+                if self._capture is not None and self._day != today:
+                    self._end(now, "day-end")
                 if records and self._capture is not None:
                     self._capture.flush()
             except Exception as exc:  # noqa: BLE001 - the recording fails alone (module text)

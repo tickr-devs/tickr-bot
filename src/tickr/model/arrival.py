@@ -12,6 +12,8 @@ its receipt:
   batch. A later message for the same symbol and minute is a correction and is kept too.
 - `gap`: the stream connection dropped (`down`) and the next connection started (`up`), both
   monotonic ns, with what ended it. Bars sent while it was down are lost.
+- `down`: in the running bot's captures, the same drop when it began: one that no `gap` of the
+  file ends lasted at least as long as the file.
 - `list` / `list_skipped`: in captures written before the lists came from Massive, one read
   of a broker list; read back and ignored.
 
@@ -197,8 +199,11 @@ class Captured:
     received: array = field(default_factory=lambda: array("q"))  # receipt, wall ns
     values: dict[str, array] = field(
         default_factory=lambda: {k: array("d") for k in PRICE_KEYS})
-    spans: list[tuple[int, int]] = field(default_factory=list)  # each run's (start, stop)
+    # Each run's (start, stop). The bot's own record starts when the connection that delivered its
+    # first record was acknowledged: every bar sent since then was delivered to it.
+    spans: list[tuple[int, int]] = field(default_factory=list)
     outages: list[tuple[int, int, str]] = field(default_factory=list)  # (from, to, cause)
+    drops: list[tuple[int, int, str]] = field(default_factory=list)  # (down, reconnected, cause)
     unreadable: int = 0  # bar messages without the fields the report reads
     truncated: int = 0  # captures that end without a stop record (the run was killed)
     ends: list[str] = field(default_factory=list)  # each run's stop cause
@@ -224,12 +229,14 @@ def read_captures(paths: Sequence[Path]) -> Captured:
     out = Captured()
     for path in paths:
         first = last = None
+        open_drop: tuple[int, str] | None = None  # a drop not over yet: (down, cause)
         stopped = False
         bars_from = len(out.received)
         gaps: list[tuple[int, int, str]] = []
         for rec in _lines(path):
             w, m = rec["w"], rec["m"]
-            first = w if first is None else first
+            if first is None:
+                first = min(w, rec.get("live") or w)
             last = w
             kind = rec["t"]
             if kind == "bar":
@@ -245,7 +252,10 @@ def read_captures(paths: Sequence[Path]) -> Captured:
                 out.received.append(w)
                 for k, v in zip(PRICE_KEYS, vals, strict=True):
                     out.values[k].append(v)
+            elif kind == "down":  # a failed reconnect adds one: the first says since when
+                open_drop = open_drop or (w - (m - rec["down"]), rec["cause"])
             elif kind == "gap":
+                open_drop = None
                 gaps.append((w - (m - rec["down"]), w - (m - rec["up"]), rec["cause"]))
             elif kind == "stop":
                 stopped = True
@@ -256,9 +266,12 @@ def read_captures(paths: Sequence[Path]) -> Captured:
         out.truncated += not stopped
         # a gap ends when data flows again: at the first bar received after the reconnect
         got = sorted(out.received[bars_from:])
+        out.drops += gaps
         for down, up, cause in gaps:
             after = bisect.bisect_left(got, up)
             out.outages.append((down, got[after] if after < len(got) else last, cause))
+        if open_drop is not None:  # still down when the file ended
+            out.outages.append((open_drop[0], last, open_drop[1]))
     out.spans.sort()
     for (_, stop), (start, _) in zip(out.spans, out.spans[1:], strict=False):
         if start > stop:  # the recorder was not running between two runs

@@ -15,6 +15,8 @@ src/tickr/live/*
 src/tickr/risk/*
 src/tickr/runtime/*
 src/tickr/store.py
+# The model's process: its scores decide entries and exits, and it keeps some of the credentials.
+src/tickr/model/serve.py
 src/tickr/lock.py
 src/tickr/cli.py
 # The API: who may call it, and the commands that act on trading.
@@ -48,6 +50,7 @@ tests/engine/*
 tests/live/*
 tests/risk/*
 tests/runtime/*
+tests/model/test_serve.py
 tests/api/*
 tests/auth/*
 tests/fixtures/*
