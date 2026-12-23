@@ -18,10 +18,14 @@
     },
     "entry_stop": false,
     "entry_block": {
-      "cause": "own_trade_open",
-      "text": "The bot already has a trade open.",
-      "attention": false,
-      "params": {}
+      "cause": "closing",
+      "text": "closing:t1: a close sells 6 of 6; no stop while it works",
+      "attention": true,
+      "params": {
+        "fence": "close_selling",
+        "selling": "6",
+        "expected": "6"
+      }
     },
     "fences": [
       {
@@ -30,11 +34,21 @@
         "text": "position not opened by this bot",
         "code": "foreign_position",
         "params": {}
+      },
+      {
+        "kind": "closing:t1",
+        "since": "2026-11-16T15:00:00.123Z",
+        "text": "a close sells 6 of 6; no stop while it works",
+        "code": "close_selling",
+        "params": {
+          "selling": "6",
+          "expected": "6"
+        }
       }
     ],
     "position": {
       "symbol": "ABCD",
-      "quantity": "10",
+      "quantity": "6",
       "entry_price": "12.34",
       "opened_at": "2026-11-16T15:00:00.123Z",
       "stop": {
@@ -114,7 +128,7 @@
     "positions": [
       {
         "symbol": "ABCD",
-        "quantity": "10",
+        "quantity": "6",
         "entry_price": "12.34",
         "opened_at": "2026-11-16T15:00:00.123Z",
         "stop": {
@@ -175,7 +189,7 @@
   "age_seconds": "2.000",
   "stale": false,
   "unavailable_cause": null,
-  "summary": "The bot already has a trade open.",
+  "summary": "closing:t1: a close sells 6 of 6; no stop while it works",
   "poll_seconds": "3",
   "api_version": 1,
   "api_started_at": "2026-11-16T14:00:00.123Z",

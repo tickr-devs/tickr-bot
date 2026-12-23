@@ -18,10 +18,12 @@
     },
     "entry_stop": false,
     "entry_block": {
-      "cause": "own_trade_open",
-      "text": "The bot already has a trade open.",
-      "attention": false,
-      "params": {}
+      "cause": "exit_refused",
+      "text": "exit-refused:t1: closing order refused; the stop is placed again, operator must look",
+      "attention": true,
+      "params": {
+        "fence": "exit_refused_stop_again"
+      }
     },
     "fences": [
       {
@@ -29,6 +31,13 @@
         "since": "2026-11-16T15:00:00.123Z",
         "text": "position not opened by this bot",
         "code": "foreign_position",
+        "params": {}
+      },
+      {
+        "kind": "exit-refused:t1",
+        "since": "2026-11-16T15:00:00.123Z",
+        "text": "closing order refused; the stop is placed again, operator must look",
+        "code": "exit_refused_stop_again",
         "params": {}
       }
     ],
@@ -175,7 +184,7 @@
   "age_seconds": "2.000",
   "stale": false,
   "unavailable_cause": null,
-  "summary": "The bot already has a trade open.",
+  "summary": "exit-refused:t1: closing order refused; the stop is placed again, operator must look",
   "poll_seconds": "3",
   "api_version": 1,
   "api_started_at": "2026-11-16T14:00:00.123Z",

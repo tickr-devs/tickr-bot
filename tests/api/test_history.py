@@ -24,6 +24,7 @@ from tickr.api.history import (
 from tickr.calendar import SessionCalendar
 from tickr.data.capture import BARS_EXTENDED_FILE, BARS_FILE
 from tickr.store import Store
+from tickr.types import OrderState
 
 from .samples import status
 from .schema_check import errors
@@ -782,6 +783,56 @@ def test_position_closes_name_the_step_of_every_close_under_way_or_stuck(paths):
     assert [(c.step, c.sold_quantity, c.since) for c in closes] == [  # opened together: by id
         (contract.CloseStep.REFUSED, Decimal("0"), OPEN),
         (contract.CloseStep.SELLING, Decimal("4"), None)]
+
+
+def _exit(store: Store, order: str, quantity: str, filled: str) -> None:
+    """An exit order of trade `t`: ended once it filled its whole quantity, else working."""
+    state = OrderState.FILLED if filled == quantity else OrderState.PARTIALLY_FILLED
+    store.execute(
+        "INSERT INTO orders(client_order_id, trade_id, leg, symbol, side, order_type, quantity, "
+        "send_state, broker_state, filled_quantity, updated_at) VALUES (?, 't', 'exit', 'ABCD', "
+        "'SELL', 'MARKET', ?, 'acknowledged', ?, ?, ?)",
+        (order, quantity, state, filled, OPEN.isoformat()))
+
+
+@pytest.mark.parametrize(("sold", "ended", "why", "counted"), [
+    ("3", "3", {"sold": "3"}, "4"),  # the scale-out ended before the close was asked
+    ("1", "3", {"why": "exit requested"}, "7"),  # the close took the working scale-out over
+])
+def test_a_close_counts_only_the_scale_out_it_took_over(paths, sold, ended, why, counted):
+    """Bought 10, a scale-out sells 3: no close by itself. Then a close sells the other 7 and
+    has sold 4 of them."""
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        _trade_rows(store, run, "t", None, "12.34", None, "11.90", "10")
+        _exit(store, "scale-out", "3", sold)
+        store.execute("UPDATE trades SET reduce_state = 'sent' WHERE trade_id = 't'")
+        store.append("reduce-sent", {"client_order_id": "scale-out"}, key="t", run_id=run)
+    history = History(paths)
+    assert history.position_closes() == ()
+    with store.transaction():
+        store.execute("UPDATE trades SET state = 'exiting', exit_requested = 'operator-flatten', "
+                      "reduce_state = 'done' WHERE trade_id = 't'")
+        store.append("reduce-done", why, key="t", run_id=run)
+        store.execute("UPDATE orders SET filled_quantity = ?, broker_state = 'FILLED' "
+                      "WHERE client_order_id = 'scale-out'", (ended,))
+        _exit(store, "close", "7", "4")
+    (close,) = history.position_closes()
+    assert (close.step, close.sold_quantity) == (contract.CloseStep.SELLING, Decimal(counted))
+
+
+def test_a_scale_out_still_working_when_a_close_is_asked_is_that_close_selling(paths):
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        _trade_rows(store, run, "t", None, "12.34", None, "11.90", "10")
+        _exit(store, "scale-out", "3", "1")
+        store.execute("UPDATE trades SET state = 'exiting', exit_requested = 'operator-flatten', "
+                      "reduce_state = 'sent' WHERE trade_id = 't'")
+        store.append("reduce-sent", {"client_order_id": "scale-out"}, key="t", run_id=run)
+    (close,) = History(paths).position_closes()
+    assert (close.step, close.sold_quantity) == (contract.CloseStep.SELLING, Decimal("1"))
 
 
 def test_no_database_serves_no_closes(paths):
