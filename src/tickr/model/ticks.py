@@ -374,7 +374,7 @@ class TickStore:
         self._settled_last: dict[str, tuple[int, int]] = {}
         # (kind, ticker) -> its settled events
         self._gone: dict[tuple[str, str], _Settled] = {}
-        self._repeated: dict[str, int] = {}  # ticker -> first receipt of a settled event again
+        self._repeated: dict[str, int] = {}  # ticker -> earliest receipt of a settled event again
         # from a snapshot to its settlement: (kind, key) -> the versions handed in meanwhile
         self._meanwhile: dict[tuple[str, tuple[str, int]], list[tuple[Any, ...]]] | None = None
         self._last_ms: dict[tuple[str, str], int] = {}  # (kind, ticker) -> last stream SIP ms
@@ -404,11 +404,12 @@ class TickStore:
                     self._last_sip[(kind, row["ticker"])] = ts
                 if self._meanwhile is not None:
                     self._meanwhile.setdefault((kind, key), []).append(version)
+                gone = self._gone.get((kind, key[0]))
+                if gone is not None and gone.repeats(ts, key[1]):
+                    # rows are not handed in in receipt order: the earliest receipt counts
+                    self._repeated[key[0]] = min(self._repeated.get(key[0], recv_ns), recv_ns)
                 versions = held.get(key)
                 if versions is None:
-                    gone = self._gone.get((kind, key[0]))
-                    if gone is not None and gone.repeats(ts, key[1]):
-                        self._repeated.setdefault(key[0], recv_ns)
                     held[key] = [version]
                     new += 1
                     continue

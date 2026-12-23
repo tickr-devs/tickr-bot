@@ -16,6 +16,7 @@ pytest.importorskip("webull")
 
 import requests  # noqa: E402  (installed with the SDK)
 
+from tickr.broker.enrollment import TokenState  # noqa: E402
 from tickr.broker.webull import (  # noqa: E402
     AdapterConfigError,
     Route,
@@ -23,6 +24,12 @@ from tickr.broker.webull import (  # noqa: E402
     TransportFailure,
     WebullSettings,
 )
+from tickr.broker.webull.keycheck import (  # noqa: E402
+    CheckUnavailable,
+    KeyRefused,
+    WebullKeyCheck,
+)
+from tickr.broker.webull.sdk import CandidateSession  # noqa: E402
 
 HOST = "api.sandbox.webull.com"
 ACCOUNT = "CANARY-ACCOUNT-7731"
@@ -44,6 +51,8 @@ def settings(tmp_path, host=HOST, allowed=frozenset({HOST})) -> WebullSettings:
         app_key_env="T_APP_KEY",
         app_secret_env="T_APP_SECRET",
         account_id_env="T_ACCOUNT",
+        token_env="T_TOKEN",
+        generation_env="T_GENERATION",
     )
 
 
@@ -234,6 +243,27 @@ def test_normal_or_disabled_token_does_not_call_the_hook(env, monkeypatch, sdk_c
     assert calls == []
 
 
+def test_the_token_that_came_with_an_entered_key_is_the_one_webull_is_asked_about(
+        env, monkeypatch, sdk_clock):
+    monkeypatch.setenv("T_GENERATION", "3")
+    monkeypatch.setenv("T_TOKEN", TOKEN)
+    (env / "token").mkdir()
+    wire = install_token(monkeypatch, "NORMAL", [])
+    SdkTransport(settings(env), lambda: pytest.fail("this token is confirmed already"))
+    [create] = [c for c in wire.calls if urlsplit(c.url).path == CREATE]
+    assert json.loads(create.body)["token"] == TOKEN
+
+
+def test_a_token_folder_that_cannot_be_written_refuses_the_start(env, monkeypatch):
+    monkeypatch.setenv("T_GENERATION", "3")
+    monkeypatch.setenv("T_TOKEN", TOKEN)
+    wire = install(monkeypatch, {})
+    (env / "token").write_text("a file, not a folder")
+    with pytest.raises(AdapterConfigError) as refused:
+        SdkTransport(settings(env))
+    assert TOKEN not in str(refused.value) and wire.calls == []
+
+
 @pytest.mark.parametrize("state", ["INVALID", "EXPIRED"])
 def test_invalid_or_expired_token_is_a_typed_refusal(env, monkeypatch, sdk_clock, state):
     install_token(monkeypatch, "PENDING", [state])
@@ -259,6 +289,73 @@ def test_a_failing_hook_never_stops_token_creation(env, monkeypatch, sdk_clock, 
     SdkTransport(settings(env), hook)  # no exception: the token still becomes usable
     assert "token-pending alert failed (OSError)" in capsys.readouterr().err
 
+
+# --- A key that is only being checked ------------------------------------------------------
+
+ACCOUNTS = "/trading/accounts/list"
+LISTED = [{"account_id": ACCOUNT, "account_number": "5XA14821", "account_label": "Margin",
+           "account_class": "INDIVIDUAL_MARGIN"}]
+
+
+def candidate(tmp_path, **changes) -> CandidateSession:
+    return CandidateSession(settings(tmp_path, **changes), KEY, SECRET)
+
+
+def test_a_candidate_key_is_checked_without_waiting_and_leaves_nothing_on_disk(
+        env, monkeypatch, capsys):
+    for name in ("T_APP_KEY", "T_APP_SECRET", "T_ACCOUNT"):
+        monkeypatch.delenv(name)  # the key comes from the owner, never from the environment
+    wire = install_token(monkeypatch, "PENDING", ["PENDING", "NORMAL"])
+    wire.routes[ACCOUNTS] = [(200, LISTED)]
+    check = WebullKeyCheck(candidate(env))
+    assert check.begin() is TokenState.PENDING
+    assert check.poll() is TokenState.PENDING
+    assert check.poll() is TokenState.APPROVED
+    assert [a.account_id for a in check.accounts()] == [ACCOUNT]
+    assert [urlsplit(c.url).path for c in wire.calls] \
+        == ["/openapi/config", CREATE, CHECK, CHECK, ACCOUNTS]
+    assert wire.hosts() == {HOST}
+    assert wire.calls[-1].headers["x-access-token"] == TOKEN
+    assert list(env.iterdir()) == []
+    out = capsys.readouterr()
+    assert not any(secret in out.out + out.err for secret in (KEY, SECRET, TOKEN, ACCOUNT))
+
+
+@pytest.mark.parametrize(("answer", "raised"), [
+    ((401, {"error_code": "UNAUTHORIZED", "message": TOKEN}), KeyRefused),
+    ((403, {"error_code": "FORBIDDEN"}), KeyRefused),
+    ((429, {"error_code": "TOO_MANY_REQUESTS"}), CheckUnavailable),
+    ((500, {"error_code": "INTERNAL_ERROR"}), CheckUnavailable),
+    ((200, ["not a token"]), CheckUnavailable),
+    ((200, {"token": "", "status": "NORMAL"}), CheckUnavailable),
+    (requests.ConnectionError(TOKEN), CheckUnavailable)])
+def test_an_answer_that_is_no_token_is_one_of_two_causes(env, monkeypatch, answer, raised):
+    wire = install(monkeypatch, {CREATE: [answer]})
+    with pytest.raises(raised) as refused:
+        candidate(env).create_token()
+    assert len(wire.calls) == 1  # never retried
+    assert TOKEN not in str(refused.value) and refused.value.__context__ is None
+
+
+@pytest.mark.parametrize(("body", "needed"), [
+    ({"token_check_enabled": False}, False), ({"token_check_enabled": True}, True),
+    ({}, None), ({"error_code": "X"}, None), ({"token_check_enabled": "false"}, None),
+    ({"token_check_enabled": None}, None), ({"token_check_enabled": 0}, None)])
+def test_only_a_plain_yes_or_no_says_whether_a_token_is_needed(env, monkeypatch, body, needed):
+    wire = install(monkeypatch, {"/openapi/config": [(200, body)]})
+    if needed is None:
+        with pytest.raises(CheckUnavailable):
+            candidate(env).token_needed()
+    else:
+        assert candidate(env).token_needed() is needed
+    assert len(wire.calls) == 1
+
+
+def test_a_candidate_never_goes_to_another_host(env, monkeypatch):
+    wire = install(monkeypatch, {})
+    with pytest.raises(AdapterConfigError):
+        candidate(env, host="api.webull.com")
+    assert wire.calls == []
 
 
 # --- The traded account (chosen by the adapter) ---------------------------------------------

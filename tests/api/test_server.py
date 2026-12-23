@@ -291,7 +291,10 @@ def test_command_warns_when_bot_looks_down(api, settings):
     server, _ = api
     answer = doc(request(server, "POST", "/commands/flatten", {})[1])
     assert "does not look alive" in answer["warning"]
+    assert "before it expires" in answer["warning"]
     assert contract.count_inbox(settings.inbox) == 1
+    held = doc(request(server, "POST", "/commands/entry-stop", {"state": "on"})[1])
+    assert held["warning"].endswith("takes effect when the bot runs again")
 
 
 @pytest.mark.parametrize("path, body", [

@@ -54,16 +54,17 @@ position_notional_cap_usd = 1000
 # Daily loss ceiling in USD: today's NET realized loss (wins offset losses) + open reservations + new planned loss
 # (5000, so the reservations of 20 trades at planned_loss_usd fit); read by safety.
 max_daily_loss_usd = 5000
-# Optional percent-of-equity limits (backlog X2), 0 = off (as shipped: behavior is exactly the USD limits above; the owner
-# picks the values). Unit: percent of the account's net liquidation value (cash plus positions at market) as the broker
+# Optional percent-of-equity limits (backlog X2), 0 = off (as shipped: behavior is exactly the USD limits above; an owner
+# setting of the apps). Unit: percent of the account's net liquidation value (cash plus positions at market) as the broker
 # reported it. When a percent is above 0 its effective limit is the SMALLER of the USD limit and percent / 100 x equity, so
 # a percent can only tighten, never loosen. With any of them on, an entry is refused (EQUITY_UNKNOWN) when the equity is
-# unread, older than buying_power_max_age_seconds or not a positive number: never a fallback to the USD limit. Read by
-# admission (risk.admission) and runtime.entries. Planned loss per trade, percent of equity:
+# unread, older than buying_power_max_age_seconds or not a positive number: never a fallback to the USD limit. The
+# effective amounts size the entry too (risk.equity.at_equity). Read by admission (risk.admission), runtime.entries
+# and runtime.service. Planned loss per trade, percent of equity:
 planned_loss_percent = 0
-# Maximum notional per position, percent of equity (same rules as planned_loss_percent); read by admission.
+# Maximum notional per position, percent of equity (same rules and readers as planned_loss_percent).
 position_notional_cap_percent = 0
-# Daily loss ceiling, percent of equity (same rules as planned_loss_percent); read by admission.
+# Daily loss ceiling, percent of equity (same rules and readers as planned_loss_percent).
 max_daily_loss_percent = 0
 # Smallest daily-loss room a new trade is sized into, USD: near the ceiling a trade is sized down to the room left,
 # but below this room entries stop and status says "daily ceiling" (a smaller trade is not worth
@@ -580,9 +581,9 @@ host = "127.0.0.1"
 port = 8766
 # Host names the API answers to; requests whose Host (name:port) or Origin (http://name:port) is not one of these are refused (DNS rebinding / cross-site guard); read by the api server.
 allowed_hosts = ["127.0.0.1", "localhost"]
-# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name of the HTTPS proxy in front of it, such as `tailscale serve` on this Mac, e.g. "mac.tailnet-name.ts.net". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
+# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name the HTTPS proxy in front of it serves (Caddy on the bot server), e.g. "api.example.com". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
 remote_hosts_file = "remote-hosts.txt"
-# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and `tailscale serve` points here, never at `port`; read by the api server.
+# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and the HTTPS proxy (Caddy) points here, never at `port`; read by the api server.
 remote_port = 8767
 # File that held the SHA-256 (hex) of the one paired phone's bearer token before several devices could be paired, relative to data_dir; no longer written: when found, the api server and `python -m tickr.api devices` move it once into remote_devices_file as the device "default" (so that phone keeps working) and delete it.
 remote_token_hash_file = "remote-token.sha256"
@@ -609,8 +610,8 @@ remote_pairing_code_ttl_seconds = 600
 # are therefore set by the owner's side: how long a device that failed is locked out, and how many failures a correct
 # device can cause by itself. Read by the api server.
 # TCP peer address of the HTTPS proxy in front of the remote port, an IP address: Caddy on the server
-# (ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host) and `tailscale serve` on the Mac both
-# connect from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
+# (tickr-infra ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host)
+# connects from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
 # appends to what its caller sent); from any other peer, or without the header, the client is the peer; read by the api
 # server.
 remote_auth_trusted_proxy = "127.0.0.1"
@@ -884,7 +885,7 @@ live_fast_watch_seconds = 1
 live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
-# A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
+# A command older than this many seconds when the bot reads it is refused as expired, never executed late, except entry-stop on and stop-bot (contract.HELD_KINDS), which hold trading back and never expire; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
 command_max_age_seconds = 60
 # How many of the latest processed commands the bot lists in status.json (recent_commands); read by the bot's status writer.
 status_recent_commands = 10
@@ -1617,6 +1618,10 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
+# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
+# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# by runtime.watchdog.
+operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
 # the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
 # next pre-market open (config/backtest.toml); read by runtime.jobtimes.
@@ -2102,6 +2107,9 @@ app_key_variable = "WEBULL_SANDBOX_APP_KEY"
 app_secret_variable = "WEBULL_SANDBOX_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_SANDBOX_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_SANDBOX_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-sandbox"
 # Request budget per route per 60 seconds (Webull Sandbox limit); read by the request budget.
@@ -2154,6 +2162,9 @@ app_key_variable = "WEBULL_APP_KEY"
 app_secret_variable = "WEBULL_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-production"
 # Request budget per route per 60 seconds: the strictest documented Production route (accounts, 10 per 30 s; docs, unverified) until per-route keys exist; read by the request budget.

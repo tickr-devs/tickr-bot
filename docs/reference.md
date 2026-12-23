@@ -137,7 +137,8 @@ The bot never trades on a day it cannot prove is a trading day.
 ### Start-up checks: `tickr.runtime.preflight.PreflightCause`
 
 Run before the session. Any failure stops the bot from starting and sends the `preflight-failed`
-alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
+alert, except a start refused only by `stopped-by-operator`: that one is reminded of once a trading
+day by `operator-hold`. See "Preflight checks" in [operations.md](operations.md#preflight-checks).
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -156,7 +157,7 @@ alert. See "Preflight checks" in [operations.md](operations.md#preflight-checks)
 | `token-dir-open` | The token folder can be read by other users. | Restrict its permissions. |
 | `token-unusable` | The broker token is missing, expired or rejected. | Renew it and confirm it in the Webull app (see the `token-needs-confirmation` alert). |
 | `strategy-refused` | The chosen strategy cannot be loaded or is invalid. | Fix the strategy setting. |
-| `stopped-by-operator` | A stop marker you set is present. | Remove the marker when you want the bot to run. |
+| `stopped-by-operator` | You stopped the bot and have not started it again. No failure alert; `operator-hold` reminds you. | Press Start in the apps, or run `tickr clear-stop`, when you want the bot to run. |
 | `database-other-environment` | The database holds runs of another environment. | Move the old database aside or use another data folder (see [operations.md](operations.md#refused-the-database-holds-runs-of-environment-)). |
 | `database-unreadable` | The database cannot be read. | Restore it from backup. |
 
@@ -264,6 +265,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | `bot-down-with-open-trade` | Now | The bot is not running during the session while a trade is open. See [operations.md](operations.md#bot-down-with-open-trade). |
 | `bot-down` | Today | The bot is not running (or is hung) without a clean stop. See [operations.md](operations.md#bot-down). |
 | `disk-low` | Today | The data disk is nearly full. See [operations.md](operations.md#disk-low). |
+| `operator-hold` | Info | Your stop of the bot, or your pause of new entries, is still in force. Press Start or resume entries when you want to trade again. See [operations.md](operations.md#operator-hold). |
 | `watchdog-restarted-bot` | Info | Near the close the watchdog started the bot so it would flatten. See [operations.md](operations.md#one-restart-a-day-watchdog-restarted-bot). |
 | `watchdog-restart-refused` | Today | The watchdog wanted to restart the bot but may not (stop marker, unreadable record, unknown day). Start it by hand if you want it to flatten. See [Watchdog](operations.md#watchdog). |
 | `watchdog-restart-failed` | Now | The restart failed or the account is still not flat. The loudest alert: act by hand now in the Webull app. See [Watchdog](operations.md#watchdog). |

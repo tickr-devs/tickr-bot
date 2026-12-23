@@ -8,6 +8,7 @@ import sys
 import threading
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 
 import pytest
 from baseline import write_mac
@@ -110,6 +111,34 @@ def test_start_clears_the_operator_stop_marker_first(api, settings):
     resp, body = _start(server, checking)
     assert resp.status == 202 and body["stop_marker_cleared"] is True
     assert seen == [False] and not marker.exists()
+
+
+def test_start_withdraws_a_waiting_stop_and_keeps_a_waiting_entry_stop(api, settings):
+    server, clock = api
+    stop, pause = (contract.new_command(kind, clock.now, "test") for kind in (
+        contract.CommandKind.STOP_BOT, contract.CommandKind.ENTRY_STOP_ON))
+    for command in (stop, pause):
+        contract.write_command(settings.inbox, command)
+    resp, _ = _start(server, Runner())
+    assert resp.status == 202
+    assert contract.pending_commands(settings.inbox) == [pause]
+    items = contract.read_commands(settings.inbox, clock.now, Decimal(60))
+    assert [(i.command, i.refusal) for i in items] == [  # the bot records the stop as refused
+        (stop, contract.COMMAND_WITHDRAWN), (pause, None)]
+
+
+def test_a_stop_that_cannot_be_withdrawn_leaves_the_marker_and_starts_nothing(api, settings):
+    server, clock = api
+    stop = contract.new_command(contract.CommandKind.STOP_BOT, clock.now, "test")
+    contract.write_command(settings.inbox, stop)
+    (settings.inbox.parent / contract.WITHDRAWN).write_text("not a folder", "utf-8")
+    marker = settings.start.stop_marker
+    marker.write_text("{}\n", "utf-8")
+    runner = Runner()
+    resp, body = _start(server, runner)
+    assert resp.status == 503 and "the operator stop could not be cleared" in body["cause"]
+    assert marker.exists() and runner.calls == []
+    assert contract.pending_commands(settings.inbox) == [stop]
 
 
 @pytest.mark.parametrize("state", [BotState.STARTING, BotState.RUNNING, BotState.STOPPING])
@@ -261,7 +290,8 @@ def test_the_start_command_never_gets_a_credential_variable(api, settings, monke
     names = config.credential_variables(cfg)
     assert settings.start.scrub == names
     env = cfg.connection
-    assert {env.app_key_variable, env.app_secret_variable, env.account_variable} <= names
+    assert {env.app_key_variable, env.app_secret_variable, env.account_variable,
+            env.access_token_variable} <= names
     for name in names:
         monkeypatch.setenv(name, "dummy-not-a-secret")
     monkeypatch.setenv("TICKR_TEST_PLAIN", "kept")

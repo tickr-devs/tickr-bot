@@ -195,7 +195,8 @@ def plant_canaries(monkeypatch: pytest.MonkeyPatch, cfg: config.Config) -> dict[
     """A unique canary value in every credential variable the config names."""
     names = {cfg.advisor.api_key_variable}
     for env in cfg.webull_connections.values():
-        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable}
+        names |= {env.app_key_variable, env.app_secret_variable, env.account_variable,
+                  env.access_token_variable}
     values = {name: f"CANARY{i}Z{name.lower()[:6]}Q7" for i, name in enumerate(sorted(names))}
     for name, value in values.items():
         monkeypatch.setenv(name, value)

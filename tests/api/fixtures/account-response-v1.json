@@ -69,6 +69,11 @@
         "exact_price": null
       }
     ],
+    "limits_in_force": {
+      "planned_loss_usd": "50",
+      "position_notional_cap_usd": "1000",
+      "max_daily_loss_usd": "5000"
+    },
     "schema_version": 1
   },
   "age_seconds": "4.000",

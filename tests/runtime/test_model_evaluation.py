@@ -132,6 +132,16 @@ def test_the_first_crossing_enters_with_the_models_stop_and_the_platforms_size(t
                                                                     "minute": 394}]
 
 
+@pytest.mark.parametrize("key", ["planned_loss_percent", "max_daily_loss_percent"])
+def test_the_model_is_sized_into_a_percent_limit(tmp_path, key):
+    percent = D(20) / FUNDS.net_liquidation * 100  # 20 USD of the account
+    rig = Rig(tmp_path, cfg=replace(CFG, risk=replace(CFG.risk, **{key: percent})))
+    rig.minute(AAA=(0.3, 0.0))
+    rig.tick()
+    (trade,) = rig.engine.trades()
+    assert trade.entry_quantity == 20 and rig.broker.balance_reads == 1  # 1 USD at risk a share
+
+
 def test_the_best_crossing_goes_first_and_the_rest_wait_for_its_protection(tmp_path):
     rig = Rig(tmp_path)
     rig.minute(LOW=(0.3, 0.0), TOP=(0.9, 0.0), NO=(0.1, 0.0))

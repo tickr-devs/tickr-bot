@@ -82,7 +82,7 @@ def test_a_key_is_checked_chosen_and_removed_through_the_socket(server, desk, st
 
     select = desk.grant("select", generation=None, attempt=begun["id"])
     assert ask(server, "select", select, handle=choice["handle"]) == {"generation": 1}
-    assert server.store.kept == {1: (PAIR["app_key"], "ACC-0001-4821")}
+    assert server.store.kept == {1: (PAIR["app_key"], "ACC-0001-4821", "TOKEN-1")}
     assert server.worker.adopted(1)
 
     remove = desk.grant("remove", generation=1, mode="now")

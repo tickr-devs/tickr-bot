@@ -274,6 +274,26 @@ def test_the_balance_and_account_kind_reach_the_document(tmp_path):
     assert doc.balance_read_at == bot.now
 
 
+def test_the_dollar_limits_in_force_reach_the_document(tmp_path):
+    broker = FakeBroker(funds=FUNDS)
+    bot = with_account(Bot(tmp_path, broker=broker), tmp_path)
+    bot.engine.recover()
+    bot.service.write_account()
+    risk = CFG.risk
+    assert read(bot).limits_in_force == api.LimitAmounts(
+        risk.planned_loss_usd, risk.position_notional_cap_usd, risk.max_daily_loss_usd)
+    bot.service.config = replace(CFG, risk=replace(risk, planned_loss_percent=D(1),
+                                                   max_daily_loss_percent=D(5)))
+    bot.service.write_account()
+    assert read(bot).limits_in_force is None  # a percent is on and no equity was read
+    with_reads(bot, broker).read_once()
+    bot.service.write_account()
+    # 1% and 5% of 1000.50, whole cents.
+    assert read(bot).limits_in_force == api.LimitAmounts(
+        D("10.00"), risk.position_notional_cap_usd, D("50.02"))
+    assert bot.service._entry_config().risk.max_daily_loss_usd == D("50.02")
+
+
 def test_without_display_reads_the_balance_is_null(tmp_path):
     bot = with_account(Bot(tmp_path, broker=FakeBroker(funds=FUNDS)), tmp_path)
     bot.engine.recover()
