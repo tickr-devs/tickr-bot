@@ -631,6 +631,7 @@ class RuntimeConfig:
     bot_start_local: str
     launch_weekdays: tuple[int, ...]
     watchdog_start_local: str
+    operator_hold_reminder_local: str
     nightly_fetch_start_local: str
     nightly_fetch_out: str
     nightly_fetch_seed: str

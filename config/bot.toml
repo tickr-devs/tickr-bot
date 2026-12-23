@@ -884,7 +884,7 @@ live_fast_watch_seconds = 1
 live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
-# A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
+# A command older than this many seconds when the bot reads it is refused as expired, never executed late, except entry-stop on and stop-bot (contract.HELD_KINDS), which hold trading back and never expire; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
 command_max_age_seconds = 60
 # How many of the latest processed commands the bot lists in status.json (recent_commands); read by the bot's status writer.
 status_recent_commands = 10
@@ -1579,6 +1579,10 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
+# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
+# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# by runtime.watchdog.
+operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
 # the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
 # next pre-market open (config/backtest.toml); read by runtime.jobtimes.

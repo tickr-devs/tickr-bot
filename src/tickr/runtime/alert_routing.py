@@ -80,6 +80,7 @@ _GROUPS: Mapping[AlertKind, AlertGroup] = {
     AlertKind.FEES_CORRECTED: AlertGroup.TRADING,
     AlertKind.OBSERVERS_STOPPED: AlertGroup.DAY,
     AlertKind.DISK_LOW: AlertGroup.DAY,
+    AlertKind.OPERATOR_HOLD: AlertGroup.DAY,
 }
 
 
