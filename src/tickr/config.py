@@ -1282,7 +1282,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] live_table_workers must be at least 1")
     if model.tick_enter_symbols < 1:
         raise ConfigError("[model] tick_enter_symbols must be at least 1")
-    if not PLAIN_FOLDER.match(model.live_tick_dir):  # its content is deleted at each start
+    if not PLAIN_FOLDER.match(model.live_tick_dir):
         raise ConfigError("[model] live_tick_dir must be one plain folder name")
     if model.process_lead_minutes < 1 or not 0 <= model.process_nice <= MAX_NICE:
         raise ConfigError("[model] process_lead_minutes must be at least 1 and process_nice "
