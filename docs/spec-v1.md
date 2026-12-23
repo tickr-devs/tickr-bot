@@ -94,7 +94,7 @@ Operator controls (local API + CLI): `entry-stop set|clear` (blocks entries only
 
 ## 8. Environments and the trading gate
 
-`trading_gate(config)` is the single function deciding whether this process may send trading requests. It requires the active environment's `trading_enabled = true` and, where `requires_owner_authorization = true`, a valid owner authorization file. In v1 Production has `trading_enabled = false`. The only Production call allowed is the read-only trading calendar.
+`trading_gate(config)` is the single function deciding whether this process may send trading requests. It requires the active environment's `trading_enabled = true` and, where `requires_owner_authorization = true`, a valid owner authorization file. While a broker key change keeps entries closed, sends that only protect or reduce a position still pass (`docs/broker-keys.md`). In v1 Production has `trading_enabled = false`. The only Production call allowed is the read-only trading calendar.
 
 ## 9. Orders, protection, exits
 
