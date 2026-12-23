@@ -78,6 +78,10 @@ class FrameRelay:
     def follow(self, symbols: Iterable[str]) -> None:
         self.stream.follow_tap(symbols)
 
+    def tell(self, message: tuple[Any, ...]) -> None:
+        """A message of the bot's own to the other side, in its place among the frames."""
+        self._put(message)
+
     def stop(self, timeout_seconds: float) -> None:
         """Detach from the stream and end the sender; what still waits is not sent."""
         with self._cond:
@@ -146,7 +150,7 @@ class FrameRelay:
             if self.failed == FEED_BEHIND:
                 log.error("model relay: more than %d bytes waited for the model's process; it "
                           "gets nothing more in this run", self.max_bytes)
-            self.stream.set_tap(None)
+            self.stream.detach_tap(self)
 
 
 class RelayedStream:

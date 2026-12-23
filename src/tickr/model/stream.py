@@ -512,6 +512,12 @@ class SharedStream:
             if tap is not None and self._acked_at(BARS_PARAM, self.clock()):
                 tap.acked(BARS_PARAM, self.clock(), self.mono())
 
+    def detach_tap(self, tap: StreamTap) -> None:
+        """Detach `tap` if it is still the one attached (its successor may already be)."""
+        with self._lock:
+            if self.tap is tap:
+                self.set_tap(None)
+
     def follow_tap(self, symbols: Iterable[str]) -> None:
         """Trades and quotes of `symbols` for the tap, until it is detached. A parameter already
         delivered is acknowledged to it at once, a new one when Massive does."""

@@ -294,3 +294,23 @@ def test_rows_before_the_acknowledgment_are_left_to_the_backfill():
     other.handle(("frame", json.dumps(events("MSFT")), 4))
     assert len(store.versions["quotes"]) == len(store.versions["trades"]) == 1
     assert store.subscribed == {"MSFT": 3}
+
+
+def test_a_late_detach_leaves_the_next_tap_alone(make):  # noqa: F811
+    """A stopped relay whose send was still blocked ends after its successor was attached."""
+    stream, *_ = bot_stream(make, [])
+    held = threading.Event()
+    old = FrameRelay(FAST, stream, lambda item: held.wait(10))
+    old.start()
+    old.tell(("held", []))
+    until(lambda: not old._items)
+    old.stop(0)
+    new, _, _, sent = pair(stream)
+    new.start()
+    held.set()
+    old._thread.join(5)
+    assert not old._thread.is_alive() and stream.tap is new
+    new.tell(("other", 1))
+    until(lambda: ("other", 1) in sent)
+    new.stop(5)
+    until(lambda: stream.tap is None)
