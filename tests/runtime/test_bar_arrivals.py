@@ -118,6 +118,8 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     sinks = adapters.stream_bars(SessionCalendar.load(ROOT / "config" / "calendar"))
     assert [type(s).__name__ for s in sinks.others] == ["GuardedTotals"] + (
         ["BarArrivals"] if enabled else [])
+    adapters.on_feed(SimpleNamespace(
+        ticks=SimpleNamespace(), stream=SimpleNamespace(bars_live_since=lambda at: at - NS)))
     now = time.time_ns()
     day = datetime.datetime.fromtimestamp(now / NS, NEW_YORK).date().isoformat()
     if enabled:  # `stop` alone would write the drop too: the start is the record's own
@@ -132,6 +134,7 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     if enabled:
         got = arrival.read_captures(files)
         assert got.ends == ["end"] and got.outages[0][2] == "drop"
+        assert got.spans[0][0] == now + 1 - NS  # since when the run's own stream delivered
 
 
 def test_every_message_drop_and_gap_reaches_all_three_sinks():
