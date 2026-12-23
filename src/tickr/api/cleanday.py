@@ -422,7 +422,7 @@ def _verdict(day: date, today: date, found: _Day, stretches: Spans, spans: Spans
         for kind, hits in {mismatch: [], **found.faults}.items()}
     for occurrence in faults.get(api.CleanCauseKind.UNPROTECTED_POSITION, ()):
         # A position has a stop again, or none to protect, once its trade is closed: an
-        # operator fence (stop-rejected, unprotected-timeout) stays until it is cleared by hand.
+        # operator fence (stop-rejected, unprotected-timeout) stays a few reads longer.
         closed = closed_of(occurrence.subject)
         if closed is not None and (occurrence.ended_at is None or closed < occurrence.ended_at):
             occurrence.ended_at = max(closed, occurrence.at)

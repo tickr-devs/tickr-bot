@@ -7,8 +7,7 @@ or "listing" once the key is approved, and the attempt's own deadline ends the w
 broker's refusal, or a token that turned invalid, ends it sooner. `begin` is asked once and says
 so when it got no answer: the owner is still looking at the page and can press again.
 
-The token stays in memory here and goes to the sealed store with the key. Not wired: no process
-builds this.
+The token stays in memory here and goes to the sealed store with the key.
 """
 
 from __future__ import annotations

@@ -306,6 +306,10 @@ probe_client_order_id_prefix = "probe-"
 detail_poll_seconds = 3
 # Extra attempts to place a rejected protective stop before exiting the position; read by protection.
 stop_retry_attempts = 2
+# Trades in a row whose stop the broker refused after every attempt, or never showed working in max_unprotected_seconds,
+# with no accepted stop in between: at this many the
+# bot takes no new entry until the operator allows entries again (fence stops-refused); read by the engine.
+stops_refused_trades_limit = 3
 # Seconds between protective stop attempts; read by protection.
 stop_retry_spacing_seconds = 3
 # Detail reads per engine step (Sandbox Detail route: 30 per 60 s; one read every 3 s = 20 per minute); read by the engine.
@@ -950,20 +954,6 @@ trade_whatif_outside_session_only = true
 # "Opens in" overnight and over weekends and holidays; none within them = null with a cause (the longest US closure
 # run is a few days); read by the api server.
 next_session_search_days = 10
-# Machine services GET /system reports under `host`: "mac" (the launchd watchdog's journal and restarts, and
-# caffeinate's no-sleep hold read with sleep_check_command) or "none" (a machine without them: `host` is null with a
-# cause); read by the api server. Server (2026-11-26 cutover): "none", the Linux server has neither launchd nor
-# caffeinate.
-system_services = "none"
-# Command GET /system runs to list the Mac's power assertions (its output is parsed for caffeinate's no-sleep holds,
-# nothing else is kept; on a Mac `["/usr/bin/pmset", "-g", "assertions"]`); used only when system_services = "mac",
-# where it must name a command; empty = none (the server: system_services = "none"); read by the api server.
-sleep_check_command = []
-# Seconds GET /system waits for sleep_check_command before reporting the hold as unknown; read by the api server.
-sleep_check_timeout_seconds = 2
-# Newest watchdog restart records GET /system returns (newest first; the apps show a few and the rest on demand);
-# read by the api server.
-system_restart_rows = 50
 # Training progress file a model training job writes (training-progress-v1, docs/api.md "GET /system"): relative to
 # data_dir, or an absolute or ~/ path outside the release (research jobs never write into it); missing = no job
 # reporting; read by the api server.
@@ -1569,8 +1559,8 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
-# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
-# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# Time of the once-a-day reminder that the operator's stop or entry-stop, or the bot's stops-refused block, is still in
+# force, New York time HH:MM, on days with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
 # by runtime.watchdog.
 operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
@@ -1997,8 +1987,12 @@ engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 grant_key_file = ""
 # The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
 grant_audience = "https://api.tickr.bot/broker"
-# Longest life of a grant, exp minus iat, seconds: one relayed request; read by the credentials worker.
+# Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
+# worker.
 grant_max_lifetime_seconds = 60
+# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below,
+# so one passkey check covers the change; config/auth.toml [broker] read_lifetime_seconds; read by the credentials worker.
+read_grant_max_lifetime_seconds = 600
 # Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
 # 3072 bits or more); read by the credentials worker.
 private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
@@ -2025,7 +2019,8 @@ max_request_bytes = 8192
 # read and written by the credentials worker.
 store_dir = "/srv/tickr-keys/store"
 # Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
-# mounted into the API's container); written by the credentials worker.
+# mounted into the API's container); written by the credentials worker, loaded by the container's start, and read by
+# runtime/key_change.py in the running bot (the generation's line only: which key the next start would load).
 handover_dir = "/run/tickr-keys/handover"
 # Folder in memory where the bot reports which key it runs (absolute, never mounted into the API's container);
 # written by the bot, read by the credentials worker.
@@ -2038,7 +2033,8 @@ loop_seconds = 5
 approve_seconds = 300
 # Seconds the accounts of a checked key stay offered for a choice; read by the credentials worker.
 choose_seconds = 300
-# Random bytes in an attempt's id and in an account's one-use handle; read by the credentials worker.
+# Random bytes in an attempt's id and in an account's one-use handle; at most 48, since tickr-auth takes an id of at most
+# 64 characters (auth/keygrant.py); read by the credentials worker.
 handle_bytes = 16
 # Last characters of an account number the page shows; read by the credentials worker.
 shown_digits = 4
@@ -2060,12 +2056,14 @@ authorization_file = ""
 # generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
 # file alone and no generation is checked; read by the trading gate.
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_SANDBOX_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "sandbox-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
@@ -2086,12 +2084,14 @@ authorization_file = "authorization/production.toml"
 # generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
 # file alone and no generation is checked; read by the trading gate.
 credential_state_file = ""
-# Name of the env variable holding the key generation this process was started with (a counter, not a secret);
-# read by the trading gate when credential_state_file is set.
+# Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
+# for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
+# and always by the account choice (broker/choice.py): a choice counts only for the key it was made under.
 generation_variable = "WEBULL_GENERATION"
 # The broker account the operator chose in the app (POST /commands/choose-account): a keyed digest of it, never
 # its id, one file name in [run] data_dir, one per environment; written by the bot after a choice, read by the
-# broker adapter at the bot's start (no file = the account named by the connection's account_variable).
+# broker adapter at the bot's start (no file, or one made under another key = the account named by the connection's
+# account_variable).
 account_choice_file = "production-account-choice.json"
 # This bot's random key (made once, 0600) that the account digests are keyed by, so a digest names the same account
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;

@@ -78,6 +78,14 @@ def test_status_refuses_bad_documents(mutate, cause):
         contract.from_jsonable(StatusV1, raw)
 
 
+def test_a_retired_key_takes_only_null():
+    raw = json.loads((FIXTURES / "system-v1.json").read_text("utf-8"))
+    assert raw["host"] is None
+    raw["host"] = {"kind": "mac"}
+    with pytest.raises(ContractError, match="host: expected null"):
+        contract.from_jsonable(contract.SystemV1, raw)
+
+
 @pytest.mark.parametrize("text, cause", [
     ('{"a": 1, "a": 2}', "duplicate key"),
     ('{"a": NaN}', "NaN is not allowed"),
