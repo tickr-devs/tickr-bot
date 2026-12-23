@@ -271,6 +271,27 @@ def test_unattended_safeguard_is_the_watchdog_started_today(cfg, day, state):
     assert check.state is state and check.value == day
 
 
+def _journal_line(cfg, line: str) -> None:
+    with ReadinessSettings.from_config(cfg).watchdog_journal.open("a", encoding="utf-8") as file:
+        file.write(line + "\n")
+
+
+def test_a_watchdog_start_without_a_session_keeps_the_last_session_day(cfg):
+    """The watchdog runs at every hour, so weekends and holidays write a start line too."""
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, json.dumps({"record": "watchdog-start", "no_session": "weekend"}))
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value) == (PASS, T0.date().isoformat())
+
+
+def test_an_unreadable_watchdog_journal_leaves_the_safeguard_unknown(cfg):
+    _watchdog(cfg, T0.date().isoformat())
+    _journal_line(cfg, "not json")
+    check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
+    assert (check.state, check.value, check.cause) == (
+        UNKNOWN, None, "watchdog journal unreadable (JSONDecodeError)")
+
+
 def test_a_watchdog_stopped_today_is_no_safeguard(cfg):
     _watchdog(cfg, T0.date().isoformat(), running=False)
     check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)
