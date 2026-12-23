@@ -89,7 +89,7 @@ def broker(*responses: WireResponse | Exception, follow: bool = True,
     transport = Script(*responses)
     budget = RequestBudget(RouteLimit(30, 60, 60), clock=lambda: 1000.0)
     b = WebullBroker(transport, budget, 3, CAPABILITIES, PREFIXES,
-                     lambda: GateResult(True, "test: open"), clock=lambda: 1000.0,
+                     lambda _protective: GateResult(True, "test: open"), clock=lambda: 1000.0,
                      history_max_pages=3, history_fill_max_pages=3, cash_activities_max_pages=3,
                      follow_account_class=follow, account_relist_seconds=60.0,
                      handle_key=key)
