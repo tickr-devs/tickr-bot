@@ -299,6 +299,11 @@ All sessions:
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
   which model fixed-time exits only as targets. Status: the bot reads them
   from the manifest (`tickr.model.rules`), with the levels and the sessions; no version has them yet.
+  Required before the model is switched on: a guard that binds positions and pending orders to the
+  rules they were opened under. It stores the bundles' identity with them and checks it at every
+  start; a switch of version while any is open, or an identity that is missing, alerts, blocks the
+  model's new entries and keeps the stops and the flatten. Until then the version is changed only
+  while the bot holds nothing (docs/operations.md).
 
 Built and switched off, turned on in v2 once the owner gives the probe or the numbers:
 - **X3** Limit-exit chase before a market exit. Old-tracker answer, reconfirm when it starts: SELL
