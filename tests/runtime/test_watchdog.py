@@ -15,7 +15,7 @@ import pytest
 
 from tickr import api
 from tickr import config as config_module
-from tickr.api import contract
+from tickr.api import authlimit, contract
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK
 from tickr.cli import data_paths
@@ -1006,6 +1006,20 @@ def test_blocked_addresses_of_one_check_are_one_alert(cfg, tmp_path):
     assert recorder.shown == [
         f"Tickr: remote-auth-blocked | {watchdog.RELAYED} address 198.51.100.0 refused (at a); "
         "2 more since the last check"]
+
+
+def test_a_full_table_is_its_own_alert_beside_blocked_addresses(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    feed_line(path, "remote-auth-blocked", "address 198.51.100.1 refused", at="a")
+    full = f"{authlimit.TABLE_FULL}: the token table holds 2 addresses"
+    feed_line(path, "remote-auth-blocked", full, at="a")
+    guard.relay()
+    assert sorted(recorder.shown) == [
+        f"Tickr: remote-auth-blocked | {watchdog.RELAYED} address 198.51.100.1 refused (at a)",
+        f"Tickr: remote-auth-blocked | {watchdog.RELAYED} {full} (at a)"]
 
 
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):

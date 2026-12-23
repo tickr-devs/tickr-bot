@@ -295,8 +295,11 @@ strategy or its settings version was refused), `not-flat-after-flatten`, `exit-n
 `flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session`, `auth-authority`
 and `remote-auth-blocked` (an address used up its failed-authentication budget on the remote port,
 docs/api.md); the API holds no Telegram credential (deploy-server.md, "The API holds no Webull
-credential"), so it writes them to the feed and the watchdog relays each to Telegram and push, marked
-`RELAYED from the API:`, within `[runtime] watchdog_bot_check_seconds`; and from
+credential"), so it writes them to the feed and the watchdog relays them to Telegram and push, marked
+`RELAYED from the API:`, within `[runtime] watchdog_bot_check_seconds`. Each is its own message,
+except addresses blocked inside one check: one message has the first and a count of the others,
+which are in `data/alerts.jsonl` and api.log ("every new address refused", a full table, is always
+its own message); and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
 `watchdog-restarted-bot`, `watchdog-restart-refused`, `watchdog-restart-failed`, `bot-down`,
 `disk-low`. Every alert goes to

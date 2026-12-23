@@ -65,13 +65,14 @@ continuously: its timer starts it at `watchdog_start_local`):
   variable, so it writes them only to the alerts feed, which a device signed in with a stolen
   key could read too. Each check reads the feed's new lines (from the offset kept in the state
   file; a first run starts at the end, a shorter file from its start) and alerts every such line
-  again under its own kind, its text marked `RELAYED` so the copy the watchdog's own alert adds
-  to the feed is never relayed.
+  again under its own kind (blocked addresses together, below), its text marked `RELAYED` so the
+  copy the watchdog's own alert adds to the feed is never relayed.
   A line that names the sign-in it is about (`device`: the family of one that just signed in)
   is pushed to every app but the tokens that sign-in registered, which needs no notification
   of what it did itself; a later sign-in under the same name is still pushed to. Blocked
   addresses found in one check go out as one alert that counts them, so a scan from many
-  addresses sends at most one message per check.
+  addresses sends at most one message per check; a full table ("every new address refused") is
+  its own alert.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -89,7 +90,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
-from tickr.api import contract
+from tickr.api import authlimit, contract
 from tickr.broker.base import Broker, BrokerError
 from tickr.calendar import NEW_YORK, CalendarCause, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
@@ -487,8 +488,10 @@ class Sentinel:
 
     def relay(self) -> None:
         """Alert again, under its own kind, each line of a `RELAYED_KINDS` kind the API added to
-        the alerts feed since the last check; a feed that cannot be read is journaled and tried
-        at the next check."""
+        the alerts feed since the last check. The lines of single blocked addresses go out as one
+        alert, the first one's text and a count of the rest (the feed and api.log hold them
+        all); a full table's line is always its own. A feed that cannot be read is journaled
+        and tried at the next check."""
         path = feed_path(self.config.root, self.config.run.data_dir, self.config.alerts)
         try:
             size = path.stat().st_size
@@ -520,7 +523,8 @@ class Sentinel:
                 relayed = _relayed_text(raw, kind)
                 if relayed is None:
                     continue
-                if kind is AlertKind.REMOTE_AUTH_BLOCKED:
+                if (kind is AlertKind.REMOTE_AUTH_BLOCKED
+                        and not relayed[0].startswith(authlimit.TABLE_FULL)):
                     blocked.append(relayed[0])
                     continue
                 # A device-session line's sign-in gets no push of it (it did that itself);

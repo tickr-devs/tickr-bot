@@ -733,7 +733,7 @@ class ApiServer(ThreadingHTTPServer):
         if self._table_full_logged[kind]:
             return
         self._table_full_logged[kind] = True
-        self._report_block(f"every new address refused on the remote port: the {kind} table "
+        self._report_block(f"{authlimit.TABLE_FULL}: the {kind} table "
                            f"holds {limiter.max_addresses} addresses with failed checks inside "
                            f"{limiter.window} s")
 
