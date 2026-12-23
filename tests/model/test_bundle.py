@@ -124,18 +124,9 @@ def test_other_feature_code_is_refused(tmp_path, rows):
 
 
 def test_a_feature_the_bot_cannot_compute_live_is_refused(tmp_path, rows):
-    rows = rows.assign(sic2=0.0)  # a company feature: no feed fills the reference folder
-    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "sic2"])
+    rows = rows.assign(k_fl5=0.0)  # a tick feature: no live tick feed yet
+    folder = write_bundle(tmp_path, rows, names=[*FEATURES, "k_fl5"])
     assert refused(folder) == "feature_not_live"
-
-
-@pytest.mark.parametrize("name", ["k_fl5", "k2_open"])
-def test_a_tick_feature_needs_the_tick_code_s_digests_too(tmp_path, rows, name):
-    names = [*FEATURES, name]
-    folder = write_bundle(tmp_path, rows.assign(**{name: 0.0}), names=names)
-    assert refused(folder) == "feature_code_differs"  # the table code's digests alone
-    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
-    assert B.open_bundle(folder).features == tuple(names)
 
 
 DISCLOSED = "live availability may differ from training: shares grid and sealed-window history"

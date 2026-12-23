@@ -242,7 +242,8 @@ class LiveFeatures:
         self.broken: dict[str, Refusal] = {}
         self.snapshot: feed.TickSnapshot | None = None  # the last close's
         self.carry: tuple[Any, Any] | None = None
-        self.tail = tick_windows.windows(context.code)  # the tick groups without `inputs`
+        # the tick groups without `inputs`
+        self.tail = tick_windows.windows(context.code, cfg.model.tick_enter_symbols)
         self.lost: str | None = None  # why the tick state is gone (every later close refuses)
 
     @property

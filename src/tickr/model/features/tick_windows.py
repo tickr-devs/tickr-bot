@@ -33,7 +33,6 @@ from typing import Any
 from tickr.model.errors import ModelRefused
 
 SPAN = 31  # minutes kept: the longest window of the pinned code (30) and the minute before it
-ENTER_CHUNK = 100  # symbols entered at a time: each needs its whole day once, as the pinned code
 # The declared replacement in the pinned wm2tk_l1.py (name, exact old text, new text).
 WINDOW_RULE = (
     ("the rows of the tail, not a day file",
@@ -114,10 +113,11 @@ class _Tail:
 
 class TickWindows:
     """See the module docstring. `tick`: the pinned wm2tk_l1 with WINDOW_RULE, `tk2`: the pinned
-    l1tk2, both of the day's live context."""
+    l1tk2, both of the day's live context. `enter_symbols`: how many entering symbols one run of
+    the pinned code takes (`[model] tick_enter_symbols`; no value depends on it)."""
 
-    def __init__(self, tick: Any, tk2: Any) -> None:
-        self.tick, self.tk2 = tick, tk2
+    def __init__(self, tick: Any, tk2: Any, enter_symbols: int) -> None:
+        self.tick, self.tk2, self.enter_symbols = tick, tk2, enter_symbols
         self.columns = ["sym", "m", *sorted({*tick.RAW, *tk2.RAW})]
         self.minute = -1  # the last table minute added
         self.symbols: list[str] = []  # sorted, as the pinned code orders its arrays
@@ -174,8 +174,8 @@ class TickWindows:
                 at = to
             parts.append((symbols, out, running))
             kept.append(self.rows[self.rows.sym.isin(symbols) & (self.rows.m > minute - SPAN)])
-        for i in range(0, len(joining), ENTER_CHUNK):
-            names = joining[i:i + ENTER_CHUNK]
+        for i in range(0, len(joining), self.enter_symbols):
+            names = joining[i:i + self.enter_symbols]
             parts.append((names, *self._run(rows[rows.sym.isin(names)], names, 0, minute,
                                             None, 0)))
         self._merge(parts)
@@ -212,6 +212,6 @@ class TickWindows:
         return {c: v.astype(np.float32) for c, v in out.items()}
 
 
-def windows(code: SimpleNamespace) -> TickWindows:
+def windows(code: SimpleNamespace, enter_symbols: int) -> TickWindows:
     """A fresh day of the live context's code (`tickr.model.features.full.LiveContext.code`)."""
-    return TickWindows(code.tk_tail, code.tk2)
+    return TickWindows(code.tk_tail, code.tk2, enter_symbols)

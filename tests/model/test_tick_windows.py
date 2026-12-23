@@ -13,6 +13,7 @@ from tickr.model.features import full, tick_windows
 
 DAY = "2024-03-06"
 SYMBOLS = ["NA", "AAA", "BBB", "CCC", "DDD", "EEE"]
+ENTER = 4  # symbols a run: fewer than SYMBOLS, so an entry takes more than one
 LAST = 140  # table minutes 0 .. 140
 MINUTE_ZERO = inputs.DAY_MINUTE_ZERO
 
@@ -64,7 +65,7 @@ def between(rows, after, minute):
 
 def test_every_minute_equals_the_whole_day(day):
     code, rows, _ = day
-    tail = tick_windows.windows(code)
+    tail = tick_windows.windows(code, ENTER)
     tail.add(rows[rows.m <= MINUTE_ZERO], 0, SYMBOLS)
     equal(day, tail, 0)
     for m in range(1, LAST + 1):
@@ -76,7 +77,7 @@ def test_every_minute_equals_the_whole_day(day):
 @pytest.mark.parametrize("closes", [[3, 4, 60, 61], [31, 62, 93], [30, 100, 101, 140], [139]])
 def test_a_close_of_many_minutes_and_late_entries_equal_the_whole_day(day, closes):
     code, rows, _ = day
-    tail = tick_windows.windows(code)
+    tail = tick_windows.windows(code, ENTER)
     before = -1
     waiting = list(SYMBOLS)
     for k, m in enumerate(closes):
@@ -92,7 +93,7 @@ def test_a_close_of_many_minutes_and_late_entries_equal_the_whole_day(day, close
 
 def test_a_symbol_without_a_tick_row_is_as_the_whole_day_has_it(day):
     code, rows, want = day
-    tail = tick_windows.windows(code)
+    tail = tick_windows.windows(code, ENTER)
     tail.add(rows[(rows.m <= MINUTE_ZERO + 50) & (rows.sym != "ZZZ")], 50, [*SYMBOLS, "ZZZ"])
     got = tail.values(["ZZZ"])
     assert got["k_tn30"][0] == 0 and np.isnan(got["k_fl30"][0]) and np.isnan(got["k2_open"][0])
@@ -101,7 +102,7 @@ def test_a_symbol_without_a_tick_row_is_as_the_whole_day_has_it(day):
 
 def test_rows_it_does_not_await_refuse(day):
     code, rows, _ = day
-    tail = tick_windows.windows(code)
+    tail = tick_windows.windows(code, ENTER)
     first = rows[rows.m <= MINUTE_ZERO + 5]
     tail.add(first[first.sym != "EEE"], 5, SYMBOLS[:-1])
 
