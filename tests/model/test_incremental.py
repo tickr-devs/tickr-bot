@@ -12,6 +12,7 @@ import datetime
 import model_inputs as inputs
 import model_market as synthetic
 import model_shared
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -314,6 +315,33 @@ def test_the_held_rows_equal_the_training_s_whole_market_rows(world):
     m = 955  # after the day's last flatten
     assert table.rows(_cut(bars, today, m), m, _cutoff(today, m), held=every) is None
     assert table.held is None
+
+
+@pytest.mark.parametrize("minute", [340, 730])  # regular, and post-market with its own changes
+def test_the_symbols_near_the_lists_are_the_lists_of_that_depth(world, minute):
+    today, bars, state, _ = world
+    table = incremental.DayTable(_context(today), state, None)
+    table.rows(_cut(bars, today, minute), minute, _cutoff(today, minute))
+    mk = table.market
+    named = {str(mk.tick[i]) for i in range(len(mk.tick))
+             if mk.out["in2"][i] and mk.p[i] >= mk.w.MINP}
+    near = table.near(incremental.N2)
+    assert set(near) == named and near == sorted(near)
+    assert named < set(table.near(2 * incremental.N2))
+
+
+def test_equal_changes_at_the_last_place_are_near_as_they_are_listed(world):
+    today, bars, state, _ = world
+    minute = 340
+    table = incremental.DayTable(_context(today), state, None)
+    table.rows(_cut(bars, today, minute), minute, _cutoff(today, minute))
+    mk = table.market
+    mk.cv = np.zeros_like(mk.cv)  # the changes alone
+    mk.pc, mk.p = np.ones_like(mk.pc), np.full_like(mk.p, 2.0)  # every symbol +100%
+    inl, in2 = np.zeros(len(mk.tick), np.bool_), np.zeros(len(mk.tick), np.bool_)
+    mk._lists(mk.p / mk.pc - 1, inl, in2)
+    assert 0 < in2.sum() < len(mk.tick)
+    assert list(mk.near(incremental.N2)) == list(np.where(in2)[0])
 
 
 def test_a_held_symbol_with_a_bar_and_in_no_list_of_the_session_is_no_candidate(world,

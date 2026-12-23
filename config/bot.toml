@@ -1171,6 +1171,27 @@ live_table_workers = 1
 # (tickr.model.features.tick_windows): more = fewer runs, but each symbol of a run holds about 60 arrays of the day's 960
 # minutes; no feature value depends on it. A count of symbols, at least 1; read by config.load and tickr.model.live.
 tick_enter_symbols = 100
+# How many places of each list (volume, gain, loss) the model's process follows ahead: the table code makes a row from
+# the first 500, and a symbol near them has its ticks since midnight before it gets there. More = more ticks to keep and
+# convert. A count of places, at least the table code's 500; a chosen margin, not measured on a live day; read by
+# tickr.model.live.
+follow_ahead_rank = 750
+# Histories (a symbol's trades and quotes since midnight, by REST) the model's process fetches at the same time. More =
+# faster, and more memory and requests at once. A count of threads, at least 1; a chosen number, not measured; read by
+# config.load and tickr.model.serve.
+backfill_workers = 8
+# How long one close of the model waits for the histories of its own new symbols before it goes on without them, in
+# seconds, at least 0. More = more minutes with every row, but later scores; a chosen number, not measured on a live day;
+# read by config.load and tickr.model.live.
+backfill_wait_seconds = 5
+# How often a close that waits for those histories looks whether a new symbol's first stream rows have come, so that its
+# history can be sent, in seconds, above 0. More = a history sent later within the wait; less = more idle wakes; a chosen
+# number, not measured; read by config.load and tickr.model.serve.
+backfill_look_seconds = 0.05
+# How often the model's process, while it waits for a minute to end, sends the history requests of symbols whose first
+# stream rows have come, in seconds, above 0. More = a new symbol's history arrives later; less = more idle wakes; a
+# chosen number, not measured; read by config.load and tickr.model.serve.
+history_step_seconds = 1
 # Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
 # sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never
 # takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load

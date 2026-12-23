@@ -539,6 +539,16 @@ class TickStore:
         with self._lock:
             self.windows.append(window)
 
+    def seen(self, symbol: str) -> bool:
+        """Whether a stream row of each kind arrived since the symbol's latest subscription: only
+        then can a REST window prove the hand-over (`TickSnapshot.refusal`)."""
+        with self._lock:
+            since = max((self._resumed[k] for k in (symbol, MARKET) if k in self._resumed),
+                        default=None)
+            return since is not None and all(
+                any(m >= since for m, _, _ in self.first.get((kind, symbol), ()))
+                for kind in KINDS)
+
     def snapshot(self, cutoff_ns: int) -> TickSnapshot:
         """What had arrived by `cutoff_ns` (receipt time) and is not settled, frozen for one
         decision."""
@@ -841,7 +851,7 @@ class TickBackfill:
     next_url fetched before) ends the window as incomplete (`backfill_no_progress`) with the
     rows received kept. A failed or unreadable answer refuses, keeps no row of the backfill and
     records the window as incomplete with that cause. `requests` and `rate_limited` count every
-    request and every 429 answer (measurement)."""
+    request and every 429 answer (measurement); symbols may be fetched in threads at once."""
 
     def __init__(self, cfg: Config, store: TickStore, opener: Opener = _open,
                  clock: Callable[[], int] = time.time_ns,
@@ -853,15 +863,18 @@ class TickBackfill:
         self.mono = mono
         self.requests = 0
         self.rate_limited = 0
+        self._counts = threading.Lock()  # guards the two
 
     def _get(self, url: str) -> bytes:
-        self.requests += 1
+        with self._counts:
+            self.requests += 1
         headers = {"Authorization": "Bearer " + credential(self.m.api_key_variable)}
         try:
             return _get(self.opener, url, headers, self.m.http_timeout_seconds)
         except ModelRefused as exc:
             if exc.cause == "http_status" and exc.detail.split(" ")[0] == HTTP_TOO_MANY_REQUESTS:
-                self.rate_limited += 1
+                with self._counts:
+                    self.rate_limited += 1
             raise
 
     def _pages(self, kind: str, symbol: str, from_ns: int, to_ns: int,

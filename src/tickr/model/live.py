@@ -36,6 +36,12 @@ uses only what had arrived by that instant (a minute closed before its end refus
   conflict). While it says no initial state (or a closed gap is unfilled), the close backfills
   the symbol from midnight to now (`TickBackfill.initial`: sent once per such close, never
   retried); that window is received after the cutoff, so the next close's snapshot reads it.
+  With `histories` (the bot's process; `tickr.model.histories`) the closes do not fetch: the
+  histories run in threads of their own, the symbols near the lists (`[model]
+  follow_ahead_rank`) are tracked before they have a row, and a close waits a little for the
+  histories of its own rows, then takes the clock AGAIN: its ticks are those of this second
+  instant, its bars those of the first. A failed history refuses its symbol at this close and
+  is asked for again; without `histories` it refuses it for the day.
   The first close whose snapshot proves the symbol complete ENTERS it: its whole day so far is
   converted then, and it stays in the conversion for the day (its later rows need the earlier
   minutes: windows of `wm2tk`, the converter's carried events). Each close converts the events
@@ -125,6 +131,7 @@ from tickr.model import features
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, incremental, tick_windows, ticks
+from tickr.model.histories import Histories
 
 INPUT_NAMES = ("reference", "benzinga", "fl_facts")
 # the snapshot's causes (TickSnapshot.refusal) that live.py names `backfill_missing`
@@ -228,7 +235,15 @@ class LiveFeatures:
                  types: set[str] | None, bars: Any, store: feed.TickStore,
                  stream: feed.TickStream, backfill: feed.TickBackfill,
                  inputs: TrainingInputs | None, tick_dir: Path,
-                 clock: Callable[[], int] = time.time_ns) -> None:
+                 clock: Callable[[], int] = time.time_ns,
+                 histories: Histories | None = None) -> None:
+        if histories is not None:
+            if inputs is not None:  # their rows are cut at a close's first instant, its ticks later
+                raise ModelRefused("histories_with_folders", "the training folders have no "
+                                   "histories fetched beside the closes")
+            if cfg.model.follow_ahead_rank < context.code.w.TOPN:
+                raise ModelRefused("follow_ahead_rank", f"{cfg.model.follow_ahead_rank} < "
+                                   f"{context.code.w.TOPN}")
         day = context.day
         self.context = context
         self.day, self.state, self.types = day, state, types
@@ -251,6 +266,9 @@ class LiveFeatures:
         self.carry: tuple[Any, Any] | None = None
         # the tick groups without `inputs`
         self.tail = tick_windows.windows(context.code, cfg.model.tick_enter_symbols)
+        self.histories = histories
+        self.ahead = cfg.model.follow_ahead_rank
+        self.patience = float(cfg.model.backfill_wait_seconds)
         self.lost: str | None = None  # why the tick state is gone (every later close refuses)
 
     @property
@@ -305,18 +323,34 @@ class LiveFeatures:
         seconds["bars"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
+        if self.histories is not None:
+            fresh = self._track((*cohort, *later))
+            ahead = self._track(self.table.near(self.ahead))
+            waiting = [s for s in (*cohort, *later) if self.symbols[s].entered is None]
+            self.histories.need = frozenset(waiting)
+            self.histories.ask(fresh)
+            self.histories.ask(ahead)
+            self.histories.wait(waiting, fresh, self.patience)
+            received = max(received, self.clock() // NS_PER_MICROSECOND * NS_PER_MICROSECOND)
+        seconds["histories"] = time.perf_counter() - t0
+
+        t0 = time.perf_counter()
+        ended = {} if self.histories is None else self.histories.ended()
         snap = self.store.snapshot(received)  # what had arrived by the cutoff, frozen
         self.snapshot = snap
+        if self.histories is None:  # subscribed after the cutoff: nothing of them is proven at it
+            self._track((*cohort, *later))
         seconds["snapshot"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        for s in (*cohort, *later):
-            if s not in self.symbols:
-                self.stream.add(s)
-                self.symbols[s] = _Symbol(since=self.clock())
         entering = [s for s, info in self.symbols.items() if info.entered is None
                     and s not in self.broken and snap.refusal(s) is None]
-        self._backfill(snap)
+        if self.histories is None:
+            self._backfill(snap)
+        else:
+            self.histories.drop(entering)
+            self.histories.ask([s for s in self._curable(snap)
+                                if not self.histories.unread(s, ended, received)])
         seconds["backfill"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -372,6 +406,28 @@ class LiveFeatures:
                 refused[s] = Refusal("not_in_cohort")
         return MinuteResult(minute, out, refused, seconds, more)
 
+    def _track(self, symbols: Iterable[str]) -> list[str]:
+        """Subscribe the symbols not tracked yet, for the day; which ones those were."""
+        new = [s for s in dict.fromkeys(symbols) if s not in self.symbols]
+        for s in new:
+            self.stream.add(s)
+            self.symbols[s] = _Symbol(since=self.clock())
+        return new
+
+    def tend(self) -> None:
+        """Between two closes: send the histories whose first stream rows have come."""
+        if self.histories is not None:
+            self.histories.step()
+
+    def _curable(self, snap: feed.TickSnapshot) -> list[str]:
+        """The tracked symbols not entered yet whose snapshot lacks what a history from midnight
+        gives: no initial state, or a closed gap unfilled."""
+        return [s for s, info in self.symbols.items()
+                if s not in self.broken and info.entered is None
+                and snap.refusal(s) in BACKFILL_CURES
+                and not any(g.up_ns is None
+                            for g in snap.gaps.get(s, ()) + snap.gaps.get(feed.MARKET, ()))]
+
     def _break(self, symbol: str, cause: str, detail: str = "") -> None:
         if symbol not in self.broken:
             self.broken[symbol] = Refusal(cause, detail)
@@ -381,12 +437,7 @@ class LiveFeatures:
         snapshot lacks what a backfill can give (no initial state, or a closed gap unfilled).
         A failed or incomplete backfill is sent once, never retried: the symbol is refused for
         the day."""
-        for s, info in self.symbols.items():
-            if (s in self.broken or info.entered is not None
-                    or snap.refusal(s) not in BACKFILL_CURES
-                    or any(g.up_ns is None
-                           for g in snap.gaps.get(s, ()) + snap.gaps.get(feed.MARKET, ()))):
-                continue
+        for s in self._curable(snap):
             try:
                 windows = self.backfill.initial(s)
             except ModelRefused as exc:

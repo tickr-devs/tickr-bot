@@ -492,6 +492,11 @@ class ModelConfig:
     live_wait_after_minute_seconds: str
     live_table_workers: int
     tick_enter_symbols: int
+    follow_ahead_rank: int
+    backfill_workers: int
+    backfill_wait_seconds: Decimal
+    backfill_look_seconds: Decimal
+    history_step_seconds: Decimal
     relay_max_waiting_bytes: int
     process_lead_minutes: int
     process_nice: int
@@ -1299,6 +1304,14 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] live_table_workers must be at least 1")
     if model.tick_enter_symbols < 1:
         raise ConfigError("[model] tick_enter_symbols must be at least 1")
+    if model.backfill_workers < 1:
+        raise ConfigError("[model] backfill_workers must be at least 1")
+    if model.backfill_wait_seconds < 0:
+        raise ConfigError("[model] backfill_wait_seconds must be at least 0")
+    if model.backfill_look_seconds <= 0:
+        raise ConfigError("[model] backfill_look_seconds must be above 0")
+    if model.history_step_seconds <= 0:
+        raise ConfigError("[model] history_step_seconds must be above 0")
     if not PLAIN_FOLDER.match(model.live_tick_dir):
         raise ConfigError("[model] live_tick_dir must be one plain folder name")
     if model.process_lead_minutes < 1 or not 0 <= model.process_nice <= MAX_NICE:

@@ -14,6 +14,7 @@ import sys
 import threading
 import urllib.error
 import urllib.parse
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,7 @@ from tickr.model import features, live, massive, parity, relay, serve
 from tickr.model import ticks as feed
 from tickr.model.errors import ModelRefused
 from tickr.model.features import full, ticks
+from tickr.model.histories import Histories
 from tickr.runtime.massive_bars import StreamBars
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -760,6 +762,75 @@ def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness
 NO_BAR_1530 = ("T009", "T012", "T031")  # candidates earlier that day, without a bar at 15:30
 
 
+class Immediate:
+    """A pool whose work is done when `submit` returns: each close then finds what it asked for."""
+
+    def submit(self, fn, *args):
+        done = Future()
+        try:
+            done.set_result(fn(*args))
+        except ModelRefused as exc:
+            done.set_exception(exc)
+        return done
+
+
+def beside(h, ahead_ns=0):
+    """The harness's day with histories; the pages are stamped `ahead_ns` after the closes'
+    clock, as a wall clock that runs ahead of the bot's marks."""
+    lf = h.live
+    lf.backfill.clock = lambda: h.now + ahead_ns
+    lf.histories = Histories(lf.backfill.initial, h.store.seen, 4, 0.01, clock=lf.clock)
+    lf.histories._pool = Immediate()
+    lf.patience = 0.0
+    return lf
+
+
+def _fetched(h, symbol):
+    return sum(urllib.parse.urlsplit(u).path.endswith(f"/{symbol}") for u in h.rest.requests)
+
+
+def test_a_history_that_ends_after_a_close_s_cutoff_is_fetched_once_and_served_later(world,
+                                                                                    harness):
+    h = harness(ticks_only=True)
+    lf = beside(h, ahead_ns=10 * MS)
+    first = _minute(LATE_START)
+    cohort = set(h.close(first).refused)
+    got = h.close(first + 1)  # the first rows came: fetched, and stamped after this cutoff
+    s = sorted(s for s in cohort & set(got.refused) if _fetched(h, s))[0]
+    assert got.refused[s] == live.Refusal("backfill_missing", "tick_no_initial_state")
+    h.close(first + 2)
+    assert s in h.entered()
+    h.close(first + 3)
+    assert _fetched(h, s) == 2 and not lf.broken  # trades and quotes, once; nothing came late
+
+
+def test_a_failed_history_refuses_its_symbol_at_that_close_and_is_asked_for_again(world, harness):
+    h = harness(ticks_only=True)
+    beside(h)
+    first = _minute(LATE_START)
+    seen = [set(world.table[world.table.m == first + k].sym) for k in range(4)]
+    s = sorted(set.intersection(*seen))[0]
+    h.close(first)
+    h.rest.fail = {s}
+    causes = [h.close(first + k).refused.get(s) for k in (1, 2, 3)]
+    assert causes[0] == live.Refusal("backfill_missing", "tick_backfill_incomplete")
+    assert s in h.entered() and _fetched(h, s) == 3  # the failed request, then both kinds
+    assert causes[-1] is None or causes[-1].cause == "rank_peer_refused"
+
+
+@pytest.mark.parametrize(("folders", "rank", "cause"), [
+    (False, 499, "follow_ahead_rank"), (True, 750, "histories_with_folders")])
+def test_histories_need_the_whole_lists_and_no_training_folders(world, harness, tmp_path, folders,
+                                                                rank, cause):
+    h = harness(ticks_only=True)
+    inputs_ = live.FolderInputs(world.prepared, PREPARED) if folders else None
+    with pytest.raises(ModelRefused, match=cause):
+        live.LiveFeatures(with_model(follow_ahead_rank=rank), world.context, world.state, None,
+                          h.bars, h.store, h.stream, h.live.backfill, inputs_,
+                          tmp_path / "other", histories=object())
+    assert not (tmp_path / "other").exists()
+
+
 class Heads:
     """A bundle's place: it keeps the rows it was asked to score."""
 
@@ -775,7 +846,9 @@ class Heads:
 def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness,
                                                                         tmp_path):
     """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
-    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark.
+    rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark,
+    with the histories in their own threads: one fetch a symbol, once its first rows came, so the
+    day may start later than LATE_START, the latest start when the closes fetch.
     The exit heads are asked for the held symbols alone: one a candidate at 15:30, three that
     have no bar then, whose rows are the training's later rows (`features.held`)."""
     cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
@@ -786,16 +859,19 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     lf = h.live
     lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream)
     lf.clock = lambda: stream.mark_ns
+    lf.histories = Histories(lf.backfill.initial, h.store.seen, 4, 0.01, clock=lf.clock)
+    lf.patience = 0.5
+    first = _minute(LATE_START) + 1
     held = frozenset({tp.SYMBOLS[0], *NO_BAR_1530, "NEVER"})
     entry, exits = Heads("enthit"), Heads("exdn")
     day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
     stream.handle(("acked", "AM.*", h.now, h.now))
-    lf.closed = _minute(LATE_START) - 1
+    lf.closed = first - 1
     h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
     h.stream.symbols = stream.symbols
     h.thread = SimpleNamespace(is_alive=lambda: True)
     got = {}
-    for m in range(_minute(LATE_START), _minute("15:30") + 1):
+    for m in range(first, _minute("15:30") + 1):
         h.feed_to(m)
         stream.handle(("mark", lf._end(m) + 499 * MS))
         assert day.due() is None  # the wait has not passed
@@ -824,4 +900,6 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     mine, other = last[tp.SYMBOLS[0]], last[want.sym[want.sym != tp.SYMBOLS[0]].iloc[0]]
     assert set(mine.p) == {"enthit", "exdn"} and set(other.p) == {"enthit"}
     assert mine.minute == m and mine.refused is None
+    fetched = [urllib.parse.urlsplit(u).path for u in h.rest.requests]
+    assert len(fetched) == len(set(fetched)) == 2 * len(lf.symbols)  # trades and quotes, once
     h.thread = SimpleNamespace(is_alive=lambda: False)
