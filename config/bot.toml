@@ -2008,6 +2008,63 @@ disk_poll_seconds = 0.5
 # 1 float64 ULP, 0 float32 ULP, both variants, identical serial settings; read by tickr.model.parity.
 engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 
+[broker_keys]
+# Broker keys entered on the site (docs/broker-keys.md). Used only for an environment whose credential_state_file is
+# named; none is today.
+# Public key (PEM) that checks the owner's grants for a key change, tickr-auth's signing key, relative to the
+# checkout; read by the credentials worker, which refuses to start with "".
+grant_key_file = ""
+# The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
+grant_audience = "https://api.tickr.bot/broker"
+# Longest life of a grant, exp minus iat, seconds: one relayed request; read by the credentials worker.
+grant_max_lifetime_seconds = 60
+# Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
+# 3072 bits or more); read by the credentials worker.
+private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
+# Name of the env variable holding the key the stored broker keys are sealed with (base64 of 32 bytes); read by the
+# credentials worker.
+data_key_variable = "TICKR_KEYS_DATA_KEY"
+# Name of the env variable holding the key the account digests are keyed by (base64 of 32 bytes); read by the
+# credentials worker.
+digest_key_variable = "TICKR_KEYS_DIGEST_KEY"
+# Folder of the worker's sockets, one per environment, `<environment>.sock` (absolute; setgid, the API's group);
+# written by the credentials worker.
+socket_dir = "/run/tickr-keys/socket"
+# Uid and gid of the only account the worker answers and hands keys to: the bot image's user (TICKR_UID in
+# .github/workflows/server-image.yml); read by the credentials worker.
+reader_uid = 1500
+# Seconds one request may take to arrive, and its answer to leave; read by the credentials worker.
+answer_timeout_seconds = 5
+# Connections waiting while one is answered: one owner, one page; read by the credentials worker.
+socket_backlog = 4
+# Bytes one request may have: a grant (about 1 KB) and a sealed key (about 0.6 KB) with room; read by the credentials
+# worker.
+max_request_bytes = 8192
+# Folder of the sealed key files, one folder per environment in it (absolute, on the data disk, the worker's alone);
+# read and written by the credentials worker.
+store_dir = "/srv/tickr-keys/store"
+# Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
+# mounted into the API's container); written by the credentials worker.
+handover_dir = "/run/tickr-keys/handover"
+# Folder in memory where the bot reports which key it runs (absolute, never mounted into the API's container);
+# written by the bot, read by the credentials worker.
+report_dir = "/run/tickr-keys/report"
+# Seconds between two rounds of the worker: one question to Webull while a key is being checked (its token routes take
+# 10 per 10 s), and a look at the bot's report; read by the credentials worker.
+loop_seconds = 5
+# Seconds the owner has to approve a new key in the Webull app (Webull gives about 5 minutes); read by the credentials
+# worker.
+approve_seconds = 300
+# Seconds the accounts of a checked key stay offered for a choice; read by the credentials worker.
+choose_seconds = 300
+# Random bytes in an attempt's id and in an account's one-use handle; read by the credentials worker.
+handle_bytes = 16
+# Last characters of an account number the page shows; read by the credentials worker.
+shown_digits = 4
+# Seconds after which a report of the bot no longer says what runs now; well above the time of one loop pass of the
+# bot; read by the credentials worker.
+report_max_age_seconds = 60
+
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
 # factory and the config checks.

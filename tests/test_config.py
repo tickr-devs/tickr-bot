@@ -141,6 +141,7 @@ def test_environments_have_identical_keys():
 # purpose (spec section 4): they count as one home. Every strategy.toml counts as one file, and
 # settings_schema.toml only describes keys that live elsewhere, so it is not scanned.
 # Add a name here only after checking that the two keys really are different settings.
+TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] credentials worker"
 SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
@@ -163,6 +164,13 @@ SAME_NAME_DIFFERENT_MEANING = {
     "symbol": "structural key of demo scenario lists, not a setting",
     "development": "the APNs environment names keying [alerts] apns_hosts (push) and "
                    "apns_channel_hosts (channel management): different hosts",
+    "store_dir": TWO_WORKERS,
+    "data_key_variable": TWO_WORKERS,
+    "handle_bytes": TWO_WORKERS,
+    "socket_dir": TWO_WORKERS,
+    "reader_uid": TWO_WORKERS,
+    "answer_timeout_seconds": TWO_WORKERS,
+    "max_request_bytes": TWO_WORKERS,
     "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
                   "apns_channel_hosts (channel management): different hosts",
 }

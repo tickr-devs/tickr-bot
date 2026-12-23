@@ -719,6 +719,34 @@ class OffsiteAlarmConfig:
 
 
 @dataclass(frozen=True)
+class BrokerKeysConfig:
+    """`[broker_keys]`: broker keys entered on the site (docs/broker-keys.md): the credentials
+    worker, and the folders the bot shares with it. An environment takes part when its
+    `credential_state_file` is named."""
+
+    grant_key_file: str
+    grant_audience: str
+    grant_max_lifetime_seconds: int
+    private_key_variable: str
+    data_key_variable: str
+    digest_key_variable: str
+    socket_dir: str
+    reader_uid: int
+    answer_timeout_seconds: int
+    socket_backlog: int
+    max_request_bytes: int
+    store_dir: str
+    handover_dir: str
+    report_dir: str
+    loop_seconds: int
+    approve_seconds: int
+    choose_seconds: int
+    handle_bytes: int
+    shown_digits: int
+    report_max_age_seconds: int
+
+
+@dataclass(frozen=True)
 class EnvironmentConfig:
     """`[environments.<name>]`: what an environment is, whatever its broker: the broker it
     trades with, the trading gate and the broker keys entered on the site. How the adapter
@@ -800,6 +828,7 @@ class Config:
     exit_chase: ExitChaseConfig
     trailing_stop: TrailingStopConfig
     parity: ParityConfig
+    broker_keys: BrokerKeysConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
@@ -849,6 +878,7 @@ _SECTIONS: dict[str, type] = {
     "exit_chase": ExitChaseConfig,
     "trailing_stop": TrailingStopConfig,
     "parity": ParityConfig,
+    "broker_keys": BrokerKeysConfig,
 }
 
 
