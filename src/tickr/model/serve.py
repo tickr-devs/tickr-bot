@@ -159,7 +159,8 @@ def earlier_days(cfg: Config, calendar: SessionCalendar,
 def _recorded_day(cfg: Config, calendar: SessionCalendar, day: str) -> Any:
     """The previous session from the bot's own record of its bars (module text)."""
     recorded = streamday.build(arrival.day_captures(cfg, day),
-                               calendar.day(datetime.date.fromisoformat(day)))
+                               calendar.day(datetime.date.fromisoformat(day)),
+                               cfg.massive.arrival_tail_seconds)
     if recorded.gaps or recorded.unreadable:
         cause = recorded.gaps[0][2] if recorded.gaps else "an unreadable message"
         raise ModelRefused("previous_day_gaps", f"{day}: {cause}")
