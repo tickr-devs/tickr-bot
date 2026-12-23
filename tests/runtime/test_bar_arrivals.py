@@ -118,7 +118,8 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     sinks = adapters.stream_bars(SessionCalendar.load(ROOT / "config" / "calendar"))
     assert [type(s).__name__ for s in sinks.others] == ["GuardedTotals"] + (
         ["BarArrivals"] if enabled else [])
-    adapters.on_feed(SimpleNamespace(stream=SimpleNamespace(bars_live_since=lambda at: at - NS)))
+    adapters.on_feed(SimpleNamespace(
+        ticks=SimpleNamespace(), stream=SimpleNamespace(bars_live_since=lambda at: at - NS)))
     if enabled:  # the record says since when the run's own stream has delivered
         log = sinks.others[-1]
         log.add(bar(), AT)
