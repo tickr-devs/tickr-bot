@@ -29,6 +29,10 @@
 - `reseal`: seal every stored TOTP secret again with the newest data key (after adding one).
 - `public-key`: print the public half of the current grant key (PEM, not a secret), for the
   bot's `[api] remote_signin_key_file`.
+- `enrollment-status`: one JSON line, read only: the store's generation and revision, whether
+  an enrollment challenge is out, and the API's enrollment if any (deployment, SHA-256 of the
+  claim id, revision, reservation, grant SHA-256), for the operator to compare with the API's
+  `auth-sync-status`.
 - `new-operator-key --out <file>`: on the operator's machine, write a new Ed25519 enrollment
   key (base64 of its 32-byte seed) to a new 0600 file and print its public half (not secret),
   the value of `[sync] enroll_public_key`.
@@ -43,6 +47,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import hashlib
 import json
 import os
 import sys
@@ -106,6 +111,7 @@ def main(argv: list[str] | None = None) -> int:
     new_data.add_argument("--out", type=Path, required=True)
     commands.add_parser("reseal")
     commands.add_parser("public-key")
+    commands.add_parser("enrollment-status")
     operator_key = commands.add_parser("new-operator-key")
     operator_key.add_argument("--out", type=Path, required=True)
     signing = commands.add_parser("sign-enroll-grant")
@@ -274,6 +280,24 @@ def main(argv: list[str] | None = None) -> int:
                 changed += 1
             work.journal(now, "totp_resealed", None, f"{changed} secret(s)")
         print(f"resealed {changed} TOTP secret(s)")
+        return 0
+    if args.command == "enrollment-status":
+        with store.ceremony() as work:
+            generation, revision = work.authority()
+            row = work.db.execute(
+                "SELECT deployment, claim, revision, reservation, grant_sha256 FROM enrollments "
+                "WHERE recipient = ?", (cfg.sync.recipient,)).fetchone()
+            pending = work.enroll_challenge_pending(cfg.sync.recipient, int(now.timestamp()))
+        status: dict[str, object] = {
+            "recipient": cfg.sync.recipient, "configured_deployment": cfg.sync.deployment,
+            "generation": generation, "revision": revision, "challenge_pending": pending,
+            "enrolled": row is not None}
+        if row is not None:
+            status.update({"deployment": row[0],
+                           "claim_sha256": hashlib.sha256(str(row[1]).encode("ascii")).hexdigest(),
+                           "enrolled_revision": row[2], "reservation": row[3],
+                           "grant_sha256": row[4]})
+        print(json.dumps(status))
         return 0
     if args.command == "list-passkeys":
         with store.ceremony() as work:

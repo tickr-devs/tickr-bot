@@ -1,5 +1,5 @@
 """Run the local API: `python -m tickr.api [--config config/bot.toml] [serve|pair|devices|revoke|
-auth-sync-enroll]`.
+auth-sync-enroll|auth-sync-status]`.
 
 `serve` opens the local port and, when `[api] remote_hosts_file` names a host, the phone-facing
 `[api] remote_port` (a paired device's bearer token always required). `pair --name <device>`
@@ -18,7 +18,9 @@ enrollment and installs its snapshot as the first authority checkpoint (api/auth
 `enroll`). It prints only the outcome and the SHA-256 of tickr-auth's claim id, and each refusal
 says what it did to the claim: nothing spent (run it again once the cause is fixed), possibly
 or certainly spent (never run it again; resolve it through recovery, docs/auth.md), or
-`checkpoint_not_durable` (installed: check the file and sync its folder).
+`checkpoint_not_durable` (installed: check the file and sync its folder). `auth-sync-status`
+prints the installed checkpoint's deployment, generation, revision, account count, distrust and
+digest as one JSON line (read only, no account ids).
 
 With `[chart] massive_enabled` GET /chart reads its bars through the chart feed process
 (`python -m tickr.chartfeed`, tickr/chartfeed.py), which holds the chart's Massive client: this
@@ -48,7 +50,7 @@ from datetime import date
 from pathlib import Path
 
 from tickr import config as config_module
-from tickr.api import authpoll, authprovision, contract
+from tickr.api import authpoll, authprovision, authsync, contract
 from tickr.api.devices import DeviceFileError, ReservedName, valid_name
 from tickr.api.revoke import make_revoke_server
 from tickr.api.server import (
@@ -198,6 +200,7 @@ def build_day(settings: ApiSettings, day: date, today: date) -> int:
 
 
 AUTH_SYNC_ENROLL = "auth-sync-enroll"
+AUTH_SYNC_STATUS = "auth-sync-status"
 
 
 def _digest(claim: str | None) -> str:
@@ -248,18 +251,43 @@ def auth_sync_enroll(settings: ApiSettings, grant: str) -> int:
     return 0
 
 
+def auth_sync_status(settings: ApiSettings) -> int:
+    """`auth-sync-status`: the installed checkpoint as one JSON line (no account ids), read only;
+    0 when read (also when there is none), 1 when sync is off or the file is unreadable. The
+    operator compares it with tickr-auth's `enrollment-status` after an enrollment."""
+    sync = settings.auth_sync
+    if sync is None:
+        print("auth-sync-status: [api] auth_sync_enabled is false", file=sys.stderr)
+        return 1
+    try:
+        checkpoint = authsync.load(sync.checkpoint)
+    except (authsync.SnapshotError, OSError) as exc:
+        print(f"auth-sync-status: {authsync.UNREADABLE}: {type(exc).__name__}", file=sys.stderr)
+        return 1
+    if checkpoint is None:
+        print(json.dumps({"checkpoint": False, "deployment": sync.deployment}))
+        return 0
+    print(json.dumps({"checkpoint": True, "deployment": sync.deployment,
+                      "generation": checkpoint.generation, "revision": checkpoint.revision,
+                      "accounts": len(checkpoint.accounts),
+                      "distrusted": checkpoint.distrusted, "digest": checkpoint.digest}))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m tickr.api")
     parser.add_argument("--config", type=Path, default=Path("config/bot.toml"),
                         help="path to bot.toml")
     parser.add_argument("command", nargs="?",
                         choices=("serve", "pair", "devices", "revoke", "pair-simulator",
-                                 "unpair-simulator", BUILD_DAY, AUTH_SYNC_ENROLL),
+                                 "unpair-simulator", BUILD_DAY, AUTH_SYNC_ENROLL,
+                                 AUTH_SYNC_STATUS),
                         default="serve",
                         help="serve the API (default), pair a device, list the paired devices, "
                              "revoke one, or give the iOS Simulator on this Mac its own token "
                              "(unpair-simulator revokes it), or install the first authority "
-                             "checkpoint from tickr-auth (auth-sync-enroll, once)")
+                             "checkpoint from tickr-auth (auth-sync-enroll, once), or show it "
+                             "(auth-sync-status, read-only)")
     parser.add_argument("--name", help="the device to pair or revoke (pair, revoke)")
     enrolling = parser.add_mutually_exclusive_group()
     enrolling.add_argument("--challenge", action="store_true",
@@ -296,6 +324,8 @@ def main(argv: list[str] | None = None) -> int:
             unpair_simulator(settings)
         if args.command == BUILD_DAY:
             return build_day(settings, args.day, args.today)
+        if args.command == AUTH_SYNC_STATUS:
+            return auth_sync_status(settings)
         if args.command == AUTH_SYNC_ENROLL:
             if args.challenge:
                 return auth_sync_challenge(settings)

@@ -321,8 +321,22 @@ a new challenge once the old one expired). Otherwise the claim may be (or, namin
 spent, `already_enrolled` meaning an earlier request holds it: the command is never run again
 then, the claim is resolved through recovery. `checkpoint_not_durable` installed the checkpoint:
 check the file and sync its folder. `enrollment_enabled = true` is refused at start unless
-`deployment` and `enroll_public_key` are installed; until the operator's records and script are
-in place `auth_sync_enabled` stays false.
+`deployment` and `enroll_public_key` are installed.
+
+The operator runs it from the Mac with `ops/auth/enroll.sh`. `install` (once, before the config
+change) makes the operator key and the deployment id and writes the create-only record
+`api/installed.json`. `enroll` (after the deploy that enables enrollment) does the rest:
+- It checks that both sides are unenrolled and that Session Manager logs nothing.
+- It asks for the challenge, writes `api/reserved.json`, signs the grant and delivers it once
+  on the standard input of a Session Manager session (never in Run Command).
+- It reads both sides back: `python -m tickr.auth enrollment-status` and `python -m tickr.api
+  auth-sync-status`, each one JSON line with digests only.
+- Only when they show the same enrollment (deployment, reservation, generation, revision) does
+  it write `api/consumed.json` and retire the key file. Any other outcome is recovery only.
+
+The records live in the Object Lock bucket `tickr-auth-enrollment-<account>` (tickr-infra
+`ops/aws/bot/enrollment.tf`), outside both stores and their snapshots. The deploy right after
+sets `enrollment_enabled = false` and `enroll_public_key = "none"`.
 
 There are two secrets. The data keys: `<version>:<base64 of 32 bytes>` entries, comma-separated
 and newest last, in `[secrets] data_key_variable`; `new-data-key --version <n> --out <file>`
@@ -337,7 +351,7 @@ new one to a 0600 file (never the terminal); `public-key` prints its public half
 `python -m tickr.auth [--config config/auth.toml] <command>`: `serve`, `add-account --id
 --email --role`, `import-passkeys --file` (a JSON list of the site's passwordless login
 passkeys; the whole file is checked before anything is written), `list-passkeys --id`,
-`remove-passkey --credential`, `sign-out-everywhere --id`, `disable-account --id`,
+`remove-passkey --credential`, `enrollment-status`, `sign-out-everywhere --id`, `disable-account --id`,
 `new-grant-key --out`, `new-data-key --version --out`, `reseal`,
 `public-key`.
 

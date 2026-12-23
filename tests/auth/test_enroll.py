@@ -404,3 +404,37 @@ def test_the_operator_commands_make_a_key_and_sign_a_grant_this_service_accepts(
         bad[bad.index(flag) + 1] = value
         monkeypatch.setattr(cli.config, "load", lambda path: signed)
         assert cli.main(bad) == 1
+
+
+def test_enrollment_status_shows_the_enrollment_by_digests_only(servers, cfg, monkeypatch,
+                                                                 capsys):
+    from tickr.auth import __main__ as cli
+    enroll, _, store = servers
+    shown = replace(cfg, sync=replace(cfg.sync, deployment=DEPLOYMENT))
+    monkeypatch.setattr(cli.config, "load", lambda path: shown)
+
+    class Clock(datetime):  # the command reads the same clock as the servers
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(cli, "datetime", Clock)
+    assert cli.main(["enrollment-status"]) == 0
+    before = json.loads(capsys.readouterr().out)
+    assert before["enrolled"] is False and before["challenge_pending"] is False
+    assert before["configured_deployment"] == DEPLOYMENT
+    issued = ask(enroll, challenge_request())
+    assert cli.main(["enrollment-status"]) == 0
+    assert json.loads(capsys.readouterr().out)["challenge_pending"] is True
+    grant = grant_for(issued["challenge"])
+    answer = ask(enroll, request(grant))
+    assert cli.main(["enrollment-status"]) == 0
+    text = capsys.readouterr().out
+    after = json.loads(text)
+    generation, revision = store.read().authority()
+    assert after == {"recipient": "api", "configured_deployment": DEPLOYMENT,
+                     "generation": generation, "revision": revision,
+                     "challenge_pending": False, "enrolled": True, "deployment": DEPLOYMENT,
+                     "claim_sha256": sync.digest(answer["claim"].encode()),
+                     "enrolled_revision": answer["snapshot"]["revision"],
+                     "reservation": RESERVATION, "grant_sha256": sync.digest(grant.encode())}
+    assert answer["claim"] not in text and grant not in text

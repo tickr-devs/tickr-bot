@@ -357,3 +357,20 @@ def test_the_grant_is_read_from_standard_input_never_an_argument(enrolling, monk
                  ["serve", "--challenge"]):
         with pytest.raises(SystemExit):
             cli.main(argv)
+
+
+def test_the_status_command_shows_the_checkpoint_without_account_ids(enrolling, capsys):
+    assert cli.auth_sync_status(enrolling) == 0
+    assert json.loads(capsys.readouterr().out) == {"checkpoint": False, "deployment": DEPLOYMENT}
+    enrolled = authprovision.enroll(enrolling, GRANT, Issuer(answer()))
+    assert cli.auth_sync_status(enrolling) == 0
+    out = capsys.readouterr().out
+    assert json.loads(out) == {
+        "checkpoint": True, "deployment": DEPLOYMENT, "generation": GEN, "revision": 5,
+        "accounts": len(enrolled.checkpoint.accounts), "distrusted": None,
+        "digest": enrolled.checkpoint.digest}
+    assert ACCOUNT not in json.loads(out).values()  # a count, never the account ids
+    enrolling.auth_sync.checkpoint.write_text("{")
+    assert cli.auth_sync_status(enrolling) == 1
+    assert authsync.UNREADABLE in capsys.readouterr().err
+    assert cli.auth_sync_status(replace(enrolling, auth_sync=None)) == 1
