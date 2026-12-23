@@ -1520,8 +1520,8 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
-# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
-# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# Time of the once-a-day reminder that the operator's stop or entry-stop, or the bot's stops-refused block, is still in
+# force, New York time HH:MM, on days with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
 # by runtime.watchdog.
 operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
@@ -1948,8 +1948,12 @@ engine_diagnostics = ["wdc-tburst 2026-11-17 WDC 19:16 tburst 1"]
 grant_key_file = ""
 # The grant's audience (`aud`), exactly; no sign-in grant has it; read by the credentials worker.
 grant_audience = "https://api.tickr.bot/broker"
-# Longest life of a grant, exp minus iat, seconds: one relayed request; read by the credentials worker.
+# Longest life of a grant that changes a key, exp minus iat, seconds: one relayed request; read by the credentials
+# worker.
 grant_max_lifetime_seconds = 60
+# Longest life of a grant that only looks at a change, exp minus iat, seconds: approve_seconds and choose_seconds below,
+# so one passkey check covers the change; config/auth.toml [broker] read_lifetime_seconds; read by the credentials worker.
+read_grant_max_lifetime_seconds = 600
 # Name of the env variable holding the worker's private key that opens sealed keys (base64 of a PKCS#8 PEM, RSA of
 # 3072 bits or more); read by the credentials worker.
 private_key_variable = "TICKR_KEYS_PRIVATE_KEY"
@@ -1990,7 +1994,8 @@ loop_seconds = 5
 approve_seconds = 300
 # Seconds the accounts of a checked key stay offered for a choice; read by the credentials worker.
 choose_seconds = 300
-# Random bytes in an attempt's id and in an account's one-use handle; read by the credentials worker.
+# Random bytes in an attempt's id and in an account's one-use handle; at most 48, since tickr-auth takes an id of at most
+# 64 characters (auth/keygrant.py); read by the credentials worker.
 handle_bytes = 16
 # Last characters of an account number the page shows; read by the credentials worker.
 shown_digits = 4

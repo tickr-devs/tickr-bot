@@ -30,11 +30,12 @@ cors_max_age_seconds = 600
 # Read by the server.
 site_routes = ["/passkey/challenge", "/passkey/sign-in", "/password/sign-in", "/totp/sign-in", "/password/set",
                "/totp/enroll", "/totp/enroll/confirm", "/passkey/register/start", "/passkey/register/finish",
-               "/live/proof", "/email/request", "/email/sign-in",
+               "/live/proof", "/broker/grant", "/email/request", "/email/sign-in",
                "/recovery/register/start", "/recovery/register/finish",
                "/recovery/codes", "/recovery/request"]
 # The only POST /passkey/challenge purposes the site may ask for (sign-in, or a proof for one named change); read by the server.
-site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes"]
+site_purposes = ["sign-in", "password-set", "totp-enroll", "passkey-register", "live-on", "recovery-codes",
+                 "broker-key"]
 
 [store]
 # The service's own data folder, absolute on a server (never the bot's data_dir); relative = to the repo root; read by the store.
@@ -173,6 +174,19 @@ enabled = false
 proof_audience = "https://api.tickr.bot/live"
 # Seconds a Live proof lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 proof_lifetime_seconds = 60
+
+[broker]
+# Whether the site may get a broker grant (POST <prefix>/broker/grant, challenge purpose "broker-key"); needs [grant] web_enabled;
+# false = both answer 404; read by the server.
+enabled = false
+# `aud` of a broker grant: only the bot's credentials worker accepts it (config/bot.toml [broker_keys] grant_audience); differs
+# from every other audience; read by grant.
+grant_audience = "https://api.tickr.bot/broker"
+# Seconds a grant that changes a broker key lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
+grant_lifetime_seconds = 60
+# Seconds a grant that only looks at the change lives: the owner's time to approve the key in the broker's app and to choose
+# the account ([broker_keys] approve_seconds + choose_seconds in config/bot.toml), so one passkey check covers it; read by grant.
+read_lifetime_seconds = 600
 
 [email]
 # Whether the emailed sign-in code answers (POST <prefix>/email/request and /email/sign-in); the code is only a first step and a

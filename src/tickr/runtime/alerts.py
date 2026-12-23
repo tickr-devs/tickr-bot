@@ -143,7 +143,8 @@ class AlertKind(StrEnum):
     # While any but "restored" holds, tickr.bot sign-ins are refused.
     AUTH_AUTHORITY = "auth-authority"
     # Raised by the watchdog once a trading day at [runtime] operator_hold_reminder_local while the
-    # operator's stop or entry-stop is in force. A reminder only: nothing is cleared.
+    # operator's stop or entry-stop, or the bot's stops-refused block, is in force. A reminder
+    # only: nothing is cleared.
     OPERATOR_HOLD = "operator-hold"
 
 

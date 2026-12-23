@@ -172,7 +172,8 @@ def _desk(config: Config, name: str, opener: Opener, data_key: bytes, digest_key
         handle_bytes=keys.handle_bytes, shown_digits=keys.shown_digits, digest_key=digest_key)
     rules = Rules(config.api.remote_signin_issuer, keys.grant_audience,
                   frozenset(config.api.remote_signin_accounts), frozenset({name}),
-                  keys.grant_max_lifetime_seconds, config.api.remote_signin_clock_skew_seconds)
+                  keys.grant_max_lifetime_seconds, keys.read_grant_max_lifetime_seconds,
+                  config.api.remote_signin_clock_skew_seconds)
     handover = Handover(Path(keys.handover_dir), name, Names(
         link.app_key_variable, link.app_secret_variable, link.account_variable,
         link.access_token_variable, env.generation_variable), keys.reader_uid)

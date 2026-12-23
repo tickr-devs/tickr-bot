@@ -60,8 +60,9 @@ continuously: its timer starts it at `watchdog_start_local`):
   once more below `min_free_disk_mb` (where preflight refuses to start the bot); back above the
   warning level re-arms it.
 - once a day with a session, from `[runtime] operator_hold_reminder_local` (New York time), while
-  the operator's stop marker or entry-stop fence set before that time is in force: one
-  `operator-hold` reminder. It only reads both; neither is ever cleared here.
+  the operator's stop marker, their entry-stop fence or the bot's stops-refused fence set before
+  that time is in force: one `operator-hold` reminder. It only reads them; none is ever cleared
+  here.
 - every alert the API raises (`RELAYED_KINDS`: a device signed in or out, sign-ins refused by
   tickr-auth's authority, an address blocked after failed sign-ins, a command that raises risk, a
   credential the API must not hold) is relayed to Telegram and push: the API holds no credential
@@ -122,7 +123,7 @@ JOURNAL_FAILED = "watchdog-journal-failed"
 CHANNEL_REFUSED = "watchdog-alert-channel-refused"
 DISK = "watchdog-disk"
 STATE_FAILED = "watchdog-state-failed"
-HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the entry-stop fence could not be read
+HOLD_UNREADABLE = "watchdog-hold-unreadable"  # the fences that hold entries could not be read
 HOLD_REMINDED = "hold_reminded"  # state-file field: the New York day last reminded of a hold
 UNCLEAN_END = "watchdog-unclean-end"  # the previous run ended without a stop signal
 STOPPED = "watchdog-stopped"  # this run ended on a stop signal
@@ -242,18 +243,18 @@ def open_trades(database: Path) -> int:
     return int(rows[0]["n"])
 
 
-def entries_stopped_at(database: Path) -> datetime | None:
-    """When the operator's entry-stop was set, read-only; None when it is off or the database was
-    never created."""
+def entry_holds(database: Path) -> dict[Fence, datetime]:
+    """The fences that hold entries until the operator allows them again, each with when it was
+    set, read-only; empty when none is set or the database was never created."""
     if not database.exists():
-        return None
+        return {}
     store = Store.open_readonly(database)
     try:
-        rows = store.query("SELECT set_at_epoch FROM fences WHERE name = ?",
-                           (Fence.ENTRY_STOP.value,))
+        rows = store.query("SELECT name, set_at_epoch FROM fences WHERE name IN (?, ?)",
+                           (Fence.ENTRY_STOP.value, Fence.STOPS_REFUSED.value))
     finally:
         store.close()
-    return datetime.fromtimestamp(rows[0]["set_at_epoch"], UTC) if rows else None
+    return {Fence(row["name"]): datetime.fromtimestamp(row["set_at_epoch"], UTC) for row in rows}
 
 
 def open_trade_windows(database: Path) -> list[tuple[WindowKind, bool]]:
@@ -638,12 +639,13 @@ class Sentinel:
         self.journal.write(BOT_DOWN, {"at": now.isoformat(), "finding": key})
         self.alert_once("bot_down", key, AlertKind.BOT_DOWN, text)
 
-    # --- the operator's stop and entry-stop ------------------------------------------------
+    # --- what holds trading until the operator ends it -------------------------------------
 
     def operator_hold(self, now: datetime) -> None:
-        """The day's one reminder of a stop or entry-stop the operator set before the reminder
-        time. An unreadable database is journaled: a stop is reminded of anyway, saying that the
-        pause could not be read; without a stop it is tried again at the next check."""
+        """The day's one reminder of what holds trading until the operator ends it, set before the
+        reminder time: their stop, their entry-stop, the bot's own stops-refused. An unreadable
+        database is journaled: a stop is reminded of anyway, saying that the pause and the
+        block could not be read; without a stop it is tried again at the next check."""
         local = now.astimezone(NEW_YORK)
         day = local.date().isoformat()
         at = jobtimes.hold_reminder(self.config.runtime)
@@ -662,19 +664,24 @@ class Sentinel:
             if stopped is None or stopped < due:
                 parts.append(f"the bot is stopped{_since(stopped)} by your command and stays "
                              "stopped until you press Start")
-        paused = None
+        holds: dict[Fence, datetime] = {}
         try:
-            paused = entries_stopped_at(self._data_dir / DATABASE_FILE)
+            holds = entry_holds(self._data_dir / DATABASE_FILE)
         except sqlite3.Error as exc:
             self.journal.write(HOLD_UNREADABLE, {"at": now.isoformat(),
                                                  "error": type(exc).__name__})
             if not parts:
                 return
-            parts.append("whether new entries are paused too could not be read")
+            parts.append("whether new entries are paused or blocked too could not be read")
         self._hold_checked = day
+        paused, refused_at = holds.get(Fence.ENTRY_STOP), holds.get(Fence.STOPS_REFUSED)
         if paused is not None and paused < due:
             parts.append(f"new entries are paused{_since(paused)} by your command and stay "
                          "paused until you resume them")
+        if refused_at is not None and refused_at < due:
+            parts.append(f"the bot itself has blocked new entries{_since(refused_at)}, because the "
+                         "stops of several trades in a row were refused or not confirmed: check "
+                         "the broker, then resume entries")
         if parts:
             self.alert_once(HOLD_REMINDED, day, AlertKind.OPERATOR_HOLD,
                             "Reminder: " + "; ".join(parts))
