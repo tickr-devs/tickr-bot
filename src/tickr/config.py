@@ -510,6 +510,7 @@ class ModelConfig:
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
+    tick_enter_symbols: int
     entry_heads: tuple[str, ...]
     exit_head: str
     entry_level: str
@@ -1232,6 +1233,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
+    if model.tick_enter_symbols < 1:
+        raise ConfigError("[model] tick_enter_symbols must be at least 1")
     check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]

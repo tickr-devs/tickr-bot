@@ -1201,6 +1201,10 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
+# Symbols whose whole day so far one run of the pinned tick feature code takes when they enter
+# (tickr.model.features.tick_windows): more = fewer runs, but each symbol of a run holds about 60 arrays of the day's 960
+# minutes; no feature value depends on it. A count of symbols, at least 1; read by config.load and tickr.model.live.
+tick_enter_symbols = 100
 # Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
 # evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
 # tickr.model.decide.
