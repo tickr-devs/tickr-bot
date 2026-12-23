@@ -437,12 +437,12 @@ def test_receipt_offset_and_monotonic_durations_are_recorded_apart(make):
     assert unknown.links[0].offset_ns is None and unknown.acks["AM.*"][0].offset_ns is None
 
 
-def test_the_reconnect_waits_the_documented_release_pause(make, monkeypatch):
+def test_the_reconnect_waits_the_documented_release_pause(make):
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_release_pause_seconds=CFG.massive.stream_release_pause_seconds))
     stream, stop, _, _, _ = make([Server([[AUTH]], drop=True), Server([[AUTH]])], cfg)
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     stream.run(stop)
     assert [w for w in waits if w is not None] == [float(CFG.massive.stream_release_pause_seconds)]
 
@@ -459,11 +459,11 @@ def test_the_full_market_path_shares_the_connection(make):
 
 
 @pytest.mark.parametrize("status", ["auth_failed", "max_connections", "error"])
-def test_a_refused_connection_is_logged_and_tried_again(make, monkeypatch, caplog, status):
+def test_a_refused_connection_is_logged_and_tried_again(make, caplog, status):
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     refusal = {"ev": "status", "status": status, "message": "plan does not include this"}
     stream, stop, _, _, made = make([Server([[refusal]], drop=True), Server([[AUTH]])])
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     with caplog.at_level("ERROR", logger="tickr.model.stream"):
         stream.run(stop)
     assert len(made) == 2 and [link.cause for link in stream.links] == [status, "stopped"]
@@ -474,9 +474,8 @@ def test_a_refused_connection_is_logged_and_tried_again(make, monkeypatch, caplo
     assert made[1].sent[1]["action"] == "subscribe"  # the second connection logs in and follows
 
 
-def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, monkeypatch):
+def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make):
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     first, top = 60, 150
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_refused_retry_seconds=first, stream_refused_retry_max_seconds=top,
@@ -485,6 +484,7 @@ def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, m
     servers = [Server([refused], drop=True) for _ in range(3)]
     servers += [Server([[AUTH]], drop=True), Server([refused], drop=True), Server([[AUTH]])]
     stream, stop, _, _, made = make(servers, cfg)
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     stream.run(stop)
     pauses = [w for w in waits if w is not None and w >= 1]
     # never below the release pause (70), doubled (120), capped (150); the login resets it,
@@ -493,14 +493,14 @@ def test_the_refusal_pause_doubles_up_to_its_bound_and_a_login_resets_it(make, m
     assert len(made) == 6
 
 
-def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monkeypatch):
+def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make):
     """Massive sends the status and closes at once: the drop is raised while the status still
     waits in the router, and the end is still judged a refusal."""
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     refusal = {"ev": "status", "status": "auth_failed", "message": "bad key"}
     closed = threading.Event()
     stream, stop, _, _, made = make([Closing([[refusal]], closed), Server([[AUTH]])])
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     original = stream._route
 
     def held(item, recv_ns):  # connection 1's status is routed only after its socket ended
@@ -516,9 +516,8 @@ def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make, monke
     assert float(CFG.massive.stream_refused_retry_seconds) in waits
 
 
-def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
+def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make):
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_release_pause_seconds=5, stream_refused_retry_seconds=60,
         stream_refused_retry_max_seconds=900))
@@ -532,17 +531,17 @@ def test_a_failed_connect_after_a_refusal_is_a_plain_drop(make, monkeypatch):
 
     stream, stop, _, _, _ = make([Server([[refusal]], drop=True), Server([[AUTH]])], cfg,
                                  on_connect=connect_fails)
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     stream.run(stop)
     assert [w for w in waits if w is not None and w >= 1] == [60.0, 5.0]
     assert [link.cause for link in stream.links] == ["auth_failed", "stopped"]
     assert stream.counts["refused_auth_failed"] == 1
 
 
-def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
+def test_a_refusal_after_a_login_keeps_growing_the_pause(make):
     """`max_connections` sent to a logged-in connection (another client took the key): only a
     connection that ended without a refusal resets the pause."""
     waits = []
-    monkeypatch.setattr(threading.Event, "wait", lambda self, t=None: waits.append(t) or True)
     cfg = dataclasses.replace(CFG0, massive=dataclasses.replace(
         CFG0.massive, stream_refused_retry_seconds=60, stream_refused_retry_max_seconds=900,
         stream_release_pause_seconds=5))
@@ -550,6 +549,7 @@ def test_a_refusal_after_a_login_keeps_growing_the_pause(make, monkeypatch):
     servers = [Server(kicked, drop=True) for _ in range(3)]
     servers += [Server([[AUTH]], drop=True), Server(kicked, drop=True), Server([[AUTH]])]
     stream, stop, _, _, _ = make(servers, cfg)
+    stop.wait = lambda t=None: waits.append(t) or True  # this event only: other threads wait too
     stream.run(stop)
     assert [w for w in waits if w is not None and w >= 1] == [60.0, 120.0, 240.0, 5.0, 60.0]
 
