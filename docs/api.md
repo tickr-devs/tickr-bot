@@ -150,7 +150,8 @@ again means a copy of it exists: the device is signed out (removed from the list
 A refresh token that belongs to no signed-in device (malformed, or of a sign-in already ended)
 is refused without an alert: it signs nothing out. Every `401` here counts against the pair
 budget. An address over that budget gets `429` for such a token, and the answers above for one that
-names a signed-in device, the sign-out of a used token included; `400` for any other body. If the
+names a signed-in device, the sign-out of a used token included (for a bound sign-in, below, only its
+current token gets an answer there, any other the `429`); `400` for any other body. If the
 app sends a refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
 so a stolen token gets no second use either). A sign-in bound to its device (next) has no such case.

@@ -8,7 +8,9 @@ a paired device gains nothing from the device's successes.
 A blocked address blocks guesses, not devices: a carrier puts many phones behind one address, so a
 request carrying a paired device's own token (bearer, site cookie, or a refresh token that names
 its sign-in) is answered as from any other address (api/server.py); a used refresh token signs the
-device out. Those are random secrets (`[api] remote_token_bytes`) that no number of guesses finds.
+device out. Of a sign-in bound to a key only the current refresh token is answered: a wrong one
+ends nothing there, so it is a guess. Those are random secrets (`[api] remote_token_bytes`) that no
+number of guesses finds.
 A pairing code or sign-in grant is never looked at while the address is blocked.
 
 Concurrent requests reserve their attempt before the check (`acquire`) and settle it after

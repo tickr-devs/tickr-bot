@@ -2863,8 +2863,9 @@ class Handler(BaseHTTPRequestHandler):
         device out (a copy may exist) and raises `device-session`. A token bound to a key
         (api/dpop.py) needs a proof by it in the DPoP header and is not retired; without one it
         gets 400 and an alert and ends nothing. Every other refused token is a 401 counted against
-        the POST /pair budget; an address over it is refused 429 unless the token names a sign-in
-        here. Neither token is ever logged or echoed."""
+        the POST /pair budget; an address over it is refused 429 unless the token names an unbound
+        sign-in here or is a bound one's current token (`_no_guess`). Neither token is ever
+        logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
@@ -2898,9 +2899,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, answer)
 
     def _no_guess(self, presented: str) -> bool:
-        """Whether a blocked address may present this refresh token: one that names a sign-in
-        (its family is random, and a wrong secret ends the sign-in, so there is no second try), or
-        a bound sign-in's current one (there a wrong secret ends nothing, so it is a guess). False
+        """Whether a blocked address may present this refresh token: one that names an unbound
+        sign-in (its family is random, and a wrong secret ends the sign-in, so there is no second
+        try), or a bound sign-in's current one (there a wrong secret ends nothing, so it is a guess). False
         when the device list cannot be read. The caller holds the pairing locks."""
         try:
             _, session = sessions.signed_in(load_devices(self.server.settings), presented)

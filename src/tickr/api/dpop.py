@@ -111,8 +111,9 @@ class ProofBook:
         return Proof(key, jti, issued)
 
     def take(self, proof: Proof, now: datetime) -> bool:
-        """Use `proof` up; False when it was used before. Called only once the token beside it
-        is known to belong to its key, so no stranger can fill the memory."""
+        """Use `proof` up; False when it was used before. No stranger can fill the memory:
+        a refresh calls this once the token is known to be bound to the proof's key, and a sign-in
+        once its grant holds, which it then spends."""
         mark = hashlib.sha256(f"{proof.key}{SEPARATOR}{proof.jti}".encode()).digest()
         time = self._time(now)
         with self._lock:
