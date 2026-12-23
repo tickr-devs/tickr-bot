@@ -1526,8 +1526,8 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
-# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
-# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# Time of the once-a-day reminder that the operator's stop or entry-stop, or the bot's stops-refused block, is still in
+# force, New York time HH:MM, on days with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
 # by runtime.watchdog.
 operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
