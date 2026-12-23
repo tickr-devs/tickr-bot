@@ -107,6 +107,9 @@ FENCE_SHAPES = [
      "close_not_sent", {"quantity": "100", "expected": "100", "symbol": "ABCD",
                         "cutoff": "15:59:30", "cutoff_seconds": "30", "close": "16:00",
                         "day": "2026-11-16", "broker": "Webull"}),
+    ("stops-refused", "Webull refused or never confirmed the stops of 3 trades in a row; no new "
+     "entry until the operator allows entries again", "stops_refused",
+     {"broker": "Webull", "trades": "3"}),
     ("disk-low", "less than 2048 MB free on the data disk: no new entry until there is room",
      "disk_low", {"mb": "2048"}),
     ("disk-low", "free space on the data disk unreadable (PermissionError): no new entry until "

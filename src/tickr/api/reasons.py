@@ -21,6 +21,9 @@ UNRECOGNIZED = "unrecognized"
 
 _NUM = r"-?[0-9][0-9.E+-]*"
 _DAY = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
+# How the watchdog-started fence ends, as the bot words it; the second as earlier versions did.
+_WATCHDOG_TAIL = (r"no new entry until (?:the broker shows no working entry and every position "
+                  r"protected|the operator clears this \(tickr clear-fence watchdog-started\))")
 # Decimal exponent of a tenth: an age in seconds is shown to a tenth (unit factor, not a setting).
 TENTH_EXPONENT = -1
 
@@ -149,6 +152,10 @@ _FENCE = {
          r"in the (?P<broker>.+?) app")),
     "stop-rejected": _shapes(
         ("stop_rejected_exiting", r"protective stop refused after retries; exiting")),
+    "stops-refused": _shapes(
+        ("stops_refused", r"(?P<broker>.+?) refused or never confirmed the stops of "
+         r"(?P<trades>[0-9]+) trades in a row; no new entry until the operator allows entries "
+         r"again")),
     "exit-refused": _shapes(
         ("exit_refused_no_stop", r"closing order refused and the stop was refused after every "
          r"retry: NO broker stop; close the position in the (?P<broker>.+?) app"),
@@ -187,17 +194,13 @@ _FENCE = {
          r"\(halt\? no buyers\?\)")),
     "watchdog-started": _shapes(
         ("watchdog_started", r"the watchdog started the bot at (?P<time>[0-9]{2}:[0-9]{2}) "
-         r"for a resting entry: no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)"),
+         r"for a resting entry: " + _WATCHDOG_TAIL),
         ("watchdog_record_unreadable", r"the watchdog's early restart record is unreadable "
-         r"\((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)"),
+         r"\((?P<error>\w+)\): " + _WATCHDOG_TAIL),
         ("watchdog_started_unprotected", r"the watchdog started the bot at (?P<time>[0-9]{2}:"
-         r"[0-9]{2}) for a position without a broker stop: no new entry until the operator "
-         r"clears this \(tickr clear-fence watchdog-started\)"),
+         r"[0-9]{2}) for a position without a broker stop: " + _WATCHDOG_TAIL),
         ("watchdog_extended_record_unreadable", r"the watchdog's extended restart record is "
-         r"unreadable \((?P<error>\w+)\): no new entry until the operator clears this \(tickr "
-         r"clear-fence watchdog-started\)")),
+         r"unreadable \((?P<error>\w+)\): " + _WATCHDOG_TAIL)),
     "disk-low": _shapes(
         ("disk_low", r"less than (?P<mb>[0-9]+) MB free on the data disk: no new entry until "
          r"there is room"),
@@ -546,21 +549,14 @@ _PROSE = _shapes(
     ("no_backup", r"no backup recorded yet"),
     ("nightly_never_ran", r"the nightly fetch has not run yet"),
     ("nightly_file_unreadable", r"nightly\.json unreadable \((?P<error>\w+)\)"),
-    # the System card (api/system.py) and the watchdog's restart causes (runtime/watchdog.py)
+    # the System card (api/system.py) and the readiness checks (api/readiness.py)
     ("no_broker_read", r"no broker read recorded yet"),
     ("no_preflight_record", r"no preflight recorded yet"),
     ("preflight_record_unreadable", r"preflight record unreadable \((?P<error>\w+)\)"),
     ("no_training_job", r"no training job is reporting"),
     ("training_progress_unreadable", r"training progress unreadable \((?P<error>\w+)\)"),
-    ("no_host_services",
-     r"no machine services on this host \(\[api\] system_services = none\)"),
+    ("no_host_services", r"no machine services on this host"),
     ("watchdog_journal_unreadable", r"watchdog journal unreadable \((?P<error>\w+)\)"),
-    ("sleep_check_failed", r"sleep check failed \((?P<error>\w+)\)"),
-    ("sleep_check_exited", r"sleep check exited (?P<code>-?[0-9]+)"),
-    ("restart_command_exited", r"restart command exited (?P<code>-?[0-9]+)"),
-    ("restart_command_failed", r"restart command failed \((?P<error>\w+)\)"),
-    ("restart_refused_operator_stop",
-     r".+; the watchdog never starts a bot the operator stopped"),
     # the nightly fetch's own refusals (backtest/nightly.py); any other is `nightly_refused`.
     # nightly_no_pool and nightly_too_many_missing are read from the nightly.json of older releases.
     ("nightly_in_session", r"refused during the bot's trading day"),

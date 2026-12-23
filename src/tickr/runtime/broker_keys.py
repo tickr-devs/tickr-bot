@@ -62,7 +62,8 @@ class BrokerKeys:
             last4, MASK + (number or ""), ENV_FILE_GENERATION, snapshot.accounts_read_at,
             api.BrokerKeyState.WORKING if working else checking, None)
 
-    def _account_chosen(self) -> bool:
+    def account_chosen(self) -> bool:
+        """The traded account is in the latest list the key read."""
         accounts = None if self._reads is None else self._reads.snapshot().accounts
         return any(a.in_use for a in accounts or ()) and not self._chosen_missing()
 
@@ -74,7 +75,7 @@ class BrokerKeys:
             real = env.requires_owner_authorization
             loaded = name == self._config.environment_name
             ready = (active is not None and active.state is api.BrokerKeyState.WORKING
-                     and self._account_chosen())
+                     and self.account_chosen())
             rows.append(api.BrokerEnvironmentV1(
                 name, real, active, None, ready if real else None,
                 (loaded and trading_gate(self._config).open) if real else None))

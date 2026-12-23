@@ -119,6 +119,7 @@
   "status_unknown",
   "stop_held",
   "stop_rejected",
+  "stops_refused",
   "unknown_order",
   "unprotected",
   "unprotected_timeout",
@@ -357,6 +358,12 @@
    [
     "covered",
     "held"
+   ]
+  ],
+  "stops_refused": [
+   [
+    "broker",
+    "trades"
    ]
   ],
   "unprotected_close_by_hand": [
@@ -1438,19 +1445,6 @@
     "detail"
    ]
   ],
-  "restart_command_exited": [
-   [
-    "code"
-   ]
-  ],
-  "restart_command_failed": [
-   [
-    "error"
-   ]
-  ],
-  "restart_refused_operator_stop": [
-   []
-  ],
   "result_in_r_only": [
    []
   ],
@@ -1526,16 +1520,6 @@
     "setup",
     "symbol",
     "trigger"
-   ]
-  ],
-  "sleep_check_exited": [
-   [
-    "code"
-   ]
-  ],
-  "sleep_check_failed": [
-   [
-    "error"
    ]
   ],
   "start_exited": [

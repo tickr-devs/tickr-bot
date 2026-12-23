@@ -747,9 +747,12 @@ def test_held_records_are_the_pinned_rows_parsed_once_per_line(setup, monkeypatc
     pinned = list(inputs.research().feat.l1bz.rows(path))
     held = full.HeldRecords(inputs.research().feat.l1bz.rows)
     parsed = []
-    loads = json.loads
-    monkeypatch.setattr(full.json, "loads",
-                        lambda text, **kw: parsed.append(text) or loads(text, **kw))
+    # In the two modules that parse the lines only: `json.loads` itself is the whole process's,
+    # and a thread that another test left running parses its own texts.
+    counting = SimpleNamespace(
+        loads=lambda text, **kw: parsed.append(text) or json.loads(text, **kw))
+    monkeypatch.setattr(full, "json", counting)
+    monkeypatch.setattr(inputs.research().feat.l1bz, "json", counting)
     n = len(pinned)
     read = [{k: v for k, v in r.items() if k in full.READ_FIELDS} for r in pinned]
     assert any(r != p for r, p in zip(read, pinned, strict=True))  # the file has unread fields
