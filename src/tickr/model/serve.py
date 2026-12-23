@@ -2,9 +2,9 @@
 
 The bot starts it before the day opens (`tickr.runtime.model_process`) and carries its Massive
 stream to it (`tickr.model.relay`). It holds what the trading loop must not: the day's bars, the
-ticks of the minute being built, the feature code and the two bundles. It sends no order, knows no
-broker credential, and decides nothing: it answers each closed minute with one `Score` a symbol,
-and the bot decides (`tickr.runtime.model_evaluation`).
+ticks of the minute being built, the feature code and the two bundles. It sends no order, was
+started without the broker's and the alerts' credentials, and decides nothing: it answers each
+closed minute with one `Score` a symbol, and the bot decides (`tickr.runtime.model_evaluation`).
 
 - FIRST it builds the day (`build`): both bundles verified and loaded (one session policy, or
   `session_policies_differ`), the 20 earlier sessions' state, the splits and the stock types.
@@ -24,6 +24,10 @@ it is missing the day is built from the bot's own record of yesterday's bars
 (`tickr.model.streamday`, `tickr.runtime.bar_arrivals`), and only when that record has no gap
 (`previous_day_gaps`): the state would else carry holes the training never had.
 
+It is a program of its own (`python -m tickr.model.serve <read fd> <write fd>`), started with an
+environment that never held the credentials it must not have. The two numbers are its ends of the
+bot's pipes; the first message is `(config, day)`, then the relay's and `HELD`.
+
 When the machine runs out of memory the kernel should end this process and not the bot, and the
 bot goes first on the processor: `_step_back`.
 """
@@ -35,9 +39,11 @@ import logging
 import os
 import shutil
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable
+from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -53,14 +59,13 @@ from tickr.model.relay import RelayedStream
 from tickr.model.ticks import TickBackfill, TickStore
 
 NS_PER_SECOND = 10**9
-POLL_SECONDS = 1.0  # protocol: how often a waiting close looks again whether the day has ended
 OOM_FIRST = "1000"  # the kernel's highest oom_score_adj: ended before every other process
 OOM_FILE = Path("/proc/self/oom_score_adj")
 TICK_FOLDER = "today"  # inside [model] live_tick_dir
 HELD = "held"  # bot -> process: ("held", symbols)
-# process -> bot: (FOLLOW, symbols), (READY,), (SCORES, start ns, symbol -> Score, seconds the close
-# took), (FAILED, cause, detail), (DONE,) after the last minute of the day
-FOLLOW, READY, SCORES, FAILED, DONE = "follow", "ready", "scores", "failed", "done"
+# process -> bot: (FOLLOW, symbols), (SCORES, start ns, symbol -> Score, seconds the close took),
+# (FAILED, cause, detail), (DONE,) after the last minute of the day
+FOLLOW, SCORES, FAILED, DONE = "follow", "scores", "failed", "done"
 
 log = logging.getLogger(__name__)
 
@@ -105,7 +110,7 @@ class DayScores:
         """Close and score until the day's last minute; `send` gets each minute's start (ns), its
         scores and the seconds they took."""
         while self.live.closed + 1 < self.end_minute:
-            self.stream.wait_mark(self._ready_ns(self.live.closed + 1), POLL_SECONDS)
+            self.stream.wait_mark(self._ready_ns(self.live.closed + 1))
             if self.stream.failed is not None:
                 raise self.stream.failed
             minute = self.due()
@@ -209,16 +214,24 @@ def _step_back(cfg: Config) -> None:
         log.warning("model: the memory priority could not be set (%s)", type(exc).__name__)
 
 
-def main(cfg: Config, day: datetime.date, scrub: frozenset[str], messages: Any, answers: Any,
+def _failure(exc: Exception) -> tuple[str, str, str]:
+    """What the bot is told of an exception that ends the day."""
+    if isinstance(exc, ModelRefused):
+        return FAILED, exc.cause, exc.detail
+    if isinstance(exc, MemoryError):
+        return FAILED, "out_of_memory", ""
+    log.error("model: the process failed", exc_info=exc)
+    return FAILED, "process_failed", type(exc).__name__
+
+
+def main(messages: Connection, answers: Connection,
          build_day: Callable[..., DayScores] = build) -> None:
-    """The process's body: `messages` is the pipe from the bot, `answers` the pipe to it. `scrub`:
-    the NAMES of the credential variables it must not have. Ends when the day does, when it
-    failed, or when the bot is gone, always through os._exit: nothing it holds keeps it alive."""
+    """The process's body: `messages` is the pipe from the bot, `answers` the pipe to it. Ends
+    when the day does, when it failed, or when the bot is gone, always through os._exit: nothing
+    it holds keeps it alive."""
     from tickr.runtime.massive_bars import StreamBars
 
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    for name in scrub:
-        os.environ.pop(name, None)
     lock = threading.Lock()
 
     def answer(message: tuple[Any, ...]) -> None:
@@ -238,9 +251,13 @@ def main(cfg: Config, day: datetime.date, scrub: frozenset[str], messages: Any, 
                     stream.handle(message)
         except (EOFError, OSError):  # the bot stopped it or is gone
             os._exit(0)
+        except Exception as exc:  # noqa: BLE001 - without its reader the day is over
+            answer(_failure(exc))
+            os._exit(0)
 
     held = _Held()
     try:
+        cfg, day = messages.recv()
         _step_back(cfg)
         calendar = SessionCalendar.load((cfg.root / cfg.session.calendar_file).parent)
         tape = StreamBars(cfg, calendar, lambda _symbol: True)
@@ -249,15 +266,13 @@ def main(cfg: Config, day: datetime.date, scrub: frozenset[str], messages: Any, 
         threading.Thread(target=read, name="model-reader", daemon=True).start()
         scores = build_day(cfg, calendar, calendar.day(day), stream, tape, store,
                            lambda: held.symbols)
-        answer((READY,))
         scores.run(lambda *minute: answer((SCORES, *minute)))
         answer((DONE,))
-    except ModelRefused as exc:
-        answer((FAILED, exc.cause, exc.detail))
-    except MemoryError:
-        answer((FAILED, "out_of_memory", ""))
     except Exception as exc:  # noqa: BLE001 - named to the bot, which goes on without scores
-        log.exception("model: the process failed")
-        answer((FAILED, "process_failed", type(exc).__name__))
+        answer(_failure(exc))
     finally:
         os._exit(0)
+
+
+if __name__ == "__main__":
+    main(Connection(int(sys.argv[1]), writable=False), Connection(int(sys.argv[2]), readable=False))

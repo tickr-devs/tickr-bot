@@ -4,21 +4,21 @@ before the day opens, answering, ending, dying and stopped with its bot."""
 from __future__ import annotations
 
 import dataclasses
-import functools
-import os
-import threading
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tickr import config
 from tickr.calendar import NEW_YORK, SessionCalendar
-from tickr.model import serve
 from tickr.model.decide import Score
-from tickr.model.errors import ModelRefused
+from tickr.model.relay import PIPE_CLOSED, FrameRelay
 from tickr.model.stream import SharedStream
+from tickr.runtime import model_process
 from tickr.runtime.model_process import ModelProcess
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +31,7 @@ START = OPEN - timedelta(minutes=CFG.model.process_lead_minutes)
 WAIT = 30.0  # seconds a test waits for a child before it fails (a spawned one imports first)
 CANARY = CFG.alerts.bot_token_variable or CFG.advisor.api_key_variable
 MASSIVE = CFG.massive.api_key_variable
+CHILD = (sys.executable, str(Path(__file__).with_name("model_child.py")))
 
 
 def until(check):
@@ -41,48 +42,17 @@ def until(check):
     return got
 
 
-class Day:
-    """A day built in the child: scripted by the date's bot, never the features."""
-
-    def __init__(self, what, stream, held):
-        self.what, self.stream, self.held = what, stream, held
-
-    def run(self, send):
-        if self.what == "dies":
-            os._exit(1)
-        if self.what == "refuses":
-            raise ModelRefused("live_state_lost", "x")
-        if self.what == "breaks":
-            raise OSError("disk")
-        self.stream.add("AAPL")
-        self.stream.wait_mark(1, WAIT)
-        until(self.held)
-        given = {name: os.environ.get(name) is not None for name in (CANARY, MASSIVE)}
-        niced = os.nice(0) >= CFG.model.process_nice
-        send(START.timestamp() * 10**9, {s: Score(s, 0, {"in": 0.5}) for s in self.held()}, 0.25)
-        send(0, {f"{given} {niced}": Score("x", 0)}, 0.0)
-        if self.what == "stays":
-            threading.Event().wait()
-
-
-def day(what, cfg, calendar, market_day, stream, tape, store, held):
-    return Day(what, stream, held)
-
-
-def child(what):
-    return functools.partial(serve.main, build_day=functools.partial(day, what))
-
-
 @pytest.fixture
 def make(monkeypatch):
     monkeypatch.setenv(CANARY, "canary")
     monkeypatch.setenv(MASSIVE, "canary")
     made = []
 
-    def build(what, at=START):
+    def build(what, at=START, cfg=CFG, command=CHILD):
         clock = [at]
-        stream = SharedStream(CFG, None, None, lambda *a, **k: None)
-        got = ModelProcess(CFG, stream, CALENDAR, lambda: clock[0], child(what))
+        stream = SharedStream(cfg, None, None, lambda *a, **k: None)
+        got = ModelProcess(cfg, stream, CALENDAR, lambda: clock[0],
+                           (*command, what, f"{CANARY},{MASSIVE}"))
         made.append(got)
         return got, clock, stream
 
@@ -98,17 +68,17 @@ def test_the_day_s_child_starts_before_the_open_and_its_scores_reach_the_loop(ma
     clock[0] = START
     assert model.take() is None and stream.tap is not None
     first = until(model.take)
-    assert first.bar_start == START and first.seconds == 0.25
+    assert first.bar_start == OPEN and first.seconds == 0.25
     assert first.scores == {"MSFT": Score("MSFT", 0, {"in": 0.5})}  # the held symbols crossed
-    # it reads Massive itself and has no other credential, and it stands behind the bot
+    # it reads Massive itself and was never given another credential, and it stands behind the bot
     assert list(until(model.take).scores) == [f"{ {CANARY: False, MASSIVE: True} } True"]
     process = model._day.process
-    until(lambda: not process.is_alive() and stream.tap is None)
+    until(lambda: process.poll() is not None and stream.tap is None)
     clock[0] = OPEN + timedelta(hours=1)
     assert model.failed is None and model.take() is None  # the day ended as it should
     clock[0] = START + timedelta(days=1)
     model.take()
-    assert model._day.process is not process and model._day.process.is_alive()
+    assert model._day.process is not process and model._day.process.poll() is None
 
 
 def test_the_child_s_wishes_are_followed_on_the_bot_s_stream(make):
@@ -117,22 +87,80 @@ def test_the_child_s_wishes_are_followed_on_the_bot_s_stream(make):
     until(lambda: stream.tapped == {"AAPL"})
     process = model._day.process
     model.close(5)
-    until(lambda: not process.is_alive() and not stream.tapped and stream.tap is None)
+    until(lambda: process.poll() is not None and not stream.tapped and stream.tap is None)
 
 
 @pytest.mark.parametrize(("what", "cause"), [("dies", "process_ended"),
                                              ("refuses", "live_state_lost"),
-                                             ("breaks", "process_failed")])
+                                             ("breaks", "process_failed"),
+                                             ("deaf", "process_failed"),
+                                             ("garbles", "answer_unreadable")])
 def test_a_child_that_fails_costs_the_day_and_no_other_is_started(make, what, cause):
     model, clock, stream = make(what)
+    model.hold(frozenset({"MSFT"}))
     model.take()
-    assert model.failed is None
     process = model._day.process
     until(lambda: model.failed)
     assert model.failed == cause
-    until(lambda: not process.is_alive() and stream.tap is None)
+    until(lambda: process.poll() is not None and stream.tap is None)
     clock[0] += timedelta(hours=3)
     assert model.take() is None and model._day.process is process
+
+
+@pytest.mark.parametrize(("what", "cause"), [("refuses", "live_state_lost"), ("ends", None),
+                                             ("dies", "process_ended")])
+def test_the_pipe_that_breaks_when_the_child_leaves_is_no_cause_of_its_own(make, what, cause):
+    """A frame is nearly always being sent when the child has said its last word and exits."""
+    model, _, _ = make(what)
+    model.hold(frozenset({"MSFT"}))
+    model.take()
+    day = model._day
+    relay = day.relay
+    day.process.wait(WAIT)
+    with relay._cond:
+        relay._fail(PIPE_CLOSED)  # as the sender does, also after a stop
+    day._reader.join(WAIT)
+    model.take()
+    assert relay.failed == PIPE_CLOSED and model.failed == cause
+
+
+def test_symbols_that_cannot_be_followed_end_the_day_with_their_cause(make):
+    cfg = dataclasses.replace(CFG, massive=dataclasses.replace(CFG.massive,
+                                                               tick_subscription="market"))
+    model, _, stream = make("stays", cfg=cfg)
+    model.take()
+    process = model._day.process
+    until(lambda: model.failed)
+    assert model.failed == "tick_subscription"
+    until(lambda: process.poll() is not None and stream.tap is None)
+
+
+def test_a_child_that_cannot_be_started_costs_the_day_and_leaves_no_pipe(make):
+    model, clock, stream = make("ends", command=("/nonexistent/python",))
+    before = len(list(Path("/proc/self/fd").iterdir()))
+    assert model.take() is None and model.failed == "process_not_started"
+    assert len(list(Path("/proc/self/fd").iterdir())) == before and stream.tap is None
+    clock[0] += timedelta(minutes=5)
+    assert model.take() is None and model.failed == "process_not_started"
+
+
+def test_a_child_whose_relay_cannot_start_is_ended(make, monkeypatch):
+    started = []
+    real = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real(*args, **kwargs))
+        return started[-1]
+
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(model_process, "subprocess",
+                        SimpleNamespace(Popen=popen, DEVNULL=subprocess.DEVNULL))
+    monkeypatch.setattr(FrameRelay, "start", no_thread)
+    model, _, _ = make("stays")
+    assert model.take() is None and model.failed == "process_not_started"
+    assert started[0].poll() is not None
 
 
 def test_a_child_that_reads_too_slowly_is_ended(make):
@@ -141,8 +169,8 @@ def test_a_child_that_reads_too_slowly_is_ended(make):
     model._day.relay.max_bytes = 0
     model._day.relay.frame("x", 1)
     process = model._day.process
-    until(lambda: model.take() is None and not process.is_alive())
-    assert model.failed == "feed_behind"
+    until(lambda: model.take() is None and model.failed)
+    assert model.failed == "feed_behind" and process.poll() is not None
 
 
 @pytest.mark.parametrize("at", [OPEN, OPEN + timedelta(hours=6)])
