@@ -490,8 +490,6 @@ def test_status_and_the_daily_loss_count_the_brokers_fees(tmp_path):
     assert status.trades_today[0].result_exact_usd == D("-0.07")
     assert status.realized_loss_today_usd == D("0.07")
     assert entries.realized_loss_today(bot.engine, bot.now) == D("0.07")
-    # A trade even before fees is a loss after them: the symbol's pause starts at its close.
-    assert entries.last_loss_at(bot.engine, "ABC", bot.now) is not None
 
 
 def test_fees_not_shown_by_detail_come_from_the_history_and_until_then_money_is_unknown(

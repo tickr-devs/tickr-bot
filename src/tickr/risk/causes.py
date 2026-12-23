@@ -26,13 +26,12 @@ class AdmissionCause(StrEnum):
     BEFORE_FIRST_ENTRY = "BEFORE_FIRST_ENTRY"
     SESSION_TIMES_INVALID = "SESSION_TIMES_INVALID"
     AFTER_LAST_ENTRY = "AFTER_LAST_ENTRY"
-    # 4. Own state, position limit and cooldown after a loss
+    # 4. Own state and position limit
     COUNT_INVALID = "COUNT_INVALID"
     OWN_POSITION_OPEN = "OWN_POSITION_OPEN"
     OWN_ORDER_WORKING = "OWN_ORDER_WORKING"
     POSITION_LIMIT_REACHED = "POSITION_LIMIT_REACHED"
     WORKING_ENTRY_LIMIT_REACHED = "WORKING_ENTRY_LIMIT_REACHED"
-    SYMBOL_COOLDOWN = "SYMBOL_COOLDOWN"
     STOP_OUT_STREAK = "STOP_OUT_STREAK"
     # 5. Quote and setup
     DECISION_NOT_ENTER = "DECISION_NOT_ENTER"
@@ -68,6 +67,10 @@ class AdmissionCause(StrEnum):
     ENTRY_BUDGET_UNAVAILABLE = "ENTRY_BUDGET_UNAVAILABLE"
     STOP_BUDGET_UNAVAILABLE = "STOP_BUDGET_UNAVAILABLE"
 
+
+# Refused entries of past days keep this cause: a pause in a symbol after a losing trade in it,
+# a rule the bot no longer has. No check returns it; the API still reads it (api.contract).
+SYMBOL_COOLDOWN = "SYMBOL_COOLDOWN"
 
 # Recorded as the cause code when admission passed but the engine refused to open the trade
 # (`runtime/entries.py`); its detail is the engine's text.

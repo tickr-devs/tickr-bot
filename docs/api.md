@@ -2272,13 +2272,14 @@ Every refused minute is its own row: consecutive refusals are not merged.
 decision file keeps the text):
 - `code`: the admission cause (`risk/causes.py`, in spec order: `GATE_CLOSED` ...
   `STOP_BUDGET_UNAVAILABLE`), `ENGINE_REFUSED` when admission passed but the engine refused to
-  open the trade, or `UNKNOWN` (see below). The schema lists the closed set.
+  open the trade, `SYMBOL_COOLDOWN` on past days only (a pause after a loss the bot no longer
+  has), or `UNKNOWN` (see below). The schema lists the closed set.
 - `message`: the detail as a sentence without raw timestamps. For most codes it is the recorded
   detail itself (`1 own position(s) open`); `SYMBOL_COOLDOWN`, `AFTER_LAST_ENTRY`,
   `OUTSIDE_REGULAR_SESSION` and `SESSION_TIMES_INVALID` get a fixed sentence and their times move
   to the fields below.
 - `since` / `until`: wire times (UTC, milliseconds) or `null`. `SYMBOL_COOLDOWN`: `since` is when
-  the losing trade closed and `until` when the cooldown ends (no entry in that symbol before it).
+  the losing trade closed and `until` when the cooldown ended (no entry in that symbol before it).
   `AFTER_LAST_ENTRY`: `since` is the session's last entry time, `until` is `null`. Every other
   code: both `null`.
 - `params`: the values in the detail, for a translated sentence (`{}` when the code has none or
