@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from api.schema_check import errors  # tests/ is on the path: each test package sits in it
@@ -22,7 +23,8 @@ from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
 from tickr.data.base import FakeMarketData
-from tickr.engine.core import Engine, Fence, Leg, TradeState
+from tickr.engine.core import CLOSING_HOLD, Engine, Fence, Leg, TradeState
+from tickr.lock import SingleInstanceLock
 from tickr.runtime import service, stopmarker
 from tickr.runtime.watchdog import BYTES_PER_MB
 from tickr.store import Store
@@ -115,6 +117,8 @@ def test_entries_not_wired_is_the_block_reason_while_running(tmp_path):
 
 
 class StubEvaluator:
+    desk = SimpleNamespace(taken_ceiling_usd=None)  # no entry admitted through a real desk
+
     def __init__(self) -> None:
         self.watch = {"WAT"}
         self.calls: list[list[str]] = []
@@ -208,14 +212,108 @@ def test_journaled_command_is_retired_without_acting_again(tmp_path):
     assert len(bot.store.journal(service.COMMAND)) == 1
 
 
+LATE = -int(CFG.api.command_max_age_seconds) - 1  # offset of a command past its age
+
+
 def test_expired_command_is_refused_never_executed(tmp_path):
     bot = Bot(tmp_path)
-    bot.command(api.CommandKind.ENTRY_STOP_ON,
-                offset_seconds=-int(CFG.api.command_max_age_seconds) - 1)
+    bot.command(api.CommandKind.ENTRY_STOP_ON)
     bot.service.process_commands()
-    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
+    bot.command(api.CommandKind.ENTRY_STOP_OFF, offset_seconds=LATE)
+    bot.service.process_commands()
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
     (refused,) = bot.store.journal(service.COMMAND_FILE_REFUSED)
     assert "expired" in refused.body["cause"]
+
+
+def test_an_entry_stop_sent_while_the_bot_was_down_is_never_lost(tmp_path):
+    bot = Bot(tmp_path)
+    bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=LATE)
+    bot.service.process_commands()
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    (rec,) = bot.service.status().recent_commands
+    assert rec.outcome is api.CommandOutcome.DONE
+
+
+def test_a_late_entry_stop_ended_by_a_late_off_is_refused_as_superseded(tmp_path):
+    bot = Bot(tmp_path)
+    on = bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=LATE - 10)
+    bot.command(api.CommandKind.ENTRY_STOP_OFF, offset_seconds=LATE)
+    bot.service.process_commands()
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
+    (rec,) = bot.service.status().recent_commands
+    assert (rec.command_id, rec.outcome, rec.cause) == (
+        on.command_id, api.CommandOutcome.REFUSED, api.COMMAND_SUPERSEDED)
+    assert api.count_inbox(bot.paths.inbox) == 0
+
+
+def test_a_late_entry_stop_asked_again_after_a_late_off_holds(tmp_path):
+    bot = Bot(tmp_path)
+    for seconds, kind in ((3, api.CommandKind.ENTRY_STOP_ON), (2, api.CommandKind.ENTRY_STOP_OFF),
+                          (1, api.CommandKind.ENTRY_STOP_ON)):
+        last = bot.command(kind, offset_seconds=LATE - seconds)
+    bot.service.process_commands()
+    assert bot.engine.fences()[str(Fence.ENTRY_STOP)] == f"operator command {last.command_id}"
+
+
+def test_a_withdrawn_stop_is_recorded_as_refused_and_never_obeyed(tmp_path):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    stop = bot.command(api.CommandKind.STOP_BOT, offset_seconds=LATE)
+    assert api.withdraw_stops(bot.paths.inbox) == [stop.command_id]
+    assert api.pending_commands(bot.paths.inbox) == []
+    bot.service.process_commands()
+    assert bot.service.stopped_by is None
+    (rec,) = bot.service.status().recent_commands
+    assert (rec.command_id, rec.outcome, rec.cause) == (
+        stop.command_id, api.CommandOutcome.REFUSED, api.COMMAND_WITHDRAWN)
+    assert (bot.paths.processed / f"{stop.command_id}.json").exists()
+    assert api.read_commands(bot.paths.inbox, bot.now, D(60)) == []  # read once
+
+
+@pytest.mark.parametrize("mode", [None, *api.StopMode])
+def test_a_late_stop_bot_is_obeyed_only_when_nothing_is_open(tmp_path, mode):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    trade = opened(bot)
+
+    def late_stop() -> api.CommandV1:
+        cmd = api.new_command(api.CommandKind.STOP_BOT, bot.now + timedelta(seconds=LATE),
+                              "test", mode=mode)
+        api.write_command(bot.paths.inbox, cmd)
+        bot.service.process_commands()
+        return cmd
+
+    refused = late_stop()
+    assert bot.service.stopped_by is None and bot.engine.trade(trade).exit_requested is None
+    (rec,) = bot.service.status().recent_commands
+    assert (rec.command_id, rec.outcome) == (refused.command_id, api.CommandOutcome.REFUSED)
+    assert rec.cause.startswith("expired: ")
+    bot.command(api.CommandKind.FLATTEN)
+    assert bot.run(10) and not bot.engine.trades()
+    obeyed = late_stop()
+    assert bot.service.stopped_by == obeyed.command_id
+    assert stopmarker.describe(bot.service.config) is not None
+
+
+def test_an_entry_stop_read_after_a_stop_bot_is_still_recorded(tmp_path):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    bot.command(api.CommandKind.STOP_BOT, offset_seconds=-2)
+    bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=-1)
+    bot.service.process_commands()
+    assert bot.service.stopped_by is not None
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+
+
+def test_no_fence_clear_but_the_operators_removes_the_entry_stop(tmp_path):
+    bot = Bot(tmp_path)
+    bot.command(api.CommandKind.ENTRY_STOP_ON)
+    bot.service.process_commands()
+    assert not bot.engine.clear_operator_fence(str(Fence.ENTRY_STOP))
+    bot.now += timedelta(days=3)
+    assert bot.run(2)  # a later day's run, startup reconcile included
+    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
 
 
 def opened(bot: Bot, fill: bool = True) -> str:
@@ -838,6 +936,17 @@ def test_cli_run_obeys_stop_bot_then_refuses_until_cleared(tmp_path, monkeypatch
     assert cli.main(["--config", str(bot_toml), "clear-stop"]) == 0
     assert stopmarker.describe(cfg) is None
     assert cli.main(["--config", str(bot_toml), "clear-stop"]) == 1
+    again = api.new_command(api.CommandKind.STOP_BOT, MONDAY_11, "test")
+    api.write_command(paths.inbox, again)  # pressed while the bot was down
+    capsys.readouterr()
+    lock = SingleInstanceLock(cli.data_paths(cfg)[1])
+    with lock:  # a running bot reads its inbox itself
+        assert cli.main(["--config", str(bot_toml), "clear-stop"]) == 1
+    assert api.pending_commands(paths.inbox) == [again]
+    assert "not withdrawn" in capsys.readouterr().out
+    assert cli.main(["--config", str(bot_toml), "clear-stop"]) == 0
+    assert api.pending_commands(paths.inbox) == []
+    assert f"waiting stop-bot {again.command_id} withdrawn" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- emergency
@@ -871,15 +980,14 @@ def test_emergency_steps_run_in_order_and_never_leave_the_position_unprotected(t
     cmd = bot.command(api.CommandKind.EMERGENCY)
     bot.service.process_commands()
     steps = [r.body["step"] for r in bot.store.journal(service.COMMAND_STEP, cmd.command_id)]
-    assert steps == ["entry-stop-on", "cancel-own-orders", "flatten"]
-    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    assert steps == ["cancel-own-orders", "flatten"]
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     assert broker.calls == [("cancel", "LIMIT")]  # the entry only: the stop still protects
     assert [o.order_type for o in broker.open_orders()] == ["STOP_LOSS"]
     assert bot.engine.trade(t).exit_requested == "operator-emergency"
     (rec,) = bot.service.status().recent_commands
     assert (rec.kind, rec.outcome) == (api.CommandKind.EMERGENCY, api.CommandOutcome.DONE)
-    assert rec.cause == ("entry-stop-on: done; cancel-own-orders: 1 entry cancel(s) "
-                         "requested; flatten: done")
+    assert rec.cause == "cancel-own-orders: 1 entry cancel(s) requested; flatten: done"
     for _ in range(6):  # the exit path: the stop goes only right before the closing sale
         bot.engine.step()
         for order in broker.open_orders():
@@ -902,12 +1010,44 @@ def test_emergency_refused_flatten_does_not_hide_the_other_steps(tmp_path):
         bot.engine._fence_row(Fence.EXIT_REFUSED, t, "test")
     bot.command(api.CommandKind.EMERGENCY)
     bot.service.process_commands()
-    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     assert broker.orders[entry].state.terminal
     assert not bot.engine.trade(t).exit_requested
     (rec,) = bot.service.status().recent_commands
     assert rec.outcome is api.CommandOutcome.REFUSED
     assert rec.cause.startswith("flatten: closing order refused before for " + t)
+
+
+@pytest.mark.parametrize("paused", [True, False])
+def test_emergency_leaves_new_entries_as_they_were(tmp_path, paused):
+    """An entry stop set before stays; without one none is set, also with nothing open."""
+    bot = Bot(tmp_path, broker=FakeBroker())
+    if paused:
+        bot.command(api.CommandKind.ENTRY_STOP_ON)
+        bot.service.process_commands()
+    opened_before = bot.engine.fence_rows()
+    bot.command(api.CommandKind.EMERGENCY)
+    bot.service.process_commands()
+    assert (str(Fence.ENTRY_STOP) in bot.engine.fences()) is paused
+    assert bot.engine.fence_rows() == opened_before
+
+
+def test_emergency_sells_what_a_cancelled_entry_filled_late(tmp_path):
+    """The broker fills a waiting buy before the cancel lands: those shares are sold too."""
+    broker = Recorder()
+    bot = Bot(tmp_path, broker=broker)
+    t = bot.engine.open_trade("ABC", D(2), D(10), D("9.80"), D(1))
+    entry = bot.engine.orders(t)[0].client_order_id
+    broker.fill(entry, D(2), D(10))  # not read yet: our records still show a waiting buy
+    bot.command(api.CommandKind.EMERGENCY)
+    bot.service.process_commands()
+    for _ in range(8):
+        bot.engine.step()
+        for order in broker.open_orders():
+            if order.order_type == "MARKET":
+                broker.fill(order.client_order_id, order.quantity, D(10))
+    assert bot.engine.trade(t).state is TradeState.CLOSED
+    assert broker.positions() == [] and broker.open_orders() == []
 
 
 def test_emergency_after_a_crash_finishes_the_missing_steps_only(tmp_path):
@@ -926,11 +1066,11 @@ def test_emergency_after_a_crash_finishes_the_missing_steps_only(tmp_path):
     bot.service._flatten_rows = real  # type: ignore[method-assign]
     bot.service.process_commands()  # the file is still in the inbox
     steps = [r.body["step"] for r in bot.store.journal(service.COMMAND_STEP, cmd.command_id)]
-    assert steps == ["entry-stop-on", "cancel-own-orders", "flatten"]
+    assert steps == ["cancel-own-orders", "flatten"]
     assert len(bot.store.journal(service.COMMAND)) == 1
     assert bot.engine.trade(t).exit_requested == "operator-emergency"
     bot.service.process_commands()
-    assert len(bot.store.journal(service.COMMAND_STEP, cmd.command_id)) == 3
+    assert len(bot.store.journal(service.COMMAND_STEP, cmd.command_id)) == 2
 
 
 # ---------------------------------------------------------------- stop-bot with closes
@@ -998,15 +1138,14 @@ def test_commands_after_an_obeyed_stop_bot_are_refused_in_the_same_pass(tmp_path
     bot = Bot(tmp_path, broker=FakeBroker())
     tmp_config(bot, tmp_path)
     stop = bot.command(api.CommandKind.STOP_BOT, offset_seconds=-1)
-    entry_stop = bot.command(api.CommandKind.ENTRY_STOP_ON)
+    later = bot.command(api.CommandKind.ENTRY_STOP_OFF)
     bot.service.process_commands()
     assert bot.service.stopped_by == stop.command_id
-    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     records = {r.command_id: r for r in bot.service.status().recent_commands}
     assert (records[stop.command_id].outcome, records[stop.command_id].cause) == (
         api.CommandOutcome.DONE, None)
-    assert records[entry_stop.command_id].outcome is api.CommandOutcome.REFUSED
-    assert records[entry_stop.command_id].cause == (
+    assert records[later.command_id].outcome is api.CommandOutcome.REFUSED
+    assert records[later.command_id].cause == (
         f"read after stop-bot {stop.command_id}: the bot is stopping")
     assert list(bot.paths.inbox.iterdir()) == []
 
@@ -1031,7 +1170,7 @@ def test_interrupted_emergency_read_after_its_lifetime_is_recorded_refused(tmp_p
     (rec,) = restarted.status().recent_commands
     assert (rec.command_id, rec.outcome) == (cmd.command_id, api.CommandOutcome.REFUSED)
     assert rec.cause.startswith("expired: ")
-    assert rec.cause.endswith("; steps done: entry-stop-on, cancel-own-orders; not run: flatten")
+    assert rec.cause.endswith("; steps done: cancel-own-orders; not run: flatten")
     assert list(bot.paths.inbox.iterdir()) == []
 
 
@@ -1458,6 +1597,33 @@ def test_close_and_stop_closes_every_position_then_stops(tmp_path):
     assert (rec.outcome, rec.cause) == (api.CommandOutcome.DONE, None)
     stopped = stopmarker.describe(bot.service.config)
     assert stopped is not None and cmd.command_id in stopped
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()  # Start alone brings entries back
+
+
+@pytest.mark.parametrize("when", ["before", "while closing"])
+def test_a_pause_the_operator_set_outlives_a_close_and_stop(tmp_path, when):
+    bot = Bot(tmp_path)
+    tmp_config(bot, tmp_path)
+    opened(bot)
+    offset = -1 if when == "before" else 1
+    pause = bot.command(api.CommandKind.ENTRY_STOP_ON, offset_seconds=offset)
+    cmd = bot.command(api.CommandKind.STOP_BOT, mode=api.StopMode.CLOSE_AND_STOP)
+    bot.now += timedelta(seconds=1)
+    assert bot.run(1000)
+    assert bot.service.stopped_by == cmd.command_id
+    assert bot.engine.fences()[str(Fence.ENTRY_STOP)] == f"operator command {pause.command_id}"
+
+
+def test_a_stop_after_a_refused_close_and_stop_ends_its_pause_only(tmp_path):
+    bot = Bot(tmp_path, broker=FakeBroker())
+    tmp_config(bot, tmp_path)
+    with bot.store.transaction():
+        bot.engine.entry_stop_row(True, CLOSING_HOLD + "refused-earlier")
+        bot.engine._fence_row(Fence.EXIT_REFUSED, "t9", "test")
+    bot.command(api.CommandKind.STOP_BOT)
+    bot.service.process_commands()
+    assert bot.service.stopped_by is not None
+    assert list(bot.engine.fences()) == [f"{Fence.EXIT_REFUSED}:t9"]
 
 
 @pytest.mark.parametrize("mode", list(api.StopMode))

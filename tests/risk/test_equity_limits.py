@@ -7,11 +7,12 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
+from baseline import load_baseline
 
 from tickr.api.contract import RefusalCode, refusal_of
 from tickr.risk.admission import Equity, admit
 from tickr.risk.causes import AdmissionCause as C
-from tickr.risk.equity import effective_limit
+from tickr.risk.equity import at_equity, effective_limit, percent_on
 
 from .conftest import NOW, D, decision, inputs
 
@@ -42,6 +43,26 @@ def test_effective_limit_is_the_smaller_of_usd_and_percent():
 def test_effective_limit_refuses_an_unusable_equity(equity):
     with pytest.raises(ValueError):
         effective_limit(D(50), D(1), equity)
+
+
+def test_a_percent_amount_is_whole_cents_rounded_down():
+    assert effective_limit(D(50), D("0.3"), D("10003.99")) == D("30.01")
+
+
+def test_at_equity_puts_each_usd_limit_at_its_amount_in_force():
+    risk = replace(load_baseline().risk, planned_loss_usd=D(50), position_notional_cap_usd=D(1000),
+                   max_daily_loss_usd=D(5000), planned_loss_percent=D("0.3"),
+                   position_notional_cap_percent=D(20), max_daily_loss_percent=D(5))
+    now = at_equity(risk, D(10000))
+    assert (now.planned_loss_usd, now.position_notional_cap_usd, now.max_daily_loss_usd) == (
+        D(30), D(1000), D(500))
+    for unusable in (None, D(0), D(-1), D("NaN")):
+        assert at_equity(risk, unusable) is risk
+
+
+def test_at_equity_changes_nothing_with_every_percent_off():
+    risk = load_baseline().risk
+    assert not percent_on(risk) and at_equity(risk, D(1)) is risk
 
 
 def test_planned_loss_percent_tightens(lim):

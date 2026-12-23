@@ -19,8 +19,8 @@ the oldest is dropped first, and only once it no longer counts. When every track
 counts, an address not in the table is refused the same way (fail closed).
 
 The client address comes from `client_key`: the last X-Forwarded-For entry when the TCP peer is
-the trusted proxy (Caddy on the server, `tailscale serve` on the Mac, both from loopback: each
-replaces or appends to what the caller sent, so the last entry is the one it saw), else the peer.
+the trusted proxy (Caddy on the same machine, from loopback: a proxy replaces or appends to what
+the caller sent, so the last entry is the one it saw), else the peer.
 IPv6 addresses count per prefix, since one host may use any address of its prefix.
 """
 

@@ -348,6 +348,23 @@ def test_a_remainder_is_sized_with_the_budget_of_its_own_minute(tmp_path, monkey
 
 
 @pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
+def test_the_strategy_is_sized_and_budgeted_by_the_percent_limits(tmp_path):
+    rig = Rig(tmp_path)
+    equity = FUNDS.net_liquidation
+    percent = D("0.001")  # of a large test account: under every USD limit
+    rig.evaluator.desk.adopt(replace(CFG.risk, planned_loss_percent=percent,
+                                     max_daily_loss_percent=percent), None)
+    rig.symbol("ABC")
+    rig.strategy.verdicts["ABC"] = Verdict.WATCH
+    rig.evaluator.tick(Market(["ABC"]))
+    (seen,) = rig.strategy.seen
+    assert seen.sizing.planned_loss_usd == equity * percent / 100 < CFG.risk.planned_loss_usd
+    assert seen.loss_budget_usd == equity * percent / 100
+    assert seen.sizing.notional_cap_usd == CFG.risk.position_notional_cap_usd
+    assert rig.broker.balance_reads == 1
+
+
+@pytest.mark.skipif(not GATE_OPEN, reason="the configured trading gate is closed")
 def test_a_remainder_freed_after_the_next_bar_still_uses_its_own_bar(tmp_path):
     rig = breakout(tmp_path)
     protect(rig)

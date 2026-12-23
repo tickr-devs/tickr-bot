@@ -56,12 +56,12 @@ From the apps, `POST /commands/stop-bot` stops the bot the same way and makes th
 but only when the bot is flat: with a position open, an entry working, or a close in progress,
 it is refused and the bot keeps running (send emergency or flatten first, wait for every trade
 to close, then stop-bot). With positions open the apps ask "Close and stop / Leave open":
-mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running, if a
-close fails), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
+mode `close_and_stop` closes them in the bot and stops once flat (refused, bot running with entries paused, if a
+close fails; after the stop, Start alone brings entries back unless you had paused them), mode `leave_open` stops at once and nothing closes them afterwards (docs/api.md,
 stop-bot "Modes"). A
 SIGTERM does not have this check: it leaves an open position under its DAY stop, and nothing
 flattens it while the bot is down. When obeyed, the bot writes `data/<[runtime] stop_marker_file>` and every later start is refused (preflight
-cause `stopped-by-operator`, with an alert) until you run `tickr clear-stop`, or press Start in the app (`POST /commands/start-bot`,
+cause `stopped-by-operator`; no failure alert, but one `operator-hold` reminder a trading day) until you run `tickr clear-stop`, or press Start in the app (`POST /commands/start-bot`,
 which removes the marker and asks the host to start the bot container). See docs/api.md,
 "Commands" and "Start-bot".
 
@@ -314,7 +314,7 @@ which are in `data/alerts.jsonl` and api.log ("every new address refused", a ful
 its own message); and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
 `watchdog-restarted-bot`, `watchdog-restart-refused`, `watchdog-restart-failed`, `bot-down`,
-`disk-low`. Every alert goes to
+`disk-low`, `operator-hold`. Every alert goes to
 Telegram (`[alerts] bot_token_variable` and `chat_id_variable`, in the server's secrets) and to
 the alerts feed below, unless the owner's routing turned its kind off on a channel (PUT
 /alerts/routing, file `[alerts] routing_file` under `data_dir`; docs/api.md, "Notification
@@ -733,6 +733,14 @@ fixed and the job restarted.
 
 What to do: read the bot container's log for the cause, fix it (a full disk: free space),
 then start the bot when it is safe: Start in the apps.
+
+### `operator-hold`
+
+A reminder, not a fault: at `[runtime] operator_hold_reminder_local` (New York time) on a day with
+a session, the watchdog says that your stop, or your pause of new entries, is still in force, and
+since when. One set later that day is first reminded of the next day. Nothing clears either but
+you: Start (or `tickr clear-stop`) ends the stop, resuming entries ends the pause; new days,
+restarts, deploys and crashes keep both.
 
 ### `disk-low`
 
