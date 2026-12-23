@@ -147,12 +147,11 @@ SAME_NAME_DIFFERENT_MEANING = {
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
     "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
                          "[brokers.webull.<environment>] display read",
-    "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
+    "enabled": "different switches: [model], [live_activity], [offsite_alarm]",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
     "observers": "config/demo.toml is the demo copy of bot.toml [strategy] observers",
     "max_open_positions": "config/demo.toml is the demo copy of bot.toml [risk]",
-    "max_session_dollar_volume_usd": "rules of different strategies ([liquidity] vs [signal])",
     "lookback_bars": "different strategy features: [breakout] and [spike]",
     "window_minutes": "different strategy features: [no_progress] and [signal]",
     "block": "structural key of strategy rule lists, not a setting",
@@ -854,41 +853,6 @@ def test_apns_off_needs_no_hosts_or_topics(tmp_path):
     text = re.sub(r"(?m)^(\[live_activity\]\n(?:#.*\n)*)enabled = true$", r"\1enabled = false",
                   text, count=1)
     assert config.load(_copy(tmp_path, text)).alerts.apns_topics == ()
-
-
-def test_trailing_stop_ships_off_with_the_backlog_starting_values():
-    trailing = config.load(BOT).trailing_stop
-    assert trailing.enabled is False
-    assert (trailing.atr_multiple, trailing.breakeven_after_r, trailing.min_move_usd) == (
-        Decimal("1.5"), Decimal("1.0"), Decimal(0))
-
-
-@pytest.mark.parametrize("value", ["0", "0.05"])
-def test_trailing_stop_min_move_accepts_zero_and_a_positive_step(tmp_path: Path, value: str):
-    text = BOT.read_text("utf-8")
-    assert "min_move_usd = 0\n" in text
-    cfg = config.load(_copy(tmp_path, text.replace("min_move_usd = 0\n",
-                                                   f"min_move_usd = {value}\n", 1)))
-    assert cfg.trailing_stop.min_move_usd == Decimal(value)
-
-
-@pytest.mark.parametrize(("old", "new"), [
-    ("[trailing_stop]\n", None),
-    ("atr_multiple = 1.5", "atr_multiple = 0"),
-    ("breakeven_after_r = 1.0", "breakeven_after_r = -1"),
-    ("min_move_usd = 0\n", "min_move_usd = -0.01\n"),
-])
-def test_trailing_stop_refuses_on_and_non_positive_values(tmp_path: Path, old: str,
-                                                          new: str | None):
-    text = BOT.read_text("utf-8")
-    if new is None:  # switch it on
-        head, tail = text.split(old, 1)
-        new_text = head + old + tail.replace("enabled = false", "enabled = true", 1)
-    else:
-        assert old in text
-        new_text = text.replace(old, new, 1)
-    with pytest.raises(config.ConfigError, match=r"\[trailing_stop\]"):
-        config.load(_copy(tmp_path, new_text))
 
 
 # ------------------------------------------------------- broker key generation (trading gate)

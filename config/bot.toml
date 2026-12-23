@@ -106,10 +106,6 @@ symbol_cooldown_minutes_after_loss = 30
 # Longest a resting limit entry (a strategy's pullback buy below the ask, Decision.rest_bars) may work, in completed M1
 # bars after the decision bar; a decision asking for more is refused; read by safety.
 max_entry_rest_bars = 10
-# Interval between snapshot reads of a working entry's quote, in seconds. Not read any more:
-# working entries are judged by the Massive stream's quote alone. Kept only as an editable
-# setting the live-protection tests name; removed with its settings entry in the config clean-up.
-entry_snapshot_interval_seconds = 3
 # Weekly loss ceiling in USD (backlog T11): this New York week's NET realized loss after fees (Monday to today, wins
 # offset losses, as the daily rule counts a day) + open reservations + the new trade's planned loss must stay at or
 # below it, else the entry is refused (WEEKLY_CEILING). Blocks new entries only, never exits or protection. 0 = off,
@@ -1110,11 +1106,6 @@ forget_symbol_seconds = 600
 # at once. Not counted: a symbol whose running series serves every observer (a copy of it is sent, no history read);
 # count; read by observers.runner.
 history_sends_per_pass = 30
-# Screener-signal observer folder under strategies/ (observers.ignition: paper trades only, signal from the screener rows,
-# exit on the stream's quotes of the symbols it follows and the discovery snapshots; records in
-# <decisions_dir>/<environment>/<NY date>/ignition.jsonl); "" = off; read by cli (run) and runtime.market. Off (paper
-# trades nobody uses after the re-scope to trading the model; the code stays until R28).
-ignition = ""
 
 [advisor]
 # NAME of the environment variable holding the Anthropic API key (the SDK reads it itself; only ANTHROPIC_API_KEY works);
@@ -1148,26 +1139,6 @@ backtest_stop_distance_edges_percent = [1, 2, 4, 8]
 # Backtest mode: bucket edges, in R, of the best price reached while a trade was open and of the best price after a
 # stop exit until the session end, both measured from the entry, increasing; read by advisor.backtest_evidence.
 backtest_excursion_edges_r = [0, 0.5, 1, 2, 3]
-
-[trailing_stop]
-# Stop tightening by replace (backlog T1): the broker stop of an open position only moves up toward the price, to the
-# best price since entry minus atr_multiple ATR, and to at least the fill price once the best price reached
-# breakeven_after_r R above it. Values provisional (old tracker #153-34, Q10). Nothing in the trading loop reads this
-# table yet; computed by tickr.risk.trailing.
-# Switch: true = the bot replaces its stops by this rule. Must stay false until the loop integration is merged after
-# the Webull replace check (docs/webull-facts.md F5); config load refuses true until then; read by config.load.
-enabled = false
-# Trail distance below the best price since entry, in ATR (the ATR of completed bars, USD per share); provisional
-# starting value from docs/backlog.md T1 ("best price since entry minus 1.5 ATR"); read by tickr.risk.trailing.
-atr_multiple = 1.5
-# Break-even step: once the best price since entry reached fill + this many R (R = fill - initial stop, USD per share),
-# the stop is at least the fill price; R; provisional starting value from docs/backlog.md T1 ("at least the fill price
-# after +1.0 R"); read by tickr.risk.trailing.
-breakeven_after_r = 1.0
-# Smallest tightening worth one replace request, USD per share: a new stop less than this above the current one is
-# not sent. 0 = no minimum step (off) until the owner sets a measured value; the loop PR measures it from the replace
-# request budget; at least 0; read by tickr.risk.trailing.
-min_move_usd = 0
 
 [model]
 # Trained model switch (backlog R24..R26): true = the trained model decides entries; false = it is not loaded and the
@@ -1250,27 +1221,6 @@ min_usd = 0
 # false. Read by config.load and tickr.research.__main__ (sizing what-if default).
 max_usd = 0
 
-[exit_chase]
-# Limit-exit chase before a market exit (backlog X3): a close is sent as a SELL LIMIT priced through the bid,
-# re-priced by cancel-then-place (each cancel confirmed by a Detail read before the next order), and after the last
-# price a MARKET in the regular session (outside it: no MARKET, an alert and the stop rules). Read by tickr.engine.
-# Every number below is an old-tracker proposal (old Q22, Q110), not a decision: reconfirm before enabling.
-# Chase switch: false = every close is one MARKET order as before; config load refuses true until the chase is
-# wired to a live bid and ATR; read by tickr.engine.core.
-enabled = false
-# Ticks below the bid each chase price is set, count (one tick: 0.01 USD at or above 1 USD, 0.0001 below); old-tracker
-# proposal, reconfirm; read by tickr.engine.chase.
-ticks_through_bid = 1
-# Seconds a chase order works before it is cancelled and placed again at the new bid; old-tracker proposal,
-# reconfirm; read by tickr.engine.core.
-reprice_seconds = 10
-# Re-prices after the first chase order, count (0 = one LIMIT, then the market exit); old-tracker proposal,
-# reconfirm; read by tickr.engine.chase.
-max_reprices = 6
-# Worst chase price, in multiples of the symbol's ATR (USD per share) below the bid when the chase started: a price
-# below it ends the chase; old-tracker proposal, reconfirm; read by tickr.engine.chase.
-max_worse_atr = 0.5
-
 [massive]
 # Market data vendor of the model's inputs (the model's features come live from Massive, the same
 # source as its training; the bot's lists, bars and quotes come from it too; Webull stays for orders and positions). Read by tickr.model.massive only.
@@ -1337,14 +1287,6 @@ stream_refused_retry_seconds = 60
 # Longest pause, seconds, between connections Massive keeps refusing (see stream_refused_retry_seconds); at least that
 # key (config check). A convenience bound: a renewed plan is picked up within this long; read by tickr.model.stream.
 stream_refused_retry_max_seconds = 900
-# Seconds the shared stream (tickr.model.stream) waits for Massive's acknowledgment of a subscribe parameter before it
-# re-sends that parameter once on the same connection (logged), and again after the re-send before it closes the
-# connection and reconnects with every subscription (a controlled reconnect: the gap is recorded like any drop).
-# EXPERIMENTAL, UNMEASURED: no acknowledgment delay has been measured on the real feed yet; 0 turns the resend and the
-# controlled reconnect off (an unacknowledged channel then stays refused until the next connection). The stream records
-# every send-to-acknowledgment wait on the monotonic clock (SharedStream.ack_waits) so this can be set from a
-# measurement; read by tickr.model.stream.
-stream_ack_timeout_seconds = 0
 # Seconds after a minute ends before Massive's REST aggregate of that minute is taken as complete: the bot's bars
 # (runtime.massive_bars) fill a stream hole and a symbol's day so far from REST only up to the latest minute that ended
 # this long ago, and refuse the bars (bars_gap) until a hole's last minute has. EXPERIMENTAL, UNMEASURED: late trade

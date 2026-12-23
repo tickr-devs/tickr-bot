@@ -90,10 +90,6 @@ step = 1
 # Step of this setting in the app forms, the validator and the config loader, bars; read by tickr.settings_schema.
 step = 1
 
-[platform."risk.entry_snapshot_interval_seconds"]
-# Step of this setting in the app forms, the validator and the config loader, seconds; read by tickr.settings_schema.
-step = 0.1
-
 # Owner price-action-v3: strategies/price-action-v3/strategy.toml.
 
 ["price-action-v3"."indicators.fast_ema_period"]
@@ -222,8 +218,6 @@ engineering_tables = [
   "market_data",
   "observers",
   "advisor",
-  "trailing_stop",
-  "exit_chase",
   "model",
   "confidence_sizing",
   "massive",

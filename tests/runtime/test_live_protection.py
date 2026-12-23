@@ -37,7 +37,7 @@ from tickr.runtime.liveprotection import (
     stricter,
 )
 from tickr.runtime.watch import Watch
-from tickr.settings_schema import Loosens
+from tickr.settings_schema import RECORDS, Applies, Loosens
 
 from .test_entries import CALENDAR, CFG, NOW, ROOT
 from .test_several_positions import Desk, quote
@@ -47,6 +47,7 @@ pytestmark = pytest.mark.skipif(not config.trading_gate(CFG).open,
 
 SLOTS = "risk.max_open_positions"
 CEILING = "risk.max_daily_loss_usd"
+STREAK = "risk.stop_out_streak_limit"
 # status-v1 as the reader before derived `decider` keys shipped accepts it (tests/api).
 BEFORE_DECIDER = (Path(__file__).resolve().parents[1] / "api" / "frozen"
                   / "status-v1.before-decider.schema.json")
@@ -106,8 +107,9 @@ class Rig:
 def test_live_protection_is_the_at_once_risk_settings():
     keys = {s.key for s in protection_specs()}
     assert SLOTS in keys and CEILING in keys
-    assert "risk.entry_snapshot_interval_seconds" not in keys  # applies when flat
     assert all(k.startswith("risk.") for k in keys)
+    waits = {s.key for s in RECORDS if s.applies is not Applies.AT_ONCE}
+    assert waits and not waits & keys
 
 
 def test_a_tightening_mid_session_takes_effect_on_the_next_entry(tmp_path):
@@ -320,22 +322,28 @@ def test_an_invalid_file_is_ignored_with_an_alert_and_a_later_valid_one_is_adopt
     assert rig.in_force()[SLOTS] == "2"
 
 
+def outside(rig: Rig, key: str) -> str:
+    """Take a [risk] key out of live protection, as a key that waits for the next start is."""
+    rig.protection.specs = tuple(s for s in rig.protection.specs if s.key != key)
+    return key
+
+
 def test_a_change_outside_live_protection_is_ignored_whole(tmp_path):
     rig = Rig(tmp_path)
-    write(rig.path, (SLOTS, "2"), ("risk.entry_snapshot_interval_seconds", "7"))
+    write(rig.path, (SLOTS, "2"), (outside(rig, STREAK), "3"),
+          ("orders.fees_unknown_alert_seconds", "601"))
     rig.pass_()
     (row,) = rig.rows(IGNORED)
     assert row["cause"] == "other_keys"
-    assert "risk.entry_snapshot_interval_seconds" in row["detail"]
+    assert STREAK in row["detail"] and "[orders]" in row["detail"]
     assert rig.in_force()[SLOTS] == "3"
 
 
 def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_path):
-    """The settings API answers restart_needed only for the when-flat change; the tightening
+    """The settings API answers restart_needed only for the first change; the tightening
     applied after it in the same run must then take effect without a restart."""
     rig = Rig(tmp_path)
-    snapshot = "risk.entry_snapshot_interval_seconds"
-    write(rig.path, (snapshot, "7"))
+    write(rig.path, (outside(rig, STREAK), "3"))
     rig.pass_()
     assert [r["cause"] for r in rig.rows(IGNORED)] == ["other_keys"]
     write(rig.path, (SLOTS, "1"))
@@ -344,8 +352,8 @@ def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_pat
     assert row["changes"] == [{"key": SLOTS, "before": "3", "after": "1"}]
     assert len(rig.rows(IGNORED)) == 1 and len(rig.alerts.sent) == 1
     # The waiting change is still not in force: it applies at the next start.
-    assert rig.protection.config.risk.entry_snapshot_interval_seconds == \
-        rig.cfg.risk.entry_snapshot_interval_seconds
+    assert rig.protection.config.risk.stop_out_streak_limit == \
+        rig.cfg.risk.stop_out_streak_limit
     assert rig.desk.enter("AAA").admission == "taken"
     assert rig.desk.enter("BBB").refusal_cause.startswith("POSITION_LIMIT_REACHED")
 
