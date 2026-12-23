@@ -1,4 +1,4 @@
-"""Remote access through an HTTPS proxy on the Mac (`tailscale serve`) to the remote port:
+"""Remote access through an HTTPS proxy (Caddy) to the remote port:
 bearer token always required there, whatever the Host header says."""
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ from .samples import T0
 from .schema_check import errors
 from .test_server import ROOT, Clock, doc, request, schema
 
-REMOTE = "mac.example-tailnet.ts.net"
+REMOTE = "api.example.com"
 NOW = T0 + timedelta(seconds=2)  # the servers' clock in these tests
 PHONE = "iPhone"  # the device name the owner pairs the phone under
 # A bearer GET that stays plain HTTP on the remote port (the apps' other reads go over GET /live).
@@ -113,8 +113,8 @@ def test_hosts_file_lines_read_in_order_blank_lines_skipped(tmp_path):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     path = cfg.root / cfg.run.data_dir / cfg.api.remote_hosts_file
     path.parent.mkdir(parents=True)
-    path.write_text(f"\n  {REMOTE}  \n\nmac.ts.net:8443\n", "utf-8")
-    assert settings_from_config(cfg).remote_hosts == (REMOTE, "mac.ts.net:8443")
+    path.write_text(f"\n  {REMOTE}  \n\napi.example.org:8443\n", "utf-8")
+    assert settings_from_config(cfg).remote_hosts == (REMOTE, "api.example.org:8443")
 
 
 def test_unreadable_hosts_file_refused_at_startup(tmp_path):
@@ -126,8 +126,8 @@ def test_unreadable_hosts_file_refused_at_startup(tmp_path):
         settings_from_config(cfg)
 
 
-@pytest.mark.parametrize("name", ["Mac.ts.net", "https://mac.ts.net", "localhost", "mac", "a..b",
-                                  "127.0.0.1", "mac.ts.net/x"])
+@pytest.mark.parametrize("name", ["Api.example.org", "https://api.example.org", "localhost", "mac",
+                                  "a..b", "127.0.0.1", "api.example.org/x"])
 def test_bad_remote_host_refused_at_startup(tmp_path, name):
     cfg = with_remote_hosts(config.load(ROOT / "config" / "bot.toml", root=tmp_path), name)
     with pytest.raises(config.ConfigError, match="remote_hosts_file"):
@@ -136,8 +136,8 @@ def test_bad_remote_host_refused_at_startup(tmp_path, name):
 
 def test_remote_host_with_port_allowed(tmp_path):
     cfg = with_remote_hosts(config.load(ROOT / "config" / "bot.toml", root=tmp_path),
-                            "mac.ts.net:8443")
-    assert settings_from_config(cfg).remote_hosts == ("mac.ts.net:8443",)
+                            "api.example.org:8443")
+    assert settings_from_config(cfg).remote_hosts == ("api.example.org:8443",)
 
 
 def test_remote_refused_before_pairing(remote_api):
@@ -531,7 +531,7 @@ def test_idempotency_key_does_not_replace_the_token(remote_api, remote_settings)
 
 
 def test_idle_connection_on_the_remote_port_is_closed_before_any_token(remote_settings):
-    """Anyone on the tailnet can open a connection before presenting a token: an idle one is
+    """Anyone on the internet can open a connection before presenting a token: an idle one is
     dropped after [api] request_timeout_seconds instead of holding a thread forever."""
     import socket
 
@@ -611,8 +611,8 @@ def test_the_simulator_has_a_token_of_its_own_beside_the_phone(remote_api, remot
     assert resp.status == 200
     resp, _ = simulator(remote_api, "GET", "/status")
     assert resp.status == 401
-    # Each token opens its own Host only: a copy of the Simulator's file opens nothing from the
-    # tailnet, and the phone's token is not the Simulator's.
+    # Each token opens its own Host only: a copy of the Simulator's file opens nothing from
+    # outside, and the phone's token is not the Simulator's.
     resp, _ = remote(remote_api, "GET", PROBE, token=token)
     assert resp.status == 401
     resp, _ = simulator(remote_api, "GET", "/status", token=phone)
@@ -642,7 +642,7 @@ def test_unpair_simulator_revokes_its_token_only(remote_api, remote_settings):
 
 @pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded", "Tailscale-User-Login"])
 def test_a_forwarded_request_never_gets_the_simulator_host(remote_api, remote_settings, header):
-    """Through `tailscale serve` the caller picks the Host: a request a proxy forwarded is
+    """Through a proxy the caller picks the Host: a request a proxy forwarded is
     refused the Simulator's loopback Host, even with the Simulator's token."""
     token = json.loads(pair_simulator(remote_settings).read_text("ascii"))["token"]
     loopback = f"{remote_settings.host}:{remote_api.server_port}"

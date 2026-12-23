@@ -139,6 +139,8 @@ def settings_from_config(config: Config) -> WebullSettings:
         app_key_env=env.app_key_variable,
         app_secret_env=env.app_secret_variable,
         account_id_env=env.account_variable,
+        token_env=env.access_token_variable,
+        generation_env=config.environment.generation_variable,
     )
 
 

@@ -4,6 +4,7 @@ applied as `MassiveScreeners.load` does), from nothing and carried forward one s
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import json
 from pathlib import Path
@@ -35,6 +36,7 @@ class Reads:
         self.frames, self.split_rows, self.universe = frames, splits, universe
         self.aggs = 0
         self.grouped: list[str] = []
+        self._traded: dict[str, list[str]] = {}  # day -> its tickers
 
     def stock_tickers(self):
         return set(self.universe)
@@ -48,10 +50,14 @@ class Reads:
         if parts[1] == "aggs" and parts[2] == "grouped":
             day = parts[-1]
             self.grouped.append(day)
-            return [{"T": t} for t in sorted(set(self.frames[day].ticker))]
+            if day not in self._traded:
+                self._traded[day] = sorted(set(self.frames[day].ticker))
+            return [{"T": t} for t in self._traded[day]]
         ticker, start, end = parts[3], int(parts[7]), int(parts[8])
         self.aggs += 1
-        bars = [b for b in self._bars.get(ticker, ()) if start <= b["t"] <= end]
+        held = self._bars.get(ticker, [])  # oldest first
+        bars = held[bisect.bisect_left(held, start, key=lambda b: b["t"]):
+                    bisect.bisect_right(held, end, key=lambda b: b["t"])]
         return bars[::-1] if query["sort"] == "desc" else bars
 
     @property

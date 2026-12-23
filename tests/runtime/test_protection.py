@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 from baseline import load_baseline
 
@@ -111,6 +112,8 @@ class StubMarket:
 class StubEvaluator:
     """Opens one trade on its first call (as the desk would on ENTER); each call costs
     `seconds` of the rig's clock (bars and history reads)."""
+
+    desk = SimpleNamespace(taken_ceiling_usd=None)  # no entry admitted through a real desk
 
     def __init__(self, rig: Rig) -> None:
         self.rig = rig
