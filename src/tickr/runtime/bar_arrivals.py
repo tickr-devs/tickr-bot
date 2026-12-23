@@ -74,8 +74,9 @@ class BarArrivals:
         self._keep(arrived, "bar", {"msg": {k: message[k] for k in KEPT_KEYS if k in message}})
 
     def down(self, down: Any, cause: str) -> None:
-        """Nothing: the drop is written when it ends (`gap`), as the capture format has it. A
-        drop that never ends shows as a file whose last bar is old."""
+        """The drop's start, in the file of the day it began: its end (`gap`) may come in the
+        next day's file, or never."""
+        self._keep(down, "down", {"down": down, "cause": cause})
 
     def gap(self, down: Any, up: Any, cause: str) -> None:
         self._keep(up, "gap", {"down": down, "up": up, "cause": cause})

@@ -10,6 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from tickr import cli, config
@@ -49,8 +50,34 @@ def test_bars_and_drops_read_back_with_their_receipts(tmp_path):
     assert list(got.received) == [AT, AT + NS, AT + 6 * NS]
     assert list(got.values["c"]) == [1.1, 1.15, 1.1]
     assert got.outages == [(AT + 2 * NS, AT + 6 * NS, "drop")]
-    assert got.spans == [(AT, AT + 6 * NS)]  # to its last bar: the stop proves no delivery
+    assert got.spans == [(AT, AT + 9 * NS)]
     assert (got.ends, got.truncated, got.unreadable, errors) == (["end"], 0, 0, [])
+
+
+def test_a_drop_that_no_reconnect_ended_lasts_to_the_end_of_the_file(tmp_path):
+    cfg, log, _ = recorder(tmp_path, lambda: AT + 9 * NS)
+    log.add(bar(), AT)
+    log.down(AT + 2 * NS, "closed")
+    log.down(AT + 4 * NS, "refused")  # the reconnect failed: still the same drop
+    log.stop()
+    got = arrival.read_captures(arrival.day_captures(cfg, "2026-12-07"))
+    assert got.outages == [(AT + 2 * NS, AT + 9 * NS, "closed")]
+
+
+def test_the_report_counts_the_last_minute_of_a_day_the_bot_recorded(tmp_path):
+    """The capture runs to its stop record, not to the last bar a second after the close."""
+    day = SessionCalendar.load(ROOT / "config" / "calendar").day(datetime.date(2026, 12, 7))
+    close = int(day.extended_close.timestamp()) * NS
+    cfg, log, _ = recorder(tmp_path, lambda: close + 90 * NS)
+    log.add(bar(), AT)
+    log.add(bar(start_ns=close - 60 * NS), close + NS)
+    log.stop()
+    flat = pd.DataFrame({"ticker": ["AAA", "BBB"], "window_start": [close - 60 * NS] * 2,
+                         "open": 1.0, "high": 1.2, "low": 0.9, "close": 1.1, "volume": 10})
+    post = arrival.report(arrival.read_captures(arrival.day_captures(cfg, "2026-12-07")), flat,
+                          day, cfg.massive.arrival_report_points_seconds)["sessions"]["post"]
+    assert post["outside_capture"] == 0
+    assert [post["points"][-1][k] for k in ("reference", "present", "never")] == [2, 1, 1]
 
 
 def test_a_new_york_midnight_starts_a_new_file(tmp_path):
