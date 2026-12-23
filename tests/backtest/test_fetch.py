@@ -123,6 +123,56 @@ def test_steady_reads_again_after_no_answer_a_429_or_a_server_error():
     assert waits == [SETTINGS.read_failure_wait_seconds] * 2
 
 
+def _limited() -> HistoryReadFailed:
+    return HistoryReadFailed("minutes", "HTTP 429", True, limited=True)
+
+
+def test_steady_paces_every_read_after_the_first_429():
+    source = _Failing([])
+    waits: list[float] = []
+    steady = fetch.Steady(source, SETTINGS, waits.append, quiet)
+    for _ in range(3):
+        steady.minute_bars(["AAA"], END, 1)
+    assert waits == []  # full speed while nothing is refused
+    source.failures = [_limited()]
+    for _ in range(3):
+        steady.minute_bars(["AAA"], END, 1)
+    pace = 60 / SETTINGS.limited_reads_per_minute
+    assert waits == [60, pace, pace]
+
+
+def test_a_read_of_many_requests_finishes_under_the_limit():
+    """A read of daily requests, two answered before each 429, with more tries than the limit of
+    failures in a row: every try gets further, so the count starts over."""
+    tries = SETTINGS.read_failures_in_a_row + 2
+
+    class Days(FakeHistory):
+        left = 2 * tries
+
+        def daily_bars(self, symbols, end, count):
+            for _ in range(2):
+                self.requests += 1
+                self.left -= 1
+                if not self.left:
+                    return []
+            self.requests += 1
+            raise _limited()
+
+    source = Days({}, {}, {})
+    waits: list[float] = []
+    assert fetch.Steady(source, SETTINGS, waits.append, quiet).daily_bars(["AAA"], END, 10) == []
+    assert waits == [60] * (tries - 1)
+
+
+def test_429s_that_get_no_further_are_failures_in_a_row():
+    limit = SETTINGS.read_failures_in_a_row
+    waits: list[float] = []
+    with pytest.raises(HistoryReadFailed, match="429"):
+        fetch.Steady(_Failing([_limited()] * limit), SETTINGS, waits.append,
+                     quiet).minute_bars(["AAA"], END, 1)
+    assert waits == [60] * (limit - 1)
+
+
 def test_steady_refuses_after_failures_in_a_row():
     limit = SETTINGS.read_failures_in_a_row
     source = _Failing([HistoryReadFailed("minutes", "no answer", True)] * limit)
@@ -199,15 +249,43 @@ def test_minutes_page_back_in_batches_and_record_status(tmp_path):
     assert not statuses["NEW"]["complete"]
     assert statuses["NEW"]["cause"].startswith("INCOMPLETE")
     assert statuses["NEW"]["empty_sessions"] == [d.isoformat() for d in DAYS[:-1]]
-    # The three symbols share every request while their ends agree.
-    first = [c for c in source.calls if c[0] == "minutes"][0]
-    assert set(first[1]) == {"AAA", "BBB", "NEW"}
+    # One symbol per read, so a read sent again repeats one request.
+    assert {c[1] for c in source.calls} == {("AAA",), ("BBB",), ("NEW",)}
     lines = (tmp_path / "minutes" / "AAA.jsonl").read_text().splitlines()
     assert len(lines) == 5 * 390 and json.loads(lines[0])["symbol"] == "AAA"
     # A rerun sends nothing.
     again = FakeHistory({}, {}, history)
     fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
     assert again.requests == 0
+    # A symbol whose runs changed is read again, and keeps one status per run.
+    runs["AAA"] = fetch.needed_runs([DAYS[-1]], window, 1)
+    fetch.fetch_minutes(again, cfg(), SETTINGS, runs, tmp_path, quiet)
+    assert {c[1] for c in again.calls} == {("AAA",)}
+    assert sorted(s["symbol"] for s in fetch.load_statuses(tmp_path)) == ["AAA", "BBB", "NEW"]
+
+
+def test_a_run_killed_before_the_bar_files_reads_the_changed_symbol_again(tmp_path, monkeypatch):
+    window = fetch.sessions_between(calendar(), date(2026, 11, 9), date(2026, 11, 13))
+    history = {"AAA": [b for d in DAYS for b in flat_bars("AAA", d)]}
+    fetch.fetch_minutes(FakeHistory({}, {}, history), cfg(), SETTINGS,
+                        {"AAA": fetch.needed_runs([DAYS[-1]], window, 1)}, tmp_path, quiet)
+    changed = {"AAA": fetch.needed_runs([DAYS[-1]], window, 4)}
+    write = fetch._write_lines
+
+    def killed(path, records):
+        if path.name == "AAA.jsonl":
+            raise KeyboardInterrupt
+        write(path, records)
+
+    monkeypatch.setattr(fetch, "_write_lines", killed)
+    with pytest.raises(KeyboardInterrupt):
+        fetch.fetch_minutes(FakeHistory({}, {}, history), cfg(), SETTINGS, changed, tmp_path,
+                            quiet)
+    monkeypatch.setattr(fetch, "_write_lines", write)
+    again = FakeHistory({}, {}, history)
+    fetch.fetch_minutes(again, cfg(), SETTINGS, changed, tmp_path, quiet)
+    assert again.requests > 0
+    assert len(fetch.read_lines(tmp_path / "minutes" / "AAA.jsonl")) == 5 * 390
 
 
 def test_minutes_ignore_bars_outside_the_run(tmp_path):

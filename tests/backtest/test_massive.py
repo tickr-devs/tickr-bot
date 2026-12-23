@@ -184,6 +184,7 @@ def test_http_failures_say_whether_a_repeat_may_succeed(creds, status, transient
     with pytest.raises(HistoryReadFailed) as caught:
         source(wire).daily_bars([], datetime.combine(day + timedelta(days=1), time(0), NY), 1)
     assert caught.value.transient is transient
+    assert caught.value.limited is (status == 429)
 
 
 def test_an_answer_that_is_not_ok_is_refused(creds, tmp_path):

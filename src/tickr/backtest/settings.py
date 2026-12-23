@@ -23,6 +23,7 @@ KEYS = frozenset({
     "symbols_per_wave",
     "read_failures_in_a_row",
     "read_failure_wait_seconds",
+    "limited_reads_per_minute",
     "workers",
     "bootstrap_samples",
     "bootstrap_seed",
@@ -53,6 +54,7 @@ class BacktestSettings:
     symbols_per_wave: int
     read_failures_in_a_row: int
     read_failure_wait_seconds: int
+    limited_reads_per_minute: int
     workers: int
     bootstrap_samples: int
     bootstrap_seed: int
@@ -114,6 +116,8 @@ def settings_from_mapping(data: dict[str, Any]) -> BacktestSettings:
             "read_failures_in_a_row", table["read_failures_in_a_row"], 1),
         read_failure_wait_seconds=_count(
             "read_failure_wait_seconds", table["read_failure_wait_seconds"], 1),
+        limited_reads_per_minute=_count(
+            "limited_reads_per_minute", table["limited_reads_per_minute"], 1),
         workers=_count("workers", table["workers"], 1),
         bootstrap_samples=_count("bootstrap_samples", table["bootstrap_samples"], 1),
         bootstrap_seed=_count("bootstrap_seed", table["bootstrap_seed"], 0),
