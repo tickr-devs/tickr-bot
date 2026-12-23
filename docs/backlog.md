@@ -316,8 +316,9 @@ Unattended days:
   name, which needs no translation). Status: proposed.
 - **T21** The per-address token limit of the sign-in API (old repo #874) can lock the owner's phone
   out behind a carrier NAT, where many phones share one address (review of old repo #874). Status: proposed.
-- **T22** The API's own alerts (old repo #874, #875) reach only the server's feed file; send them to
-  Telegram like every other alert. Status: proposed.
+- **T22** The API's own alerts (old repo #874, #875) reached only the server's feed file, but for
+  device sign-ins and tickr-auth's authority. Status: done (the watchdog relays every kind the API
+  raises to Telegram and push; blocked addresses of one check as one message).
 - **T23** A deploy leaves a running watchdog container on the previous release's image and
   environment until its next timer run (seen on the server after a weekend deploy); the deploy
   recreates a running watchdog under the compose lock. Startup and recovery: independent review.

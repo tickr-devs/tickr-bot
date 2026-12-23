@@ -252,8 +252,8 @@ Turning sign-in on: tickr.bot's grant key (RSA 3072, RS256) is shipped at `remot
 `https://tickr.bot/api/app/grant-key.pem` (there is no JWKS); `tests/api/test_signin.py` checks
 that its RFC 7638 thumbprint is the `kid` of tickr.bot's grants. A new key on the site means a new
 file here, its thumbprint in that test, and a restart. Make sure the watchdog runs:
-it relays every `device-session` and `auth-authority` alert from the alerts feed to Telegram (the API holds no
-credential variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
+it relays every alert the API raises from the alerts feed to Telegram (the API holds no credential
+variable, so it cannot send one itself). Then set `remote_signin_accounts` to the owner's tickr.bot
 account id (`sub`). With accounts listed and no usable key file the API refuses to start. The key
 is read from the checkout the running code is loaded from (`tickr.version.CODE_ROOT`, `/app` in the
 release image, which carries `config/`), never from the data root, so it ships with the code of

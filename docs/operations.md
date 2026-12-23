@@ -292,9 +292,11 @@ never touches the publisher's state file. On the server, like the test alert:
 `bot-did-not-start`, `bot-did-not-stop` (added in review), `preflight-failed`, `token-needs-confirmation`,
 `exit-refused`, `observers-stopped`, `strategy-not-loaded` (no entries this run: the active
 strategy or its settings version was refused), `not-flat-after-flatten`, `exit-not-filled`,
-`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session` and `auth-authority` (feed only, see
-deploy-server.md, "The API holds no Webull credential") and `remote-auth-blocked` (an address used up its
-failed-authentication budget on the remote port, docs/api.md; feed only), and from
+`flatten-after-close`, `market-feed-down`, from the API `api-credentials-unexpected`, `risk-command-used`, `device-session`, `auth-authority`
+and `remote-auth-blocked` (an address used up its failed-authentication budget on the remote port,
+docs/api.md); the API holds no Telegram credential (deploy-server.md, "The API holds no Webull
+credential"), so it writes them to the feed and the watchdog relays each to Telegram and push, marked
+`RELAYED from the API:`, within `[runtime] watchdog_bot_check_seconds`; and from
 the watchdog `watchdog-not-flat`, `watchdog-cannot-check`, `bot-down-with-open-trade`,
 `watchdog-restarted-bot`, `watchdog-restart-refused`, `watchdog-restart-failed`, `bot-down`,
 `disk-low`. Every alert goes to
@@ -339,7 +341,7 @@ The API raises one of these for every accepted command that raises risk: `entry-
 `python -m tickr.api devices` lists, or `local` for the local port), the port (local or
 remote) and the time; never a token. If you did not do this, the device's token is stolen or
 the phone is not yours: revoke that device now (`python -m tickr.api revoke --name <device>`),
-then pair again. Refused commands raise nothing. It goes to the alerts feed.
+then pair again. Refused commands raise nothing. The watchdog relays it to Telegram and push.
 
 ### `device-session`
 

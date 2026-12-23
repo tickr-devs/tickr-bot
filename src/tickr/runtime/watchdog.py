@@ -59,9 +59,9 @@ continuously: its timer starts it at `watchdog_start_local`):
 - free space on the data disk below `[runtime] disk_warn_free_mb` alerts `disk-low` once, and
   once more below `min_free_disk_mb` (where preflight refuses to start the bot); back above the
   warning level re-arms it.
-- the API's `device-session` alerts (a device signed in with tickr.bot, signed out, or signed
-  out by the bot) and `auth-authority` alerts (sign-ins refused or reconciled again by
-  tickr-auth's authority), `RELAYED_KINDS`, are relayed to Telegram: the API holds no credential
+- every alert the API raises (`RELAYED_KINDS`: a device signed in or out, sign-ins refused by
+  tickr-auth's authority, an address blocked after failed sign-ins, a command that raises risk, a
+  credential the API must not hold) is relayed to Telegram and push: the API holds no credential
   variable, so it writes them only to the alerts feed, which a device signed in with a stolen
   key could read too. Each check reads the feed's new lines (from the offset kept in the state
   file; a first run starts at the end, a shorter file from its start) and alerts every such line
@@ -69,7 +69,9 @@ continuously: its timer starts it at `watchdog_start_local`):
   to the feed is never relayed.
   A line that names the sign-in it is about (`device`: the family of one that just signed in)
   is pushed to every app but the tokens that sign-in registered, which needs no notification
-  of what it did itself; a later sign-in under the same name is still pushed to.
+  of what it did itself; a later sign-in under the same name is still pushed to. Blocked
+  addresses found in one check go out as one alert that counts them, so a scan from many
+  addresses sends at most one message per check.
 Every broker check, every "bot down" finding and every alert is one JSON line on stdout (the
 job log) and in `<data_dir>/<watchdog_journal_file>`.
 """
@@ -337,7 +339,8 @@ RELAYED = "RELAYED from the API:"  # marks the watchdog's copy, so it is never r
 
 
 # The API's alerts the watchdog relays from the feed (the API holds no Telegram credential).
-RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.AUTH_AUTHORITY)
+RELAYED_KINDS = (AlertKind.DEVICE_SESSION, AlertKind.AUTH_AUTHORITY, AlertKind.REMOTE_AUTH_BLOCKED,
+                 AlertKind.RISK_COMMAND_USED, AlertKind.API_CREDENTIALS_UNEXPECTED)
 
 
 def _relayed_text(raw: bytes, kind: AlertKind = AlertKind.DEVICE_SESSION,
@@ -511,13 +514,21 @@ class Sentinel:
             return
         complete = chunk.rfind(b"\n") + 1  # a line still being written waits for the next check
         self._remember(RELAY_OFFSET, offset + complete)
+        blocked: list[str] = []
         for raw in chunk[:complete].splitlines():
             for kind in RELAYED_KINDS:
                 relayed = _relayed_text(raw, kind)
-                if relayed is not None:
-                    # A device-session line's sign-in gets no push of it (it did that itself);
-                    # an auth-authority line names no device, so every app is pushed.
-                    self.alert(kind, f"{RELAYED} {relayed[0]}", relayed[1])
+                if relayed is None:
+                    continue
+                if kind is AlertKind.REMOTE_AUTH_BLOCKED:
+                    blocked.append(relayed[0])
+                    continue
+                # A device-session line's sign-in gets no push of it (it did that itself);
+                # a line of another kind names no device, so every app is pushed.
+                self.alert(kind, f"{RELAYED} {relayed[0]}", relayed[1])
+        if blocked:
+            more = f"; {len(blocked) - 1} more since the last check" if len(blocked) > 1 else ""
+            self.alert(AlertKind.REMOTE_AUTH_BLOCKED, f"{RELAYED} {blocked[0]}{more}")
 
     # --- the bot ---------------------------------------------------------------------------
 

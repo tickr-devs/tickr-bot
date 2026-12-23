@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from tickr import api
 from tickr import config as config_module
 from tickr.api import contract
 from tickr.broker.fake import FakeBroker
@@ -21,7 +22,7 @@ from tickr.cli import data_paths
 from tickr.lock import SingleInstanceLock
 from tickr.runtime import __main__ as runtime_main
 from tickr.runtime import stopmarker, watchdog
-from tickr.runtime.alerts import Alerter
+from tickr.runtime.alerts import Alerter, AlertKind
 from tickr.store import Store
 from tickr.types import OrderDetail, OrderState, OrderType, Position, Side
 
@@ -975,6 +976,36 @@ def test_authority_lines_are_relayed_under_their_own_kind(cfg, tmp_path):
     assert recorder.shown == [
         f"Tickr: auth-authority | {watchdog.RELAYED} sign-ins refused (at a)",
         f"Tickr: device-session | {watchdog.RELAYED} device 'mac' signed in (at b)"]
+
+
+def test_every_kind_the_api_raises_is_relayed(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    code = "\n".join(line.partition("#")[0] for source in Path(api.__file__).parent.glob("*.py")
+                     for line in source.read_text("utf-8").splitlines())
+    raised = {kind for kind in AlertKind if f"AlertKind.{kind.name}" in code}
+    assert raised == set(watchdog.RELAYED_KINDS)
+    for kind in watchdog.RELAYED_KINDS:
+        feed_line(path, kind.value, "said", at="a")
+    guard.relay()
+    assert sorted(recorder.shown) == sorted(
+        f"Tickr: {kind.value} | {watchdog.RELAYED} said (at a)" for kind in raised)
+
+
+def test_blocked_addresses_of_one_check_are_one_alert(cfg, tmp_path):
+    path = feed(cfg)
+    feed_line(path, "disk-low", "before the first run")
+    guard, recorder = sentinel(cfg, Clock(AT), tmp_path)
+    guard.relay()
+    for n in range(3):
+        feed_line(path, "remote-auth-blocked", f"address 198.51.100.{n} refused", at="a")
+    guard.relay()
+    guard.relay()
+    assert recorder.shown == [
+        f"Tickr: remote-auth-blocked | {watchdog.RELAYED} address 198.51.100.0 refused (at a); "
+        "2 more since the last check"]
 
 
 def test_the_relayed_copy_is_never_relayed_again(cfg, tmp_path):
