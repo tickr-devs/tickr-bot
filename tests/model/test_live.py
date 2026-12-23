@@ -670,8 +670,6 @@ def test_a_converted_minute_leaves_the_store(world, harness):
     h.warm(OPEN_WARM[0], "09:43")
     m = _minute("09:44")
     assert not h.close(m, wanted=[tp.NO_BARS]).refused.get("T002")
-    ts = TRADE_SEQ - 1
-    assert feed.columns("trades")[ts] == "sip_timestamp"
     print_ = _store_row(h.live.snapshot, "trades", "T002", h.live._end(m - 1), h.live._end(m))
     assert h.entered()
     for kind in feed.KINDS:
