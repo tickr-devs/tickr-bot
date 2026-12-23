@@ -768,6 +768,14 @@ _PROSE = _shapes(
                            + _NUM + r") was shown, (?P<generation>" + _NUM + r") is active"),
     ("authorization_missing", r"no valid authorization for live trading with this key"),
     ("not_owner", r"only the owner can turn live trading on"),
+    ("live_already_on", r"live trading is already on"),
+    ("sign_in_too_old", r"this sign-in is older than the account's last security change: sign in "
+                        r"again"),
+    ("confirmation_unknown", r"this confirmation is not known: ask again"),
+    ("confirmation_used", r"this confirmation was already used or replaced: ask again"),
+    ("confirmation_late", r"the confirmation came too late: ask again"),
+    ("confirmation_stale", r"something changed since you looked: ask again"),
+    ("live_switch_unreadable", r"the live trading switch cannot be read"),
     # a display part that failed unexpectedly: `TypeName: message`
     ("display_failed", r"(?P<error>" + _ERROR + r"): (?P<detail>.*)"),
 )

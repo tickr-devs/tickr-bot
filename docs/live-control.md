@@ -4,14 +4,14 @@
 owner authorization, and the admission fence that every broker send of that environment passes.
 The Webull adapter passes every trading request of such an environment through it
 (`live/fence.py`), after `trading_gate()`, which stays the first barrier (CLAUDE.md rule 5).
-Nothing can turn the switch on yet (see "Not yet done"), so today it refuses every send there.
+The apps turn it on and off through the API (`api/livetrading.py`).
 
 ## States
 
 | State | Meaning |
 |---|---|
 | `off` | No opening send. Before Live was ever on, nothing at all. Afterwards a fill that arrived late still gets its stop and its close: reducing sends are admitted as in `winding_down`. |
-| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest), authorization revision and the session's security version. |
+| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest, and the next day's when it was confirmed ahead), authorization revision and the session's security version. |
 | `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. The owner may also confirm again before that, under the same account and key, which turns it back `on`. |
 
 Off is never a blind stop: positions keep their broker stops and are closed by the engine's
@@ -143,8 +143,7 @@ the authority.
 
 ## Not yet done
 
-Importing session floors from tickr-auth, config keys for intent lifetime and proof retention, the
-API routes, and:
-
+- The step-up key is trusted from the signed-in app: nothing proves yet that it lives in the
+  Secure Enclave (App Attest, `docs/backlog.md` M8).
 - **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
   it and has a path to act.

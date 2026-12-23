@@ -62,6 +62,7 @@ from tickr.api import (
     flow,
     keyrelay,
     live,
+    livetrading,
     onboarding,
     revocation,
     sessions,
@@ -105,6 +106,7 @@ from tickr.api.history import SYMBOL_PATTERN, History, HistoryPaths, HistoryUnav
 from tickr.api.jobs import JobsSettings, jobs_document, next_day_opens
 from tickr.api.journal import day_events, journal_document
 from tickr.api.lab_replay import LabReplay, LabReplayRefused, LabReplaySettings
+from tickr.api.livetrading import LiveTrading
 from tickr.api.observer_results import ObserverResults, SimulationPaths
 from tickr.api.readiness import ReadinessSettings, readiness_document
 from tickr.api.schedule import ScheduleSettings, bot_schedule
@@ -138,6 +140,8 @@ from tickr.config import Config, ConfigError, SchemaUnreadable
 from tickr.data.capture import CapturedBarsDays, CaptureError
 from tickr.data.discovery import DiscoverySettings
 from tickr.data.history import SYMBOL_PATTERN as TICKER_PATTERN
+from tickr.live.control import LiveRefused, StoreUnusable
+from tickr.live.environments import live_environments, open_store
 from tickr.observers.errors import ObserverError
 from tickr.observers.loader import STRATEGIES_DIR, read_identity, read_values
 from tickr.observers.log import DecisionLog
@@ -252,6 +256,7 @@ class ApiSettings:
     simulator_token_path: Path  # the Simulator's token itself, 0600, for the app to read
     token_bytes: int
     step_up: StepUpSettings  # live-on challenges (api/stepup.py)
+    live_trading: Callable[[], LiveTrading] | None  # opens the Live switch; None: not usable
     pairing_path: Path
     pairing_code_path: Path  # SHA-256 of the waiting one-time code and its expiry
     pairing_code_ttl_seconds: int
@@ -560,6 +565,7 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         lab=LabReplaySettings.from_config(cfg, config_path),
         start=StartSettings.from_config(cfg),
         trade_whatif=trade_whatif.TradeWhatIfSettings.from_config(cfg),
+        live_trading=_live_trading(cfg, config_path),
         config_file=config_path,
         config_root=cfg.root,
         config_digest=cfg.digest,
@@ -657,6 +663,10 @@ class ApiServer(ThreadingHTTPServer):
         # or a refresh on either closes them. Its epoch tells the apps every rev restarted.
         self.live = shared.live if shared is not None else live.Registry(settings.live)
         self.live_epoch = shared.live_epoch if shared is not None else live.new_epoch()
+        # The live trading switch (api/livetrading.py), one for both listeners; None: no
+        # environment can be turned on, and its routes answer 404.
+        self.live_trading: LiveTrading | None = shared.live_trading if shared is not None \
+            else None if settings.live_trading is None else settings.live_trading()
         self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
             lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
             max_open=step_up.max_open)
@@ -987,18 +997,31 @@ class ApiServer(ThreadingHTTPServer):
         states = self.settings.key_states
         try:
             try:
-                written = contract.read_broker(self.settings.broker_path)
+                shown = brokerview.with_entered_keys(
+                    contract.read_broker(self.settings.broker_path), states)
             except FileNotFoundError:
                 if not states:
                     raise
-                return brokerview.without_bot(states, self.settings.real_money)
-            return brokerview.with_entered_keys(written, states)
+                shown = brokerview.without_bot(states, self.settings.real_money)
+            return brokerview.with_live(shown, self.live_trading)
+        except (ConfigError, sqlite3.Error, StoreUnusable):
+            return ErrorV1("unavailable", LIVE_UNREADABLE)
         except KeyStateRefused as refused:
             return ErrorV1("unavailable", refused.cause)
         except FileNotFoundError:
             return ErrorV1("unavailable", "the bot has not written a broker file")
         except (ContractError, OSError) as exc:
             return ErrorV1("unavailable", f"broker file is invalid ({safe_cause(exc)})")
+
+    def end_live_below(self, account: str, version: int) -> str:
+        """End what a sign-in below the account's new security version turned on or was about to
+        confirm; "" or why it must be tried again."""
+        try:
+            if self.live_trading is not None:
+                self.live_trading.raise_floor(account, version)
+        except (sqlite3.Error, OSError, StoreUnusable) as exc:
+            return f"; live trading not ended ({type(exc).__name__})"
+        return ""
 
     def quotes_response(self) -> QuotesResponseV1 | ErrorV1:
         """The bot's quotes-v1 file; an `unavailable` error when it is missing or invalid."""
@@ -1332,6 +1355,11 @@ _ERROR_CODES = {
     "auth_rate_limited": 429, "sign_out_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
 }
+LIVE_UNREADABLE = "the live trading switch cannot be read"
+# The body of each live trading route: these texts, no more and no less.
+LIVE_FIELDS = {livetrading.INTENT_ROUTE: {"environment"},
+               livetrading.CONFIRM_ROUTE: {"environment", "intent_id", "signature"},
+               livetrading.OFF_ROUTE: {"environment"}}
 CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_live.py)
 LAB_REPLAY = "/lab/replay"  # GET reads, POST starts: outside the command inbox
 GET_ROUTES = ("/", "/status", "/commands/pending", RECEIPT_ROUTE, "/schema", "/days", "/bars",
@@ -1376,6 +1404,7 @@ LIVE_WRITES = frozenset({("POST", path) for path in COMMAND_ROUTES}
                         | {("POST", START_BOT), ("POST", LAB_REPLAY), ("POST", ADVISOR_DECISION),
                            ("POST", SETTINGS_VALIDATE), ("POST", SETTINGS_APPLY),
                            ("POST", SETTINGS_ROLLBACK), ("POST", CHALLENGE_ROUTE),
+                           *(("POST", path) for path in livetrading.ROUTES),
                            ("PUT", ALERT_ROUTING), ("POST", TOUR_SEEN_ROUTE)})
 # Upgrade headers a request run on the socket does not inherit: the upgrade's own, and the body's.
 LIVE_DROPPED_HEADERS = frozenset({"connection", "upgrade", "content-length", "content-type",
@@ -2032,6 +2061,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == REFRESH_ROUTE and self.server.remote:
                 self._refresh()
+                return
+            if path in livetrading.ROUTES and self.server.live_trading is not None:
+                self._live_trading(path, self.server.live_trading)
                 return
             if path == CHALLENGE_ROUTE and self.server.remote:
                 self._challenge()
@@ -2835,6 +2867,61 @@ class Handler(BaseHTTPRequestHandler):
                 return
             issued = self.server.challenges.issue(name, self.server.clock())
         self._json(200, contract.CommandChallengeV1(issued.text, issued.expires_at))
+
+    def _live_trading(self, path: str, switch: LiveTrading) -> None:
+        """POST /live-trading/intent, /confirm and /off (api/livetrading.py): 200 live-intent-v1,
+        or broker-v1 as it is after the change; `409` with one cause when it is refused. Turning
+        off is for every device and needs no confirmation; the others are for a device signed in
+        with a step-up key."""
+        body = self._read_json_body()
+        if body is None:
+            return
+        fields = LIVE_FIELDS[path]
+        if set(body) != fields or not all(isinstance(value, str) for value in body.values()):
+            self._error("bad_request", f"body must be exactly {', '.join(sorted(fields))}, texts")
+            return
+        environment = body["environment"]
+        if environment not in switch.environments:
+            self._error("bad_request", "live trading cannot be turned on for this environment")
+            return
+        now = self.server.clock()
+        try:
+            if path == livetrading.OFF_ROUTE:
+                switch.off(environment)
+            else:
+                # Held to the end: a sign-out or a security change is wholly before or after.
+                with self.server.pair_lock, _pairing_lock(self.server.settings):
+                    sign_in = self._step_up_session()
+                    if sign_in is None:
+                        return
+                    if path == livetrading.INTENT_ROUTE:
+                        self._json(200, switch.intent(environment, sign_in, now))
+                        return
+                    switch.confirm(environment, body["intent_id"], body["signature"], sign_in,
+                                   now)
+                self._risk_used(f"live trading on ({environment})")
+        except LiveRefused as refused:
+            self._error("conflict", livetrading.TEXTS[refused.cause])
+            return
+        except (ConfigError, sqlite3.Error, StoreUnusable):
+            self._error("unavailable", LIVE_UNREADABLE)
+            return
+        self._bot_file(self._broker)
+
+    def _step_up_session(self) -> devices.Session | None:
+        """The asking device's sign-in, with its step-up key; None once an error was answered.
+        The caller holds the device list's locks."""
+        try:
+            paired = load_devices(self.server.settings)
+        except (OSError, devices.DeviceFileError) as exc:
+            self._device_list_unreadable(exc)
+            return None
+        session = next((d.session for d in paired if d.sha256 == self.device_sha), None) \
+            if self.device_sha is not None else None
+        if session is None or session.step_up_key is None:
+            self._error("biometric_required", livetrading.NO_KEY)
+            return None
+        return session
 
     # ------------------------------------------------------------ the live socket
 
@@ -3781,6 +3868,19 @@ def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
     return keyrelay.RelaySettings(
         folder, entered, authsocket.Source(folder, keys.worker_uid, keys.relay_timeout_seconds,
                                            keys.max_request_bytes), keys.max_request_bytes)
+
+
+def _live_trading(cfg: Config, config_path: Path | None) -> Callable[[], LiveTrading] | None:
+    """Makes the API's side of the live trading switch, or None when no environment has one."""
+    environments = live_environments(cfg)
+    if not environments or config_path is None:
+        return None
+    jobs = JobsSettings.from_config(cfg)
+    return lambda: LiveTrading(
+        lambda: open_store(cfg), SettingsPaths.from_config(cfg, config_path), environments,
+        cfg.environment_name, timedelta(seconds=cfg.live.confirm_seconds),
+        timedelta(days=cfg.live.record_keep_days),
+        lambda session, now: next_day_opens(jobs, session, now))
 
 
 def _session_lifetimes(cfg: Config) -> sessions.Lifetimes:

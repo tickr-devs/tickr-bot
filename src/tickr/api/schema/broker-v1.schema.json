@@ -219,6 +219,26 @@
                 "type": "null"
               }
             ]
+          },
+          "live_state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "off",
+                  "starting",
+                  "on",
+                  "limits_changed",
+                  "turning_off"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limits_to_confirm": {
+            "type": "boolean"
           }
         },
         "required": [

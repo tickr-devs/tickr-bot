@@ -184,6 +184,21 @@ def test_a_changed_money_limit_stops_opening_until_it_is_confirmed(live):
     dispatch.admit(store, _op("o2", Kind.PLACE, Role.ENTRY, 10), raised, epoch, None, NOW)
 
 
+def test_the_next_days_limits_are_confirmed_ahead_and_take_over_when_they_come(live):
+    store, private, point, session = live
+    waiting = replace(AUTHORITY, next_limits_digest="c" * 64)
+    _arm(store, private, point, session)
+    assert _arm(store, private, point, session, authority=waiting).current.state is State.ON
+    with pytest.raises(LiveRefused) as refused:
+        store.issue(waiting, session, NOW, LIFETIME)
+    assert refused.value.cause is Cause.NOT_OFF  # nothing is left to confirm
+    assert store.authority_changed(AUTHORITY).state is State.ON  # today's still count
+    began = store.authority_changed(replace(AUTHORITY, limits_digest="c" * 64))
+    assert (began.state, began.limits_digest, began.next_limits_digest) == (
+        State.ON, "c" * 64, None)
+    assert store.authority_changed(AUTHORITY).winding is control.Winding.LIMITS
+
+
 @pytest.mark.parametrize("change", [{"account_digest": "c" * 64}, {"generation": 4},
                                     {"owner": "2"}])
 def test_winding_down_never_arms_another_owner_account_or_key(live, change):
@@ -223,10 +238,10 @@ def test_a_web_proof_must_carry_the_intents_binding(tmp_path):
 
 def test_the_confirmed_bytes_are_fixed():
     """The vector the apps and the site check against: same fields, same bytes."""
-    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, "b" * 64, 2, 5, "s1", "f1", 0, 4,
+    intent = control.Intent("aWQ", ENV, OWNER, "a" * 64, 3, "b" * 64, None, 2, 5, "s1", "f1", 0, 4,
                             "c", NOW, NOW + LIFETIME)
     assert intent.message() == ("tickr-live-on/v2\naWQ\nproduction\n" + "a" * 64 +
-                                "\n3\n" + "b" * 64 + "\n2\n5\n1\nf1\n4").encode()
+                                "\n3\n" + "b" * 64 + "\n-\n2\n5\n1\nf1\n4").encode()
     assert intent.binding() == base64.urlsafe_b64encode(
         hashlib.sha256(intent.message()).digest()).rstrip(b"=").decode()
     with pytest.raises(LiveRefused):

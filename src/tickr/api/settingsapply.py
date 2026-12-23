@@ -569,11 +569,11 @@ def promote_at_start(cfg: Config, config_file: Path, now: datetime) -> tuple[str
             bool(version.files))
 
 
-def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
-    """The [session] values of the bot's next trading day: the config on disk now with every
-    pending change over it, as that day's start will write them (`promote`). None when that is
-    not known: the config does not load, the history is unreadable, or its last version is still
-    `writing`, so which changes wait is known only once the next writer settles it."""
+def next_day_text(paths: SettingsPaths) -> bytes | None:
+    """The config the bot's next trading day starts with: the one on disk now with every pending
+    change over it, as that day's start will write them (`promote`). None when that is not
+    known: the config or the history is unreadable, or its last version is still `writing`, so
+    which changes wait is known only once the next writer settles it."""
     try:
         versions = read_history(paths.history)
     except SettingsUnavailable:
@@ -584,9 +584,18 @@ def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
     waiting = {c.key: c.after for c in pending if c.owner == schema.PLATFORM}
     try:
         raw = config.effective(paths.config_file, paths.root)
-        text = overrides.overlaid(raw.decode("utf-8"), waiting)
-        return config.loads(text.encode(), paths.config_file, paths.root).session
+        return overrides.overlaid(raw.decode("utf-8"), waiting).encode("utf-8")
     except (ValueError, OSError):  # ConfigError and OverridesRefused are ValueErrors
+        return None
+
+
+def next_day_session(paths: SettingsPaths) -> SessionConfig | None:
+    """The [session] values of the bot's next trading day (`next_day_text`); None when they are
+    not known, also because that config does not load."""
+    text = next_day_text(paths)
+    try:
+        return None if text is None else config.loads(text, paths.config_file, paths.root).session
+    except ValueError:  # ConfigError is one
         return None
 
 

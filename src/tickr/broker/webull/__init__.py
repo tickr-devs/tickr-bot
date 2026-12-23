@@ -81,7 +81,7 @@ from tickr.broker.webull.wire import (
     to_decimal,
 )
 from tickr.config import Config, trading_gate
-from tickr.live.control import Store
+from tickr.live.environments import open_store
 from tickr.live.fence import LiveFence
 
 # The adapter's public names: callers import them from the package.
@@ -216,11 +216,9 @@ def live_fence(config: Config) -> LiveFence | None:
     """The Live switch's fence for an environment that requires owner authorization."""
     if not config.environment.requires_owner_authorization:
         return None
-    folder = config.root / config.run.data_dir
-    folder.mkdir(parents=True, exist_ok=True)
     longest = config.connection.http_connect_timeout_seconds \
         + config.connection.http_read_timeout_seconds
-    return LiveFence(Store(folder / config.live.store_file), config, lambda: datetime.now(UTC),
+    return LiveFence(open_store(config), config, lambda: datetime.now(UTC),
                      timedelta(seconds=config.live.absent_after_request_times * longest))
 
 

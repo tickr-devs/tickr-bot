@@ -74,7 +74,7 @@ def arm(sender):
     with sender.fence._store.transaction() as db:
         control.Store.read_switch(db, now.environment)
         control.Store.advance(db, now.environment, control.State.ON, (
-            now.owner, now.account_digest, now.generation, 1, now.limits_digest,
+            now.owner, now.account_digest, now.generation, 1, now.limits_digest, None,
             now.authorization_revision))
 
 

@@ -2795,8 +2795,8 @@ again).
 
 The contract for per-environment broker keys entered on the site and for turning live trading
 on from any signed-in app. GET /broker is served now; entering and changing keys
-is built and off; live-on and live-off are not served yet: the schemas exist so the apps can be
-built against them.
+is built and off; the live trading routes answer `404` until an environment that requires owner
+authorization is enabled and takes its keys from the site.
 
 - **GET /broker** answers `broker-v1`: per environment (its `[broker]` name) an `active` key and
   a separate pending `change`. Neither carries the key, the secret or the full account id:
@@ -2821,7 +2821,9 @@ built against them.
   `checking`, never checked, with only the mask as `account_label`; without all of its variables
   it is disconnected. `live_ready` is a working key of the running environment
   whose latest list has the account in use (and no chosen account missing), `live_on` its
-  open `trading_gate()`. The API holds no credential, so a stopped bot leaves the last file: a
+  open `trading_gate()`. For an environment with the live trading switch the API says both itself
+  (`api/livetrading.py`), with `live_state` and `limits_to_confirm`; `live_ready` is then a
+  connected key with a valid authorization for it. The API holds no credential, so a stopped bot leaves the last file: a
   reader checks `/status`. A failed write is journaled `broker-write-failed` once per stretch.
 - **POST /broker/key** (off as shipped; `[api] web_broker_keys_enabled`) hands one step of a key
   change to the credentials worker (`docs/broker-keys.md`, `api/keyrelay.py`). Only the site's
@@ -2860,20 +2862,37 @@ built against them.
   and a sign-in, a sign-out or a refresh that signs the device out voids it, as does a
   restart. A device without a step-up key gets 403 `biometric_required`
   (`step_up_key_missing`). Nothing is queued.
-- **live-on** carries `environment`, `generation` (as GET /broker showed it) and
-  `step_up: {challenge, signature}`, the signature over the UTF-8 bytes of
-  `tickr-live-on\n{challenge}\n{environment}\n{generation}\n{account_digest}\n{device}`
-  (ECDSA P-256 SHA-256, DER, base64). `account_digest` is the active key's
-  `account_digest` in GET /broker, verbatim (a keyed digest: the account id cannot be found
-  from it); `device` is the device name of the session, never a body
-  field. A challenge is spent by its first use, whatever the outcome. It is accepted only
-  with a valid production authorization bound to owner, environment, account and generation,
-  checked again before the first order; a later key, account or generation change, a restart or
-  a revoked device voids it. Refusal causes: `step_up_key_missing`, `step_up_expired`,
-  `step_up_invalid`, `generation_changed`, `authorization_missing`, `not_owner`.
-- **live-off** carries `environment` and needs no step-up.
+- **Live trading** (`api/livetrading.py`, the switch itself is in `docs/live-control.md`):
 
-The bot loop carries out neither: it refuses both as `not_for_bot`, never as another kind.
+  | Route | Body, texts | Answer |
+  |---|---|---|
+  | `POST /live-trading/intent` | `environment` | `live-intent-v1`: the text to sign |
+  | `POST /live-trading/confirm` | `environment`, `intent_id`, `signature` | `broker-v1` |
+  | `POST /live-trading/off` | `environment` | `broker-v1` |
+
+  The first two need a signed-in device with a step-up key (`403 biometric_required`). The app
+  shows the intent's `limits`, asks for Face ID or Touch ID, signs the UTF-8 bytes of `message` as
+  they are (ECDSA P-256 SHA-256, DER, base64) and sends the signature before `expires_at` (`[live]
+  confirm_seconds`). A newer intent replaces an older one, and each is spent by its first valid
+  signature. When a limit, the key, the account or the authorization changed in between, the
+  answer is `409` `confirmation_stale` and nothing is turned on: ask again. After a lost answer
+  the app reads GET /broker.
+
+  `live_state` in GET /broker is `off`, `starting` (the bot moves there once no paper trade is
+  open), `on`, `limits_changed` or `turning_off`. While `limits_to_confirm` is true the same two
+  requests confirm changed money limits; `confirms` says what the signature is for. In
+  `limits_changed` nothing new is bought until then. A change that waits for the next trading day
+  can be confirmed ahead (`next_limits`, in force from `next_from`), so that day starts without a
+  stop. `changed` names the settings keys of the limits that differ from the confirmed ones, or
+  from today's; empty when that is not known.
+
+  Refusals (`409`): `authorization_missing`, `not_owner`, `live_already_on`, `sign_in_too_old`,
+  `confirmation_unknown`, `confirmation_used`, `confirmation_late`, `confirmation_stale`,
+  `step_up_invalid`; `503` `live_switch_unreadable`. Turning it on raises the
+  `risk-command-used` alert.
+
+The command kinds `live-on` and `live-off` and POST /commands/challenge are from before these
+routes and turn nothing on: the bot refuses both kinds as `not_for_bot`.
 
 `settings-v1.decider_trained_at` is when the deciding model bundle was trained; null for a
 strategy, and for the model until the bot records its loads.

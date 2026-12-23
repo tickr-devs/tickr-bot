@@ -1061,6 +1061,24 @@ class BrokerChangeV1:
     cause_codes: tuple[ReasonV1, ...] = _reasons_of("cause")
 
 
+class LiveState(StrEnum):
+    """Live trading of one environment (docs/live-control.md)."""
+
+    OFF = "off"
+    STARTING = "starting"  # turned on; the bot moves there once no paper trade is open
+    ON = "on"
+    LIMITS_CHANGED = "limits_changed"  # buys nothing until the changed limits are confirmed
+    TURNING_OFF = "turning_off"  # buys nothing; open trades end by the normal rules
+
+
+class LiveConfirms(StrEnum):
+    """What a live trading confirmation is for."""
+
+    LIVE_ON = "live_on"
+    LIMITS = "limits"  # changed limits, which stopped new trades
+    NEXT_LIMITS = "next_limits"  # the next trading day's, while live trading is on
+
+
 @dataclass(frozen=True)
 class BrokerEnvironmentV1:
     """One environment (its `[broker]` name in config/bot.toml). `active` null and `change` null
@@ -1074,6 +1092,41 @@ class BrokerEnvironmentV1:
     change: BrokerChangeV1 | None
     live_ready: bool | None
     live_on: bool | None
+    # Where the live trading switch stands; null where it cannot be turned on at all, and from an
+    # older API. `live_on` is true only for `on` and `limits_changed`.
+    live_state: LiveState | None = _added_later(None)
+    # A changed money limit waits for the owner's Face ID or Touch ID (POST /live-trading/intent):
+    # now (`limits_changed`), or the one the next trading day starts with, while it is `on`.
+    limits_to_confirm: bool = _added_later(False)
+
+
+@dataclass(frozen=True)
+class LiveLimitsV1:
+    """The money limits a live trading confirmation covers, for the screen that asks for it."""
+
+    max_daily_loss_usd: Decimal
+    position_notional_cap_usd: Decimal
+    max_open_positions: int
+
+
+@dataclass(frozen=True)
+class LiveIntentV1:
+    """POST /live-trading/intent: what the owner is about to confirm. The app signs the UTF-8
+    bytes of `message` as they are with its step-up key (ECDSA P-256 SHA-256, DER, base64) and
+    sends the signature with `intent_id` before `expires_at`. A newer intent replaces it."""
+
+    environment: str
+    intent_id: str
+    confirms: LiveConfirms
+    message: str
+    limits: LiveLimitsV1
+    next_limits: LiveLimitsV1 | None  # the next trading day's, when a saved change waits for it
+    next_from: datetime | None  # when that day starts; null without `next_limits` or not known
+    # Settings keys of the money limits that differ from the confirmed ones, with `next_limits` from
+    # today's; empty when turning on, or when it is not known.
+    changed: tuple[str, ...]
+    expires_at: datetime
+    api_version: int = _const(API_VERSION)
 
 
 class BrokerKeyAttemptState(StrEnum):
@@ -4041,6 +4094,7 @@ SCHEMA_TYPES: dict[str, type] = {
     "onboarding-v1": OnboardingV1,
     "command-challenge-v1": CommandChallengeV1,
     "broker-v1": BrokerV1,
+    "live-intent-v1": LiveIntentV1,
     "broker-key-answer-v1": BrokerKeyAnswerV1,
     "pending-commands-v1": PendingCommandsV1,
     "error-v1": ErrorV1,

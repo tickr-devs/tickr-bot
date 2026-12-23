@@ -233,6 +233,7 @@ def _broker() -> dict[str, object]:
                                T0 - timedelta(seconds=4), contract.BrokerKeyState.WORKING, None,
                                account_digest="5f" * 32)
     paper = contract.BrokerEnvironmentV1("sandbox", False, key, None, None, None)
+    limits = contract.LiveLimitsV1(Decimal(5000), Decimal(1000), 20)
     live = contract.BrokerEnvironmentV1(
         "production", True,
         replace(key, key_last4="M3V9", account_label="\u2022\u2022\u2022\u20229021", generation=1,
@@ -257,7 +258,22 @@ def _broker() -> dict[str, object]:
         "broker-key-answer-v1.refused": contract.BrokerKeyAnswerV1(contract.BrokerKeyCauseV1(
             contract.BrokerKeyCause.CHANGE_UNDER_WAY,
             "another key change is under way (replace)"), None, None, None),
-        "broker-v1.live-on": contract.BrokerV1((paper, replace(live, live_on=True))),
+        "broker-v1.live-on": contract.BrokerV1((paper, replace(
+            live, live_on=True, live_state=contract.LiveState.ON))),
+        "broker-v1.live-limits-changed": contract.BrokerV1((paper, replace(
+            live, live_on=True, live_state=contract.LiveState.LIMITS_CHANGED,
+            limits_to_confirm=True))),
+        "live-intent-v1": contract.LiveIntentV1(
+            "production", "aWQ", contract.LiveConfirms.LIVE_ON,
+            "tickr-live-on/v2\naWQ\nproduction\n" + "a" * 64 + "\n3\n" + "b" * 64
+            + "\n-\n2\n5\n1\nf1\n4", limits, None, None, (),
+            T0 + timedelta(seconds=120)),
+        "live-intent-v1.next-limits": contract.LiveIntentV1(
+            "production", "aWR", contract.LiveConfirms.NEXT_LIMITS,
+            "tickr-live-on/v2\naWR\nproduction\n" + "a" * 64 + "\n3\n" + "b" * 64
+            + "\n" + "c" * 64 + "\n2\n6\n1\nf1\n4", limits,
+            replace(limits, max_daily_loss_usd=Decimal(7000)), T0 + timedelta(hours=20),
+            ("risk.max_daily_loss_usd",), T0 + timedelta(seconds=120)),
     }
 
 

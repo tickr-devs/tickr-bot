@@ -15,7 +15,9 @@
       },
       "change": null,
       "live_ready": null,
-      "live_on": null
+      "live_on": null,
+      "live_state": null,
+      "limits_to_confirm": false
     },
     {
       "environment": "production",
@@ -32,7 +34,9 @@
       },
       "change": null,
       "live_ready": true,
-      "live_on": false
+      "live_on": false,
+      "live_state": null,
+      "limits_to_confirm": false
     }
   ],
   "owner": null,

@@ -27,6 +27,7 @@ from tickr.broker.base import Refused
 from tickr.config import Config, GateResult, trading_gate
 from tickr.engine.core import BrokerView, Engine, Fence
 from tickr.live.control import Flat, LiveRefused, State, Store, StoreUnusable, Switch, Winding
+from tickr.live.environments import live_environments, open_store
 from tickr.live.fence import LiveFence
 from tickr.runtime.restartrequest import RestartRequestRefused, request_path, write_request
 from tickr.store import Store as Database
@@ -42,20 +43,6 @@ TURNING_OFF = "live trading is being turned off"
 LIMITS_CHANGED = "a money limit changed: live trading waits for the owner's confirmation"
 OFF = "live trading is off"
 UNREADABLE = "the live trading switch is unreadable"
-
-
-def live_environments(config: Config) -> tuple[str, ...]:
-    """The environments Live can be turned on for: each needs the owner's authorization and a
-    broker key entered on the site."""
-    return tuple(name for name, env in config.environments.items()
-                 if env.requires_owner_authorization and env.trading_enabled
-                 and env.credential_state_file)
-
-
-def open_store(config: Config) -> Store:
-    folder = config.root / config.run.data_dir
-    folder.mkdir(parents=True, exist_ok=True)
-    return Store(folder / config.live.store_file)
 
 
 def keep_pause(config: Config, database: Database) -> None:

@@ -2064,6 +2064,9 @@ environment_file = "environment-in-use.txt"
 # How often the API looks whether the bot moved to another environment, in seconds; it then ends and is started again
 # there (the watchdog looks at each of its checks); read by the api server.
 follow_seconds = 2
+# How long the owner has to confirm live trading with Face ID or Touch ID after the app asked for the text to sign, in
+# seconds; read by the api server.
+confirm_seconds = 120
 
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
