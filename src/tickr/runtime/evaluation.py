@@ -200,6 +200,10 @@ class _Kept:
 
 
 class Evaluator:
+    # The status asks whichever evaluator decides (`runtime.model_evaluation` has values here).
+    no_scores: str | None = None  # why a model gives no scores now
+    other_version_open: tuple[str, ...] = ()  # symbols whose open trades stop a model's entries
+
     def __init__(self, engine: Engine, config: Config, source: MarketData, *,
                  strategy: Strategy, desk: EntryDesk, history: HistoryReader,
                  inbox: StreamInbox, calendar: SessionCalendar,

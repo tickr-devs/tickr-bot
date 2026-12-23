@@ -114,6 +114,7 @@ class StubEvaluator:
     `seconds` of the rig's clock (bars and history reads)."""
 
     desk = SimpleNamespace(taken_ceiling_usd=None)  # no entry admitted through a real desk
+    no_scores, other_version_open = None, ()  # no model decides
 
     def __init__(self, rig: Rig) -> None:
         self.rig = rig

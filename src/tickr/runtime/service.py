@@ -1031,12 +1031,12 @@ class Service:
         return self._ordinary_block()
 
     def _ordinary_block(self) -> api.EntryBlock | None:
-        """Why admission refuses every entry right now although nothing is wrong: no session,
-        outside the entry window, or our own open trades take every position slot. Reported
-        with `attention = False` so the apps can say "not now" without a warning. The answers
-        are admission's own (its session check and its count of slots in use), so
-        the status cannot say "allowed" while admission refuses. A calendar that cannot
-        answer is a real block."""
+        """Why no entry can be made right now, asked last: no session, outside the entry window, a
+        model without scores, an open trade the running model version did not open, or our own
+        open trades take every position slot. All but two are ordinary states, reported with
+        `attention = False` so the apps can say "not now" without a warning; a model without
+        scores and a calendar that cannot answer are real blocks. The session and slot answers
+        are admission's own, so the status cannot say "allowed" while admission refuses."""
         from tickr.runtime import entries  # entries imports this module
 
         now = self.now()
@@ -1050,6 +1050,17 @@ class Service:
             return api.EntryBlock("strategy_not_extended",
                                   f"The active strategy does not trade the {found.kind}.",
                                   attention=False, params={"window": str(found.kind)})
+        # After the session's answers: a failed day's cause stays until the next trading day's
+        # model starts, and outside the entry windows it stops nothing.
+        if self.evaluator is not None and self.evaluator.no_scores is not None:
+            return api.EntryBlock("model_no_scores",
+                                  f"The model gives no scores: {self.evaluator.no_scores}")
+        if self.evaluator is not None and self.evaluator.other_version_open:
+            symbols = ", ".join(self.evaluator.other_version_open)
+            return api.EntryBlock("model_version_open",
+                                  "The model opens nothing until the trades it did not open are "
+                                  f"closed: {symbols}.",
+                                  attention=False, params={"symbols": symbols})
         if entries.slots_in_use(self.engine) >= self._entry_config().risk.max_open_positions:
             return api.EntryBlock(api.OWN_TRADE_OPEN, "The bot already has a trade open.",
                                   attention=False)

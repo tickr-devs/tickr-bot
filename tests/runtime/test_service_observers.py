@@ -45,6 +45,8 @@ class Observer:
 class Evaluator:
     """Hands the service one context per symbol per tick, like runtime.evaluation."""
 
+    no_scores, other_version_open = None, ()  # no model decides
+
     def __init__(self, bot: Bot, symbols: list[str]) -> None:
         self.bot = bot
         self.symbols = symbols

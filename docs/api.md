@@ -547,9 +547,14 @@ is set after a stop-bot, which refuses every scheduled start until Start (`opera
 `entry_block` is `null` only when admission could take an entry now. Its `cause` is a stable
 code and `attention` says how to show it. `attention: true` is a real block (trading gate,
 operator pause, a fence: the code is the fence name with `_`, a daily ceiling, strategy not
-loaded, `calendar_unknown`). `attention: false` is an ordinary state that passes on its own:
+loaded, `model_no_scores`, `calendar_unknown`). `attention: false` is an ordinary state that passes on its own:
 `no_session_today`, `outside_regular_session`, `before_first_entry`, `after_last_entry`,
-`strategy_not_extended`, `own_trade_open`.
+`strategy_not_extended`, `model_version_open`, `own_trade_open`.
+While a trained model decides, of any kind: `model_no_scores` is a model that gives no scores now,
+usually for the rest of the day (`text` has the cause; open positions keep their stops and the
+flatten), sent only while an entry window is open (the session's own causes come first), and `model_version_open` is an open trade that the running model version did not open
+(another version, a strategy, or no version recorded, as for a manual trade): the model opens
+nothing until it is closed, by its stop, the flatten or the operator.
 `fences[].kind` is the bot's fence name, with its key after a colon when it has one
 (`foreign-position:ABCD`, `foreign-order:<client order id>`, `broker-read-failed:open-orders`,
 `unprotected:<trade>`): match the part before the colon.
@@ -568,7 +573,8 @@ clients show the text.
   open and the last one's close); `before_first_entry` `{time}` (the open window's first entry);
   `after_last_entry` `{time}` (the open window's last entry); `strategy_not_extended` `{window}`
   (`pre-market`, `post-market`: the active strategy is not in `[strategy]
-  extended_hours_strategies`);
+  extended_hours_strategies`); `model_version_open` `{symbols}` (those trades' symbols, joined
+  with ", ");
   `daily_ceiling` `{limit_usd, min_room_usd}`; `weekly_ceiling` `{limit_usd}`;
   `stop_out_streak` `{count, limit}`; `no_session_today` `{day}` (`weekend`,
   `holiday`, `half_day`); `calendar_unknown` `{calendar}` (`not_loaded`, or the calendar or

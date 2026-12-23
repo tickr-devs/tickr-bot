@@ -120,6 +120,7 @@ def test_entries_not_wired_is_the_block_reason_while_running(tmp_path):
 
 class StubEvaluator:
     desk = SimpleNamespace(taken_ceiling_usd=None)  # no entry admitted through a real desk
+    no_scores, other_version_open = None, ()  # no model decides
 
     def __init__(self) -> None:
         self.watch = {"WAT"}
@@ -769,6 +770,44 @@ def test_strategy_not_loaded_is_the_block_reason(tmp_path):
             "strategy_not_loaded", "Active strategy not loaded: values refused")
 
 
+@pytest.mark.parametrize("no_scores, others, block", [
+    (None, (), None),
+    ("started_after_open", ("OLD",), api.EntryBlock(
+        "model_no_scores", "The model gives no scores: started_after_open")),
+    (None, ("ABC", "OLD"), api.EntryBlock(
+        "model_version_open",
+        "The model opens nothing until the trades it did not open are closed: ABC, OLD.",
+        attention=False, params={"symbols": "ABC, OLD"})),
+])
+def test_the_status_says_why_the_model_enters_nothing(tmp_path, no_scores, others, block):
+    bot = Bot(tmp_path, now=datetime(2026, 11, 16, 11, 0, tzinfo=NEW_YORK))
+    bot.engine.recover()
+    bot.service.state = api.BotState.RUNNING
+    evaluator = StubEvaluator()
+    evaluator.no_scores, evaluator.other_version_open = no_scores, others
+    bot.service.evaluator = evaluator  # type: ignore[assignment]
+    assert bot.service._entry_block(True, "", []) == block
+
+
+@pytest.mark.parametrize("now, cause", [
+    (datetime(2026, 11, 16, 19, 45, tzinfo=NEW_YORK), "after_last_entry"),
+    (datetime(2026, 11, 16, 21, 0, tzinfo=NEW_YORK), "outside_regular_session"),
+    (datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK), "no_session_today"),  # Saturday
+])
+def test_a_failed_model_is_no_warning_when_no_entry_is_due(tmp_path, now, cause):
+    from dataclasses import replace
+
+    bot = Bot(tmp_path, now=now)
+    bot.service.config = replace(
+        CFG, session=replace(CFG.session, premarket_enabled=True, postmarket_enabled=True))
+    bot.service.state = api.BotState.RUNNING
+    evaluator = StubEvaluator()
+    evaluator.no_scores = "started_after_open"
+    bot.service.evaluator = evaluator  # type: ignore[assignment]
+    block = bot.service._entry_block(True, "", [])
+    assert block is not None and (block.cause, block.attention) == (cause, False)
+
+
 def test_an_evaluation_exception_is_journaled_and_the_loop_goes_on(tmp_path):
     bot = Bot(tmp_path)
 
@@ -841,7 +880,7 @@ def test_status_blocks_entries_when_the_daily_room_is_below_one_trade(tmp_path):
         pytest.skip("the configured trading gate is closed")
     broker = FakeBroker()
     bot = Bot(tmp_path, broker)
-    bot.service.evaluator = object()  # type: ignore[assignment]  # entries wired
+    bot.service.evaluator = StubEvaluator()  # type: ignore[assignment]  # entries wired
     bot.engine.recover()
     bot.service.state = api.BotState.RUNNING
     assert bot.service.status().entry_block is None

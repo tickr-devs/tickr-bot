@@ -265,6 +265,7 @@ def test_a_trade_of_another_version_gets_no_exit_and_stops_new_entries_until_it_
     said = {"model_version_changed": "OLD (opened by another version or a strategy)",
             "model_version_unknown": "OLD (no version recorded, as for a manual trade)"}
     assert len(rig.alerts) == 1 and said[cause] in rig.alerts[0]
+    assert rig.evaluator.other_version_open == ("OLD",)  # what the status names
     rig.engine.request_exit(old, "flatten")  # the platform's own exit goes on
     rig.step()
     sale = next(o for o in rig.engine.orders(old) if o.leg is Leg.EXIT)
@@ -312,6 +313,7 @@ def test_a_day_without_its_decider_is_told_once_and_tried_again(tmp_path):
         rig.tick()
     rig.tick()
     assert [r.body for r in rig.store.journal(SCORES_FAILED)] == [{"cause": "bundles_changed: x"}]
+    assert rig.evaluator.no_scores == "bundles_changed: x"
     assert len(rig.alerts) == 1 and rig.engine.trades() == []
     rig.make = good
     rig.now += M1
@@ -458,6 +460,7 @@ def test_one_symbols_error_and_a_failed_source_are_journaled_and_the_loop_goes_o
     assert [r.body["symbol"] for r in rig.store.journal(STRATEGY_ERROR)] == ["BAD"]
     assert [t.symbol for t in rig.engine.trades()] == ["AAA"]
     assert [r.body for r in rig.store.journal(SCORES_FAILED)] == [{"cause": "live_state_lost"}]
+    assert rig.evaluator.no_scores == "live_state_lost"  # what the status says
     rig.scores.failed = None  # the next day works, then fails with a cause of its own
     rig.tick()
     rig.scores.failed = "live_state_lost"
