@@ -133,10 +133,18 @@ def test_a_fault_in_the_relay_is_answered(settings, serve, provider, relay,
                                           monkeypatch):  # noqa: F811
     server = serve(replace(settings, web=replace(settings.web, keys=relay)))
     cookie, _, _ = opened(server, provider)
-    monkeypatch.setattr(Handler, "_broker_key", lambda _self: 1 // 0)
+    as_built = Handler._live_call
+
+    def call(self, method, target, key, body):  # past the route's own handling of a fault
+        if target == keyrelay.ROUTE:
+            raise RuntimeError("a fault")
+        return as_built(self, method, target, key, body)
+
+    monkeypatch.setattr(Handler, "_live_call", call)
     with page(server, cookie) as ws:
-        got = ask(ws, "k1", "POST", keyrelay.ROUTE, body={"environment": "paper"})
-    assert got["status"] == 500
+        for name in ("k1", "k2"):  # the thread outlives the first
+            got = ask(ws, name, "POST", keyrelay.ROUTE, body={"environment": "paper"})
+            assert (got["status"], got["body"]["error"]) == (500, "internal")
 
 
 def test_only_the_page_reaches_it_and_only_while_it_is_on(settings, serve, provider,
