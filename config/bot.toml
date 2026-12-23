@@ -769,6 +769,15 @@ web_read_routes = ["/status", "/account", "/devices", "/journal", "/events"]
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
 devices_enabled = true
+# DELETE /devices calls (sign one device out, or every other one) one sign-in may make per device_sign_out_window_seconds,
+# count; a call over it is refused 429 sign_out_rate_limited with Retry-After. Every call counts, whatever its answer.
+# Counted per calling sign-in, so a stolen sign-in that spends its own calls never blocks the owner's other devices
+# from signing it out. 10: the owner signs a handful of devices out one by one at most; the limit bounds a looping or
+# scripted caller, it does not stop one ?others=1 call; read by the api server (api/devicelist.py SignOutBudget).
+device_sign_out_limit = 10
+# Sliding window of device_sign_out_limit, seconds; also the longest a sign-in over the limit waits. 600 s (10 min),
+# as remote_auth_window_seconds; read by the api server.
+device_sign_out_window_seconds = 600
 # How long a signed-in device's access token (its bearer token) lives, seconds: 15 minutes, so a copied access token
 # is worth little and a revoked device is shut out within that time; the app renews it with its refresh token before
 # then (a token that expires and refreshes); read by the api server (POST /session, /session/refresh).

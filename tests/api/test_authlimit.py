@@ -278,6 +278,7 @@ def test_a_full_table_fails_closed_for_new_addresses(make_remote, capsys):
 @pytest.mark.parametrize(("key", "value"), [
     ("remote_auth_trusted_proxy", "caddy"), ("remote_auth_failures", 0),
     ("remote_pair_window_seconds", 599), ("remote_auth_ipv6_prefix_length", 129),
+    ("device_sign_out_limit", 0), ("device_sign_out_window_seconds", 0),
 ])
 def test_bad_limit_settings_refused_at_start(tmp_path, key, value):
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
