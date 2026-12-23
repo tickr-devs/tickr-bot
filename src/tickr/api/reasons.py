@@ -764,6 +764,8 @@ _PROSE = _shapes(
                             r"Face ID or Touch ID"),
     ("step_up_expired", r"the challenge expired or was used: ask for a new one"),
     ("step_up_invalid", r"the step-up signature does not verify"),
+    ("step_up_unattested", r"Apple has not confirmed this device's step-up key: sign in again in "
+                           r"the app on an iPhone, an iPad or a Mac with macOS 27"),
     ("generation_changed", r"the key changed since you looked: generation (?P<expected>"
                            + _NUM + r") was shown, (?P<generation>" + _NUM + r") is active"),
     ("authorization_missing", r"no valid authorization for live trading with this key"),

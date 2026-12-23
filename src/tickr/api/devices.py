@@ -42,6 +42,7 @@ NAME = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9 ._-]*[A-Za-z0-9])?$")
 HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # a SHA-256 hex digest
 FAMILY = re.compile(r"^[0-9a-f]{32}$")  # a refresh-token family id: 16 random bytes, hex
 STEP_UP_KEY = "step_up_key"  # optional session field (api/stepup.py)
+STEP_UP_ATTESTED = "step_up_attested"  # optional, true only, beside it (api/attest.py)
 # Optional session field: what the device said about itself when it signed in (`About`). A
 # session written before it existed has none and lists as an unknown device.
 ABOUT = "about"
@@ -86,6 +87,7 @@ class Session:
     client: str | None = None
     security_version: int | None = None
     about: About | None = None  # display only; never decides access
+    step_up_attested: bool = False  # Apple attested our app on a real device sent `step_up_key`
 
 
 @dataclass(frozen=True)
@@ -181,7 +183,7 @@ def _row(d: Device) -> dict[str, object]:
     }
     if d.session is not None:
         s = d.session
-        session: dict[str, str] = {
+        session: dict[str, object] = {
             "family": s.family,
             "refresh_sha256": s.refresh_sha256,
             "access_expires_at": contract.format_time(s.access_expires_at),
@@ -190,6 +192,8 @@ def _row(d: Device) -> dict[str, object]:
         }
         if s.step_up_key is not None:
             session[STEP_UP_KEY] = s.step_up_key
+        if s.step_up_attested:
+            session[STEP_UP_ATTESTED] = True
         if s.account is not None:
             session["account"] = s.account
             session["client"] = s.client
@@ -212,7 +216,7 @@ def _about(raw: object) -> About:
 
 
 def _session(raw: object) -> Session:
-    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY, ABOUT} not in (
+    if not isinstance(raw, dict) or set(raw) - {STEP_UP_KEY, STEP_UP_ATTESTED, ABOUT} not in (
             SESSION_FIELDS, SESSION_FIELDS | BINDING):
         raise ValueError("session fields")
     account, client, version = raw.get("account"), raw.get("client"), raw.get("security_version")
@@ -225,6 +229,8 @@ def _session(raw: object) -> Session:
         raise ValueError("step_up_key")
     if key is not None:
         stepup.parse_key(key)  # BadStepUpKey is a ValueError
+    if STEP_UP_ATTESTED in raw and (key is None or raw[STEP_UP_ATTESTED] is not True):
+        raise ValueError("step_up_attested")
     family, refresh = raw["family"], raw["refresh_sha256"]
     if not isinstance(family, str) or not FAMILY.match(family):
         raise ValueError("family")
@@ -233,7 +239,7 @@ def _session(raw: object) -> Session:
     return Session(family, refresh, contract.parse_time(raw["access_expires_at"]),
                    contract.parse_time(raw["refresh_expires_at"]),
                    contract.parse_time(raw["expires_at"]), key, account, client, version,
-                   _about(raw[ABOUT]) if ABOUT in raw else None)
+                   _about(raw[ABOUT]) if ABOUT in raw else None, STEP_UP_ATTESTED in raw)
 
 
 def parse(text: str) -> tuple[Device, ...]:

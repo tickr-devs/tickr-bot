@@ -2858,9 +2858,17 @@ authorization is enabled and takes its keys from the site.
   server registered it. It is never registered on its own route, so a stolen refresh token
   cannot add one; a new key needs a new sign-in, and a sign-in without one leaves the device
   with none. A refresh keeps it. A device without biometry registers none and cannot turn live
-  trading on. The server cannot prove from a public key that it lives in the Secure Enclave:
-  that is trusted from the signed-in app (attestation is backlog M8), and the owner
-  authorization file stays the control that does not depend on it.
+  trading on. A public key
+  does not show that it lives in the Secure Enclave, so the app adds `step_up_attestation`:
+  `{"key_id", "object"}` (base64) from Apple's App Attest (`DCAppAttestService.generateKey`, then
+  `attestKey`) with `clientDataHash` = SHA-256 of the UTF-8 text `tickr-step-up-key/v1`, a newline,
+  `step_up_key` as sent, a newline, `grant` as sent. The grant is signed for one sign-in and
+  redeemed once, so it is the server's challenge. `api/attest.py` checks the proof as Apple
+  describes; one that does not hold never stops the sign-in, a malformed or empty one is `400`
+  and spends no grant (without a proof, leave the field out). `session-v1.step_up_attested` says
+  whether it held: with `[api] step_up_attested_only` live trading is turned on, and its limits
+  confirmed, only from a device where it did (`403 biometric_required`, `step_up_unattested`);
+  turning it off never needs it. Macs have App Attest from macOS 27.
 - **POST /commands/challenge** (served now, remote port) with exactly `{"kind": "live-on"}`
   answers `command-challenge-v1`: a one-use `challenge` (base64url of `[api]
   step_up_challenge_bytes` random bytes) and its `expires_at` (`[api]

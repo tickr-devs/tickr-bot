@@ -800,6 +800,22 @@ step_up_challenge_bytes = 32
 # replaces it), so this bounds memory if many devices ask at once; the oldest is dropped first. Above the handful of
 # devices one owner signs in (Mac, iPhone, iPad); read by the api server.
 step_up_max_open_challenges = 16
+# App ids (Apple team id, a dot, the bundle id; both are public in every build and in tickr.bot's
+# apple-app-site-association) whose App Attest proof of a step-up key is accepted at sign-in: the iPhone and iPad app;
+# read by the api server.
+step_up_ios_app_ids = ["2C66ZTA2N4.bot.tickr.ios"]
+# The same for the Mac app, whose proof must also show a Mac with its full system protections; read by the api server.
+step_up_mac_app_ids = ["2C66ZTA2N4.bot.tickr.mac"]
+# App Attest environments accepted, by Apple's names: "appattestdevelop" = a build signed with the team's own development
+# certificate, as Xcode installs it, "appattest" = every other build (on a Mac also a development one); read by the api
+# server.
+step_up_attest_environments = ["appattestdevelop", "appattest"]
+# May only a device with such a proof turn live trading on or confirm its limits; false = any signed-in device with a
+# step-up key may. Turning it off never needs one; read by the api server.
+step_up_attested_only = true
+# Largest accepted POST /session body in bytes; larger = refused. Apple's sample proof is 5,906 bytes, 7,876 as base64,
+# and the grant and the rest take under 2 KB; read by the api server.
+signin_max_request_bytes = 16384
 # Oldest macOS app build (CFBundleVersion, a whole number), the same rule as app_min_build_ios for the Mac app; read
 # by the api server and served at GET /app-support.
 app_min_build_macos = 0
