@@ -55,6 +55,12 @@ def write(folder: Path, report: KeyReport) -> None:
 def read(folder: Path, environment: str, now: datetime, max_age: timedelta) -> KeyReport | None:
     """The report of a bot that runs now; None for no report, an old one, one from the future or
     anything that is not one. The caller then goes on waiting: silence never ends a change."""
+    report = last(folder, environment)
+    return report if report and timedelta(0) <= now - report.written_at <= max_age else None
+
+
+def last(folder: Path, environment: str) -> KeyReport | None:
+    """The latest report, whatever its time; None for no report or anything that is not one."""
     try:
         with open(path(folder, environment), "rb") as source:
             raw = source.read(MAX_BYTES + 1)
@@ -62,10 +68,9 @@ def read(folder: Path, environment: str, now: datetime, max_age: timedelta) -> K
         if not isinstance(found, dict) or found.pop("format", None) != FORMAT:
             return None
         report = KeyReport(**{**found, "written_at": datetime.fromisoformat(found["written_at"])})
-        age = now - report.written_at
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return None
-    sound = (report.environment == environment
+    sound = (report.environment == environment and report.written_at.utcoffset() is not None
              and type(report.generation) is int and type(report.issued) is int
              and type(report.account_read) is bool and type(report.flat) is bool)
-    return report if sound and timedelta(0) <= age <= max_age else None
+    return report if sound else None

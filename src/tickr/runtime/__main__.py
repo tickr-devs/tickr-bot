@@ -417,6 +417,11 @@ def _watchdog(config_path: Path) -> int:
             running.unlink(missing_ok=True)
         journal.write(watchdog.STOPPED, {"signal": stop.signal_name})
         code = int(ExitCode.READY)
+    except watchdog.KeyMoved:
+        for outcome in sentinel.completed(flush=True):  # this process ends: wait for its sends
+            journal.write(watchdog.ALERT, outcome.journal_body())
+        journal.write(watchdog.KEY_MOVED, {})
+        code = int(ExitCode.READY)
     finally:
         restore_handlers(previous)
     if marked:
