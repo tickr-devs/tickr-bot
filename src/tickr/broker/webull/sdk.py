@@ -7,8 +7,10 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+from tickr.broker.webull import keytoken
 from tickr.broker.webull.keycheck import CheckUnavailable, KeyRefused, Token
 from tickr.broker.webull.wire import (
     ACCOUNT_FREE_ROUTES,
@@ -50,6 +52,8 @@ class WebullSettings:
     app_key_env: str
     app_secret_env: str
     account_id_env: str
+    token_env: str  # the token that came with a key entered on the site (keytoken.py)
+    generation_env: str  # and that key's generation
 
 
 def silence_sdk_loggers() -> None:
@@ -261,6 +265,12 @@ class SdkTransport:
 
         client = _new_client(settings, app_key, app_secret)
         client.set_token_dir(settings.token_dir)
+        try:
+            keytoken.place(Path(settings.token_dir), os.environ.get(settings.generation_env),
+                           os.environ.get(settings.token_env))
+        except OSError as exc:
+            raise AdapterConfigError(f"token folder not writable ({type(exc).__name__})") \
+                from None
         self._client = client
         from webull.core.exception.exceptions import ClientException
 

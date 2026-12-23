@@ -43,6 +43,11 @@ class EnrollmentRefused(Exception):
         self.cause = cause
 
 
+def one_line(text: str) -> bool:
+    """Whether the bot's start can read `text` back from a NAME='value' line."""
+    return bool(text) and text.isascii() and text.isprintable() and "'" not in text
+
+
 @dataclass(frozen=True)
 class Candidate:
     """A key as entered. repr shows neither part; only `digest` and `last4` leave this object."""
@@ -53,6 +58,8 @@ class Candidate:
     def __post_init__(self) -> None:
         if not self.app_key.strip() or not self.app_secret.strip():
             raise EnrollmentRefused("the app key or the app secret is empty")
+        if not one_line(self.app_key) or not one_line(self.app_secret):
+            raise EnrollmentRefused("the app key or the app secret has a character no key has")
 
     @property
     def digest(self) -> str:

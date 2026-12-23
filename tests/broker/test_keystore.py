@@ -61,7 +61,7 @@ def test_a_generation_is_stored_once(store, folder):
 
 
 def test_a_key_that_needs_no_token_is_stored_without_one(store, folder):
-    with pytest.raises(KeyStoreRefused, match="access token is empty"):
+    with pytest.raises(KeyStoreRefused, match="access token is not"):
         store.put(1, FIRST, "ACC-1", "")
     assert _names(folder) == []
     store.put(1, FIRST, "ACC-1", None)

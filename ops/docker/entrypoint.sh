@@ -8,6 +8,9 @@
 # An unset or empty value is not exported, so the reader names it as missing.
 # $(...) strips trailing newlines from a value; env files hold one-line values only.
 # TICKR_ENV_FILE set but not readable (and something to load): refuse to start.
+# TICKR_KEY_FILE set (the jobs that trade or watch, once broker keys are entered on the site): the
+# key the credentials worker handed over (docs/broker-keys.md), loaded after the env file so it
+# wins. No such file means no key is connected: said, and the job's own checks refuse.
 set -eu
 if [ -n "${TICKR_ENV_FILE:-}" ]; then
   if [ -n "${TICKR_ENV_ONLY+set}" ]; then
@@ -43,6 +46,19 @@ if [ -n "${TICKR_ENV_FILE:-}" ]; then
     set -a
     . "$TICKR_ENV_FILE"
     set +a
+  fi
+fi
+if [ -n "${TICKR_KEY_FILE:-}" ]; then
+  if [ -e "$TICKR_KEY_FILE" ]; then
+    if [ ! -r "$TICKR_KEY_FILE" ]; then
+      echo "entrypoint: key file $TICKR_KEY_FILE is not readable by uid $(id -u)" >&2
+      exit 2
+    fi
+    set -a
+    . "$TICKR_KEY_FILE"
+    set +a
+  else
+    echo "entrypoint: no broker key was handed over ($TICKR_KEY_FILE is missing)" >&2
   fi
 fi
 exec "$@"

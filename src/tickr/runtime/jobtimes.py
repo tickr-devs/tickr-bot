@@ -277,7 +277,8 @@ def nightly_credential_variables(config: Config) -> tuple[str, ...]:
     if not _SHELL_NAME.match(name):
         raise ConfigError(f"[massive] api_key_variable must be a shell variable name, got {name!r}")
     brokers = {n for env in config.webull_connections.values()
-               for n in (env.app_key_variable, env.app_secret_variable, env.account_variable)}
+               for n in (env.app_key_variable, env.app_secret_variable, env.account_variable,
+                         env.access_token_variable)}
     if name in brokers:
         raise ConfigError("[massive] api_key_variable must not name a broker credential")
     return (name,)
