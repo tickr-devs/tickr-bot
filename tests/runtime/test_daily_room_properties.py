@@ -42,7 +42,6 @@ from tickr.risk.ticks import round_to_tick
 from tickr.runtime.entries import (
     EntryDesk,
     daily_loss_room,
-    last_loss_at,
     realized_loss_today,
 )
 from tickr.runtime.evaluation import Evaluator
@@ -61,7 +60,6 @@ pytestmark = pytest.mark.skipif(not GATE_OPEN, reason="the configured trading ga
 RISK = CFG.risk
 CEILING = RISK.max_daily_loss_usd
 MIN_ROOM = RISK.min_daily_room_usd
-PAUSE = timedelta(minutes=RISK.symbol_cooldown_minutes_after_loss)
 ZERO = D(0)
 SYMBOL = "ABCD"
 
@@ -138,14 +136,6 @@ def model_loss(history: list[Closed], now: datetime) -> D | None:
     return max(-sum((c.result for c in todays), ZERO), ZERO)
 
 
-def model_last_loss(history: list[Closed], symbol: str, now: datetime) -> datetime | None:
-    today = now.astimezone(NEW_YORK).date()
-    losses = [c.closed_at for c in history
-              if c.symbol == symbol and c.closed_at.astimezone(NEW_YORK).date() == today
-              and (c.result is None or c.result < 0)]
-    return max(losses, default=None)
-
-
 def random_history(rig: Rig, rng: random.Random, yesterday: date, today: date,
                    now: datetime, unknown_rate: float) -> list[Closed]:
     """Closed trades at increasing times: yesterday's session and evening, before today's
@@ -157,10 +147,6 @@ def random_history(rig: Rig, rng: random.Random, yesterday: date, today: date,
     span = int((now - ny(today, 9, 31)).total_seconds())
     times += [ny(today, 9, 31) + timedelta(seconds=rng.randint(0, max(span, 0)))
               for _ in range(rng.randint(0, 6))]
-    # Some closes land right at the edges of the pause for the decision at `now`.
-    for edge in (PAUSE, PAUSE - timedelta(seconds=1), PAUSE + timedelta(seconds=1)):
-        if rng.random() < 0.2 and now - edge > ny(today, 9, 31):
-            times.append(now - edge)
     history = []
     for closed in sorted(set(times)):
         if closed >= now:
@@ -294,7 +280,6 @@ def test_room_budget_and_admission_follow_the_daily_rule(tmp_path, seed):
         assert realized_loss_today(rig.engine, now) == loss, (seed, case, history)
         room = None if loss is None else CEILING - loss
         assert daily_loss_room(rig.engine, CFG, now) == room
-        assert last_loss_at(rig.engine, SYMBOL, now) == model_last_loss(history, SYMBOL, now)
 
         budget = loss_budget(rig, now)
         assert budget == (room if room is not None and room >= MIN_ROOM else None)
@@ -308,13 +293,10 @@ def test_room_budget_and_admission_follow_the_daily_rule(tmp_path, seed):
             continue
         checked += 1
         limit = rig.desk._inputs(decision, q, now).limit_price
-        paused = model_last_loss(history, SYMBOL, now)
-        paused = paused is not None and now < paused + PAUSE
         if record.admission == "taken":
             (trade,) = rig.engine.trades()
             assert room is not None and room >= MIN_ROOM
             assert trade.planned_loss_usd <= min(room, RISK.planned_loss_usd), (seed, case)
-            assert not paused
             # Close it at its stop so the day goes on with this loss counted.
             rig.clock.at = now + timedelta(seconds=1)
             (entry,) = rig.engine.orders(trade.trade_id)
@@ -330,9 +312,7 @@ def test_room_budget_and_admission_follow_the_daily_rule(tmp_path, seed):
             continue
         assert len(rig.broker.sent) == sent  # a refusal sends nothing
         # The first failing check, in admission order (spec 7: 4, 5, 6).
-        if paused:
-            assert cause.startswith("SYMBOL_COOLDOWN"), cause
-        elif q.ask > limit:
+        if q.ask > limit:
             assert cause.startswith("PRICE_OUTSIDE_WINDOW"), cause  # raw window, rounded limit
         elif loss is None:
             assert cause.startswith("DAILY_MONEY_UNKNOWN"), cause
@@ -389,37 +369,6 @@ def test_reservations_of_open_trades_reduce_the_room(tmp_path, seed):
 
 
 @pytest.mark.parametrize("seed", range(3))
-def test_pause_after_a_loss_follows_the_latest_losing_close_of_the_symbol(tmp_path, seed):
-    """Random closes of several symbols (wins, losses, unknown prices, yesterday's): at a
-    random `now`, the desk refuses with SYMBOL_COOLDOWN exactly while now < latest loss today
-    + 30 min, and the pause is gone with the config flag off."""
-    rng = random.Random(300 + seed)
-    yesterday, today = DAYS[seed % len(DAYS)]
-    rig = Rig(tmp_path, ny(today, 9, 30))
-    end = ny(today, 12, 0)
-    history = random_history(rig, rng, yesterday, today, end, unknown_rate=0.15)
-    off = EntryDesk(rig.engine, replace(CFG, risk=replace(
-        RISK, symbol_cooldown_after_loss_enabled=False)), calendar=CALENDAR,
-        last_broker_read_at=rig.clock, log=DecisionLog(tmp_path / "off"))
-    probes = [end + timedelta(seconds=rng.randint(0, 3600)) for _ in range(10)]
-    latest = model_last_loss(history, SYMBOL, end)
-    if latest is not None:
-        probes += [latest + PAUSE, latest + PAUSE - timedelta(seconds=1),
-                   latest + PAUSE + timedelta(seconds=1)]
-    decision = enter_decision(end)
-    for now in probes:
-        if now < end:
-            continue
-        rig.clock.at = now
-        inputs = rig.desk._inputs(decision, None, now)
-        assert inputs.symbol_last_loss_at == latest
-        paused = latest is not None and now < latest + PAUSE
-        refused = admit(inputs, rig.desk.limits).cause
-        assert (refused == "SYMBOL_COOLDOWN") == paused, (now, latest, refused)
-        assert admit(off._inputs(decision, None, now), off.limits).cause != "SYMBOL_COOLDOWN"
-
-
-@pytest.mark.parametrize("seed", range(3))
 def test_the_strategy_size_fits_any_room_admission_accepts(seed):
     """No store: the real strategy sized on a random room at random price levels (sub-dollar
     to 100 USD), then admission on the tick-rounded order prices with that room left. With a
@@ -467,7 +416,7 @@ def _admissible(now: datetime, decision, q: Quote) -> AdmissionInputs:
         reconciliation=Reconciliation(startup_done=True, last_broker_read_at=now,
                                       foreign_exposure=False, unresolved_exposure=False),
         entry_stop=False, session=CALENDAR.day(now.date()), now=now, own_open_positions=0,
-        own_working_orders=0, open_positions=0, working_entries=0, symbol_last_loss_at=None,
+        own_working_orders=0, open_positions=0, working_entries=0,
         decision=decision,
         limit_price=None, stop_price=None, setup_valid=True, quote=q,
         realized_loss_today_usd=ZERO, open_reservations_usd=ZERO,

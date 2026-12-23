@@ -46,7 +46,7 @@ from tickr.api.reasons import UNRECOGNIZED as UNRECOGNIZED_CODE
 from tickr.data.base import ScreenerKind
 from tickr.replay.engine import ExitReason
 from tickr.research.records import Admission, DecisionRecord
-from tickr.risk.causes import ENGINE_REFUSED, AdmissionCause
+from tickr.risk.causes import ENGINE_REFUSED, SYMBOL_COOLDOWN, AdmissionCause
 from tickr.risk.ticks import round_to_tick
 from tickr.settings_schema import Applies as SettingApplies
 from tickr.settings_schema import Cause as SettingCause
@@ -2899,11 +2899,13 @@ class ObserversV1:
     api_version: int = _const(API_VERSION)
 
 
-# The recorded cause code of a refused ENTER: every admission cause, the engine's refusal after
-# admission, and UNKNOWN for a recorded cause the API cannot read exactly.
+# The recorded cause code of a refused ENTER: every admission cause, the pause after a loss of
+# past days, the engine's refusal after admission, and UNKNOWN for a recorded cause the API
+# cannot read exactly.
 UNKNOWN_CAUSE = "UNKNOWN"
 RefusalCode = StrEnum("RefusalCode", [(c.value, c.value) for c in AdmissionCause]
-                      + [(ENGINE_REFUSED, ENGINE_REFUSED), (UNKNOWN_CAUSE, UNKNOWN_CAUSE)])
+                      + [(SYMBOL_COOLDOWN, SYMBOL_COOLDOWN), (ENGINE_REFUSED, ENGINE_REFUSED),
+                         (UNKNOWN_CAUSE, UNKNOWN_CAUSE)])
 
 
 @dataclass(frozen=True)
@@ -3047,9 +3049,10 @@ def _version_order(version: str) -> tuple[bool, int, str]:
 
 _SKIPPED = (Admission.REFUSED, Admission.NOT_EVALUATED)
 
-# Recorded details that carry times (risk/admission.py); each time is an ISO-8601 text with an
-# offset. A detail of any other code is shown as recorded, unless it holds such a time: then the
-# cause is UNKNOWN (a new detail shape is read on purpose, never by accident).
+# Recorded details that carry times (risk/admission.py, and the pause after a loss of past
+# days); each time is an ISO-8601 text with an offset. A detail of any other code is shown as
+# recorded, unless it holds such a time: then the cause is UNKNOWN (a new detail shape is read on
+# purpose, never by accident).
 _COOLDOWN = re.compile(r"(?P<symbol>\S+) closed at a loss at (?P<since>\S+); "
                        r"no entry before (?P<until>\S+)")
 _AFTER_LAST_ENTRY = re.compile(r"last entry was (?P<since>\S+)")
@@ -3080,7 +3083,7 @@ def refusal_of(cause: str | None) -> RefusalV1 | None:
         return unknown
     code = RefusalCode(code_text)
     since = until = None
-    if code_text == AdmissionCause.SYMBOL_COOLDOWN:
+    if code_text == SYMBOL_COOLDOWN:
         match = _COOLDOWN.fullmatch(detail)
         if match is None:
             return unknown

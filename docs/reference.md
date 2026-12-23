@@ -44,7 +44,6 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 | `OWN_ORDER_WORKING` | An order of the bot in this symbol is still working. | Nothing. |
 | `POSITION_LIMIT_REACHED` | The most open positions allowed at once is reached. | Nothing, or raise the limit in the settings. |
 | `WORKING_ENTRY_LIMIT_REACHED` | The most entry orders waiting at once is reached. | Nothing. |
-| `SYMBOL_COOLDOWN` | This symbol just closed at a loss; the bot waits before trying it again. | Nothing. |
 | `DECISION_NOT_ENTER` | The strategy did not say "enter". | Nothing. |
 | `DECISION_NOT_ACTIVE` | The decision came from a strategy that is not the active one. | Check which strategy is active. |
 | `STRATEGY_NOT_EXTENDED` | This strategy may not enter outside the regular session. | Nothing, or allow it in the settings. |
