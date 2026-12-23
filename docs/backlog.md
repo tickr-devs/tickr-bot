@@ -299,11 +299,8 @@ All sessions:
   manifest), unless an exit model replaces them (R17/R18 layer 2). Not covered by the research heads,
   which model fixed-time exits only as targets. Status: the bot reads them
   from the manifest (`tickr.model.rules`), with the levels and the sessions; no version has them yet.
-  Required before the model is switched on: a guard that binds positions and pending orders to the
-  rules they were opened under. It stores the bundles' identity with them and checks it at every
-  start; a switch of version while any is open, or an identity that is missing, alerts, blocks the
-  model's new entries and keeps the stops and the flatten. Until then the version is changed only
-  while the bot holds nothing (docs/operations.md).
+  A trade another version opened gets no exit by the running rules and stops new entries until it is
+  closed (`runtime.model_versions`).
 
 Unattended days:
 - **A13** The Live Activity alert title in EN and ES through the app's strings (today the product

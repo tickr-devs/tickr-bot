@@ -5,7 +5,9 @@
 carry the settings version of both bundles. A bundle that is missing or does not verify gives no
 settings version: the caller refuses entries for the run, as for a strategy that cannot load. The
 process checks more once it starts (the feature code, the libraries, the day's data) and names
-its cause then. The observers get no contexts from the model's path, so none are started."""
+its cause then. The run decides by the bundles it started with: files that changed since give no
+decisions until a restart (`bundles_changed`). The observers get no contexts from the model's path,
+so none are started."""
 
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ from tickr.config import Config
 from tickr.engine.core import Engine
 from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
 from tickr.model.decide import STRATEGY, ModelDecider
+from tickr.model.errors import ModelRefused
 from tickr.model.rules import entry_rules, exit_rules
 from tickr.model.stream import SharedStream
 from tickr.observers.loader import settings_version_recorded
@@ -27,6 +30,7 @@ from tickr.runtime.entries import EntryDesk
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.model_evaluation import ModelEvaluator
 from tickr.runtime.model_process import ModelProcess
+from tickr.runtime.model_versions import ModelVersions
 
 
 def model_id(config: Config) -> StrategyId:
@@ -46,6 +50,7 @@ def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
         return settings_version.for_active(cfg, {})
 
     recorded = settings_version_recorded(STRATEGY, lambda: version(config), engine.store)
+    running = ModelVersions.of(engine.store, recorded)
     desk = EntryDesk(engine, config, calendar=calendar, last_broker_read_at=last_broker_read_at,
                      log=DecisionLog.from_config(config), settings_version=recorded,
                      versions=version)
@@ -54,8 +59,10 @@ def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
     def decider() -> ModelDecider:  # a day's first scores: its process verified the same bundles
         entry = read_bundle(bundle_folder(config, ENTRY_BUNDLE))
         exits = read_bundle(bundle_folder(config, EXIT_BUNDLE))
+        if settings_version.bundles_part(entry, exits) != running.running:
+            raise ModelRefused("bundles_changed", "their files are not those of the start")
         return ModelDecider(entry_rules(entry), exit_rules(exits, entry), name.version)
 
     return ModelEvaluator(engine, config, scores=process,
-                          decider=decider, desk=desk, inbox=inbox, calendar=calendar,
-                          now=now, alert=alert), process
+                          decider=decider, versions=running, desk=desk, inbox=inbox,
+                          calendar=calendar, now=now, alert=alert), process

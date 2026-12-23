@@ -24,6 +24,9 @@ waits). Each pass, while the loop may run strategy work (runtime/protection.py):
   other symbols are not recorded one by one: a `model-minute` journal row counts them by cause.
 - A day's crossings are journaled before their decision is acted on and read back at a restart,
   so a symbol never enters a second time in one day because the bot started again.
+- A trade another version opened (`runtime.model_versions`) gets no exit by this version's rules,
+  and while one is open a crossing becomes no entry; both are recorded with the cause. A
+  change of these trades is journaled (`model-version-held`), and one more is told to the owner.
 - An exception in one symbol's decision is journaled (`strategy-error`) and the next goes on; a
   source that failed is journaled once with its cause (`model-scores-failed`), told to the owner
   (`alert`) and gives no more scores that day: no entries, and positions stay under their stops
@@ -47,6 +50,7 @@ from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
 from tickr.engine.core import Engine
 from tickr.model.decide import ModelDecider, Score
+from tickr.model.errors import ModelRefused
 from tickr.observers.runner import ObserverFeed
 from tickr.risk.timers import WindowKind, session_at, trading_windows, window_at
 from tickr.runtime.entries import EntryDesk
@@ -58,13 +62,15 @@ from tickr.runtime.evaluation import (
 )
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.protection import busy
-from tickr.strategy.base import PositionView, SizingLimits, usable_quote
+from tickr.strategy.base import PositionView, SizingLimits, Verdict, usable_quote
 
 M1 = timedelta(minutes=1)
 MODEL_CROSSING = "model-crossing"
 MODEL_MINUTE = "model-minute"
 SCORES_LATE = "model-scores-late"
 SCORES_FAILED = "model-scores-failed"
+VERSION_HELD = "model-version-held"
+OTHER_VERSION_OPEN = "other_model_version_open"  # why a crossing became no entry
 
 
 @dataclass(frozen=True)
@@ -108,6 +114,14 @@ class _Minute:
     counts: collections.Counter[str] = field(default_factory=collections.Counter)
 
 
+class Versions(Protocol):
+    """`runtime.model_versions.ModelVersions`."""
+
+    def others(self) -> dict[str, str]:
+        """symbol -> cause, for each open trade the running version did not open."""
+        ...
+
+
 class ModelCandidates(CandidateSource, Protocol):
     """What the model's evaluation needs of `runtime.market.MarketRuntime`."""
 
@@ -118,8 +132,8 @@ class ModelEvaluator:
     """See the module docstring. `decider` makes the decider of one trading day."""
 
     def __init__(self, engine: Engine, config: Config, *,
-                 scores: ScoreSource, decider: Callable[[], ModelDecider], desk: EntryDesk,
-                 inbox: StreamInbox, calendar: SessionCalendar,
+                 scores: ScoreSource, decider: Callable[[], ModelDecider],
+                 versions: Versions, desk: EntryDesk, inbox: StreamInbox, calendar: SessionCalendar,
                  now: Callable[[], datetime],
                  alert: Callable[[str], None] = lambda text: None) -> None:
         self.engine = engine
@@ -133,12 +147,15 @@ class ModelEvaluator:
         self.watch: set[str] = set()  # none: the score source follows its own symbols
         self.contexts: list[ObserverFeed] = []  # none: module text
         self.evaluated_at: datetime | None = None
+        self.versions = versions
+        self._others: dict[str, str] = {}  # `versions.others` of this pass
         self._make = decider
         self._decider: ModelDecider | None = None
         self._day: str | None = None  # New York date of `_decider`
         self._minute: _Minute | None = None
         self._discovered: datetime | None = None
-        self._failed: str | None = None  # the source's last cause journaled
+        self._failed: str | None = None  # the last cause journaled of no scores or no decider
+        self._refused: str | None = None  # why the day has no decider
 
     def _journal(self, kind: str, body: dict[str, object], key: str | None = None) -> None:
         with self.engine.store.transaction():
@@ -154,7 +171,8 @@ class ModelEvaluator:
         symbols = self.scores.symbols
         if symbols or self._minute is None:  # the last minute still needs its quotes
             market.model_symbols = symbols
-        failed = self.scores.failed
+        self._look_at_versions()
+        failed = self.scores.failed or self._refused
         if failed is not None and failed != self._failed:
             self._journal(SCORES_FAILED, {"cause": failed})
             self.alert(f"the model gives no scores today, no entries: {failed}")
@@ -164,12 +182,28 @@ class ModelEvaluator:
                 scored = self.scores.take()
                 if scored is None:
                     return
-                self._minute = self._ordered(scored)
+                try:
+                    self._minute = self._ordered(scored)
+                except ModelRefused as exc:  # told at the next pass; tried again at a new minute
+                    self._refused = str(exc)
+                    return
+                self._refused = None
             if not self._decide(self._minute):
                 return  # an order needs the loop; the rest of the minute waits
             self._minute = None
             if busy(self.engine) is not None:
                 return  # the minute's last decision left an order: the next minute waits
+
+    def _look_at_versions(self) -> None:
+        others = self.versions.others()
+        if others == self._others:
+            return
+        more, self._others = others.keys() - self._others.keys(), others
+        self._journal(VERSION_HELD, {"trades": others})
+        if more:
+            self.alert("no new entries by the model until these trades are closed, another version "
+                       f"opened them: {', '.join(sorted(more))}. It asks no exit for them; "
+                       "their stops and the flatten stay.")
 
     def _lists(self, market: CandidateSource, now: datetime) -> None:
         """The lists' discovery once a minute, as beside a strategy; outside the regular session
@@ -264,11 +298,18 @@ class ModelEvaluator:
         crossed = score.symbol in self._decider.crossed
         if not late:
             self.desk.refresh_equity(self.now())
-        decision = self._decider.decide(
-            score, quote, position, SizingLimits.of(self.desk.in_force.risk), budget,
-            session=minute.session,
-            held_minutes=None if position is None or position.filled_at is None
-            else score.minute - self._table_minute(position.filled_at))
+        other = None if position is None else self._others.get(score.symbol)
+        if other is not None:
+            decision = self._decider.set_aside(score.symbol, Verdict.HOLD, other)
+        else:
+            decision = self._decider.decide(
+                score, quote, position, SizingLimits.of(self.desk.in_force.risk), budget,
+                session=minute.session,
+                held_minutes=None if position is None or position.filled_at is None
+                else score.minute - self._table_minute(position.filled_at))
+            if decision.verdict is Verdict.ENTER and self._others:
+                decision = self._decider.set_aside(score.symbol, Verdict.IGNORE,
+                                                   OTHER_VERSION_OPEN)
         crossing = not crossed and score.symbol in self._decider.crossed
         decisive = decision.decisive
         minute.counts[str(decision.verdict) if decisive is None or decisive.passed
