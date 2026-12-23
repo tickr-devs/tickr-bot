@@ -120,7 +120,11 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
         ["BarArrivals"] if enabled else [])
     now = time.time_ns()
     day = datetime.datetime.fromtimestamp(now / NS, NEW_YORK).date().isoformat()
+    if enabled:  # `stop` alone would write the drop too: the start is the record's own
+        assert adapters.start_stream == sinks.others[-1].start
     adapters.start_stream()
+    writing = [t for t in threading.enumerate() if t.name == "bar-arrivals"]
+    assert len(writing) == int(enabled)
     sinks.others[-1].gap(now, now + 1, "drop")
     adapters.stop_stream()
     files = arrival.day_captures(cfg, day)
