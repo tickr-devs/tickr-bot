@@ -363,6 +363,23 @@ def test_off_only_after_every_admission_is_resolved_and_flat_is_read(armed):
     assert refused.value.refusal is Refusal.LIVE_OFF
 
 
+def test_an_account_no_key_reads_is_given_up_and_a_readable_one_never(armed):
+    store, epoch = armed
+
+    def refused(digest):
+        with pytest.raises(LiveRefused) as caught:
+            store.give_up(ENV, digest, NOW + LIFETIME)
+        return caught.value.cause
+
+    dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
+    assert refused(None) is Cause.NOT_WINDING  # it is on
+    store.off(ENV)
+    assert refused(AUTHORITY.account_digest) is Cause.STILL_READ
+    assert dispatch.unresolved(store, ENV) == ["e1"]
+    assert store.give_up(ENV, "c" * 64, NOW + LIFETIME).state is State.OFF
+    assert dispatch.unresolved(store, ENV) == []
+
+
 def test_a_live_sender_settles_only_its_own_admissions(armed):
     store, epoch = armed
     dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
