@@ -518,7 +518,7 @@ def test_a_close_uses_only_what_had_arrived_by_its_cutoff(world, harness, monkey
     """A close reads the store's snapshot as of its own instant. A stream row
     that arrives while the close runs and a later REST correction of a print it converted stay
     out of it, the snapshot it read never changes, and the next close refuses the symbols whose
-    converted minute they would change (`tick_late`; the correction: #793's `tick_conflict`)."""
+    converted minute they would change (`tick_late`)."""
     h = harness(cfg=with_model(live_marker_quote=True))
     h.warm(OPEN_WARM[0], "09:43")
     for hm in ("09:44", "09:45"):  # the training's rows (test_a_live_day_equals_...)
@@ -550,9 +550,8 @@ def test_a_close_uses_only_what_had_arrived_by_its_cutoff(world, harness, monkey
     got = h.close(m + 1)
     assert dict(snap.rows) == frozen  # the earlier snapshot is immutable
     assert got.refused["T002"] == live.Refusal("tick_late", "trades")
-    # the correction differs from the version converted: an unresolved conflict of an input
-    # (TickSnapshot.refusal), sticky once the symbol entered
-    assert got.refused["T003"] == live.Refusal("tick_conflict")
+    # the converted print is settled: its correction is an event of a converted minute
+    assert got.refused["T003"] == live.Refusal("tick_late", "trades")
     assert h.live.snapshot.frame("trades", "T003").price.isin([fixed["price"]]).any()
     assert not snap.frame("trades", "T003").price.isin([fixed["price"]]).any()
 
@@ -661,6 +660,25 @@ def test_the_wait_is_unmeasured_and_a_restart_or_a_repeat_refuses(world, harness
     end = h.live._end(_minute("09:45"))
     assert not h.live.due(_minute("09:45"), end + 2 * 10**9)
     assert h.live.due(_minute("09:45"), end + 25 * 10**8)
+
+
+def test_a_converted_minute_leaves_the_store(world, harness):
+    """After a close the store holds no event of an entered symbol before the minute's end and
+    nothing at all of a symbol refused for the day; a repeated copy of a settled event is late."""
+    h = harness()
+    h.warm(OPEN_WARM[0], "09:43")
+    m = _minute("09:44")
+    assert not h.close(m, wanted=[tp.NO_BARS]).refused.get("T002")
+    print_ = _store_row(h.live.snapshot, "trades", "T002", h.live._end(m - 1), h.live._end(m))
+    assert h.entered()
+    for kind in feed.KINDS:
+        at = feed.columns(kind).index("sip_timestamp")
+        assert not [k for k, v in h.store.versions[kind].items()
+                    if k[0] in h.entered() and v[0][at] < h.live._end(m)]
+    h.store.add("trades", [print_], h.now + MS, feed.STREAM)
+    got = h.close(m + 1)
+    assert got.refused["T002"] == live.Refusal("tick_late", "trades")
+    assert not [k for kind in feed.KINDS for k in h.store.versions[kind] if k[0] == "T002"]
 
 
 def test_a_converter_refusal_loses_the_day_and_says_so(world, harness, monkeypatch):

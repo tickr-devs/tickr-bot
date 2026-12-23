@@ -33,9 +33,11 @@ uses only what had arrived by that instant (a minute closed before its end refus
   retried); that window is received after the cutoff, so the next close's snapshot reads it.
   The first close whose snapshot proves the symbol complete ENTERS it: its whole day so far is
   converted then, and it stays in the conversion for the day (its later rows need the earlier
-  minutes: windows of `wm2tk`, the converter's carried events). Each later close converts the
-  keys its snapshot holds that the conversion has not taken yet (or whose chosen version
-  changed); one of a minute already converted came late (`tick_late`).
+  minutes: windows of `wm2tk`, the converter's carried events). Each close converts the events
+  its snapshot holds before the end of its minute and then settles them (`TickStore.settle`):
+  the store never holds a converted minute. An event of a converted minute that shows up in a
+  later snapshot came late (`tick_late`), also when it only repeats a converted one: the store
+  no longer has the first copy to compare it with.
 - conversion: the frozen converter v11 once per close, on the incremental input of #820
   (`tail_carry` of every earlier event, plus the new events), together with the whole day so far
   of the symbols entering at this close; v11 partitions every column by symbol, so both give the
@@ -238,12 +240,7 @@ class LiveFeatures:
         self.closed = -1  # last closed table minute
         self.symbols: dict[str, _Symbol] = {}  # tracked: subscribed for the day
         self.broken: dict[str, Refusal] = {}
-        # kind -> (ticker, sequence_number) -> flat-file columns of the version taken
-        self.taken: dict[str, dict[tuple[str, int], tuple[Any, ...]]] = {
-            kind: {} for kind in feed.KINDS}
         self.snapshot: feed.TickSnapshot | None = None  # the last close's
-        self.pending: dict[str, dict[str, dict[int, dict[str, Any]]]] = {
-            kind: {} for kind in feed.KINDS}
         self.carry: tuple[Any, Any] | None = None
         # the tick groups without `inputs`
         self.tail = tick_windows.windows(context.code, cfg.model.tick_enter_symbols)
@@ -312,8 +309,9 @@ class LiveFeatures:
         t0 = time.perf_counter()
         try:  # from here the snapshot's rows are consumed: a refusal loses the day's tick state
             self._check_entered(snap)
-            self._read_snapshot(snap, entering)
-            rows = self._convert(minute, set(entering))
+            self._check_late(snap)
+            rows = self._convert(snap, minute, set(entering))
+            self._settle(snap, minute, entering)
             seconds["convert"] = time.perf_counter() - t0
             t0 = time.perf_counter()
             self._append(minute, rows.assign(**{full.RECEIPT_COLUMN: received}))
@@ -360,8 +358,6 @@ class LiveFeatures:
     def _break(self, symbol: str, cause: str, detail: str = "") -> None:
         if symbol not in self.broken:
             self.broken[symbol] = Refusal(cause, detail)
-            for kind in feed.KINDS:
-                self.pending[kind].pop(symbol, None)
 
     def _backfill(self, snap: feed.TickSnapshot) -> None:
         """REST from New York midnight to now for every tracked symbol not entered yet whose
@@ -404,44 +400,39 @@ class LiveFeatures:
                 if refusal is not None:
                     self._break(s, refusal.cause, refusal.detail)
 
-    def _read_snapshot(self, snap: feed.TickSnapshot, entering: list[str]) -> None:
-        """The snapshot's chosen versions the conversion has not taken yet (a new key, or a
-        version other than the one taken), of the entered and `entering` symbols; one of an
-        entered symbol in a minute already converted refuses it `tick_late`."""
+    def _check_late(self, snap: feed.TickSnapshot) -> None:
+        """An event of an entered symbol in a minute already converted refuses it `tick_late`
+        (the converted events themselves are settled: they are not in the snapshot)."""
         done = self._end(self.closed)
-        joining = set(entering)
+        entered = {s for s, info in self.symbols.items() if info.entered is not None}
         for kind in feed.KINDS:
-            cols = feed.columns(kind)[:-2]
-            seq, ts = cols.index("sequence_number"), cols.index("sip_timestamp")
-            taken, held = self.taken[kind], self.pending[kind]
-            for version in snap.rows[kind]:
-                s = version[0]
-                info = self.symbols.get(s)
-                if (info is None or s in self.broken
-                        or (info.entered is None and s not in joining)):
-                    continue
-                body = version[:len(cols)]
-                key = (s, body[seq])
-                if taken.get(key) == body:
-                    continue
-                if info.entered is not None and body[ts] < done:
-                    self._break(s, "tick_late", kind)
-                    continue
-                taken[key] = body
-                held.setdefault(s, {})[body[seq]] = dict(zip(cols, body, strict=True))
+            ts = feed.columns(kind).index("sip_timestamp")
+            for s in sorted({v[0] for v in snap.rows[kind] if v[ts] < done and v[0] in entered}):
+                self._break(s, "tick_late", kind)
 
-    def _take(self, kind: str, symbols: Iterable[str], end: int) -> Any:
-        """The pending rows of `symbols` before `end` as a flat-file frame (removed from
-        pending); later rows wait for their minute."""
+    def _settle(self, snap: feed.TickSnapshot, minute: int, entering: list[str]) -> None:
+        """Releases from the store what this close converted, and everything of the symbols
+        refused for the day."""
+        joining, end = set(entering), self._end(minute)
+        self.store.settle({s: self.store.end_ns if s in self.broken else end
+                           for s, info in self.symbols.items()
+                           if s in self.broken or info.entered is not None or s in joining},
+                          snap.cutoff_ns)
+
+    @staticmethod
+    def _take(snap: feed.TickSnapshot, kind: str, symbols: Iterable[str], end: int) -> Any:
+        """The snapshot's events of `symbols` before `end` as a flat-file frame; later events
+        wait in the store for their minute."""
         import pandas as pd
 
-        rows = []
-        for s in symbols:
-            held = self.pending[kind].get(s, {})
-            now = [q for q, r in held.items() if r["sip_timestamp"] < end]
-            rows.extend(held.pop(q) for q in now)
-        frame = pd.DataFrame([[r[c] for c in feed.columns(kind)[:-2]] for r in rows],
-                             columns=list(feed.columns(kind)[:-2]), dtype=object)
+        cols = feed.columns(kind)[:-len(feed.EXTRA_COLUMNS)]
+        ts = cols.index("sip_timestamp")
+        held: dict[str, list[tuple[Any, ...]]] = {s: [] for s in symbols}
+        for v in snap.rows[kind]:
+            if v[ts] < end and v[0] in held:
+                held[v[0]].append(v[:len(cols)])
+        frame = pd.DataFrame([v for rows in held.values() for v in rows], columns=list(cols),
+                             dtype=object)
         if kind == "quotes":
             # an empty side is absent on the stream and 0 in the flat file; v11 does NOT treat
             # them alike (qbid, qbsl, qofi, qbad read the raw NULL), so the converter gets the
@@ -450,7 +441,7 @@ class LiveFeatures:
                 frame[c] = frame[c].map(lambda v: 0 if v is None else v).astype(object)
         return frame
 
-    def _convert(self, minute: int, joiners: set[str]) -> Any:
+    def _convert(self, snap: feed.TickSnapshot, minute: int, joiners: set[str]) -> Any:
         """The converter's rows of every minute after the last close up to `minute` for the
         tracked symbols, and of the whole day so far for `joiners`."""
         import pandas as pd
@@ -458,8 +449,8 @@ class LiveFeatures:
         end = self._end(minute)
         alive = [s for s, info in self.symbols.items() if s not in self.broken
                  and (info.entered is not None or s in joiners)]
-        trades = self._take("trades", alive, end)
-        quotes = self._take("quotes", alive, end)
+        trades = self._take(snap, "trades", alive, end)
+        quotes = self._take(snap, "quotes", alive, end)
         old_t, old_q = self.carry if self.carry is not None else (trades.iloc[:0],
                                                                   quotes.iloc[:0])
         old_t = old_t[old_t.ticker.isin(alive)]
