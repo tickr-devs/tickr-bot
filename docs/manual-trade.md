@@ -104,7 +104,9 @@ open. Run `tickr resume` (keeps protecting and closes at the flatten time) or `t
 its stop.
 
 Entries stay blocked while any fence is set (printed at the end of every command). Operator
-fences need a look and are cleared with `tickr clear-fence NAME`: `stop-rejected:*`,
+fences alert at once and can be cleared early with `tickr clear-fence NAME`; each clears itself once
+the broker shows its trade closed (`cancel-failed`: its order ended), except
+`stops-refused` (stops refused on several trades in a row), which waits for you: `stop-rejected:*`,
 `exit-refused:*`, `exit-not-filled:*`, `replace-unresolved:*`, `cancel-failed:*`,
 `resurrected:*`, `unprotected-timeout:*`, `market-closed:*` (a close due after the close:
 nothing sent, the stop stays; docs/operations.md, `flatten-after-close`). All others clear

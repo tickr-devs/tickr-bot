@@ -44,8 +44,8 @@ On an open market day (half days too: a position after the flatten time is wrong
   started bot cancels every working entry at startup and protects any fill. Same refusals
   (operator stop marker, unreadable record, wrong day) and alerts. That run takes no new entry:
   at startup the bot reads this record and, when it is today's, sets the `watchdog-started`
-  fence, which only the operator clears (runtime/service.py), so a bot started unattended
-  still never opens a trade on its own. After an early restart, a later not-flat check alerts
+  fence, which clears once the broker shows no working entry and every position protected
+  (`Engine._settle_fences`). After an early restart, a later not-flat check alerts
   `watchdog-not-flat` (the "after a restart" rule above reads the flatten restart record only).
 At every hour, every day (the `Sentinel`, every `watchdog_bot_check_seconds`; the job runs
 continuously: its timer starts it at `watchdog_start_local`):
@@ -1005,8 +1005,8 @@ class Watchdog:
         else:
             purpose = ("an entry with a rest time may still work at the broker; the bot "
                        "cancels it at startup and protects any fill. New entries stay "
-                       "blocked (fence watchdog-started) until you look and run: tickr "
-                       "clear-fence watchdog-started" if early else
+                       "blocked (fence watchdog-started) until the broker shows no "
+                       "working entry and every position protected" if early else
                        "so it flattens at the flatten time")
             self.alert(AlertKind.WATCHDOG_RESTARTED_BOT,
                        f"the bot was not running ({why}) with {count} open trade(s): the "
@@ -1079,8 +1079,8 @@ class Watchdog:
                        f"the bot was not running ({why}) and {self.broker_name} holds no stop for "
                        f"{count} position(s) in the {window}: the watchdog started the bot job "
                        f"(attempt {len(attempts) + 1} of 2). It watches and exits them; new "
-                       "entries stay blocked (fence watchdog-started) until you run: tickr "
-                       "clear-fence watchdog-started")
+                       "entries stay blocked (fence watchdog-started) until the broker "
+                       "shows every position protected or closed")
         return True
 
     def _after_restart(self, now: datetime, left: list[str]) -> None:

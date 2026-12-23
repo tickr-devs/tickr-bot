@@ -176,6 +176,37 @@ def test_with_an_evaluator_the_loop_runs_the_strategy_and_entries_are_open(tmp_p
     assert evaluator.calls[-1] == ["CAN"] and market.ticks == 2
 
 
+@pytest.mark.parametrize("paused", [False, True])
+def test_refused_stops_are_a_reason_of_their_own_until_entries_are_allowed(tmp_path, paused):
+    bot = Bot(tmp_path)
+    limit = CFG.orders.stops_refused_trades_limit
+    with bot.store.transaction():
+        for n in range(limit):
+            bot.engine._stop_rejected_row(f"x{n}")
+            bot.engine._operator_unfence_row(f"{Fence.STOP_REJECTED}:x{n}")
+    bot.service.state = api.BotState.RUNNING
+    status = bot.service.status()
+    assert not status.entry_stop  # not the operator's own pause
+    assert status.entry_block is not None and status.entry_block.cause == "stops_refused"
+    assert status.entry_block.params == {
+        "fence": "stops_refused", "broker": bot.engine.broker_name, "trades": str(limit)}
+    assert status.entry_block.attention
+    if paused:  # the way out of an app that offers Resume only while the operator's pause is on
+        bot.command(api.CommandKind.ENTRY_STOP_ON)
+        bot.service.process_commands()
+        status = bot.service.status()
+        assert status.entry_stop and status.entry_block.cause == "entry_stop"
+        assert str(Fence.STOPS_REFUSED) in bot.engine.fences()
+    with bot.store.transaction():
+        bot.engine._fence_row(Fence.DISK_LOW, "", "x")
+    bot.command(api.CommandKind.ENTRY_STOP_OFF)
+    bot.service.process_commands()
+    assert list(bot.engine.fences()) == [Fence.DISK_LOW]  # no other fence is touched
+    cleared = [r.key for r in bot.store.journal("fence-cleared") if r.body == {"by": "operator"}]
+    ended = [Fence.ENTRY_STOP, Fence.STOPS_REFUSED] if paused else [Fence.STOPS_REFUSED]
+    assert cleared[limit:] == ended  # one row each
+
+
 def test_later_entry_stop_command_wins_and_off_clears_only_that_fence(tmp_path):
     bot = Bot(tmp_path)
     bot.broker.add_foreign_position("XYZ", D(1), D(5))

@@ -306,6 +306,9 @@ probe_client_order_id_prefix = "probe-"
 detail_poll_seconds = 3
 # Extra attempts to place a rejected protective stop before exiting the position; read by protection.
 stop_retry_attempts = 2
+# Trades in a row whose stop the broker refused after every attempt, with no accepted stop in between: at this many the
+# bot takes no new entry until the operator allows entries again (fence stops-refused); read by the engine.
+stops_refused_trades_limit = 3
 # Seconds between protective stop attempts; read by protection.
 stop_retry_spacing_seconds = 3
 # Detail reads per engine step (Sandbox Detail route: 30 per 60 s; one read every 3 s = 20 per minute); read by the engine.

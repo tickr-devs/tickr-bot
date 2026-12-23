@@ -150,8 +150,8 @@ STOP_TIMING_FAILED = "stop-timing-failed"  # one row per trade whose stop timing
 ENTRY_SEND_FAILED = "entry-send-failed"  # one row per trade whose entry send is unreadable
 RESTART_ENTRY_CANCEL = "bot restarted: a working entry is never resumed"
 FENCE_SET = "fence-set"
-WATCHDOG_FENCE_TAIL = ("no new entry until the operator clears this "
-                       "(tickr clear-fence watchdog-started)")
+WATCHDOG_FENCE_TAIL = ("no new entry until the broker shows no working entry "
+                       "and every position protected")
 NOT_WIRED = api.EntryBlock("entries_not_wired",
                            "This build does not open trades on its own yet.")
 ZERO = Decimal(0)
@@ -1457,10 +1457,9 @@ class Service:
     def _fence_after_early_watchdog_start(self) -> None:
         """A run the watchdog started early, for a resting entry or for a position Webull
         holds no stop for (its record says today), protects, watches, cancels and flattens
-        but takes no new entry: the `watchdog-started` fence, which only the operator clears
-        (rule: a bot started unattended never opens a trade on its own). An unreadable record
-        sets it too. Set once per record, so a later start the same day, after the operator
-        cleared it, is not fenced again."""
+        but takes no new entry: the `watchdog-started` fence, until the broker's
+        reads show what was left is settled (`Engine._settle_fences`). An unreadable record
+        sets it too. Set once per record, so a later start the same day is not fenced again."""
         for path, record, why in (
                 (self.paths.watchdog_entry_restart, "early", "a resting entry"),
                 (self.paths.watchdog_extended_restart, "extended",
