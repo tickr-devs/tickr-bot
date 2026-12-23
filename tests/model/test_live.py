@@ -12,6 +12,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.parse
 from concurrent.futures import Future
@@ -919,6 +920,9 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     h.thread = SimpleNamespace(is_alive=lambda: False)
 
 
+FAILS = "T002"  # a symbol of every list, with rows each minute
+
+
 class Aggregates:
     """The REST minute aggregates of the day's bars; `asked` keeps each symbol read."""
 
@@ -956,6 +960,8 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
             stream.handle(("acked", "AM.*", h.now, h.now))
             _ack(h, stream, sorted(stream.symbols))
             h.sock.push, h.feed.add = push, add
+            h.rest.fail = {FAILS}  # its missed part answers an error once
+            lf.backfill.clock = lambda: h.now + 1  # an answer comes after the mark it is asked at
         h.feed_to(m)
         h.now = lf._end(m) + 500 * MS
         stream.handle(("mark", h.now))
@@ -963,10 +969,14 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
         while held := day._hold():
             if m <= up + 1:  # down, no bar since, or the hole's last minute not settled
                 break
+            h.now += MS
+            stream.handle(("mark", h.now))
         if held:
             continue
         day.score(m)
         closed.append(m)
+        while lf.histories._running:  # a real minute is longer than a fetch
+            time.sleep(0.001)
         left |= {s for s, i in lf.symbols.items() if i.left is not None}
     assert closed == [*range(first, down), *range(up + 2, m + 1)]
     assert set(rest.asked) == set(world.bars.ticker) and len(rest.asked) == len(set(rest.asked))
@@ -975,10 +985,22 @@ def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training
     again = {u.path.split("/")[3] for u in asked
              if urllib.parse.parse_qs(u.query)["timestamp.gte"] == [midnight]}
     assert again & entered == left & again and entered - left  # most only needed the hole
+    assert FAILS in again & entered and not h.rest.fail  # a failed part: the whole day instead
     want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
     names = ["sym", *full.served_features()]
     rows = entry.asked[-1].sort_values("sym", ignore_index=True)
     pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_ticks_alone_never_hold_the_closes_beyond_the_time_for_the_repair(world, harness):
+    """The market's bars are whole, a symbol's ticks still are not: the close goes on without it
+    instead of ending the day."""
+    h, _, lf, _, _, day = _process(harness, frozenset(), _minute(LATE_START) + 1)
+    lf.mend, lf.bars_refusal = lambda: False, lambda: None
+    assert day._hold()  # within the time
+    day.patience = 0.0
+    assert not day._hold() and day._holding is None
     h.thread = SimpleNamespace(is_alive=lambda: False)
 
 
