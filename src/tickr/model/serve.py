@@ -61,6 +61,7 @@ NS_PER_SECOND = 10**9
 POLL_SECONDS = 1.0  # protocol: how often a waiting close looks again whether the day has ended
 OOM_FIRST = "1000"  # the kernel's highest oom_score_adj: ended before every other process
 OOM_FILE = Path("/proc/self/oom_score_adj")
+TICK_FOLDER = "today"  # inside [model] live_tick_dir
 HELD = "held"  # bot -> process: ("held", symbols)
 # process -> bot: (FOLLOW, symbols), (READY,), (SCORES, start ns, symbol -> Score, seconds the close
 # took), (FAILED, cause, detail), (DONE,) after the last minute of the day
@@ -215,8 +216,9 @@ def build(cfg: Config, calendar: SessionCalendar, market_day: MarketDay, stream:
 
 
 def _tick_dir(cfg: Config) -> Path:
-    """The folder of the day's converted ticks, emptied: they serve one process only."""
-    folder = cfg.root / cfg.run.data_dir / cfg.model.live_tick_dir
+    """The folder of the day's converted ticks, emptied: they serve one process only. A folder of
+    its own inside the configured one, so a wrong name never empties another folder's files."""
+    folder = cfg.root / cfg.run.data_dir / cfg.model.live_tick_dir / TICK_FOLDER
     if folder.exists():
         shutil.rmtree(folder)
     return folder

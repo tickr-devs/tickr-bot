@@ -1247,7 +1247,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "backfill_wait_seconds at least 0")
     if model.stream_gap_hold_seconds < 0:
         raise ConfigError("[model] stream_gap_hold_seconds must be at least 0")
-    if not PLAIN_FOLDER.match(model.live_tick_dir):  # its content is deleted at each start
+    if not PLAIN_FOLDER.match(model.live_tick_dir):
         raise ConfigError("[model] live_tick_dir must be one plain folder name")
     if model.process_lead_minutes < 1 or not 0 <= model.process_nice <= MAX_NICE:
         raise ConfigError("[model] process_lead_minutes must be at least 1 and process_nice "
