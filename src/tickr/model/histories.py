@@ -55,15 +55,18 @@ class Histories:
 
     def step(self) -> None:
         """Send what can be sent: called again and again, for first rows come at any time."""
+        send = []
         with self._cond:
             for s in sorted(self._asked, key=lambda s: not self._asked[s]):
                 if len(self._running) >= self.workers:
-                    return
+                    break
                 if self.seen(s):
                     del self._asked[s]
                     self._running.add(s)
-                    self._pool.submit(self.fetch, s).add_done_callback(
-                        lambda done, s=s: self._done(s, done))
+                    send.append(s)
+        for s in send:  # not under the lock: a fetch that is over already runs `_done` right here
+            self._pool.submit(self.fetch, s).add_done_callback(
+                lambda done, s=s: self._done(s, done))
 
     def _done(self, symbol: str, done: Future[Any]) -> None:
         exc = done.exception()

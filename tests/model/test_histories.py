@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from concurrent.futures import Future
 from types import SimpleNamespace
 
 from tickr.model.errors import ModelRefused
@@ -95,3 +96,21 @@ def test_a_wait_ends_at_its_limit_and_only_once_the_closes_clock_has_the_last_pa
     h.wait(["A"], [], 0.05)
     assert rest.sent == ["A", "A"]  # still running: the close goes on without it
     rest.open.set()
+
+
+def test_a_fetch_that_is_over_at_once_sends_the_next_ones():
+    """Its end is then handled in the asking thread itself, while others still wait."""
+    h, rest, seen = make(workers=1)
+    h._pool = Immediate()
+    seen |= {"A", "B", "C"}
+    h.ask(["A", "B", "C"])
+    assert rest.sent == ["A", "B", "C"] and h.failed == {}
+
+
+class Immediate:
+    """A pool whose work is done when `submit` returns."""
+
+    def submit(self, fn, *args):
+        done = Future()
+        done.set_result(fn(*args))
+        return done
