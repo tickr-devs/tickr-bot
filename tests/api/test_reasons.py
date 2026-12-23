@@ -85,6 +85,7 @@ FENCE_SHAPES = [
     ("quantity-mismatch:t1", "broker holds 50, Detail says 100", "quantity_mismatch",
      {"held": "50", "expected": "100"}),
     ("entry-stop", "operator command 0f1e", "operator_command", {}),
+    ("entry-stop", "close-and-stop 0f1e", "operator_command", {}),
     ("replace-unresolved:c1", "stop replace to 11.85 not confirmed; operator must look",
      "replace_unresolved", {"stop_price": "11.85"}),
     ("stop-held:t1", "stop and close held: untracked SELL x1, x2 rests in ABCD after an "
@@ -532,6 +533,8 @@ FIELD_SAMPLES = {
         "cancel-own-orders, flatten; not run: none",
         "unreadable command file: command-v1: missing field 'kind'",
         "file name does not match command_id",
+        contract.COMMAND_SUPERSEDED,
+        contract.COMMAND_WITHDRAWN,
         "a close is in progress; send stop-bot again after it completes",
         "2 trade(s) open or entering; flatten first (or send emergency), then stop-bot",
         "no open position in ABCD",
