@@ -249,6 +249,10 @@ NETWORK_IMPORTERS = {
                        "no proxy, token by variable name only",
     "auth/syncsocket.py": "tickr-auth's snapshot socket: a Unix socket in [sync] socket_dir, "
                           "answered only for the API's uid (SO_PEERCRED); never a network host",
+    "localsocket.py": "the Unix socket server tickr-auth and the credentials worker share: a path "
+                      "from config, answered only for one uid (SO_PEERCRED); never a network host",
+    "broker/keysocket.py": "the credentials worker's end of such a socket: one request and one "
+                           "answer per connection from the API's account; never a network host",
     "api/authsocket.py": "the API's snapshot fetch and one enrollment request: connects only "
                          "to the Unix sockets [api] auth_sync_socket and "
                          "auth_sync_enroll_socket and checks their owner's uid; never a "

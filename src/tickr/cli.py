@@ -574,28 +574,6 @@ def _probe_trailing(args: argparse.Namespace) -> int:
         return code
 
 
-def _probe_tradability(args: argparse.Namespace) -> int:
-    """Read-only probe T8 (docs/manual-trade.md): how a halted or non-tradable instrument shows
-    in the instrument profile and the trade instrument. Sends no orders. Exit 0 when every
-    read was answered, 3 otherwise."""
-    from tickr.engine import session_probe, tradability_probe
-
-    bad = [s for s in args.symbols if not session_probe.SYMBOL.match(s)]
-    if bad:
-        print(f"refused: not a symbol: {', '.join(bad)}", file=sys.stderr)
-        return 2
-    cfg = config_module.load(args.config)
-    broker, _ = PROBE_ADAPTERS(cfg)
-    if not isinstance(broker, tradability_probe.TradabilitySources):
-        print("refused: this broker cannot run probe T8", file=sys.stderr)
-        return 2
-    folder = session_probe.evidence_folder(cfg, NOW(), "tradability")
-    print(f"probe-tradability {' '.join(args.symbols)}; evidence in {folder}")
-    code = tradability_probe.run(broker, args.symbols, folder, print)
-    print(f"answers: {folder / tradability_probe.READS_FILE}")
-    return code
-
-
 def _configured_trade_events_source(cfg: config_module.Config, broker: Any = None) -> Any:
     return registry.adapter(cfg).trade_events_source_from_config(cfg, broker)
 
@@ -1264,10 +1242,6 @@ def main(argv: list[str] | None = None) -> int:
     quote = sub.add_parser("check-quote", help="read-only: is the Massive quote fresh enough "
                            "for the probes? Sends no orders")
     quote.add_argument("symbol")
-    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: "
-                              "instrument profile and trade instrument (trade_policy, "
-                              "forbid_reason) of each symbol; sends no orders")
-    tradable.add_argument("symbols", nargs="+")
     events = sub.add_parser("probe-trade-events", help="read-only probe M3: record the "
                             "account's gRPC trade events next to the polling; sends no orders")
     events.add_argument("--minutes", type=int, help="how long to listen (default "
@@ -1364,8 +1338,6 @@ def main(argv: list[str] | None = None) -> int:
             return _compare_stream_day(args)
         if args.command == "check-quote":
             return _check_quote(args)
-        if args.command == "probe-tradability":
-            return _probe_tradability(args)
         if args.command == "probe-trade-events":
             return _probe_trade_events(args)
         if args.command == "probe-prev-day":

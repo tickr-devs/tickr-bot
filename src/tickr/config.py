@@ -15,6 +15,7 @@ import os
 import re
 import tomllib
 import warnings
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from decimal import Decimal
 from pathlib import Path
@@ -108,9 +109,6 @@ class RiskConfig:
     planned_loss_percent: Decimal
     position_notional_cap_percent: Decimal
     max_daily_loss_percent: Decimal
-    tradability_check_enabled: bool
-    entry_collar_bar_ratio: Decimal
-    entry_collar_quote_ratio: Decimal
 
 
 @dataclass(frozen=True)
@@ -330,6 +328,7 @@ class ApiConfig:
     web_cors_max_age_seconds: int
     web_read_routes: tuple[str, ...]
     devices_enabled: bool
+    onboarding_file: str
     device_sign_out_limit: int
     device_sign_out_window_seconds: int
     remote_access_token_seconds: int
@@ -1313,9 +1312,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "trade is checked once per loop pass)")
     if risk.max_entry_rest_bars < 1:
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
-    if risk.entry_collar_bar_ratio < 0 or risk.entry_collar_quote_ratio < 0:
-        raise ConfigError("[risk] entry_collar_bar_ratio and entry_collar_quote_ratio must be "
-                          "at least 0 (0 = that side of the collar off)")
     if not 0 <= risk.min_daily_room_usd < risk.max_daily_loss_usd:
         raise ConfigError("[risk] min_daily_room_usd must be >= 0 and below max_daily_loss_usd")
     if risk.buying_power_max_age_seconds <= 0:
@@ -1623,7 +1619,8 @@ class GateResult:
 
 
 def _authorization_valid(config: Config, env: EnvironmentConfig,
-                         state: CredentialState | None) -> GateResult:
+                         key: Mapping[str, object] | None) -> GateResult:
+    """`key`: what the record must say of the broker key; None = keys are not committed here."""
     if not env.authorization_file:
         return GateResult(False, "owner authorization required but no authorization_file is set")
     path = config.root / env.authorization_file
@@ -1634,7 +1631,7 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
     except (tomllib.TOMLDecodeError, UnicodeDecodeError):
         return GateResult(False, "owner authorization file is not valid TOML")
     required = {"environment", "config_digest", "approved_on", "statement"}
-    if state is not None:  # bound to the committed key: a new key or account voids it
+    if key is not None:  # bound to the committed key: a new key or account voids it
         required |= {"owner", "account_digest", "generation"}
     if set(record) != required:
         return GateResult(False, "owner authorization file must have exactly: " + ", ".join(
@@ -1643,10 +1640,8 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
         return GateResult(False, "owner authorization is for another environment")
     if record["config_digest"] != config.digest:
         return GateResult(False, "owner authorization does not match the current config digest")
-    if state is not None and (record["owner"] != state.owner
-                              or record["account_digest"] != state.account_digest
-                              or type(record["generation"]) is not int  # TOML true == 1
-                              or record["generation"] != state.generation):
+    if key is not None and (type(record["generation"]) is not int  # TOML true == 1
+                            or any(record[name] != value for name, value in key.items())):
         return GateResult(False, "owner authorization is for another broker key")
     return GateResult(True, "owner authorization valid")
 
@@ -1675,23 +1670,31 @@ def environ_without(names: frozenset[str]) -> dict[str, str]:
     return env
 
 
-def trading_gate(config: Config) -> GateResult:
+def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
     """The single decision whether this process may send trading requests. The broker adapter
-    checks it before every send (place, cancel, stop replace), so a closed gate refuses exits,
-    stop placement and moves and cancels too, not only new entries. A gate that can close during
-    a session (credential_state_file set) therefore needs those protective sends let through
-    first; until then the file stays unset."""
+    checks it before every send (place, cancel, stop replace).
+
+    `protective`: the send can only reduce or protect a position (a sell, a stop move, a
+    cancel). The broker key state can close the gate during a session, and a position the bot
+    holds then still needs its stop and its exit, so such a send needs only the key this process
+    was started with, not taken out by the owner (`_protective_key`). Everything else that
+    closes the gate closes it for these sends too."""
     env = config.environment
     if not env.trading_enabled:
         return GateResult(False, f"trading is disabled for environment {config.environment_name!r}")
-    state: CredentialState | None = None
+    key: dict[str, object] | None = None
     if env.credential_state_file:
         read = credential_state(config, env)
-        if isinstance(read, GateResult):
-            return read
-        state = read
+        if isinstance(read, CredentialState):
+            key = {"owner": read.owner, "account_digest": read.account_digest,
+                   "generation": read.generation}
+        else:
+            running = _protective_key(config, env) if protective else None
+            if running is None:
+                return read
+            key = {"generation": running}
     if env.requires_owner_authorization:
-        return _authorization_valid(config, env, state)
+        return _authorization_valid(config, env, key)
     return GateResult(True, "trading enabled by configuration")
 
 
@@ -1748,3 +1751,26 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
         return GateResult(False, f"restart pending: broker key generation {generation} is "
                                  "committed, this process runs another")
     return CredentialState(owner, generation, digest)
+
+
+REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once
+
+
+def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
+    """The generation this process runs, if it may still protect positions although the key state
+    keeps entries closed; None if not. Only the owner taking the key out ends it: no key
+    connected, or its removal at once. A replacement under way, a restart still to come and a
+    state that is lost or damaged do not, because the process holds a key that opened its
+    positions and refusing would leave them without a stop."""
+    running = os.environ.get(env.generation_variable, "")
+    if not (running.isascii() and running.isdigit()) or int(running) == 0:
+        return None
+    try:
+        record = json.loads(
+            (config.root / config.run.data_dir / env.credential_state_file).read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        return int(running)
+    if isinstance(record, dict) and (record.get("generation") == 0
+                                     or record.get("pending") == REMOVED_NOW):
+        return None
+    return int(running)

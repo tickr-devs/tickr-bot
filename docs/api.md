@@ -153,8 +153,9 @@ again means a copy of it exists: the device is signed out (removed from the list
 `device-session` alert is raised. So is a refresh after the refresh token or the sign-in expired.
 A refresh token that belongs to no signed-in device (malformed, or of a sign-in already ended)
 is refused without an alert: it signs nothing out. Every `401` here counts against the pair
-budget; `400` for any other body. If the app sends a
-refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
+budget. An address over that budget gets `429` for such a token, and the answers above for one that
+names a signed-in device, the sign-out of a used token included; `400` for any other body. If the
+app sends a refresh and never sees the answer (a dropped connection), its refresh token may already be retired:
 the app does not resend it, and asks the owner to sign in again (no grace period for a lost answer,
 so a stolen token gets no second use either).
 
@@ -228,6 +229,15 @@ can always sign a busy one out. The apps send it as plain HTTP with the bearer t
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
+The account's onboarding marks (`api/onboarding.py`): `GET /account/onboarding` answers
+`onboarding-v1` `{"tour_seen_at": time or null}`, when the caller's tickr.bot account finished or
+skipped the first-run tour; `POST /account/onboarding/tour-seen` with body `{}` sets it to now
+once (a repeat keeps the first time) and answers the same document. One mark per account, shared
+by its apps and its browser sessions; display state only, kept in the API's `[api]
+onboarding_file`, never in the sign-in store. `409` for a caller that is not a bound sign-in,
+`503` for an unreadable mark file. Both go on the live socket; the site's page may read the mark
+and set it there while `/account/onboarding` is in `[api] web_read_routes`.
+
 Browser sessions of the tickr.bot site (`api/websession.py`, off while `[api]
 web_session_enabled` is false). The site signs in at tickr-auth with a web client and redeems the
 grant, whose audience is `[api] web_signin_audience` (POST /session refuses it, and this route
@@ -273,9 +283,15 @@ waiting, expired or wrong code), `POST /session` (a refused grant) or `POST /ses
 refused refresh token) against the stricter pair budget, `remote_pair_failures` per
 `remote_pair_window_seconds` (at least the code's lifetime). A `400` (malformed body) tests no
 credential and counts nothing. An address over a budget gets `429 auth_rate_limited` with
-`Retry-After` (seconds until its oldest counted failure leaves the window) before its token or
-code is looked at, so neither the answer nor its timing says anything about it. A success resets
-no count, so an attacker behind the owner's address gains nothing from the owner's successes.
+`Retry-After` (seconds until its oldest counted failure leaves the window). A pairing code or grant
+is not looked at then, so neither the answer nor its timing says anything about it. A device's own
+token still is: a request with a paired device's bearer token, a live site cookie or a refresh token
+that names a signed-in device is answered from a blocked address as from any other (a used refresh
+token signs the device out), because a mobile carrier puts many phones behind one address and a
+stranger's failures must not lock the owner's device out. These are
+random secrets (`remote_token_bytes`) that no number of guesses finds; a wrong one gets the `429`.
+A success resets no count, so an attacker behind the owner's address gains nothing from the
+owner's successes.
 Checks are taken one at a time, so parallel connections get no more guesses than sequential ones.
 
 The client address is the TCP peer, except when the peer is `[api] remote_auth_trusted_proxy`
@@ -287,7 +303,7 @@ ignored. An IPv6 address counts as its `remote_auth_ipv6_prefix_length` network.
 
 Memory is bounded: each budget tracks at most `remote_auth_max_addresses` addresses, dropping the
 one whose last failure is oldest once it no longer counts. When every tracked address still
-counts, a new address is refused `429` too (fail closed). The start of each block is one line in
+counts, a new address is refused `429` the same way (fail closed). The start of each block is one line in
 api.log (the address and the budget, never a token or code) and the `remote-auth-blocked` alert;
 a full table is one line and one alert per spell. The local port has no such limit (no token).
 
@@ -388,8 +404,9 @@ opens the socket with its session cookie, which the browser sends by itself; no 
 bearer token. It may read and watch only `[api] web_read_routes`, and its writes are `POST
 /web/session/active` (204), sent when the owner opens the page, comes back to it or signs in,
 never on its own: it moves the session's idle end; and, while `/devices` is among its reads,
-`DELETE /devices` (signing the account's other devices out only gives access up). Every other
-request is a 404 reply. A browser
+`DELETE /devices` (signing the account's other devices out only gives access up); and, while
+`/account/onboarding` is among its reads, `POST /account/onboarding/tour-seen` (a display mark,
+no access). Every other request is a 404 reply. A browser
 does not tell its page why an upgrade was refused, so a refused session, an unavailable check and
 a spent failure budget accept the upgrade and close it at once: 4401 (sign in), 4503 and 4429 (try
 later). The page's sockets count against the same caps as the apps', but never keep an app out: with
@@ -1850,7 +1867,9 @@ Reads the database opened read-only and takes each order's symbol and leg from i
 started or stopped, entry sent, filled, order refused, stop placed or moved, exit requested,
 trade closed, fence set or cleared, command done or refused) and the fields that kind fills
 (`symbol`, `leg`, `quantity`, `price`, `stop_price`, `subject`, `cause`; the rest null). A
-fill is listed once, when the order filled in full. The `unprotected` fence every entry fill
+fill is listed once, when the order filled in full. A stop moved is a confirmed replace of the
+broker's stop, or a raise of the stop the bot watches itself outside the regular session: of
+those, one per trade and minute, the minute's last. The `unprotected` fence every entry fill
 sets until its stop is verified is not listed (the stop placed is). `events` is empty with
 `cause` when there is no database yet or it cannot be read.
 
@@ -2265,7 +2284,7 @@ Every refused minute is its own row: consecutive refusals are not merged.
 `{code, message, since, until, params}`, read from the recorded `CODE: detail` at the API (the
 decision file keeps the text):
 - `code`: the admission cause (`risk/causes.py`, in spec order: `GATE_CLOSED` ...
-  `STOP_BUDGET_UNAVAILABLE`, then the tradability causes `TRADABILITY_UNKNOWN` ... `INSTRUMENT_NOT_TRADABLE`), `ENGINE_REFUSED` when admission passed but the engine refused to
+  `STOP_BUDGET_UNAVAILABLE`), `ENGINE_REFUSED` when admission passed but the engine refused to
   open the trade, or `UNKNOWN` (see below). The schema lists the closed set.
 - `message`: the detail as a sentence without raw timestamps. For most codes it is the recorded
   detail itself (`1 own position(s) open`); `SYMBOL_COOLDOWN`, `AFTER_LAST_ENTRY`,
@@ -2287,8 +2306,6 @@ decision file keeps the text):
   `DECISION_INVALID` `{stop, entry_low, entry_high}`; `ORDER_PRICES_INVALID` `{limit, entry_low,
   entry_high}` or `{stop, limit}`; `QUOTE_SYMBOL_MISMATCH` `{quote_symbol, symbol}`;
   `QUOTE_INVALID` `{bid, ask}`; `PRICE_OUTSIDE_WINDOW` `{ask, entry_low, limit}`;
-  `PRICE_COLLAR_BREACH` `{limit, bar_distance, bar_close, bar_max, quote_distance, previous_ask,
-  quote_max}` (distances and maxima as ratios, a maximum of 0 is off);
   `QUANTITY_NOT_WHOLE` `{quantity}`; `QUANTITY_BELOW_ONE` `{quantity, maximum}`;
   `NOTIONAL_OVER_CAP` `{notional, cap}`; `PLANNED_LOSS_OVER_LIMIT` `{planned_loss, limit}`;
   `DAILY_MONEY_UNKNOWN` `{missing}`; `DAILY_CEILING` `{room, ceiling, realized, reserved,

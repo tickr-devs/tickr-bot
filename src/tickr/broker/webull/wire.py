@@ -52,9 +52,6 @@ MESSAGE_ORDER_NOT_PRESENT = "order not present"
 # Webull's `support_trading_session` word for each TradingSession: CORE works in the regular
 # session only, ALL in the pre-market, regular and post-market sessions.
 SESSION_WORDS = {TradingSession.REGULAR: "CORE", TradingSession.EXTENDED: "ALL"}
-# Instrument `category` of the tradability check's profile and trade-instrument reads: Webull's
-# protocol value for US-listed stocks (common stocks and ADRs alike).
-INSTRUMENT_CATEGORY = "US_STOCK"
 
 # Error codes that prove a place request did NOT create an order (probe evidence only).
 PLACE_REFUSAL_CODES = frozenset({CODE_NON_TRADING_HOURS})
@@ -93,10 +90,6 @@ class Route(Enum):
     PLACE = ("POST", "/trading/orders/place", True)
     CANCEL = ("POST", "/trading/orders/cancel", True)
     REPLACE = ("POST", "/trading/orders/replace", True)
-    PROFILES = ("GET", "/trading/instruments/stocks/profiles/list", False)
-    # One instrument's `trade_policy` and `forbid_reason` (SDK `get_trade_instrument_detail`,
-    # query `instrument_id` only, no account id); read only (backlog T8). Its body is UNPROVEN.
-    TRADE_INSTRUMENT = ("GET", "/trade/instrument", False)
 
     @property
     def method(self) -> str:
@@ -121,7 +114,7 @@ TRADED_ACCOUNT_CLASS = "INDIVIDUAL_MARGIN"
 ACCOUNT_DENIED_CODE = "ACCOUNT_ACCESS_DENIED"
 
 # Routes that are not account-scoped: the transport never adds the account id to them.
-ACCOUNT_FREE_ROUTES = frozenset({Route.ACCOUNTS, Route.PROFILES, Route.TRADE_INSTRUMENT})
+ACCOUNT_FREE_ROUTES = frozenset({Route.ACCOUNTS})
 
 
 # --------------------------------------------------------------------------------------------

@@ -119,10 +119,9 @@ def _decisions(tmp_path, days, name="decisions.jsonl"):
 
 def _capture(tmp_path, days):
     w = CaptureWriter(tmp_path / "cap", "massive")
-    paths = {"quotes": [], "bars": []}
+    paths = {"quotes": []}
     for day in days:
         t0 = datetime.combine(day, time(10), NY).astimezone(UTC)
-        w.bars([b for b in series("09:58", BARS[:2], day=day)], "massive", t0)
         w.on_quote(Quote("ABC", D("10.00"), D("10.02"), D(1), D(1), t0, t0))
         for kind in paths:
             paths[kind].append(str(tmp_path / "cap" / day.isoformat() / f"{kind}.jsonl"))
@@ -197,16 +196,6 @@ def _latency(tmp_path, days):
     return ["latency", "--quotes", *cap["quotes"], *SETTINGS, *PLACES]
 
 
-def _collar(tmp_path, days):
-    cap = _capture(tmp_path, days)
-    return ["collar", "--quotes", *cap["quotes"], "--bars", *cap["bars"], *PLACES]
-
-
-def _collar_bars(tmp_path, days):
-    quotes = _capture(tmp_path / "open", [OPEN])["quotes"]
-    return ["collar", "--quotes", *quotes, "--bars", *_capture(tmp_path, days)["bars"], *PLACES]
-
-
 def _slippage(tmp_path, days):
     return ["slippage", "--database", _database(tmp_path, days), *SETTINGS, *PLACES]
 
@@ -262,7 +251,6 @@ def _gate_covered(tmp_path, days):
 REFUSED = {"decide": _decide, "outcomes": _outcomes, "whatif": _whatif,
            "observers": _observers, "diff": _diff, "gate": _gate, "sizing": _sizing,
            "calibration": _calibration,
-           "collar": _collar, "collar --bars": _collar_bars,
            "latency": _latency, "fill-quality --quotes": _fill_quality_quotes}
 # Execution reports reading only the bot's own order, fill and timing records of sealed days.
 OWN_RECORDS = {"refusals": _refusals,
@@ -391,7 +379,7 @@ def test_every_command_is_in_exactly_one_list():
     with pytest.raises(ResearchSettingsError, match="not in"):
         check_command("surprise", COMMANDS | {"surprise"})
     with pytest.raises(ResearchSettingsError, match="do not exist"):
-        check_command("gate", COMMANDS - {"collar"})
+        check_command("gate", COMMANDS - {"diff"})
     with pytest.raises(ResearchSettingsError, match="both lists"):
         window_from_mapping(_table(sealed_commands=["gate", "latency"]))
 
