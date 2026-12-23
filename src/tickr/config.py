@@ -709,6 +709,8 @@ class LiveConfig:
 
     store_file: str
     record_keep_days: int
+    holding_max_age_seconds: int
+    absent_after_request_times: int
 
 
 @dataclass(frozen=True)
@@ -1543,9 +1545,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
-    if not PLAIN_FILE.match(built["live"].store_file) or built["live"].record_keep_days < 1:
-        raise ConfigError("[live] store_file must be one plain file name in the data folder and "
-                          "record_keep_days at least 1")
+    if not PLAIN_FILE.match(built["live"].store_file):
+        raise ConfigError("[live] store_file must be one plain file name in the data folder")
+    for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times"):
+        if getattr(built["live"], key) < 1:
+            raise ConfigError(f"[live] {key} must be at least 1")
     if not PLAIN_FILE.match(built["api"].settings_overrides_file):
         raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
                           "folder")
@@ -1886,7 +1890,7 @@ def trading_gate(config: Config, *, protective: bool = False,
     `protective`: the send can only reduce or protect a position (a sell, a stop move, a
     cancel). The broker key state can close the gate during a session, and a position the bot
     holds then still needs its stop and its exit, so such a send needs only the key this process
-    was started with, not taken out by the owner (`_protective_key`). Everything else that
+    was started with, not taken out by the owner (`protective_key`). Everything else that
     closes the gate closes it for these sends too.
 
     `started_now`: the answer for a bot started now, asked by a process that runs no broker key
@@ -1901,7 +1905,7 @@ def trading_gate(config: Config, *, protective: bool = False,
         if isinstance(read, CredentialState):
             key = read.bound
         else:
-            running = _protective_key(config, env) if protective else None
+            running = protective_key(config, env) if protective else None
             if running is None:
                 return read
             key = {"generation": running}
@@ -1987,7 +1991,7 @@ def committed_key(config: Config, env: EnvironmentConfig) -> CredentialState | G
 REMOVED_NOW = "remove_now"  # the pending change that ends every use of the key at once
 
 
-def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
+def protective_key(config: Config, env: EnvironmentConfig) -> int | None:
     """The generation this process runs, if it may still protect positions although the key state
     keeps entries closed; None if not. Only the owner taking the key out ends it: no key
     connected, or its removal at once. A replacement under way, a restart still to come and a

@@ -51,6 +51,7 @@ class Refusal(StrEnum):
     # Another owner, account or key than Live was turned on for. A changed money limit or
     # authorization is `entries_stopped`.
     AUTHORITY_CHANGED = "authority_changed"
+    UNKNOWN_AUTHORITY = "authority_unknown"  # not known which broker key this process runs
     OLD_SENDER = "old_sender"  # this process's epoch is not the current one
     UNKNOWN_HOLDING = "exposure_unknown"  # no fresh reconciliation to size a reducing send
     OVER_HOLDING = "over_reconciled_quantity"  # the sells would exceed the bot-owned balance

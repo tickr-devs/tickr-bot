@@ -62,6 +62,7 @@ from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
+    from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
     from tickr.runtime.evaluation import Evaluator
@@ -185,6 +186,8 @@ class RunAdapters:
     # The last four characters of each environment's app key (broker-v1); None when there is no
     # real broker, which writes no broker file.
     key_endings: Mapping[str, str | None] | None = None
+    # The Live switch's fence inside `broker`; None in an environment without one.
+    live_fence: LiveFence | None = None
 
 
 def _configured_run_adapters(cfg: config_module.Config,
@@ -217,7 +220,7 @@ def _configured_run_adapters(cfg: config_module.Config,
                        _nothing if arrivals is None else arrivals.stop, display_reads=broker,
                        key_endings=registry.adapter(cfg).app_key_endings(cfg),
                        on_feed=on_feed,
-                       stream_bars=stream_bars)
+                       stream_bars=stream_bars, live_fence=broker.fence)
 
 
 def _nothing() -> None:
@@ -1158,7 +1161,8 @@ def _run(path: Path) -> int:
                                   chart_file=chart_file,
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)),
-                                  trade_events=_trade_event_wakes(cfg, engine))
+                                  trade_events=_trade_event_wakes(cfg, engine),
+                                  live_fence=adapters.live_fence)
             market.bind()
             feed.start()
             adapters.start_stream()

@@ -8,11 +8,12 @@ from decimal import Decimal
 
 import pytest
 
+from tickr import config
 from tickr.broker.base import OrderNotFound, OutcomeUnknown, RateLimited, Refused
 from tickr.broker.fake import FakeBroker
 from tickr.live import authorize, control, dispatch, fence
 from tickr.live.dispatch import Kind
-from tickr.types import OrderRequest, OrderType, Side, TimeInForce, TradingSession
+from tickr.types import OrderRequest, OrderType, Position, Side, TimeInForce, TradingSession
 
 from .test_authorize import NOW, commit, repo  # noqa: F401 - the fixture
 
@@ -147,7 +148,80 @@ def test_a_key_change_under_way_stops_opening_only(sender):
 
 def test_a_process_that_never_read_its_key_sends_nothing(sender):
     commit(sender.fence.config, pending="replace")
-    refused(lambda: sender.stop("ap-s1"), fence.NO_KEY)
+    refused(lambda: sender.stop("ap-s1"), "authority_unknown")
+
+
+def restarted(sender):
+    """The bot's next process: nothing of the last one is known to it."""
+    sender.fence = fence.LiveFence(sender.fence._store, sender.fence.config, lambda: sender.now,
+                                   WAIT)
+    return sender.fence
+
+
+@pytest.mark.parametrize("pending", ["replace", "remove_when_flat"])
+def test_a_restart_during_a_key_change_still_protects_the_position(sender, pending):
+    open_position(sender)
+    commit(sender.fence.config, pending=pending, generation=3, issued=4)
+    restarted(sender)
+    refused(lambda: sender.place("ap-e2"), "entries_stopped")
+    sender.trail("ap-s1")
+    sender.cancel("ap-s1")
+    sender.stop("ap-s2")
+
+
+@pytest.mark.parametrize(("running", "change"), [("4", "replace"), ("3", config.REMOVED_NOW)])
+def test_a_restart_on_another_key_or_one_taken_out_sends_nothing(sender, monkeypatch, running,
+                                                                 change):
+    open_position(sender)
+    commit(sender.fence.config, pending=change)
+    monkeypatch.setenv(sender.fence.config.environment.generation_variable, running)
+    restarted(sender)
+    refused(lambda: sender.trail("ap-s1"), "authority_unknown")
+
+
+def test_the_first_reads_of_a_new_process_settle_what_the_last_one_left(sender):
+    arm(sender)
+    sender.broker.outcomes.append("unknown")
+    with pytest.raises(OutcomeUnknown):
+        sender.place("ap-e1")
+    restarted(sender)
+    sender.detail("ap-e1")
+    assert len(waiting(sender)) == 1  # a process that only reads settles nothing
+    sender.fence.begin()
+    sender.detail("ap-e1")
+    assert waiting(sender) == []
+
+
+def test_a_store_that_is_busy_at_the_start_is_asked_again_at_the_first_send(sender, monkeypatch):
+    open_position(sender)
+    store = sender.fence._store
+    real = store.start_sender
+
+    def locked(*_args):
+        raise fence.sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(store, "start_sender", locked)
+    restarted(sender).begin()
+    monkeypatch.setattr(store, "start_sender", real)
+    sender.trail("ap-s1")
+
+
+def test_a_sell_is_never_sized_on_an_old_read(sender):
+    open_position(sender)
+    sender.fence._store.off(sender.fence.config.environment_name)
+    refused(lambda: sender.place("ap-x1", Side.SELL), "over_reconciled_quantity")
+    assert sender.reads == 1  # it shows the ten shares
+    sender.broker.holdings["AAA"] = Position("AAA", Decimal(4), PRICE)  # sold elsewhere
+    sender.tick(sender.fence.config.live.holding_max_age_seconds)
+    refused(lambda: sender.trail("ap-s1"), "over_reconciled_quantity")
+
+
+def test_orders_under_the_probe_prefix_are_the_bots(sender):
+    arm(sender)
+    prefix = sender.fence.config.orders.probe_client_order_id_prefix
+    assert not prefix.startswith(sender.fence.config.orders.client_order_id_prefix)
+    sender.place(f"{prefix}e1")
+    sender.fence._store.off(sender.fence.config.environment_name)
+    sender.cancel(f"{prefix}e1")
 
 
 def test_a_newer_sender_ends_the_older_one(sender):

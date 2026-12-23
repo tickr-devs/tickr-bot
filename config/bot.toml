@@ -2063,6 +2063,13 @@ report_max_age_seconds = 60
 store_file = "live-control.sqlite3"
 # Days a settled send, a closed confirmation and its receipt stay in that file; read by the broker adapter's fence.
 record_keep_days = 30
+# While Live is off or winding down, a sell is sized on a read of the positions and open orders at most this many seconds
+# old; an older one is read again before the send; read by the broker adapter's fence.
+holding_max_age_seconds = 5
+# A lost request counts as never arrived only in a read begun this many times its longest duration (the connection's
+# connect plus read timeout) after it was sent: once for the request itself, once as a margin; read by the broker
+# adapter's fence.
+absent_after_request_times = 2
 
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter

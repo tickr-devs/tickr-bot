@@ -221,7 +221,7 @@ def live_fence(config: Config) -> LiveFence | None:
     longest = config.connection.http_connect_timeout_seconds \
         + config.connection.http_read_timeout_seconds
     return LiveFence(Store(folder / config.live.store_file), config, lambda: datetime.now(UTC),
-                     timedelta(seconds=2 * longest))
+                     timedelta(seconds=config.live.absent_after_request_times * longest))
 
 
 def bot_handle_key(config: Config) -> bytes:

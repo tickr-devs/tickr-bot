@@ -459,6 +459,24 @@ def test_the_loop_adopts_a_tightening_each_pass(tmp_path):
     assert errors(json.loads(BEFORE_DECIDER.read_text("utf-8")), raw) == []
 
 
+def test_the_live_fence_starts_before_recovery_and_follows_an_adopted_limit(tmp_path,
+                                                                           monkeypatch):
+    rig = Rig(tmp_path)
+    rig.service.watch = None
+    write(rig.path, (SLOTS, "2"))
+    seen = []
+    rig.service.live_fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"))
+    recover = rig.desk.engine.recover
+    monkeypatch.setattr(rig.desk.engine, "recover", lambda: (seen.append("recover"), recover()))
+    passes = iter([False, True])
+    rig.service.run(should_stop=lambda: next(passes, True), sleep=lambda _: None,
+                    monotonic=lambda: 0.0)
+    assert seen == ["begin", "recover"]
+    assert config.config_digests(rig.service.live_fence.config).limits \
+        == config.config_digests(rig.protection.config).limits \
+        != config.config_digests(rig.cfg).limits
+
+
 def test_the_run_facts_are_written_at_start_and_on_adoption_only(tmp_path, monkeypatch):
     rig = Rig(tmp_path)
     rig.service.watch = None

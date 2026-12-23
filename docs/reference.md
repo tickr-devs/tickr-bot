@@ -87,6 +87,7 @@ before it is sent. The order was not sent; stops already at the broker stay.
 | `live_off` | Live trading is off, so no new position is opened. | Turn live trading on when you want to. |
 | `entries_stopped` | Live trading is being turned off, or a money limit, the broker key or the authorization changed: nothing new is opened, open positions are still protected and closed. | Confirm live trading again, or leave it. |
 | `authority_changed` | The broker account or key is not the one live trading was turned on for. | Close what is open on the old account in the broker's app; turn live trading on again. |
+| `authority_unknown` | The bot does not know which broker key it runs: the key's state does not read, and live trading was not turned on for this key. | Wait for the key change to finish; if it stays, connect the key again. |
 | `old_sender` | Another bot process took over; this one sends nothing more. | Restart the bot if only one runs. |
 | `exposure_unknown` | There is no broker read new enough to size a protecting or closing order. | Nothing; it reads again. |
 | `over_reconciled_quantity` | The sell would be more than the account holds. | Nothing; if it stays, compare the position in the broker's app. |

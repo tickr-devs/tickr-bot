@@ -81,11 +81,9 @@ they are and the exposure is reported, never managed from another account.
 `session_revoked`, `intent_unknown`, `intent_closed`, `intent_expired`, `intent_stale`,
 `proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `admissions_unresolved`.
 
-`tickr.live.dispatch.Refusal`: `live_off`, `entries_stopped`, `authority_changed`, `old_sender`,
-`exposure_unknown`, `over_reconciled_quantity`, `not_a_staged_step`, `not_a_bot_order`: what each
-means to an operator is in `docs/reference.md`. The fence also refuses with `authority_unknown` when
-the process has not read which broker key it runs.
-
+`tickr.live.dispatch.Refusal`: `live_off`, `entries_stopped`, `authority_changed`,
+`authority_unknown`, `old_sender`, `exposure_unknown`, `over_reconciled_quantity`,
+`not_a_staged_step`, `not_a_bot_order`: what each means to an operator is in `docs/reference.md`.
 
 ## Storage
 
@@ -98,17 +96,20 @@ How the adapter uses it (`live/fence.py`):
 - the role comes from the order: the bot is long only, so a buy opens, a sell with a stop type
   protects and any other sell closes; an amend or a cancel takes the role of the order it names;
 - the broker key is the one the process runs. While a key change is under way that key still
-  protects the positions it opened, and nothing opens;
+  protects the positions it opened, and nothing opens. A bot restarted during the change knows
+  its key's generation only; when the switch was turned on for that generation, the switch names
+  the owner and account, otherwise nothing is sent (`authority_unknown`);
 - the holding is read from the broker (positions and open orders) only when the switch is not
-  `on`, and again when the last read is too old to size the send. The held quantity is the
-  account's; the engine's own records bound a sell further to the bot's shares;
+  `on`, and again when the last read is older than `[live] holding_max_age_seconds` or cannot size
+  the send. Orders under both `[orders]` client order id prefixes are the bot's. The held quantity
+  is the account's; the engine's own records bound a sell further to the bot's shares;
 - a store or a holding read that does not answer means not sent, tried again at the next step. An
   answer the store does not take is kept and settled before the next send;
 - a lost answer is settled by a Detail read: a place by its order, a change by the finished order.
-  Absence, and a change not seen, count only in a read begun after twice the request's longest
-  time, because the request could still have been on its way;
-- one process sends. The bot takes the sender epoch at its start, a command at its first send,
-  both under the bot's lock, so the older sender is gone. A process that only reads never takes it;
+  Absence, and a change not seen, count only in a read begun `[live] absent_after_request_times`
+  times the request's longest time after it, because the request could still have been on its way;
+- one process sends. The bot takes the sender epoch at its start, before its first broker read,
+  a command at its first send, both under the bot's lock, so the older sender is gone. A process that only reads never takes it;
 - a combo is refused.
 
 The owner authorization is written by `tickr authorize-environment` (`src/tickr/live/authorize.py`,

@@ -30,6 +30,7 @@ from tickr.config import (
     authorization_revision,
     config_digests,
     credential_state,
+    protective_key,
     trading_gate,
 )
 from tickr.live import dispatch
@@ -41,7 +42,6 @@ log = logging.getLogger(__name__)
 
 # Refusals a newer read of the broker may lift.
 _READ_AGAIN = frozenset({Refusal.UNKNOWN_HOLDING, Refusal.OVER_HOLDING, Refusal.NOT_OWN})
-NO_KEY = "authority_unknown"  # this process has not read which broker key it runs
 
 
 def role_of(request: OrderRequest) -> Role:
@@ -66,6 +66,14 @@ class LiveFence:
         self._read: tuple[datetime, list[Position], list[OrderDetail]] | None = None
         self._unsettled: set[str] = set()  # answered, but the store did not take it yet
 
+    def begin(self) -> None:
+        """`start` before the bot's first broker read, so that its reads settle what an earlier
+        process left open. A store that does not answer is asked again at the first send."""
+        try:
+            self.start()
+        except (sqlite3.Error, OSError) as exc:
+            log.warning("live control store unavailable at the start (%s)", type(exc).__name__)
+
     def start(self) -> int:
         """Become the environment's one sender; the older one can admit nothing more. Called by
         the bot at its start and by a command at its first send, both under the bot's lock, so the
@@ -78,16 +86,28 @@ class LiveFence:
     def authority(self) -> Authority:
         """What this process may trade under now. The key is the one it runs: while a change is
         under way it still protects the positions that key opened."""
-        found = credential_state(self.config, self.config.environment)
-        if isinstance(found, CredentialState):
-            self._key = found
-        if self._key is None:
-            raise Refused(NO_KEY)
+        owner, account_digest, generation = self._running_key()
         return Authority(
-            self._environment, self._key.owner, self._key.account_digest, self._key.generation,
+            self._environment, owner, account_digest, generation,
             config_digests(self.config).limits,
             authorization_revision(self.config, self.config.environment),
             pending=not trading_gate(self.config).open)
+
+    def _running_key(self) -> tuple[str, str, int]:
+        """Owner, account digest and generation of the broker key this process runs. A process
+        started while a change is under way cannot read them from the key state; when Live was
+        turned on for the generation it runs, the switch names them."""
+        environment = self.config.environment
+        found = credential_state(self.config, environment)
+        if isinstance(found, CredentialState):
+            self._key = found
+        if self._key is not None:
+            return self._key.owner, self._key.account_digest, self._key.generation
+        armed = self._store.switch(self._environment)
+        running = protective_key(self.config, environment)
+        if running is None or running != armed.generation:
+            raise Refused(Refusal.UNKNOWN_AUTHORITY.value)
+        return armed.owner, armed.account_digest, running
 
     @contextmanager
     def admitting(self, kind: Kind, client_order_id: str, request: OrderRequest | None,
@@ -117,6 +137,9 @@ class LiveFence:
         self._settle_waiting(epoch)
         op = self._operation(kind, client_order_id, request)
         authority = self.authority()
+        oldest = self._clock() - timedelta(seconds=self.config.live.holding_max_age_seconds)
+        if self._read is not None and self._read[0] < oldest:
+            self._read = None
         for fresh in (False, True):
             if fresh:
                 began = self._clock()
@@ -158,8 +181,9 @@ class LiveFence:
         if self._read is None:
             return None
         began, positions, orders = self._read
-        prefix = self.config.orders.client_order_id_prefix
-        own = [o for o in orders if o.symbol == symbol and o.client_order_id.startswith(prefix)]
+        known = self.config.orders
+        prefixes = (known.client_order_id_prefix, known.probe_client_order_id_prefix)
+        own = [o for o in orders if o.symbol == symbol and o.client_order_id.startswith(prefixes)]
         sells = [o for o in own if o.side is Side.SELL]
         return Holding(
             symbol, sum((p.quantity for p in positions if p.symbol == symbol), Decimal(0)), began,
