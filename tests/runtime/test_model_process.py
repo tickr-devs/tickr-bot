@@ -152,11 +152,20 @@ def test_symbols_that_cannot_be_followed_end_the_day_with_their_cause(make):
     until(lambda: process.poll() is not None and stream.tap is None)
 
 
-def test_a_child_that_cannot_be_started_costs_the_day_and_leaves_no_pipe(make):
+def test_a_child_that_cannot_be_started_costs_the_day_and_leaves_no_pipe(make,
+                                                                                monkeypatch):
+    ends = []  # its own pipes: what other tests' objects close meanwhile is not counted
+    pipe = model_process.Pipe
+
+    def opened(duplex):
+        pair = pipe(duplex)
+        ends.extend(pair)
+        return pair
+
+    monkeypatch.setattr(model_process, "Pipe", opened)
     model, clock, stream = make("ends", command=("/nonexistent/python",))
-    before = len(list(Path("/proc/self/fd").iterdir()))
     assert model.take() is None and model.failed == "process_not_started"
-    assert len(list(Path("/proc/self/fd").iterdir())) == before and stream.tap is None
+    assert len(ends) == 4 and all(end.closed for end in ends) and stream.tap is None
     clock[0] += timedelta(minutes=5)
     assert model.take() is None and model.failed == "process_not_started"
 

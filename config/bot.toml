@@ -1995,9 +1995,12 @@ socket_backlog = 4
 # Bytes one request may have: a grant (about 1 KB) and a sealed key (about 0.6 KB) with room; read by the credentials
 # worker.
 max_request_bytes = 8192
-# Folder of the sealed key files, one folder per environment in it (absolute, on the data disk, the worker's alone);
+# Folder of the sealed key files, one folder per environment in it (absolute, the worker's alone);
 # read and written by the credentials worker.
 store_dir = "/srv/tickr-keys/store"
+# Folder of the key states, one file per environment (absolute): written by the credentials worker, mounted read-only
+# into the containers of the api server and the bot; every credential_state_file lies in it; read by render-systemd.
+state_dir = "/srv/tickr-keys/state"
 # Folder in memory the active key is handed to the bot's start through (absolute; setgid, the bot's group, never
 # mounted into the API's container); written by the credentials worker, loaded by the container's start, and read by
 # runtime/key_change.py in the running bot and the watchdog (the generation's line only: which key a start would load).
@@ -2032,9 +2035,10 @@ trading_enabled = true
 requires_owner_authorization = false
 # Owner authorization file, relative to the repo root (empty = none); read by the trading gate.
 authorization_file = ""
-# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
-# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
-# file alone and no generation is checked; read by the trading gate.
+# State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
 # for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
@@ -2060,9 +2064,10 @@ trading_enabled = false
 requires_owner_authorization = true
 # Owner authorization file, relative to the repo root; created by the owner, never committed.
 authorization_file = "authorization/production.toml"
-# State file of broker keys entered on the site, written by the credentials worker (root) with the committed key
-# generation, owner, account digest and any pending change, relative to [run] data_dir; "" = keys come from the env
-# file alone and no generation is checked; read by the trading gate.
+# State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
 # for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,

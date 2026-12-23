@@ -110,8 +110,7 @@ class KeyWorker:
             self._unchanged(grant)
             chosen = self._book.select(grant.owner, self._environment, grant.attempt or "",
                                        handle, grant.generation, now)
-            generation = self._state.begin(
-                "connect" if grant.generation is None else "replace", grant.generation)
+            generation = self._state.begin(BrokerChangeKind.REPLACE, grant.generation, now)
             try:
                 self._store.put(generation, chosen.candidate, chosen.account_id,
                                 chosen.token)
@@ -122,7 +121,8 @@ class KeyWorker:
             if not stored:  # raised out here so the store's error, key and all, is not its context
                 self._state.settle()
                 raise EnrollmentRefused("the key could not be stored; the active key is unchanged")
-            return self._state.install(grant.owner, chosen.account_digest)
+            return self._state.install(grant.owner, chosen.account_digest,
+                                       chosen.candidate.last4, chosen.account_label)
 
     def remove(self, token: str, now: datetime) -> None:
         """Start removing the active key, and drop any key being checked. The pending
@@ -133,7 +133,7 @@ class KeyWorker:
             grant = self._grant(token, Action.REMOVE, now)
             if grant.generation is None or grant.mode is None:
                 raise EnrollmentRefused("no key is connected")
-            self._state.begin(REMOVALS[grant.mode], grant.generation)
+            self._state.begin(REMOVALS[grant.mode], grant.generation, now)
             for owner in self._rules.owners:
                 self._book.supersede(owner, self._environment)
             if grant.mode is RemoveMode.NOW:
