@@ -282,12 +282,25 @@ def test_the_live_feature_wait_stays_unmeasured_until_set():
 
 
 @pytest.mark.parametrize("key", ["live_table_workers", "tick_enter_symbols",
-                                 "history_step_seconds"])
+                                 "history_step_seconds", "backfill_workers",
+                                 "backfill_look_seconds"])
 @pytest.mark.parametrize("value", ["0", "-1"])
 def test_live_model_counts_and_paces_must_be_above_zero(tmp_path, key, value):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize("value", ["0", "-1"])
+def test_a_close_may_wait_for_no_history_but_not_a_negative_time(tmp_path, value):
+    text = re.sub(r"(?m)^backfill_wait_seconds = \S+", f"backfill_wait_seconds = {value}",
+                  BOT.read_text("utf-8"))
+    path = _copy(tmp_path, text)
+    if value == "0":
+        assert config.load(path).model.backfill_wait_seconds == 0
+    else:
+        with pytest.raises(config.ConfigError, match="backfill_wait_seconds"):
+            config.load(path)
 
 
 @pytest.mark.parametrize(("key", "value"), [

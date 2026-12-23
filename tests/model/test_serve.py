@@ -41,9 +41,10 @@ class Live:
         self.rows, self.refused = list(rows), refused or {}
         self.asked = []
         self.later = []
+        self.tended = 0
 
     def tend(self):
-        self.tended = True
+        self.tended += 1
 
     def mend(self):
         return True  # the stream never dropped
@@ -65,8 +66,10 @@ class Stream:
 
     def __init__(self, marks):
         self.marks, self.mark_ns, self.failed = list(marks), 0, None
+        self.waits = []
 
     def wait_mark(self, at_ns, timeout_seconds):
+        self.waits.append((at_ns, timeout_seconds))
         mark = self.marks.pop(0)
         if isinstance(mark, ModelRefused):
             self.failed = mark
@@ -97,6 +100,14 @@ def test_a_minute_closes_once_its_wait_passed_and_a_late_one_is_not_scored():
     sent = closes(live, Stream([MINUTE + wait - 1, MINUTE + wait, 3 * MINUTE + wait, 9 * MINUTE]))
     assert [m for m, _ in sent] == [0, 2, 3] == [m for m, _ in live.asked]
     assert sent[0][1]["A"].p == {"in": 0.5}
+
+
+def test_a_wake_that_closes_no_minute_still_tends_the_histories():
+    wait = 2 * 10**9
+    live, stream = Live(["A"]), Stream([0, MINUTE, MINUTE + wait])
+    assert len(closes(live, stream, end_minute=1)) == 1 == len(live.asked)
+    assert live.tended == 3
+    assert stream.waits == [(MINUTE + wait, float(CFG.model.history_step_seconds))] * 3
 
 
 def test_a_refused_symbol_has_its_cause_and_a_failed_stream_ends_the_day():

@@ -14,6 +14,7 @@ import sys
 import threading
 import urllib.error
 import urllib.parse
+from concurrent.futures import Future
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -761,6 +762,76 @@ def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness
 NO_BAR_1530 = ("T009", "T012", "T031")  # candidates earlier that day, without a bar at 15:30
 
 
+class Immediate:
+    """A pool whose work is done when `submit` returns: each close then finds what it asked for."""
+
+    def submit(self, fn, *args):
+        done = Future()
+        try:
+            done.set_result(fn(*args))
+        except ModelRefused as exc:
+            done.set_exception(exc)
+        return done
+
+
+def beside(h, ahead_ns=0):
+    """The harness's day with histories; the pages are stamped `ahead_ns` after the closes'
+    clock, as a wall clock that runs ahead of the bot's marks."""
+    lf = h.live
+    lf.backfill.clock = lambda: h.now + ahead_ns
+    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4, 0.01,
+                             clock=lf.clock)
+    lf.histories._pool = Immediate()
+    lf.patience = 0.0
+    return lf
+
+
+def _fetched(h, symbol):
+    return sum(urllib.parse.urlsplit(u).path.endswith(f"/{symbol}") for u in h.rest.requests)
+
+
+def test_a_history_that_ends_after_a_close_s_cutoff_is_fetched_once_and_served_later(world,
+                                                                                    harness):
+    h = harness(ticks_only=True)
+    lf = beside(h, ahead_ns=10 * MS)
+    first = _minute(LATE_START)
+    cohort = set(h.close(first).refused)
+    got = h.close(first + 1)  # the first rows came: fetched, and stamped after this cutoff
+    s = sorted(s for s in cohort & set(got.refused) if _fetched(h, s))[0]
+    assert got.refused[s] == live.Refusal("backfill_missing", "tick_no_initial_state")
+    h.close(first + 2)
+    assert s in h.entered()
+    h.close(first + 3)
+    assert _fetched(h, s) == 2 and not lf.broken  # trades and quotes, once; nothing came late
+
+
+def test_a_failed_history_refuses_its_symbol_at_that_close_and_is_asked_for_again(world, harness):
+    h = harness(ticks_only=True)
+    beside(h)
+    first = _minute(LATE_START)
+    seen = [set(world.table[world.table.m == first + k].sym) for k in range(4)]
+    s = sorted(set.intersection(*seen))[0]
+    h.close(first)
+    h.rest.fail = {s}
+    causes = [h.close(first + k).refused.get(s) for k in (1, 2, 3)]
+    assert causes[0] == live.Refusal("backfill_missing", "tick_backfill_incomplete")
+    assert s in h.entered() and _fetched(h, s) == 3  # the failed request, then both kinds
+    assert causes[-1] is None or causes[-1].cause == "rank_peer_refused"
+
+
+@pytest.mark.parametrize(("folders", "rank", "cause"), [
+    (False, 499, "follow_ahead_rank"), (True, 750, "histories_with_folders")])
+def test_histories_need_the_whole_lists_and_no_training_folders(world, harness, tmp_path, folders,
+                                                                rank, cause):
+    h = harness(ticks_only=True)
+    inputs_ = live.FolderInputs(world.prepared, PREPARED) if folders else None
+    with pytest.raises(ModelRefused, match=cause):
+        live.LiveFeatures(with_model(follow_ahead_rank=rank), world.context, world.state, None,
+                          h.bars, h.store, h.stream, h.live.backfill, inputs_,
+                          tmp_path / "other", histories=object())
+    assert not (tmp_path / "other").exists()
+
+
 class Heads:
     """A bundle's place: it keeps the rows it was asked to score."""
 
@@ -783,7 +854,7 @@ def _process(harness, held, first):
     lf = h.live
     lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream, set(h.w.bars.ticker))
     lf.clock = lambda: stream.mark_ns
-    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4,
+    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4, 0.01,
                              clock=lf.clock)
     lf.patience = 0.5
     entry, exits = Heads("enthit"), Heads("exdn")
