@@ -284,10 +284,10 @@ def _closing(step: contract.CloseStep, sold: str,
     entries until it ends."""
     stop = (POSITION.stop if since is not None
             else contract.Stop(contract.StopState.MISSING, None, None))
-    position = replace(POSITION, stop=stop)
+    left = POSITION.quantity - Decimal(sold)  # a position is what is left of it
+    position = replace(POSITION, stop=stop, quantity=left)
     st = status(position=position, positions=(position,))
     if step is contract.CloseStep.SELLING:
-        left = POSITION.quantity - Decimal(sold)
         cause = f"a close sells {left} of {left}; no stop while it works"
         params = {"selling": str(left), "expected": str(left)}
         st = replace(st, fences=(*st.fences, contract.Fence(
