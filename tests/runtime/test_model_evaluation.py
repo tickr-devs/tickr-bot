@@ -50,6 +50,7 @@ class Scores:
         self.minutes = []
         self.failed = None
         self.held = frozenset()
+        self.symbols = frozenset({"AAA"})
 
     def hold(self, symbols):
         self.held = symbols
@@ -83,13 +84,14 @@ class Rig:
         self.engine.recover()
         self.now = NOW
         self.dir = tmp_path / "decisions"
+        self.alerts: list[str] = []
         self.scores, self.market, self.inbox = Scores(), Market(), StreamInbox()
         desk = EntryDesk(self.engine, cfg, calendar=CALENDAR,
                          last_broker_read_at=lambda: self.now, log=DecisionLog(self.dir))
         self.evaluator = ModelEvaluator(
             self.engine, cfg, scores=self.scores,
             decider=lambda: ModelDecider(cfg.model, "e+x"), desk=desk, inbox=self.inbox,
-            calendar=CALENDAR, now=lambda: self.now)
+            calendar=CALENDAR, now=lambda: self.now, alert=self.alerts.append)
 
     def minute(self, bar_start=BAR, **scores):
         """A scored minute: symbol=(ENT, exdn); each symbol gets a quote of now."""
@@ -318,6 +320,24 @@ def test_one_symbols_error_and_a_failed_source_are_journaled_and_the_loop_goes_o
     rig.scores.failed = "live_state_lost"
     rig.tick()
     assert len(rig.store.journal(SCORES_FAILED)) == 2
+    assert len(rig.alerts) == 2 and "live_state_lost" in rig.alerts[0]
+    assert rig.market.model_symbols == {"AAA"}
+
+
+def test_the_last_minute_keeps_its_quotes_until_it_is_decided(tmp_path):
+    rig = Rig(tmp_path)
+    rig.minute(LOW=(0.3, 0.0), TOP=(0.9, 0.0))
+    rig.tick()  # TOP's order goes first; LOW waits for it
+    followed = rig.market.model_symbols
+    assert followed
+    rig.scores.symbols = frozenset()  # the day has ended
+    rig.tick()
+    assert rig.market.model_symbols == followed
+    rig.fill(rig.engine.trades()[0])
+    rig.tick()
+    rig.tick()
+    assert [t.symbol for t in rig.engine.trades()] == ["TOP", "LOW"]
+    assert rig.market.model_symbols == frozenset()
 
 
 def test_the_lists_go_on_once_a_minute(tmp_path):

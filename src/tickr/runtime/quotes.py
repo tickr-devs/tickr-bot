@@ -1,5 +1,6 @@
-"""The live quotes file: the newest valid L1 quote of every symbol on the bot's quote stream,
-written by a daemon thread for the API to serve at GET /quotes (docs/api.md). Display only.
+"""The live quotes file: the newest valid L1 quote of every symbol on the bot's quote stream (but
+those followed for the model alone), written by a daemon thread for the API to serve at
+GET /quotes (docs/api.md). Display only.
 
 The stream delivers quotes several times a second, the trading loop writes its status only once
 a pass (`[orders] detail_poll_seconds`), so the apps' prices go through this file instead: the
@@ -28,21 +29,22 @@ ZERO = 0
 
 
 class QuoteSource(Protocol):
-    def snapshot(self) -> dict[str, Quote]: ...
+    def snapshot(self) -> tuple[dict[str, Quote], frozenset[str]]: ...
 
     def connected_at(self) -> datetime | None: ...
 
 
 def quotes_document(quotes: dict[str, Quote], written_at: datetime,
-                    connected_at: datetime | None) -> api.QuotesV1:
+                    connected_at: datetime | None, unshown: frozenset[str]) -> api.QuotesV1:
     """Every valid quote (a bid above zero and not above the ask), by symbol; others are left
-    out, never shown as a price. `stream_received_at`: the newest receipt of any quote held
-    (valid or not), so the apps can tell the stream is still delivering; `stream_connected_at`:
-    when the transport last came up, so a quote received before a reconnect is not taken as
-    current."""
+    out, never shown as a price, and so are the `unshown` symbols, followed for the model alone.
+    `stream_received_at`: the newest receipt of any quote held (shown or not), so the apps can
+    tell the stream is still delivering; `stream_connected_at`: when the transport last came up,
+    so a quote received before a reconnect is not taken as current."""
     received = max((q.receipt_time for q in quotes.values()), default=None)
     rows = tuple(api.LiveQuote(q.symbol, q.bid, q.ask, q.provider_time, q.receipt_time)
-                 for _, q in sorted(quotes.items()) if ZERO < q.bid <= q.ask)
+                 for _, q in sorted(quotes.items())
+                 if ZERO < q.bid <= q.ask and q.symbol not in unshown)
     return api.QuotesV1(written_at=written_at, quotes=rows, stream_received_at=received,
                        stream_connected_at=connected_at)
 
@@ -82,8 +84,8 @@ class QuoteFile:
         """Write the file when a quote changed since the last write; True when it wrote. Called
         by the thread; tests call it directly. Never raises: a failure is kept for the loop."""
         try:
-            document = quotes_document(self._source.snapshot(), self._now(),
-                                       self._source.connected_at())
+            quotes, unshown = self._source.snapshot()
+            document = quotes_document(quotes, self._now(), self._source.connected_at(), unshown)
             written = (document.quotes, document.stream_received_at,
                        document.stream_connected_at)
             if written == self._written:

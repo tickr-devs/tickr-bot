@@ -83,6 +83,9 @@ class StreamInbox:
         self._events: deque[tuple[str, dict[str, Any]]] = deque()
         # When the transport last came up (connect or reconnect); None before the first.
         self._connected_at: datetime | None = None
+        # Symbols followed for the model alone, set by the loop: not in the apps' quotes file.
+        # A symbol is here before its first quote can come and until its last one is forgotten.
+        self.unshown: frozenset[str] = frozenset()
 
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
@@ -123,10 +126,11 @@ class StreamInbox:
         with self._lock:
             return self._latest.get(symbol)
 
-    def snapshot(self) -> dict[str, Quote]:
-        """A copy of the newest quote of every symbol (for the quotes file thread)."""
+    def snapshot(self) -> tuple[dict[str, Quote], frozenset[str]]:
+        """A copy of the newest quote of every symbol and, of the same moment, the symbols not to
+        show (for the quotes file thread)."""
         with self._lock:
-            return dict(self._latest)
+            return dict(self._latest), self.unshown
 
     def connected_at(self) -> datetime | None:
         """When the transport last came up: a quote received before it predates a gap in the
@@ -336,6 +340,10 @@ class MarketRuntime:
         self.watch: set[str] = set()  # the strategy's WATCH symbols, set by the service
         # Observers' WATCH and ENTER symbols, set by the service; lowest priority on the stream
         self.observer_watch: set[str] = set()
+        # The model's symbols of the day (runtime.model_evaluation): their quotes only, so one
+        # is there at the minute the model enters. Not captured, like a candidate's, and those
+        # followed for nothing else stay out of the apps' quotes file (`StreamInbox.unshown`).
+        self.model_symbols: frozenset[str] = frozenset()
         self.discovery: DiscoveryState | None = None
         self._refused_symbols = RefusedSymbols()  # unknown to a route, kept for the session
         self._checked_symbols = CheckedSymbols()  # last decided, read least recent first
@@ -470,15 +478,16 @@ class MarketRuntime:
     def _apply_subscriptions(self) -> None:
         """Quotes for the open positions, the working entries and the strategy's WATCH symbols
         (spec 6), the discovery candidates (so a quote is there the first minute the strategy
-        says ENTER) and the observers' symbols, in one subscribe of what is new and one
-        unsubscribe of what is no longer wanted. The stream has one connection for the whole
+        says ENTER), the model's and the observers' symbols, in one subscribe of what is new and
+        one unsubscribe of what is no longer wanted. The stream has one connection for the whole
         market (runtime.massive_market): following a symbol is bookkeeping, so no set is
         capped, paused or ordered. Only the position, entry and WATCH symbols' quotes are
         written to the capture (`captured_quotes`)."""
         essential = self._position_symbols() | self._entry_symbols() | self.watch
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
-        desired = essential | self._candidate_symbols() | self.observer_watch
+        shown = essential | self._candidate_symbols() | self.observer_watch
+        desired = shown | self.model_symbols
         removed = self.subscribed - desired
         if removed:
             try:
@@ -489,6 +498,7 @@ class MarketRuntime:
             for symbol in removed:
                 self.inbox.forget(symbol)
             self.subscribed -= removed
+        self.inbox.unshown = self.model_symbols - shown  # once the removed quotes are forgotten
         self._subscribe(desired - self.subscribed)
 
     def _sync_ticks(self) -> None:

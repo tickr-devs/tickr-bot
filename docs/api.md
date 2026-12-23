@@ -870,8 +870,8 @@ the apps ask whether the position was sold by hand and send `sold-by-hand` on a 
 
 `quotes` is the bot's `quotes-v1` file: `{written_at, quotes: [{symbol, bid, ask, quoted_at,
 received_at}]}`, every symbol on its quote stream (open positions, the strategy's WATCH
-symbols, candidates and observer symbols) whose newest quote is valid (a bid above zero and not
-above the ask), by symbol. `quoted_at` is the provider's time, `received_at` the bot's. A thread
+symbols, candidates and observer symbols; not those it follows for the model alone) whose newest
+quote is valid (a bid above zero and not above the ask), by symbol. `quoted_at` is the provider's time, `received_at` the bot's. A thread
 of its own looks at the stream every `[api] quotes_write_seconds` and rewrites the file (temp
 file + rename, like status) only when a quote changed or another arrived, so the trading loop never
 waits for it. `stream_received_at` (added after version 1 shipped; `null` before the first quote)
@@ -1529,7 +1529,8 @@ reads nothing for it.
   `cause` the loader's ModelRefused code, e.g. `bundle_file_sha256`) are reserved for when the
   bot records its loads; until then an enabled model is `state` null with `cause`
   `model_load_not_recorded`, because the API process never loads a bundle itself. Config load
-  refuses `enabled = true` today, so the API sends `off`. The model's live data feed is not
+  refuses `enabled = true` while a bundle, a level, the stop fraction or the measured wait is
+  empty or `live_marker_quote` is false. The model's live data feed is not
   part of this block yet: it comes as its own key once the feed is wired (R24).
 
 No part of this document is per user: a later bot or account identity is one more key.
@@ -2098,12 +2099,12 @@ Who made a decision, so a client can show a strategy and later the trained model
 trained bundle, backlog R26). It sits next to the strategy identity it comes from: GET /status
 top level (`status.decider`, who decides this run's entries) and each `trades_today[]` (who
 decided its entry; null with a null `strategy`, a manual trade), each `/decisions` row, each
-`/skipped` signal, and `/explain`. Today every decision is a strategy's, so it is always `kind`
-`strategy` with the `strategy` name and version beside it; it is built from them when the
-document is served, and `model` is never sent
-until the model decides and the decision records say so. GET /settings has it too (the active
-strategy's `[strategy]` name and version from its strategy.toml, read when the API starts), null
-with `decider_cause` `strategy_file_unreadable` when that file cannot be read. Added after
+`/skipped` signal, and `/explain`. It is built from the `strategy` name and version beside it when
+the document is served: `kind` is `model` when that name is `model-l1`, which only the model's
+decisions carry (its version is `<entry bundle>+<exit bundle>`), else `strategy`. GET /settings
+has it too, as the API loaded the config when it started: the model while `[model] enabled` is
+true, else the active strategy's `[strategy]` name and version from its strategy.toml, null with
+`decider_cause` `strategy_file_unreadable` when that file cannot be read. Added after
 version 1 shipped: a reader takes a document without it as null; the existing `strategy` keys
 stay. It is only in API responses, never in a file the bot writes: status.json has no `decider`
 (a reader from before it refuses unknown keys, and the watchdog takes an unreadable status file
@@ -2843,7 +2844,7 @@ apps can be built against them.
 The bot loop carries out neither: it refuses both as `not_for_bot`, never as another kind.
 
 `settings-v1.decider_trained_at` is when the deciding model bundle was trained; null for a
-strategy.
+strategy, and for the model until the bot records its loads.
 
 ## Bot side
 

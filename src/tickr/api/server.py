@@ -151,7 +151,7 @@ from tickr.runtime.push_tokens import (
     parse_kind,
     parse_registration,
 )
-from tickr.strategy.base import Role
+from tickr.strategy.base import MODEL_STRATEGY, Role
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 BUILD_DAY = "build-day"  # python -m tickr.api command: build one past day's answers and end
@@ -572,12 +572,14 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
 
 
 def shown_settings(cfg: Config) -> SettingsV1:
-    """The config numbers clients show, exactly as loaded, and the active strategy's identity
-    as its strategy.toml declares it (null with a cause code when that file is unreadable)."""
+    """The config numbers clients show, exactly as loaded, and who decides: the model, or the
+    active strategy as its strategy.toml declares it (null with a cause code when that file is
+    unreadable)."""
     risk, session = cfg.risk, cfg.session
     try:
-        decider, decider_cause = (contract.strategy_decider(
-            *read_identity(cfg.root, cfg.strategy.active)), None)
+        identity = ((MODEL_STRATEGY, cfg.model.version) if cfg.model.enabled
+                    else read_identity(cfg.root, cfg.strategy.active))
+        decider, decider_cause = contract.strategy_decider(*identity), None
     except ObserverError:
         decider, decider_cause = None, contract.DECIDER_UNREADABLE
     return SettingsV1(

@@ -257,17 +257,6 @@ def test_bundle_paths_stay_under_the_data_folder(key, value):
     assert exc.value.cause == "bundle_path_outside"
 
 
-def test_switching_the_model_on_is_refused_until_it_is_wired(tmp_path):
-    text = (ROOT / "config" / "bot.toml").read_text().replace(
-        "[model]\n", "[model]\n", 1)
-    text = text.replace("enabled = false\n# Folder of model bundles",
-                        "enabled = true\n# Folder of model bundles")
-    path = tmp_path / "bot.toml"
-    path.write_text(text)
-    with pytest.raises(config.ConfigError, match=r"\[model\] enabled"):
-        config.load(path, root=ROOT)
-
-
 def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp_path, rows):
     from tickr.observers.loader import read_values
 

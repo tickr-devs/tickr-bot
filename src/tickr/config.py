@@ -502,6 +502,11 @@ class ModelConfig:
     exit_level: str
     entry_stop_fraction: str
 
+    @property
+    def version(self) -> str:
+        """The version the model's decisions carry: both bundles' names."""
+        return f"{self.bundle}+{self.exit_bundle}"
+
 
 @dataclass(frozen=True)
 class SizingConfig:
@@ -956,6 +961,24 @@ def check_model_levels(model: ModelConfig) -> None:
             raise ConfigError(str(exc)) from None
 
 
+# What the model needs before it may decide; each is empty until it is chosen or measured.
+MODEL_NEEDS = ("bundle", "exit_bundle", *MODEL_LEVELS, *MODEL_FRACTIONS,
+               "live_wait_after_minute_seconds")
+
+
+def check_model_switch(model: ModelConfig) -> None:
+    """[model] enabled = true only with everything the model decides by: both bundles, its
+    levels, the measured wait, and the marker quote its tick features were compared with. Nothing
+    is decided by default."""
+    if not model.enabled:
+        return
+    missing = [key for key in MODEL_NEEDS if getattr(model, key) == ""]
+    if missing or not model.live_marker_quote:
+        raise ConfigError("[model] enabled cannot be true: " + ", ".join(
+            [f"{key} is empty" for key in missing]
+            + ([] if model.live_marker_quote else ["live_marker_quote is false"])))
+
+
 # The probe settings of each broker the code has an adapter for (`[brokers.<name>.probe]`).
 BROKER_PROBES: dict[str, type] = {"webull": WebullProbeConfig}
 
@@ -1261,10 +1284,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if built["observers"].history_sends_per_pass < 1:
         raise ConfigError("[observers] history_sends_per_pass must be at least 1")
     model: ModelConfig = built["model"]
-    if model.enabled:
-        raise ConfigError("[model] enabled must stay false: the trained model is not wired into "
-                          "the trading loop yet (the bundle loader and the shared feature code "
-                          "are; the live data feed and the decision path follow)")
     if model.tick_groups < 1:
         raise ConfigError("[model] tick_groups must be at least 1")
     if model.live_wait_after_minute_seconds != "" and live_wait_seconds(model) is None:
@@ -1283,7 +1302,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
                           "relay_mark_seconds above 0")
     check_model_levels(model)
-    check_sizing(built["confidence_sizing"], built["risk"], model)
+    check_model_switch(model)
+    check_sizing(built["confidence_sizing"])
     parity: ParityConfig = built["parity"]
     if (min(parity.disk_reserve_gb, parity.memory_reserve_gb, parity.duckdb_memory_gb,
             parity.probe_rows) < 1 or parity.disk_poll_seconds <= 0):
@@ -1543,17 +1563,12 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     )
 
 
-def check_sizing(sizing: SizingConfig, risk: RiskConfig, model: ModelConfig) -> None:
-    """Size by confidence (backlog R30): refuse ON unless its inputs and bounds are sound. While
-    it is off the bounds are not read. The cap is `[risk] position_notional_cap_usd`, not a copy."""
-    if not sizing.by_confidence:
-        return
-    if not model.enabled:
-        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the model probability "
-                          "is not available ([model] enabled is false)")
-    if not 0 < sizing.min_usd <= sizing.max_usd <= risk.position_notional_cap_usd:
-        raise ConfigError("[confidence_sizing] min_usd and max_usd must satisfy "
-                          "0 < min_usd <= max_usd <= [risk] position_notional_cap_usd")
+def check_sizing(sizing: SizingConfig) -> None:
+    """Size by confidence (backlog R30): refused until the order path sizes by it, never accepted
+    and ignored. Its bounds are `risk.confidence_sizing`'s to check."""
+    if sizing.by_confidence:
+        raise ConfigError("[confidence_sizing] by_confidence cannot be on: the order path does "
+                          "not size by the model's probability yet")
 
 
 def check_offsite_alarm(offsite: OffsiteAlarmConfig) -> None:

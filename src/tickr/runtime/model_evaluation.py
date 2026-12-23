@@ -1,9 +1,10 @@
 """The trained model's decisions in the trading loop: scores of a closed minute in, the entry desk
 out.
 
-Not wired: `[model] enabled` is refused true, and `tickr run` builds the active strategy's
-`runtime.evaluation.Evaluator`. `ModelEvaluator` has the same face for the loop (`tick`, `desk`,
-`watch`, `contexts`, `evaluated_at`), so one of the two decides a run, never both.
+`tickr run` builds it while `[model] enabled` is true (`runtime.model_start`), else the active
+strategy's `runtime.evaluation.Evaluator`. `ModelEvaluator` has the same face for the loop
+(`tick`, `desk`, `watch`, `contexts`, `evaluated_at`), so one of the two decides a run, never
+both.
 
 The scores are computed elsewhere, off the loop, and only taken here (`ScoreSource.take` never
 waits). Each pass, while the loop may run strategy work (runtime/protection.py):
@@ -24,8 +25,11 @@ waits). Each pass, while the loop may run strategy work (runtime/protection.py):
 - A day's crossings are journaled before their decision is acted on and read back at a restart,
   so a symbol never enters a second time in one day because the bot started again.
 - An exception in one symbol's decision is journaled (`strategy-error`) and the next goes on; a
-  source that failed is journaled once with its cause (`model-scores-failed`) and gives no more
-  scores that day: no entries, and positions stay under their stops and the flatten.
+  source that failed is journaled once with its cause (`model-scores-failed`), told to the owner
+  (`alert`) and gives no more scores that day: no entries, and positions stay under their stops
+  and the flatten.
+- An entry needs the symbol's quote at its first crossing, so the loop follows the
+  quotes of every symbol the source computes on, from the moment it takes the symbol up.
 
 The loop's lists and the discovery go on as they do beside a strategy (they feed the apps), and
 decide nothing here. Observers get no contexts: they read bars the model path does not build."""
@@ -79,6 +83,11 @@ class ScoreSource(Protocol):
     @property
     def failed(self) -> str | None: ...
 
+    @property
+    def symbols(self) -> frozenset[str]:
+        """The day's symbols it computes on: a score comes only after the symbol is here."""
+        ...
+
     def take(self) -> ScoredMinute | None:
         """The oldest scored minute not taken yet, or None. Never waits."""
         ...
@@ -98,13 +107,20 @@ class _Minute:
     counts: collections.Counter[str] = field(default_factory=collections.Counter)
 
 
+class ModelCandidates(CandidateSource, Protocol):
+    """What the model's evaluation needs of `runtime.market.MarketRuntime`."""
+
+    model_symbols: frozenset[str]
+
+
 class ModelEvaluator:
     """See the module docstring. `decider` makes the decider of one trading day."""
 
     def __init__(self, engine: Engine, config: Config, *,
                  scores: ScoreSource, decider: Callable[[], ModelDecider], desk: EntryDesk,
                  inbox: StreamInbox, calendar: SessionCalendar,
-                 now: Callable[[], datetime]) -> None:
+                 now: Callable[[], datetime],
+                 alert: Callable[[str], None] = lambda text: None) -> None:
         self.engine = engine
         self.config = config
         self.scores = scores
@@ -112,6 +128,7 @@ class ModelEvaluator:
         self.inbox = inbox
         self.calendar = calendar
         self.now = now
+        self.alert = alert
         self.watch: set[str] = set()  # none: the score source follows its own symbols
         self.contexts: list[ObserverFeed] = []  # none: module text
         self.evaluated_at: datetime | None = None
@@ -128,14 +145,18 @@ class ModelEvaluator:
 
     # --- the loop's pass --------------------------------------------------------------------
 
-    def tick(self, market: CandidateSource) -> None:
+    def tick(self, market: ModelCandidates) -> None:
         now = self.now()
         self.evaluated_at = now
         self._lists(market, now)
         self.scores.hold(frozenset(open_positions(self.engine)))
+        symbols = self.scores.symbols
+        if symbols or self._minute is None:  # the last minute still needs its quotes
+            market.model_symbols = symbols
         failed = self.scores.failed
         if failed is not None and failed != self._failed:
             self._journal(SCORES_FAILED, {"cause": failed})
+            self.alert(f"the model gives no scores today, no entries: {failed}")
         self._failed = failed
         while True:
             if self._minute is None:

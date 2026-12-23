@@ -125,17 +125,24 @@ class SettingsVersionError(ObserverError):
 
 def with_settings_version(loaded: LoadedStrategy, compute: Callable[[], SettingsVersion],
                           store: Store | None = None) -> LoadedStrategy:
-    """`loaded` with the settings version `compute` gives, recorded in `store` when given.
+    """`loaded` with the settings version `compute` gives (`settings_version_recorded`)."""
+    return replace(loaded, settings_version=settings_version_recorded(loaded.folder, compute,
+                                                                      store))
+
+
+def settings_version_recorded(name: str, compute: Callable[[], SettingsVersion],
+                              store: Store | None = None) -> str:
+    """The settings version `compute` gives for `name`, recorded in `store` when given.
     SettingsVersionError when it cannot be computed or conflicts with its record."""
     try:
         version = compute()
         if store is not None:
             store.record_settings_version(version.value, version.contents)
     except SettingsVersionRefused as exc:
-        raise SettingsVersionError(loaded.folder, exc.cause, exc.detail) from exc
+        raise SettingsVersionError(name, exc.cause, exc.detail) from exc
     except SettingsVersionConflict as exc:
-        raise SettingsVersionError(loaded.folder, CONFLICT, str(exc)) from exc
-    return replace(loaded, settings_version=version.value)
+        raise SettingsVersionError(name, CONFLICT, str(exc)) from exc
+    return version.value
 
 
 def check_history(loaded: LoadedStrategy, history_sessions: int) -> None:

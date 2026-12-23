@@ -383,6 +383,48 @@ def test_observer_symbols_follow_the_observers_with_no_cap(tmp_path):
     assert rig.source.subscribed == {"WAT", "AAA"}
 
 
+def test_the_models_symbols_have_quotes_and_no_capture(tmp_path):
+    rig = tiered(tmp_path)
+    rig.market.watch, rig.market.model_symbols = {"WAT"}, frozenset({"AAA", "MOD"})
+    rig.market.tick()
+    assert rig.source.subscribed == {"WAT", "AAA", "MOD"}
+    assert "MOD" not in rig.market.ticked
+    assert rig.market.inbox.unshown == {"AAA", "MOD"} - rig.market._candidate_symbols()
+    rig.market.watch = {"WAT", "MOD"}  # followed for more than the model: the apps see it
+    rig.market.tick()
+    assert "MOD" not in rig.market.inbox.unshown
+    rig.market.watch = {"WAT"}
+    rig.market.model_symbols = frozenset()  # the day is over
+    rig.market.tick()
+    assert rig.source.subscribed == {"WAT", "AAA"}
+
+
+def test_a_models_symbol_is_hidden_from_before_its_first_quote_until_its_last_is_forgotten(
+        tmp_path, monkeypatch):
+    """The quotes file's thread may look at any moment of the loop's pass."""
+    rig = tiered(tmp_path)
+    inbox = rig.market.inbox
+    looks = []
+
+    def look(name, real):
+        def call(*args):
+            looks.append((name, args[0] if name == "forget" else sorted(args[0]),
+                          "MOD" in inbox.unshown))
+            return real(*args)
+        return call
+
+    monkeypatch.setattr(rig.source, "subscribe", look("subscribe", rig.source.subscribe))
+    monkeypatch.setattr(rig.source, "unsubscribe", look("unsubscribe", rig.source.unsubscribe))
+    monkeypatch.setattr(inbox, "forget", look("forget", inbox.forget))
+    rig.market.model_symbols = frozenset({"MOD"})
+    rig.market.tick()
+    rig.market.model_symbols = frozenset()
+    rig.market.tick()
+    assert looks == [("subscribe", ["AAA", "MOD"], True), ("unsubscribe", ["MOD"], True),
+                     ("forget", "MOD", True)]
+    assert inbox.unshown == frozenset()
+
+
 def test_observer_symbols_still_change_while_a_position_is_open(tmp_path):
     rig = tiered(tmp_path)
     rig.market.bind()

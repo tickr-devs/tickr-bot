@@ -1126,8 +1126,10 @@ backtest_excursion_edges_r = [0, 0.5, 1, 2, 3]
 
 [model]
 # Trained model switch (backlog R24..R26): true = the trained model decides entries; false = it is not loaded and the
-# active strategy above decides as before. Must stay false until the live feed and the decision path are merged (config
-# load refuses true until then); read by config.load and tickr.model.bundle.
+# active strategy above decides as before. config.load refuses true while a bundle, a level, the stop fraction or the
+# measured wait below is empty or live_marker_quote is false. While true the observer strategies do not run; entries
+# outside the regular session also need "model-l1" in [strategy] extended_hours_strategies. Read by config.load,
+# tickr.cli and runtime.
 enabled = false
 # Folder of model bundles, relative to [run] data_dir; one subfolder <name>-<version> per bundle with manifest.json and
 # one LightGBM file per head (docs: tickr.model.bundle); read by tickr.model.bundle.
@@ -1210,9 +1212,8 @@ entry_stop_fraction = ""
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from
 # min_usd (probability 0) to max_usd (probability 1), never above [risk] position_notional_cap_usd; false = every
-# position is sized as before. Shipped off and not wired into the order path yet. Config load refuses true unless the
-# model probability is available ([model] enabled), 0 < min_usd <= max_usd and max_usd <= the position cap. Read by
-# config.load and tickr.risk.confidence_sizing.
+# position is sized as before. Not wired into the order path yet, so config load refuses true. Read by
+# config.load.
 by_confidence = false
 # Smallest position size in USD, at probability 0. The owner picks it (0 = not chosen); unused while by_confidence is
 # false. Read by config.load and tickr.research.__main__ (sizing what-if default).

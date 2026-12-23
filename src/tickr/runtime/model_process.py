@@ -1,7 +1,8 @@
 """The bot's side of the model's process: one child a trading day, its scores for the loop.
 
-Not wired: `[model] enabled` is refused true. `ModelProcess` is the `ScoreSource` of
-`runtime.model_evaluation.ModelEvaluator`, which asks it once a pass; nothing here waits.
+`runtime.model_start` builds it while `[model] enabled` is true. `ModelProcess` is the
+`ScoreSource` of `runtime.model_evaluation.ModelEvaluator`, which asks it once a pass; nothing
+here waits.
 
 - `[model] process_lead_minutes` before 04:00 New York of a trading day it starts the day's child
   (`tickr.model.serve`) and attaches the relay to the bot's Massive stream (`tickr.model.relay`).
@@ -58,6 +59,8 @@ class _Day:
                    cfg.massive.files_secret_variable}
         self.day = day
         self.failed: str | None = None  # set once, by the reader, when the day's answers ended
+        self.ended = False  # set after `failed`, by the reader: no further minute comes
+        self.symbols: frozenset[str] = frozenset()  # what the child asked for so far
         self.minutes: collections.deque[ScoredMinute] = collections.deque()
         inbox, self._messages = Pipe(duplex=False)
         self._answers, outbox = Pipe(duplex=False)
@@ -101,6 +104,7 @@ class _Day:
             cause = ANSWER_UNREADABLE
         finally:
             self.failed = cause
+            self.ended = True
             self.stop(0)
             self.process.wait()  # killed or ending by itself: nothing of it stays behind
 
@@ -110,6 +114,7 @@ class _Day:
         while True:
             kind, *rest = self._answers.recv()
             if kind == serve.FOLLOW:
+                self.symbols |= frozenset(rest[0])  # one writer: this thread
                 self.relay.follow(rest[0])
             elif kind == serve.SCORES:
                 start_ns, scores, seconds = rest
@@ -151,6 +156,13 @@ class ModelProcess:
         if self._day is None:
             return self._refused
         return self._day.failed
+
+    @property
+    def symbols(self) -> frozenset[str]:
+        """What the loop follows quotes of: none once the day has ended and its last minute is
+        taken, for no score can come."""
+        day = self._day
+        return frozenset() if day is None or (day.ended and not day.minutes) else day.symbols
 
     def take(self) -> ScoredMinute | None:
         self._follow_clock()

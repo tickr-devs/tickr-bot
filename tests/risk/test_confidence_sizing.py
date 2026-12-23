@@ -49,46 +49,22 @@ def test_shipped_config_is_off():
     assert (sizing.by_confidence, sizing.min_usd, sizing.max_usd) == (False, 0, 0)
 
 
-def _load_with(tmp_path, sizing: str, model_enabled: bool = False):
+def _load_with(tmp_path, sizing: str):
     (tmp_path / "config").mkdir()
     text = BOT.read_text("utf-8")
     for line in sizing.splitlines():
         key = line.split(" = ")[0]
         text, count = re.subn(rf"^{key} = .*$", line, text, flags=re.M)
         assert count == 1
-    assert "enabled = false" in text
-    if model_enabled:
-        text = text.replace("enabled = false", "enabled = true", 1)
     target = tmp_path / "config" / "bot.toml"
     target.write_text(text, "utf-8")
     shutil.copytree(ROOT / "config" / "calendar", tmp_path / "config" / "calendar")
     return config.load(target, root=tmp_path)
 
 
-def test_on_is_refused_without_the_probability(tmp_path):
-    with pytest.raises(config.ConfigError, match="probability is not available"):
+def test_on_is_refused_while_no_order_is_sized_by_it(tmp_path):
+    with pytest.raises(config.ConfigError, match="does not size by"):
         _load_with(tmp_path, "by_confidence = true\nmin_usd = 100\nmax_usd = 500")
-
-
-@pytest.mark.parametrize("bounds", ["min_usd = 100\nmax_usd = 5000", "min_usd = 600\nmax_usd = 500",
-                                    "min_usd = 0\nmax_usd = 500"])
-def test_bad_bounds_are_refused_when_on(tmp_path, bounds):
-    # The model switch itself is refused today, so the bounds check is exercised directly.
-    cfg = config.load(BOT)
-    from dataclasses import replace
-    sizing = replace(cfg.confidence_sizing, by_confidence=True)
-    low, high = (D(x.split("=")[1]) for x in bounds.splitlines())
-    with pytest.raises(config.ConfigError, match="min_usd and max_usd"):
-        config.check_sizing(replace(sizing, min_usd=low, max_usd=high), cfg.risk,
-                            replace(cfg.model, enabled=True))
-
-
-def test_sound_bounds_pass_the_check():
-    from dataclasses import replace
-    cfg = config.load(BOT)
-    config.check_sizing(
-        replace(cfg.confidence_sizing, by_confidence=True, min_usd=D(200), max_usd=CAP),
-        cfg.risk, replace(cfg.model, enabled=True))
 
 
 def test_bounds_are_unused_while_off(tmp_path):

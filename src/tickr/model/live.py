@@ -1,7 +1,7 @@
 """Live layer-1 features: at the end of each minute m, the feature rows of the cohort.
 
-Prep only: the model stays off and nothing here reaches the order path. No bot loop calls this
-module; a test harness (tests/model/test_live.py) or a later runner drives `LiveFeatures.close`.
+Driven by the day's scoring process (`tickr.model.serve`) and by tests/model/test_live.py; the
+bot's own loop never calls it.
 
 It composes the pieces that already exist, each the training's own code or its file format,
 in the live date context of the day (`full.LiveContext`, built by the caller from the bot's
