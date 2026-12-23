@@ -265,7 +265,9 @@ It writes:
   `TICKR_DATA_HOST`, `TICKR_AUTH_SYNC_HOST` and `TICKR_AUTH_SYNC_MOUNT` (tickr-auth's snapshot
   socket folder, `[api] auth_sync_host_dir`, mounted read-only into the API at the folder of
   `[api] auth_sync_socket`; the host folder is tickr-infra's, 2750 tickr-auth with this account's
-  group, and must exist before the API starts) and `TICKR_IMAGE` (below).
+  group, and must exist before the API starts), the credentials worker's folders and key file
+  (`TICKR_KEYS_*`, `TICKR_KEY_FILES`, `TICKR_KEY_NAMES`, `[broker_keys]`, docs/broker-keys.md "On the server") and
+  `TICKR_IMAGE` (below).
 - `ports.env`: `TICKR_API_PORT` and `TICKR_API_REMOTE_PORT` from `[api] port` and `remote_port`.
   Install it at `/srv/tickr/etc/ports.env`.
 
@@ -332,13 +334,20 @@ refuses (exit 1, nothing changed), in this order:
   `bot.toml` the image's code rejects), or the rendered `limits.env` does not name the release
   image. render-systemd runs with no network; `bot.toml` and `compose.yaml` are mounted
   read-only, and only a scratch folder owned by the image's user is writable.
+- `keys-folder-unsafe`: only when an environment takes its broker key from the site
+  (`TICKR_KEY_FILES` in the rendered `limits.env` is not empty): the credentials worker's `state`,
+  `socket`, `handover` or `report` folder is missing or has another owner, group or mode than the
+  table in docs/broker-keys.md "On the server". Nothing is fixed here: `tickr-keys-setup`
+  (tickr-infra) sets them.
 - unless `python -m tickr.runtime require-flat` passes, run in the release image with
   `docker run --rm --pull never --network host`, the image's own entrypoint (it sources the env
   file), `bot.toml` and the env file mounted read-only and the data folder read-write, the same
   mounts and network as the jobs: a fresh read-only broker read (the one `release` uses) shows no
   position and no open order, and the database has no open trade (opened read-only). The data
   folder is not mounted read-only because the broker's token folder is in it (the SDK may
-  refresh the token) and SQLite needs the WAL's shared-memory file.
+  refresh the token) and SQLite needs the WAL's shared-memory file. With a broker key from the
+  site it also gets `TICKR_KEY_FILES` and `TICKR_KEY_NAMES`, and the `handover` and `state`
+  folders read-only.
 - while a bot restart or start request is waiting in `DATA/control` (its path unit would
   restart or start the bot the moment it starts: read the request, remove it, deploy again).
 - when the rendered start request is not in the restart request's folder (render-systemd

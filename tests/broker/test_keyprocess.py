@@ -43,7 +43,8 @@ def config(tmp_path, monkeypatch):
     made = replace(
         shipped, root=tmp_path, broker_keys=keys, run=replace(shipped.run, data_dir="data"),
         environments={"paper": replace(shipped.environments[name],
-                                       credential_state_file="keys.json")},
+                                       credential_state_file=str(
+                                           tmp_path / "data" / "keys.json"))},
         webull_connections={"paper": shipped.webull_connections[name]})
     pem = WORKER.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                serialization.NoEncryption())
@@ -123,10 +124,10 @@ def test_a_key_is_handed_over_before_it_is_committed_and_settled_by_the_bot(conf
         link.account_variable: "ACC-0001-4821", link.access_token_variable: "TOKEN-1",
         env.generation_variable: "1"}
     desk.round(NOW)
-    assert state.read().pending == "connect"  # no bot has shown anything
+    assert state.read().pending == "replace"  # no bot has shown anything
     _bot(config, 1, 1, account_read=False)
     desk.round(NOW)
-    assert state.read().pending == "connect"  # it runs the key but has not read the account
+    assert state.read().pending == "replace"  # it runs the key but has not read the account
     _bot(config, 1, 1)
     desk.round(NOW)
     assert (state.read().generation, state.read().pending) == (1, None)

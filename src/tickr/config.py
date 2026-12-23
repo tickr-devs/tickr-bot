@@ -717,6 +717,7 @@ class BrokerKeysConfig:
     socket_backlog: int
     max_request_bytes: int
     store_dir: str
+    state_dir: str
     handover_dir: str
     report_dir: str
     loop_seconds: int
@@ -738,8 +739,8 @@ class EnvironmentConfig:
     requires_owner_authorization: bool
     authorization_file: str
     # Broker keys entered on the site (docs/api.md "Broker keys"): the state file the credentials
-    # worker writes, relative to [run] data_dir; "" = the keys come from the env file alone and
-    # no generation is checked.
+    # worker writes, an absolute path directly in [broker_keys] state_dir; "" = the keys come
+    # from the env file alone and no generation is checked.
     credential_state_file: str
     # Name of the env variable holding the credential generation this process was started with
     # (a counter, not a credential); read by the trading gate when credential_state_file is set.
@@ -1068,13 +1069,25 @@ def check_broker_keys(keys: BrokerKeysConfig) -> None:
         raise ConfigError("[broker_keys] report_max_age_seconds must be above loop_seconds")
     if keys.reader_uid < 1:
         raise ConfigError("[broker_keys] reader_uid must be an account other than root")
-    for name in ("socket_dir", "store_dir", "handover_dir", "report_dir"):
+    for name in ("socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir"):
         if not Path(getattr(keys, name)).is_absolute():
             raise ConfigError(f"[broker_keys] {name} must be an absolute path")
     variables = (keys.private_key_variable, keys.data_key_variable, keys.digest_key_variable)
     if not all(variables) or len(set(variables)) != len(variables):
         raise ConfigError("[broker_keys] private_key_variable, data_key_variable and "
                           "digest_key_variable must be three different names")
+
+
+def check_key_states(environments: Mapping[str, EnvironmentConfig], keys: BrokerKeysConfig) -> None:
+    """Refuse a key state outside the one folder the worker writes and the containers mount, or
+    one file for two environments."""
+    states = [Path(env.credential_state_file) for env in environments.values()
+              if env.credential_state_file]
+    if any(s.parent != Path(keys.state_dir) or s.name == ".." for s in states):
+        raise ConfigError("[environments.*] credential_state_file must be a file directly in "
+                          "[broker_keys] state_dir, an absolute path")
+    if len(set(states)) != len(states):
+        raise ConfigError("[environments.*] credential_state_file names one file twice")
 
 
 EXTENDED_SESSIONS = ("premarket", "postmarket")
@@ -1245,6 +1258,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         # (the bot's start too).
         raise ConfigError("[runtime] api_memory_limit_mb must be above 0")
     check_broker_keys(built["broker_keys"])
+    check_key_states(environments, built["broker_keys"])
     md: MarketDataConfig = built["market_data"]
     if md.stream_ticks_buffer < 1:
         raise ConfigError("[market_data] stream_ticks_buffer must be at least 1")
@@ -1725,6 +1739,14 @@ def _authorization_valid(config: Config, env: EnvironmentConfig,
     return GateResult(True, "owner authorization valid")
 
 
+def key_variables(config: Config, environment: str) -> tuple[str, str, str, str, str]:
+    """The NAMES of the variables one environment's broker key is read from: app key, app secret,
+    account, access token, generation."""
+    conn = config.webull_connections[environment]
+    return (conn.app_key_variable, conn.app_secret_variable, conn.account_variable,
+            conn.access_token_variable, config.environments[environment].generation_variable)
+
+
 def credential_variables(config: Config) -> frozenset[str]:
     """The NAMES of every environment variable the configuration says holds a credential or a
     private detail (rule 4): processes that need none of them are started without them."""
@@ -1780,7 +1802,8 @@ def trading_gate(config: Config, *, protective: bool = False) -> GateResult:
 
 CREDENTIAL_STATE_FORMAT = 1  # layout version of the credentials worker's state file
 CREDENTIAL_STATE_KEYS = frozenset({"format", "environment", "owner", "generation",
-                                   "issued", "account_digest", "pending"})
+                                   "issued", "account_digest", "key_last4", "account_label",
+                                   "pending", "changing_since"})
 ACCOUNT_DIGEST = re.compile(r"^[0-9a-f]{64}$")  # HMAC-SHA256, hex (broker/enrollment.py)
 
 
@@ -1797,7 +1820,7 @@ def credential_state(config: Config, env: EnvironmentConfig) -> CredentialState 
     """The committed key, or the closed gate that says why entries cannot use it: the file is
     missing or malformed, a change is pending, no key is connected, or this process runs another
     generation than the committed one (a restart is pending). Never guessed."""
-    path = config.root / config.run.data_dir / env.credential_state_file
+    path = Path(env.credential_state_file)
     try:
         record = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
@@ -1846,8 +1869,7 @@ def _protective_key(config: Config, env: EnvironmentConfig) -> int | None:
     if not (running.isascii() and running.isdigit()) or int(running) == 0:
         return None
     try:
-        record = json.loads(
-            (config.root / config.run.data_dir / env.credential_state_file).read_text("utf-8"))
+        record = json.loads(Path(env.credential_state_file).read_text("utf-8"))
     except (OSError, UnicodeDecodeError, ValueError):
         return int(running)
     if isinstance(record, dict) and (record.get("generation") == 0

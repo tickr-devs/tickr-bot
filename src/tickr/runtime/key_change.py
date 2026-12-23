@@ -47,7 +47,7 @@ def running_generation(config: Config) -> int:
 
 def state_number(config: Config, name: str) -> int | None:
     """`generation` or `issued` of the key state; None when it cannot be read."""
-    path = config.root / config.run.data_dir / config.environment.credential_state_file
+    path = Path(config.environment.credential_state_file)
     try:
         value = json.loads(path.read_text("utf-8"))[name]
     except (OSError, ValueError, TypeError, KeyError):

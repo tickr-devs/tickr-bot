@@ -68,7 +68,7 @@ key at the broker.
 
 ## The stored keys
 
-`broker/keystore.py` keeps one file per generation in a folder on the data disk that only the
+`broker/keystore.py` keeps one file per generation in a folder on the server's disk that only the
 worker's account can enter. A file holds the key pair,
 its account id and the approved access token (null where the broker checks none). Each file is
 sealed with AES-256-GCM for its environment and
@@ -129,14 +129,17 @@ Webull renewed later is kept and a token of an older key is not.
 ## The key state
 
 `credential_state_file` says which key is active; `config.credential_state` reads it before every
-entry and `broker/keystate.py` is what writes it. No key and no account id is in it.
+entry and `broker/keystate.py` is what writes it. Of the key and the account it holds only what
+may be shown.
 
 | Field | Meaning |
 |---|---|
 | `generation` | The active key's number; 0 when none is connected. The bot trades only if it was started with the same number. |
 | `issued` | The highest number ever given out. Every change takes a new one when it starts, so the number of a removed key or of a failed change is never used again. |
 | `owner`, `account_digest` | Who entered the key and which account it is for; null without a key. |
+| `key_last4`, `account_label` | What `GET /broker` shows of the key: its last characters and the masked account; null without a key. |
 | `pending` | The change under way. While it is set, no entry is sent. |
+| `changing_since` | When that change began; null without one. |
 
 While entries are closed, sells, stop moves and cancels still pass on the key the bot was started
 with (`trading_gate(protective=True)`), so an open position keeps its stop and its exit. That ends
@@ -147,8 +150,30 @@ the owner authorization file, that file must name the generation the bot runs.
 A worker that stops halfway leaves `pending` set, so entries stay closed until the change is
 settled.
 
+## On the server
+
+`ops/keys/compose.yaml` runs the worker from the bot's release image as a compose project of its
+own (`tickr-keys`), under the account `tickr-keys`, with a read-only root and no capabilities.
+Stopped, it leaves the bot trading on its key; only a change waits. `ops/keys/smoke.sh` starts it
+that way in CI. The folders have the same path on the host and in every container:
+
+| Folder | Owner, group, mode | Seen by |
+|---|---|---|
+| `/srv/tickr-keys/store` | `tickr-keys`, 0700 | the worker |
+| `/srv/tickr-keys/state` | `tickr-keys`, 0755 | the worker writes; API, bot, watchdog, start checks read |
+| `/run/tickr-keys/socket` | `tickr-keys`, the bot's group, 2750 | the worker writes; API reads |
+| `/run/tickr-keys/handover` | `tickr-keys`, the bot's group, 2750 | the worker writes; bot, watchdog, start checks read |
+| `/run/tickr-keys/report` | the bot's account, 0755 | the bot writes; the worker and the watchdog read |
+
+The API runs under the bot's account, so what it may not see is what its container does not mount.
+The account, the folders, the secret and the refusal of instance metadata are tickr-infra's.
+`render-systemd` writes the folders into `limits.env`. While no environment names a
+`credential_state_file`, a missing folder stops nothing: Docker makes it, owned by root. So
+tickr-infra's `tickr-keys-setup` sets the owner and mode of folders that are already there too.
+Once an environment names one, a container refuses to start without them and `deploy-server.sh`
+refuses folders that differ from this table (`keys-folder-unsafe`).
+
 ## Not yet done
 
-The worker's account, container and secrets on the server, the API's relay on the page's live socket, pending changes in
-`GET /broker`, and the page itself. Before any of it is
-switched on, the whole path gets a security review of its own.
+The server's side in tickr-infra, the API's relay on the page's live socket, and the page itself.
+Before any of it is switched on, the whole path gets a security review of its own.

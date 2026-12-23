@@ -93,6 +93,14 @@ def test_pending_then_approved_then_select_hands_out_one_activation():
         b.book.select(OWNER, ENV, view.attempt_id, handle, None, T0 + timedelta(seconds=21))
 
 
+def test_the_activation_shows_the_account_that_was_chosen():
+    for index, shown in enumerate(["••••4821", "••••5562"]):
+        b = Book(approved(CASH, MARGIN, SECOND))
+        view = b.book.create(OWNER, ENV, KEY, T0)
+        act = b.book.select(OWNER, ENV, view.attempt_id, view.choices[index].handle, None, T0)
+        assert act.account_label == shown
+
+
 def test_not_approved_in_time_expires_and_drops_the_key():
     b = Book(FakeValidator([TokenState.PENDING]))
     view = b.book.create(OWNER, ENV, KEY, T0)

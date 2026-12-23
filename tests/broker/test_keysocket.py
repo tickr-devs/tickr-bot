@@ -110,7 +110,7 @@ def test_a_read_tells_what_a_lost_answer_said(server, desk):
     server.store.fails = False
     stored = choose(offered())
     assert (stored["attempt"]["state"], stored["generation"], stored["pending"]) \
-        == ("selected", 2, "connect")
+        == ("selected", 2, "replace")
     assert server.worker.adopted(2)
 
     for mode, generation in (("when_flat", 2), ("now", None)):
