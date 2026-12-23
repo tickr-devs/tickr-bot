@@ -711,6 +711,7 @@ class LiveConfig:
     absent_after_request_times: int
     environment_file: str
     follow_seconds: int
+    confirm_seconds: int
 
 
 @dataclass(frozen=True)
@@ -1530,7 +1531,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None,
         if not PLAIN_FILE.match(getattr(live, key)):
             raise ConfigError(f"[live] {key} must be one plain file name in the data folder")
     for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times",
-                "follow_seconds"):
+                "follow_seconds", "confirm_seconds"):
         if getattr(live, key) < 1:
             raise ConfigError(f"[live] {key} must be at least 1")
     built["run"] = replace(built["run"], environment=environment or environment_in_use(
@@ -1762,6 +1763,7 @@ class ConfigDigests:
     fixed: str
     # The money limits (settings_schema `money_limit`) in force: what live trading is on with.
     limits: str
+    limit_values: Mapping[str, str]  # those limits, as the digest reads them
 
 
 def config_digests(config: Config) -> ConfigDigests:
@@ -1771,8 +1773,9 @@ def config_digests(config: Config) -> ConfigDigests:
         fixed, limits = _config_values(config.text, config.root / config.api.settings_schema_file)
         # The values in force, not the text's: a running bot adopts a tightened limit
         # (runtime/liveprotection.py).
-        return ConfigDigests(fixed, _values_digest(
-            {key: getattr(config.risk, key.removeprefix(RISK_PREFIX)) for key in limits}))
+        values = {key: getattr(config.risk, key.removeprefix(RISK_PREFIX)) for key in limits}
+        return ConfigDigests(fixed, _values_digest(values),
+                             {key: str(value) for key, value in values.items()})
     except (OSError, ValueError) as exc:
         raise SchemaUnreadable(f"settings schema unreadable: {type(exc).__name__}") from exc
 

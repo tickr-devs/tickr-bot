@@ -4,14 +4,14 @@
 owner authorization, and the admission fence that every broker send of that environment passes.
 The Webull adapter passes every trading request of such an environment through it
 (`live/fence.py`), after `trading_gate()`, which stays the first barrier (CLAUDE.md rule 5).
-Nothing can turn the switch on yet (see "Not yet done"), so today it refuses every send there.
+The apps turn it on and off through the API (`api/livetrading.py`).
 
 ## States
 
 | State | Meaning |
 |---|---|
 | `off` | No opening send. Before Live was ever on, nothing at all. Afterwards a fill that arrived late still gets its stop and its close: reducing sends are admitted as in `winding_down`. |
-| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest), authorization revision and the session's security version. |
+| `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest, and the next day's when it was confirmed ahead), authorization revision and the session's security version. |
 | `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. The owner may also confirm again before that, under the same account and key, which turns it back `on`. |
 
 Off is never a blind stop: positions keep their broker stops and are closed by the engine's
@@ -21,16 +21,16 @@ normal exit rules, on the account they were opened on.
 
 1. `issue` creates an intent for one session: it binds the environment, the authority, the
    switch revision it expects, the owner, the session family and its security version. A newer
-   intent voids older open ones. Issuing needs the switch `off`, or
-   `winding_down` on the same owner, account and key, no pending authority change, the
-   session's account to be the owner, and a security version at or above that account's floor.
+   intent voids older open ones. Issuing needs the switch `off`,
+   `winding_down` on the same owner, account and key, or `on` with changed limits to confirm; it
+   also needs no pending authority change, the session's account to be the owner, and a security version at or above that account's floor.
 2. The client confirms the exact bytes of `Intent.message()` (ASCII lines, prefix
    `tickr-live-on/v2`). A native app signs them with its step-up key (ECDSA P-256 over one
    SHA-256 pass); the site presents a fresh user-verified passkey proof from tickr-auth whose
    binding is `base64url(SHA-256(message))` without padding. A fixed vector in
    `tests/live/test_control.py` pins the bytes.
 3. `commit_native` / `commit_web` check the proof, spend it once, and check that nothing changed
-   since issue: the switch state and revision, the authority, the session epoch, the security
+   since issue: the switch state and revision, the authority, the sign-in, the security
    version and its floor. Any change voids the intent; it is never re-created. Success turns the
    switch `on` and stores a receipt the owner can read back.
 
@@ -42,7 +42,7 @@ cancel the owner's pending confirmation.
 | Event | Effect |
 |---|---|
 | Off from any client | Voids open intents (also while already off, so a confirmation on its way lands on a closed intent, after a restart too). `on` becomes `winding_down`. |
-| Logout or session change | Voids that session's intents. An active switch stays as it is. |
+| Logout or a new sign-in | Its intents can no longer be confirmed: a confirmation counts only from the sign-in that asked. An active switch stays as it is. |
 | Raised security floor | Voids intents below it; a switch armed below it goes `winding_down`. Older or repeated floor notices change nothing. |
 | Staged or changed authority | Blocks issuing and committing; a switch armed under another authority or other money limits (`settings_schema` `money_limit`) goes `winding_down` within one loop pass of the bot, or at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
 
@@ -77,7 +77,7 @@ they are and the exposure is reported, never managed from another account.
 
 ## Refusal codes
 
-`tickr.live.control.Cause`: `live_not_off`, `authority_pending`, `not_the_owner`,
+`tickr.live.control.Cause`: `live_not_off`, `live_still_ending`, `authority_pending`, `not_the_owner`,
 `session_revoked`, `intent_unknown`, `intent_closed`, `intent_expired`, `intent_stale`,
 `proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `admissions_unresolved`.
 
@@ -143,8 +143,7 @@ the authority.
 
 ## Not yet done
 
-Importing session floors from tickr-auth, config keys for intent lifetime and proof retention, the
-API routes, and:
-
+- The step-up key is trusted from the signed-in app: nothing proves yet that it lives in the
+  Secure Enclave (App Attest, `docs/backlog.md` M8).
 - **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
   it and has a path to act.

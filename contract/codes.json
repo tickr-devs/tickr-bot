@@ -940,6 +940,18 @@
   "compare_same_version": [
    []
   ],
+  "confirmation_late": [
+   []
+  ],
+  "confirmation_stale": [
+   []
+  ],
+  "confirmation_unknown": [
+   []
+  ],
+  "confirmation_used": [
+   []
+  ],
   "database_unreadable": [
    [
     "error"
@@ -1036,6 +1048,15 @@
    [
     "detail"
    ]
+  ],
+  "live_already_on": [
+   []
+  ],
+  "live_still_ending": [
+   []
+  ],
+  "live_switch_unreadable": [
+   []
   ],
   "lock_held": [
    [
@@ -1526,6 +1547,9 @@
    [
     "time"
    ]
+  ],
+  "sign_in_too_old": [
+   []
   ],
   "simulation_failed": [
    [

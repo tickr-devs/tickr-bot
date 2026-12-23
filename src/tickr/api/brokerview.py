@@ -23,8 +23,10 @@ from tickr.api.contract import (
     BrokerKeyState,
     BrokerKeyV1,
     BrokerV1,
+    LiveState,
     parse_time,
 )
+from tickr.api.livetrading import LiveTrading, View
 from tickr.broker.keystate import KeyState, KeyStateRefused, Record
 
 
@@ -37,6 +39,22 @@ def without_bot(states: Mapping[str, Path], real_money: Collection[str]) -> Brok
         off = False if name in real_money else None
         rows.append(BrokerEnvironmentV1(name, name in real_money, None, None, off, off))
     return with_entered_keys(BrokerV1(tuple(rows)), states)
+
+
+def with_live(shown: BrokerV1, switch: LiveTrading | None) -> BrokerV1:
+    """`shown` with where the live trading switch stands (api/livetrading.py), which the API
+    knows also while no bot runs. Raises like `LiveTrading.view`."""
+    if switch is None:
+        return shown
+    return replace(shown, environments=tuple(
+        _with_view(row, switch.view(row.environment))
+        if row.environment in switch.environments else row for row in shown.environments))
+
+
+def _with_view(row: BrokerEnvironmentV1, view: View) -> BrokerEnvironmentV1:
+    return replace(row, live_ready=view.ready, live_state=view.state,
+                   live_on=view.state in (LiveState.ON, LiveState.LIMITS_CHANGED),
+                   limits_to_confirm=view.limits_to_confirm)
 
 
 def with_entered_keys(written: BrokerV1, states: Mapping[str, Path]) -> BrokerV1:

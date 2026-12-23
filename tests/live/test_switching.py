@@ -16,6 +16,7 @@ from tickr.config import GateResult
 from tickr.engine.core import Engine
 from tickr.live import authorize, control
 from tickr.live.control import State, Winding
+from tickr.live.environments import open_store
 from tickr.runtime import live_switch
 from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.restartrequest import request_path
@@ -52,7 +53,7 @@ class Bot:
 @pytest.fixture
 def sender(repo):  # noqa: F811
     authorize.write(authorize.draft(repo, repo.environment_name, NOW))
-    return Sender(repo, live_switch.open_store(repo))
+    return Sender(repo, open_store(repo))
 
 
 @pytest.fixture
