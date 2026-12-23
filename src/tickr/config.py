@@ -267,11 +267,6 @@ class BrokerProfileConfig:
     replaces_stops: bool
 
 
-# [api] system_services values: the machine services GET /system can report (docs/api.md).
-SYSTEM_SERVICES_MAC = "mac"
-SYSTEM_SERVICES = (SYSTEM_SERVICES_MAC, "none")
-
-
 @dataclass(frozen=True)
 class ApiConfig:
     host: str
@@ -399,10 +394,6 @@ class ApiConfig:
     lab_replay_outside_session_only: bool
     trade_whatif_outside_session_only: bool
     next_session_search_days: int
-    system_services: str
-    sleep_check_command: tuple[str, ...]
-    sleep_check_timeout_seconds: Decimal
-    system_restart_rows: int
     training_progress_file: str
     settled_cache_dir: str
     settled_memory_days: int
@@ -1414,16 +1405,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "reconcile_interval_seconds (the account file is written per reconcile)")
     if built["api"].next_session_search_days < 1:
         raise ConfigError("[api] next_session_search_days must be at least 1 (tomorrow)")
-    system = built["api"]
-    if system.system_services not in SYSTEM_SERVICES:
-        raise ConfigError("[api] system_services must be one of "
-                          + ", ".join(SYSTEM_SERVICES))
-    if system.system_services == SYSTEM_SERVICES_MAC and not system.sleep_check_command:
-        raise ConfigError("[api] sleep_check_command must name a command when "
-                          'system_services = "mac"')
-    if system.sleep_check_timeout_seconds <= 0 or system.system_restart_rows < 1:
-        raise ConfigError("[api] sleep_check_timeout_seconds must be above 0 and "
-                          "system_restart_rows at least 1")
     if built["massive"].profile_unknown_refresh_seconds < 0:
         raise ConfigError("[massive] profile_unknown_refresh_seconds must not be negative")
     chart: ChartConfig = built["chart"]

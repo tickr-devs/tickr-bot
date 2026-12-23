@@ -265,8 +265,6 @@ def _watchdog(cfg, day: str, running: bool = True) -> None:
 @pytest.mark.parametrize(("day", "state"), [(None, FAIL), ("2026-11-13", UNKNOWN),
                                             (T0.date().isoformat(), PASS)])
 def test_unattended_safeguard_is_the_watchdog_started_today(cfg, day, state):
-    # The shipped config is the server's, without host services: the journal answers there too.
-    assert cfg.api.system_services != config.SYSTEM_SERVICES_MAC
     if day is not None:
         _watchdog(cfg, day)
     check = _check(_doc(cfg), ReadinessCode.UNATTENDED_SAFEGUARD)

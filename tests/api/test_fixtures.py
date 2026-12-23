@@ -693,7 +693,7 @@ def documents() -> dict[str, object]:
             day_boundary=contract.DayBoundaryV1(contract.DayBoundaryKind.CLOSES,
                                                 datetime(2027, 1, 1, 1, 0, tzinfo=UTC))),
         # The System card at 10:00 New York on a Monday: link fresh, the morning check passed,
-        # the wide model training, the watchdog started with two restarts on record.
+        # the wide model training.
         "system-v1": contract.SystemV1(
             T0, BotState.RUNNING, False,
             contract.BrokerLinkV1(T0 - timedelta(seconds=4), Decimal("30"), Decimal("90"),
@@ -708,19 +708,10 @@ def documents() -> dict[str, object]:
                     contract.PreflightCheckV1("token", True, None))), None,
             contract.TrainingV1("wide model", contract.TrainingState.RUNNING, 130, 209,
                                 T0 - timedelta(hours=9), T0 - timedelta(minutes=2), None), None,
-            contract.HostV1("mac", contract.WatchdogV1(
-                DAY, None, None, None, (
-                    contract.WatchdogRestartV1(T0 - timedelta(days=4, hours=-10, minutes=20),
-                                               contract.RestartOutcome.STARTED, False, 1, None),
-                    contract.WatchdogRestartV1(T0 - timedelta(days=10),
-                                               contract.RestartOutcome.REFUSED, False, None,
-                                               "stop marker stopped-by-operator.json exists; "
-                                               "the watchdog never starts a bot the operator "
-                                               "stopped")), 2, None),
-                contract.SleepV1(contract.SleepState.HELD, 2, None)), None,
+            None, "no machine services on this host",
             model=contract.ModelV1(False, None, contract.ModelState.OFF, None)),
         # Before the open with problems: no broker read in 2 minutes, the token needed
-        # confirmation, no training job, the watchdog's restart command failed once.
+        # confirmation, no training job.
         "system-v1.attention": contract.SystemV1(
             T0, BotState.RUNNING, False,
             contract.BrokerLinkV1(T0 - timedelta(seconds=134), Decimal("30"), Decimal("90"),
@@ -732,20 +723,15 @@ def documents() -> dict[str, object]:
                     contract.PreflightCheckV1("config", True, None),
                     contract.PreflightCheckV1("token", False, "token-unusable"))), None,
             None, "no training job is reporting",
-            contract.HostV1("mac", contract.WatchdogV1(
-                None, T0 - timedelta(days=3), True, False, (
-                    contract.WatchdogRestartV1(T0 - timedelta(days=3, minutes=15),
-                                               contract.RestartOutcome.FAILED, True, 1,
-                                               "restart command exited 113"),), 1, None),
-                contract.SleepV1(contract.SleepState.NOT_HELD, 0, None)), None,
+            None, "no machine services on this host",
             model=contract.ModelV1(False, "l1-2026-12-01a", contract.ModelState.OFF, None)),
-        # A server without the Mac's services, before any preflight record or status file.
+        # A server before any preflight record or status file.
         "system-v1.server": contract.SystemV1(
             T0, None, False,
             contract.BrokerLinkV1(None, Decimal("30"), Decimal("90"), contract.LinkState.UNKNOWN,
                                   None, "the bot has not written a status file"),
             None, "no preflight recorded yet", None, "no training job is reporting",
-            None, "no machine services on this host ([api] system_services = none)",
+            None, "no machine services on this host",
             # [model] enabled is refused by config load today; were it on, the API would not
             # know the bot's load: null with its cause.
             model=contract.ModelV1(True, None, None, contract.MODEL_LOAD_NOT_RECORDED)),

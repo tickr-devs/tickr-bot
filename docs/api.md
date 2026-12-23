@@ -674,10 +674,7 @@ performance `<name>_cause`. Codes (params in braces; wire times become `HH:MM` N
   `nightly_stopped_before_open`, and any other as `nightly_refused` {detail} (the whole text);
 - the System card: `no_broker_read`, `no_preflight_record`, `preflight_record_unreadable`
   {error}, `no_training_job`, `training_progress_unreadable` {error}, `no_host_services`,
-  `watchdog_journal_unreadable` {error}, `sleep_check_failed` {error}, `sleep_check_exited`
-  {code}; the watchdog's restart causes `restart_command_exited` {code},
-  `restart_command_failed` {error}, `restart_refused_operator_stop` (any other is
-  `unrecognized`: show the text);
+  `watchdog_journal_unreadable` {error} (the readiness check);
 - the bot's status and account files: `no_status_file`, `status_file_invalid` {detail},
   `status_from_future`, `account_file_invalid` {detail}, `past_day_reconciliation`,
   `past_day_status`, `broker_read_other_day` {day}, `status_other_day` {day};
@@ -1492,8 +1489,7 @@ reads and writes nothing for it.
 ### GET /system (read-only)
 
 The apps' System card. Code: `src/tickr/api/system.py`. Nothing is written for it and the bot
-reads nothing for it. Portable parts come first, which any machine running the bot has; the
-machine's own services follow under `host`, so a bot on a server keeps the rest of the card.
+reads nothing for it.
 
 - `bot_state`, `status_stale`: as in GET /jobs.
 - `broker_link`: the bot's last successful broker read (`status.freshness.last_broker_read_at`)
@@ -1524,23 +1520,8 @@ machine's own services follow under `host`, so a bot on a server keeps the rest 
   <ISO time with offset>, "cause": <text when failed, else null>}`, `done` at most `total`.
   `job` is shown as written. Null with `training_cause` when no job writes it, or it is out of
   shape (refused, never guessed).
-- `host`: the machine's own services, `[api] system_services`. `"none"`: null with `host_cause`.
-  `"mac"` (`kind`), from launchd's jobs:
-  - `watchdog`: from its journal (`[runtime] watchdog_journal_file`). `started_day`: the New
-    York date of its latest start (compare with today and the launchd time in GET /jobs);
-    `last_check_at`, `last_check_read` (the broker read worked) and `last_check_flat` (nothing
-    open, null when the read failed) of its latest broker check after the flatten time.
-    `restarts`: its attempts to start a down bot job, newest first, at most `[api]
-    system_restart_rows` of `restart_count`: `outcome` `started`, `failed` (the command failed)
-    or `refused` (it would not start it, e.g. the operator stopped the bot), `early` (the
-    restart for an entry resting while the bot was down), `open_trades` (null on a refusal),
-    `cause`. A journal that cannot be read gives `cause` with no rows.
-  - `sleep`: the no-sleep hold the bot and watchdog jobs each keep with caffeinate while they
-    run. `[api] sleep_check_command` (`pmset -g assertions`) is run with `[api]
-    sleep_check_timeout_seconds`; `holds` counts caffeinate processes holding
-    PreventUserIdleSystemSleep or PreventSystemSleep (`held` or `not_held`; nothing else of the
-    output is kept). `unknown` with `cause` when the command fails. A hold is expected while
-    the bot runs.
+- `host`: always null, with `host_cause` `no_host_services`: the keys stay because apps of this
+  version require them.
 - `model` (added after version 1 shipped; null from an older API): the trained model.
   `enabled` is `[model] enabled` and `bundle` `[model] bundle` (null when none is chosen), as
   the API loaded them. `state`: `off` while `enabled` is false (nothing is loaded, the strategy
