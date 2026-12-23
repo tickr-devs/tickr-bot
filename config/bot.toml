@@ -640,9 +640,10 @@ remote_auth_trusted_proxy = "127.0.0.1"
 # reach); a judgment between lockout and noise, flagged for the owner's review; read by the api server.
 remote_auth_window_seconds = 600
 # Failed device-token checks per client address per remote_auth_window_seconds before the address is refused 429
-# auth_rate_limited, count. The owner never types a token; a correct device fails only in the race where it is re-paired
-# while its reads are in flight with the old token, at most one per polling loop of the iOS app (about 10), so 10
-# failures never lock out a device that then uses its new token. Flagged for review; read by the api server.
+# auth_rate_limited (a request with a paired device's own token is still served from it: api/authlimit.py), count. The
+# owner never types a token; a correct device fails only in the race where it is re-paired while its reads are in flight
+# with the old token, at most one per polling loop of the iOS app (about 10). That race can block its address, but the
+# device is served there all the same once it uses its new token. Flagged for review; read by the api server.
 remote_auth_failures = 10
 # Sliding window of the POST /pair budget, seconds: at least remote_pairing_code_ttl_seconds (checked at start), so one
 # code's whole life is inside one window and each address gets at most remote_pair_failures guesses at any code; read

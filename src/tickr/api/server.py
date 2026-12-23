@@ -1555,14 +1555,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def _admit(self, kind: str) -> authlimit.Refused | None:
         """Reserve one `kind` check for this request's client address (None), or the refusal to
-        answer with `_refuse` before any credential is looked at. The caller holds `pair_lock`
-        (checks are one at a time) and settles every admission with `_settle`."""
+        answer with `_refuse`. A pairing code or grant is then never looked at; a device's own
+        token is, and only one that matches a device is served all the same. The caller holds
+        `pair_lock` (checks are one at a time) and settles every admission with `_settle`."""
         refused = self.server.auth_limits[kind].acquire(self._client)
         self.server.auth_table_full(kind, refused is not None and refused.table_full)
         return refused
 
     def _refuse(self, kind: str, refused: authlimit.Refused) -> None:
-        """429 `auth_rate_limited` with Retry-After: names no credential and tests none."""
+        """429 `auth_rate_limited` with Retry-After: names no credential."""
         cause = ("too many addresses failed authentication recently" if refused.table_full
                  else f"too many failed {kind} checks from this address")
         self._error("auth_rate_limited", f"{cause}; retry after {refused.retry_after} s",
@@ -1594,20 +1595,22 @@ class Handler(BaseHTTPRequestHandler):
         header = self.headers.get("Authorization") or ""
         with self.server.pair_lock, _pairing_lock(settings):
             refused = self._admit(TOKEN_ROUTE_KIND)
-            if refused is None:
-                paired: tuple[devices.Device, ...] | Exception = ()
-                device = None
-                ended: str | None = None
-                try:
-                    paired, device = self._match_device(header)
-                    if device is not None and device.session is not None:
-                        ended = revocation.refused(
-                            device.session, revocation.load(settings.revocation_path))
-                except revocation.FloorFileError as exc:
-                    paired = exc
-                finally:  # every answer below for a readable list without a match is a 401
+            paired: tuple[devices.Device, ...] | Exception = ()
+            device = None
+            ended: str | None = None
+            try:
+                paired, device = self._match_device(header)
+                if device is not None and device.session is not None:
+                    ended = revocation.refused(
+                        device.session, revocation.load(settings.revocation_path))
+            except revocation.FloorFileError as exc:
+                paired = exc
+            finally:  # every answer below for a readable list without a match is a 401
+                if refused is None:
                     self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None)
-        if refused is not None:
+        # A paired device is served from a blocked address too: many phones share one carrier
+        # address, and a stranger's failures behind it must not lock the owner's device out.
+        if refused is not None and device is None:
             self._refuse(TOKEN_ROUTE_KIND, refused)
             return False
         if not isinstance(paired, tuple):
@@ -1715,25 +1718,25 @@ class Handler(BaseHTTPRequestHandler):
         now = self.server.clock()
         with self.server.pair_lock, _pairing_lock(settings):
             refused = self._admit(TOKEN_ROUTE_KIND)
-            if refused is None:
-                paired: tuple[devices.Device, ...] | Exception = ()
-                device = None
-                ended: str | None = None
-                try:
-                    paired, device = self._match_device(f"{BEARER}{secret}" if secret else "")
-                    if device is not None and not websession.is_web(device):
-                        device = None  # an app's token is never a cookie
-                    if device is not None and device.session is not None:
-                        ended = revocation.refused(
-                            device.session, revocation.load(settings.revocation_path))
-                except revocation.FloorFileError as exc:
-                    paired = exc
-                finally:
-                    # Only a cookie that matches nothing is a failed credential: a signed-out tab
-                    # (no cookie) never spends the address budget the apps' tokens share.
+            paired: tuple[devices.Device, ...] | Exception = ()
+            device = None
+            ended: str | None = None
+            try:
+                paired, device = self._match_device(f"{BEARER}{secret}" if secret else "")
+                if device is not None and not websession.is_web(device):
+                    device = None  # an app's token is never a cookie
+                if device is not None and device.session is not None:
+                    ended = revocation.refused(
+                        device.session, revocation.load(settings.revocation_path))
+            except revocation.FloorFileError as exc:
+                paired = exc
+            finally:
+                # Only a cookie that matches nothing is a failed credential: a signed-out tab
+                # (no cookie) never spends the address budget the apps' tokens share.
+                if refused is None:
                     self._settle(TOKEN_ROUTE_KIND, isinstance(paired, tuple) and device is None
                                  and secret is not None)
-        if refused is not None:
+        if refused is not None and device is None:  # a known browser is served, as in _authorized
             self._refuse(TOKEN_ROUTE_KIND, refused)
             return False
         if not isinstance(paired, tuple):
@@ -2634,7 +2637,8 @@ class Handler(BaseHTTPRequestHandler):
         token: a signed-in device's live refresh token buys a new pair, 200 session-v1; the
         presented token is retired in the same write. A retired token presented again signs the
         device out (a copy may exist) and raises `device-session`. Every refusal is a 401 counted
-        against the POST /pair budget; neither token is ever logged or echoed."""
+        against the POST /pair budget; an address over it is refused 429 unless the token names a
+        sign-in here. Neither token is ever logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
@@ -2652,11 +2656,25 @@ class Handler(BaseHTTPRequestHandler):
                     issued, step_up_key = self._refresh_locked(body["refresh_token"])
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
+            elif self._names_sign_in(body["refresh_token"]):
+                # A sign-in's token is no guess (its family is random): it gets the same answer from
+                # a blocked address, so a used one signs the device out there too.
+                refused = None
+                issued, step_up_key = self._refresh_locked(body["refresh_token"])
         if refused is not None:
             self._refuse(PAIR_ROUTE_KIND, refused)
             return
         if issued is not None:
             self._json(200, self._session_answer(issued, step_up_key))
+
+    def _names_sign_in(self, presented: str) -> bool:
+        """Whether the refresh token `presented` names a sign-in of the device list; False when
+        the list cannot be read. The caller holds the pairing locks."""
+        try:
+            sessions.signed_in(load_devices(self.server.settings), presented)
+        except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
+            return False
+        return True
 
     def _refresh_locked(self, presented: str) -> tuple[sessions.Issued | None, bool]:
         """`_refresh` under the pairing locks: the new pair and whether the device keeps a

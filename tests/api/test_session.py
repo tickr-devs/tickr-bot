@@ -282,6 +282,53 @@ def test_failed_refreshes_count_against_the_pair_budget(settings, serve):
     token = doc(sign_in(server)[1])["refresh_token"]
     assert refresh(server, "nodot")[0].status == 401
     assert refresh(server, "nodot")[0].status == 401
+    assert refresh(server, "nodot")[0].status == 429
+    resp, payload = refresh(server, token)  # the signed-in device behind it still renews
+    assert resp.status == 200, payload
+    assert remote(server, "GET", "/status",
+                  token=doc(payload)["access_token"])[0].status == 404  # authorized; no status file
+
+
+def test_a_used_refresh_token_from_a_blocked_address_signs_the_device_out(settings, serve, alerts):
+    server = serve(replace(settings, pair_failures=1))
+    used = doc(sign_in(server)[1])["refresh_token"]
+    assert refresh(server, used)[0].status == 200
+    assert refresh(server, "nodot")[0].status == 401  # starts the block
+    assert refresh(server, "nodot")[0].status == 429
+    resp, payload = refresh(server, used)
+    assert resp.status == 401 and "used already" in doc(payload)["cause"]
+    assert devices.parse(settings.devices_path.read_text("utf-8")) == ()
+    assert [text for _, text in alerts.shown if "already used came back" in text]
+    assert refresh(server, used)[0].status == 429  # it names no sign-in now: a guess again
+
+
+def test_a_blocked_address_with_the_token_of_an_expired_sign_in_signs_it_out(settings, serve,
+                                                                           alerts):
+    server = serve(replace(settings, pair_failures=1))
+    token = doc(sign_in(server)[1])["refresh_token"]
+    server.clock.now += timedelta(seconds=settings.session_lifetimes.refresh_seconds)
+    assert refresh(server, "nodot")[0].status == 401
+    resp, payload = refresh(server, token)
+    assert resp.status == 401 and "expired" in doc(payload)["cause"]
+    assert devices.parse(settings.devices_path.read_text("utf-8")) == ()
+    assert "its sign-in expired" in alerts.shown[-1][1]
+
+
+@pytest.mark.parametrize("tail", ["", "."])
+def test_a_blocked_address_with_only_a_sign_ins_family_is_a_guess(settings, serve, tail):
+    server = serve(replace(settings, pair_failures=1))
+    sign_in(server)
+    before = settings.devices_path.read_text("utf-8")
+    assert refresh(server, "nodot")[0].status == 401
+    assert refresh(server, stored_family(settings) + tail)[0].status == 429
+    assert settings.devices_path.read_text("utf-8") == before
+
+
+def test_a_blocked_address_still_refuses_an_unreadable_device_list(settings, serve):
+    server = serve(replace(settings, pair_failures=1))
+    token = doc(sign_in(server)[1])["refresh_token"]
+    assert refresh(server, "nodot")[0].status == 401
+    settings.devices_path.write_text("{", "utf-8")
     assert refresh(server, token)[0].status == 429
 
 
