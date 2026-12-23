@@ -83,6 +83,8 @@ class StreamInbox:
         self._events: deque[tuple[str, dict[str, Any]]] = deque()
         # When the transport last came up (connect or reconnect); None before the first.
         self._connected_at: datetime | None = None
+        # Symbols followed for the model alone, set by the loop: not in the apps' quotes file.
+        self.unshown: frozenset[str] = frozenset()
 
     def on_quote(self, quote: Quote) -> None:
         with self._lock:
@@ -337,7 +339,8 @@ class MarketRuntime:
         # Observers' WATCH and ENTER symbols, set by the service; lowest priority on the stream
         self.observer_watch: set[str] = set()
         # The model's symbols of the day (runtime.model_evaluation): their quotes only, so one
-        # is there at the minute the model enters; not captured, like a candidate's.
+        # is there at the minute the model enters. Not captured, like a candidate's, and those
+        # followed for nothing else stay out of the apps' quotes file (`StreamInbox.unshown`).
         self.model_symbols: frozenset[str] = frozenset()
         self.discovery: DiscoveryState | None = None
         self._refused_symbols = RefusedSymbols()  # unknown to a route, kept for the session
@@ -481,8 +484,9 @@ class MarketRuntime:
         essential = self._position_symbols() | self._entry_symbols() | self.watch
         if self.captured_quotes is not None:
             self.captured_quotes.symbols = frozenset(essential)
-        desired = (essential | self._candidate_symbols() | self.observer_watch
-                   | self.model_symbols)
+        shown = essential | self._candidate_symbols() | self.observer_watch
+        self.inbox.unshown = self.model_symbols - shown
+        desired = shown | self.model_symbols
         removed = self.subscribed - desired
         if removed:
             try:

@@ -67,6 +67,8 @@ def test_the_day_s_child_starts_before_the_open_and_its_scores_reach_the_loop(ma
     model.hold(frozenset({"MSFT"}))
     clock[0] = START
     assert model.take() is None and stream.tap is not None
+    until(lambda: model._day.ended)
+    assert model.symbols == {"AAPL"}  # its last minutes still wait for the loop
     first = until(model.take)
     assert first.bar_start == OPEN and first.seconds == 0.25
     assert first.scores == {"MSFT": Score("MSFT", 0, {"in": 0.5})}  # the held symbols crossed
@@ -76,6 +78,7 @@ def test_the_day_s_child_starts_before_the_open_and_its_scores_reach_the_loop(ma
     until(lambda: process.poll() is not None and stream.tap is None)
     clock[0] = OPEN + timedelta(hours=1)
     assert model.failed is None and model.take() is None  # the day ended as it should
+    assert model.symbols == frozenset()  # nothing is followed until the next day
     clock[0] = START + timedelta(days=1)
     model.take()
     assert model._day.process is not process and model._day.process.poll() is None
@@ -89,6 +92,18 @@ def test_the_child_s_wishes_are_followed_on_the_bot_s_stream(make):
     process = model._day.process
     model.close(5)
     until(lambda: process.poll() is not None and not stream.tapped and stream.tap is None)
+    assert model.symbols == frozenset()
+
+
+def test_after_a_failure_no_quote_is_followed_for_the_model(make):
+    model, _, _ = make("stays")
+    model.take()
+    until(lambda: model.symbols == {"AAPL"})
+    model._day.process.kill()
+    until(lambda: model.failed)
+    until(lambda: model._day.ended)
+    while model.take() is not None:
+        pass
     assert model.symbols == frozenset()
 
 

@@ -1235,9 +1235,8 @@ entry_stop_fraction = ""
 [confidence_sizing]
 # Size by model confidence (backlog R30): true = a position's USD size scales linearly with the model's probability from
 # min_usd (probability 0) to max_usd (probability 1), never above [risk] position_notional_cap_usd; false = every
-# position is sized as before. Shipped off and not wired into the order path yet. Config load refuses true unless the
-# model probability is available ([model] enabled), 0 < min_usd <= max_usd and max_usd <= the position cap. Read by
-# config.load and tickr.risk.confidence_sizing.
+# position is sized as before. Not wired into the order path yet, so config load refuses true. Read by
+# config.load.
 by_confidence = false
 # Smallest position size in USD, at probability 0. The owner picks it (0 = not chosen); unused while by_confidence is
 # false. Read by config.load and tickr.research.__main__ (sizing what-if default).
