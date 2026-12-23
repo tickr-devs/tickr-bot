@@ -372,6 +372,7 @@ A request runs through the same handler code as over HTTP, with the socket's dev
 validation, same documents, same Idempotency-Key memory (a repeated key on an inbox command gets
 the first answer; the other writes have no remembered answer and are never re-sent on their own).
 Reads run on `live_read_workers` threads of the socket, so a command never waits behind a read;
+a step of a broker key change, which waits for another process, runs on a thread of its own;
 the watches of `live_fast_watch_paths` build on `live_fast_read_workers` threads of their own, so a
 slow read (a past day built for the first time) never holds back the status and the quotes.
 
@@ -2829,7 +2830,8 @@ built against them.
   `503`: no answer. The page never sends the same request again, because its grant is spent: it
   reads what came of it. While an attempt is `pending` or a change is under way it asks with
   `read` every few seconds; the worker asks the broker at its own pace whatever the page does.
-  An accepted change raises the `risk-command-used` alert.
+  An accepted change raises the `risk-command-used` alert, and so does one whose answer was lost,
+  because it may have been carried out.
   `owner` in GET /broker is the tickr.bot account the asking device signed in with; the page
   seals the key for it. Null on the local port and for a paired device.
 - **Step-up key** (served now). At sign-in (`POST /session`) the app may add `step_up_key`: base64 of a

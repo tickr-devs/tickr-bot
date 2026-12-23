@@ -2654,6 +2654,9 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", bad.cause)
             return
         except keyrelay.RelayFailed as failed:
+            if failed.sent and body["action"] != Action.READ:
+                self._risk_used(f"broker key {body['action']} ({body['environment']}), which got "
+                                "no answer and may have been carried out,")
             self._error("unavailable", failed.cause)
             return
         if answer.refused is None and body["action"] != Action.READ:
@@ -3766,8 +3769,6 @@ def _key_relay(cfg: Config) -> keyrelay.RelaySettings | None:
         raise ConfigError("[api] web_broker_keys_enabled needs an environment with a "
                           "credential_state_file")
     folder = Path(keys.socket_dir)
-    if keys.relay_timeout_seconds <= 0:
-        raise ConfigError("[broker_keys] relay_timeout_seconds must be positive")
     return keyrelay.RelaySettings(
         folder, entered, authsocket.Source(folder, keys.worker_uid, keys.relay_timeout_seconds,
                                            keys.max_request_bytes), keys.max_request_bytes)

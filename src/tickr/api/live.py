@@ -137,7 +137,8 @@ class Peer:
     `call(method, target, key, body)` runs one route as the handler would; `authorize()` runs
     the handler's checks again with the upgrade's headers (None: still allowed);
     `readable(target)` / `writable(method, path)` say whether the socket serves a route;
-    `slow(path)`: a write that waits for another process, so it runs beside the socket's loop;
+    `slow(path)`: a write that waits for another process, so it runs on a
+    thread of its own, one at a time;
     `yields`: it gives its place to an app's socket when every place is taken (the site's page,
     which only reads, while an app commands the bot over its socket)."""
 
@@ -262,6 +263,8 @@ class Connection:
         # for the one build lock) never holds back the status and the quotes.
         self._fast_pool = ThreadPoolExecutor(max_workers=settings.fast_read_workers,
                                              thread_name_prefix="api-live-fast")
+        # The slow writes' one thread (started by the first): they hold back no read and no watch.
+        self._slow_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="api-live-slow")
 
     # ------------------------------------------------------------ writing
 
@@ -376,6 +379,7 @@ class Connection:
                              f"{self._sent_frames} writes, {self._sent_bytes} bytes sent\n")
             self._pool.shutdown(wait=False, cancel_futures=True)
             self._fast_pool.shutdown(wait=False, cancel_futures=True)
+            self._slow_pool.shutdown(wait=False, cancel_futures=True)
             self._waker_read.close()
             self._waker_write.close()
 
@@ -482,7 +486,7 @@ class Connection:
         if refused is not None:
             return refused
         if self.peer.slow(route):
-            self._pool.submit(self._write, request, body)
+            self._slow_pool.submit(self._write_slowly, request, body)
         else:
             self._write(request, body)
         return None
@@ -490,6 +494,14 @@ class Connection:
     def _write(self, request: contract.LiveRequestV1, body: bytes | None) -> None:
         self._reply(request.id, self.peer.call(request.method.value, request.path, request.key,
                                                b"{}" if body is None else body))
+
+    def _write_slowly(self, request: contract.LiveRequestV1, body: bytes | None) -> None:
+        try:
+            self._write(request, body)
+        except Exception as exc:  # noqa: BLE001 - the page hears of it, never silent
+            answer = Answer(500, _error("internal", type(exc).__name__))
+            self._failed("write", request.path, answer)
+            self._reply(request.id, answer)
 
     def _read(self, frame_id: str, path: str, key: str | None) -> None:
         answer = self.peer.call(LiveMethod.GET.value, path, key, None)

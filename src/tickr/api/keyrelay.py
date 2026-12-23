@@ -58,16 +58,21 @@ _CAUSES = {
     "the active key changed since the owner looked": BrokerKeyCause.KEY_CHANGED,
     "the active key changed since this attempt started": BrokerKeyCause.KEY_CHANGED,
     "no key is connected": BrokerKeyCause.KEY_CHANGED,
+    "the grant has expired; ask again": BrokerKeyCause.CONFIRM_AGAIN,
+    "the grant was already used": BrokerKeyCause.CONFIRM_AGAIN,
+    "the grant is for another envelope": BrokerKeyCause.CONFIRM_AGAIN,
 }
 _UNDER_WAY = "another key change is under way ("  # followed by which one
+_OTHER_STEP = "the grant is not for "  # followed by the action; a new passkey check cures it
 
 
 class RelayFailed(Exception):
-    """No answer to hand back; `cause` says whether the request may have been carried out."""
+    """No answer to hand back. `sent`: the worker may have carried the request out."""
 
-    def __init__(self, cause: str) -> None:
+    def __init__(self, cause: str, sent: bool) -> None:
         super().__init__(cause)
         self.cause = cause
+        self.sent = sent
 
 
 class BadKeyRequest(Exception):
@@ -94,11 +99,11 @@ def relay(settings: RelaySettings, body: Mapping[str, Any]) -> BrokerKeyAnswerV1
     try:
         text = authsocket.exchange(source, json.dumps(request).encode("utf-8"))
     except authsocket.FetchError as failed:
-        raise RelayFailed(NO_ANSWER if failed.sent else NOT_SENT) from None
+        raise RelayFailed(NO_ANSWER if failed.sent else NOT_SENT, failed.sent) from None
     try:
         return _answer(parse_json(text))
     except (ContractError, KeyError, TypeError, ValueError):  # never the text itself
-        raise RelayFailed(NO_ANSWER) from None
+        raise RelayFailed(NO_ANSWER, True) from None
 
 
 def _request(settings: RelaySettings,
@@ -142,7 +147,7 @@ def _cause(value: Any) -> BrokerKeyCauseV1:
     text = _text(value)
     if text.startswith(_UNDER_WAY):
         return BrokerKeyCauseV1(BrokerKeyCause.CHANGE_UNDER_WAY, text)
-    if text.startswith("the grant "):
+    if text.startswith(_OTHER_STEP):
         return BrokerKeyCauseV1(BrokerKeyCause.CONFIRM_AGAIN, text)
     return BrokerKeyCauseV1(_CAUSES.get(text, BrokerKeyCause.OTHER), text)
 

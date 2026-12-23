@@ -1033,18 +1033,21 @@ def build_section(name: str, table: Any, cls: type) -> Any:
 
 
 def check_broker_keys(keys: BrokerKeysConfig) -> None:
-    """Refuse values the credentials worker could not work with, whether or not it runs: a zero
+    """Refuse values the credentials worker or the API's way to it could not work with, whether
+    or not they are on: a zero
     wait asks the broker without a pause, a zero report age reads every report as absent."""
     for name in ("grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
                  "answer_timeout_seconds", "socket_backlog", "max_request_bytes",
                  "loop_seconds", "approve_seconds", "choose_seconds",
-                 "handle_bytes", "shown_digits", "report_max_age_seconds"):
+                 "handle_bytes", "shown_digits", "report_max_age_seconds",
+                 "relay_timeout_seconds"):
         if getattr(keys, name) < 1:
             raise ConfigError(f"[broker_keys] {name} must be at least 1")
     if keys.report_max_age_seconds <= keys.loop_seconds:
         raise ConfigError("[broker_keys] report_max_age_seconds must be above loop_seconds")
-    if keys.reader_uid < 1:
-        raise ConfigError("[broker_keys] reader_uid must be an account other than root")
+    for name in ("reader_uid", "worker_uid"):
+        if getattr(keys, name) < 1:
+            raise ConfigError(f"[broker_keys] {name} must be an account other than root")
     for name in ("socket_dir", "store_dir", "state_dir", "handover_dir", "report_dir"):
         if not Path(getattr(keys, name)).is_absolute():
             raise ConfigError(f"[broker_keys] {name} must be an absolute path")

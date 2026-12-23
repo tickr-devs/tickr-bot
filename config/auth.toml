@@ -184,8 +184,9 @@ enabled = false
 grant_audience = "https://api.tickr.bot/broker"
 # Seconds a grant that changes a broker key lives (exp - iat); at most [grant] lifetime_seconds; read by grant.
 grant_lifetime_seconds = 60
-# Seconds a grant that only looks at the change lives: the owner's time to approve the key in the broker's app and to choose
-# the account ([broker_keys] approve_seconds + choose_seconds in config/bot.toml), so one passkey check covers it; read by grant.
+# Seconds a grant that only looks at the change lives, so one passkey check covers it: the owner's time to approve the key in
+# the broker's app and to choose the account ([broker_keys] approve_seconds + choose_seconds in config/bot.toml, 600), the time
+# to send the key (grant_lifetime_seconds, 60) and a margin of 60; read by grant.
 read_lifetime_seconds = 720
 
 [email]

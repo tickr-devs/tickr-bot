@@ -17,9 +17,9 @@ from broker.test_keysocket import state as state  # noqa: F401
 from broker.test_keyworker import NOW, PAIR
 
 from tickr import config
-from tickr.api import authsocket, contract, keyrelay, websession
+from tickr.api import authsocket, brokergrant, contract, keyrelay, signin, websession
 from tickr.api.contract import BrokerKeyCause as Cause
-from tickr.api.server import _web
+from tickr.api.server import Handler, _web
 from tickr.broker import enrollment, keyentry, keystate, keyworker
 from tickr.config import ConfigError
 
@@ -103,8 +103,40 @@ def test_the_page_gets_other_answers_while_the_worker_is_asked(
         send(ws, type="request", id="key", method="POST", path=keyrelay.ROUTE, key=None,
              body={"environment": "paper", "action": "read", "grant": desk.grant("read")})
         assert ask(ws, "active", "POST", websession.ACTIVE_ROUTE, body={})["status"] == 204
-        answering(worker)
-        assert reply(ws, "key")["status"] == 200
+        send(ws, type="request", id="again", method="POST", path=keyrelay.ROUTE, key=None,
+             body={"environment": "paper", "action": "read", "grant": desk.grant("read")})
+        for n in range(settings.live.read_workers):  # both relays wait; every read still answers
+            assert ask(ws, f"get-{n}", "GET", "/status")["status"] in (200, 503)
+        answering(worker, times=2)
+        assert [reply(ws, name)["status"] for name in ("key", "again")] == [200, 200]
+
+
+@pytest.mark.parametrize("action", ["select", "read"])
+def test_a_change_whose_answer_is_lost_raises_the_alert_too(
+        settings, serve, provider, relay, alerts, action):  # noqa: F811
+    slow = replace(relay, peer=replace(relay.peer, timeout_seconds=0.2))
+    server = serve(replace(settings, web=replace(settings.web, keys=slow)))
+    cookie, _, _ = opened(server, provider)
+    body = {"environment": "paper", "action": action, "grant": "g",
+            **({"handle": "h"} if action == "select" else {})}
+    with page(server, cookie) as ws:
+        assert ask(ws, "k1", "POST", keyrelay.ROUTE, body=body)["status"] == 503
+        missing = replace(slow, folder=relay.folder / "missing")
+        server.settings = replace(server.settings, web=replace(settings.web, keys=missing))
+        assert ask(ws, "k2", "POST", keyrelay.ROUTE, body=body)["status"] == 503  # nothing sent
+    told = [text for _, text in alerts.shown if "broker key" in text]
+    assert len(told) == (action == "select")
+    assert all("select (paper), which got no answer and may have been" in t for t in told)
+
+
+def test_a_fault_in_the_relay_is_answered(settings, serve, provider, relay,
+                                          monkeypatch):  # noqa: F811
+    server = serve(replace(settings, web=replace(settings.web, keys=relay)))
+    cookie, _, _ = opened(server, provider)
+    monkeypatch.setattr(Handler, "_broker_key", lambda _self: 1 // 0)
+    with page(server, cookie) as ws:
+        got = ask(ws, "k1", "POST", keyrelay.ROUTE, body={"environment": "paper"})
+    assert got["status"] == 500
 
 
 def test_only_the_page_reaches_it_and_only_while_it_is_on(settings, serve, provider,
@@ -154,15 +186,28 @@ def test_an_answer_in_no_known_shape_is_no_answer(relay, monkeypatch, answer):
         keyrelay.relay(relay, {"environment": "paper", "action": "read", "grant": "g"})
 
 
+def _sources(*modules):
+    return " ".join(Path(m.__file__).read_text("utf-8") for m in modules)
+
+
 def test_the_causes_with_a_code_are_the_workers_own():
-    written = " ".join(Path(m.__file__).read_text("utf-8") for m in (
-        enrollment, keyentry, keystate, keyworker))
+    written = _sources(enrollment, keyentry, keystate, keyworker, brokergrant, signin)
+    written = written.replace("; sign in again", "; ask again")  # as brokergrant words it
     webull = (Path(enrollment.__file__).parent / "webull" / "keycheck.py").read_text("utf-8")
-    for text in (*keyrelay._CAUSES, keyrelay._UNDER_WAY):
+    for text in (*keyrelay._CAUSES, keyrelay._UNDER_WAY, keyrelay._OTHER_STEP):
         assert text in written + webull, text
     assert keyrelay._cause("the key could not be stored; the active key is unchanged").code \
         is Cause.OTHER
-    assert keyrelay._cause("the grant expired: ask again").code is Cause.CONFIRM_AGAIN
+    assert keyrelay._cause("the grant is not for select").code is Cause.CONFIRM_AGAIN
+
+
+def test_a_grant_no_new_passkey_check_cures_does_not_ask_for_one():
+    for text in ("the grant is issued in the future; check the bot's clock",
+                 "the grant lives longer than tickr.bot's tokens do",
+                 "the grant is for an environment this bot does not have",
+                 "the grant is from another issuer"):
+        assert text in _sources(brokergrant, signin)
+        assert keyrelay._cause(text).code is Cause.OTHER
 
 
 def test_the_states_are_the_workers_own():
@@ -180,6 +225,3 @@ def test_it_is_off_as_shipped_and_needs_an_environment_with_entered_keys(tmp_pat
     env = replace(cfg.environment, credential_state_file="/srv/tickr-keys/state/x.json")
     keys = _web(replace(on, environments={**cfg.environments, name: env}), RULES).keys
     assert keys.environments == {name} and keys.folder == Path(cfg.broker_keys.socket_dir)
-    never = replace(cfg.broker_keys, relay_timeout_seconds=0)
-    with pytest.raises(ConfigError, match="relay_timeout_seconds"):
-        _web(replace(on, environments={**cfg.environments, name: env}, broker_keys=never), RULES)
