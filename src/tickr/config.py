@@ -703,6 +703,15 @@ class OffsiteAlarmConfig:
 
 
 @dataclass(frozen=True)
+class LiveConfig:
+    """`[live]`: the owner's switch for an environment that requires owner authorization
+    (docs/live-control.md)."""
+
+    store_file: str
+    record_keep_days: int
+
+
+@dataclass(frozen=True)
 class BrokerKeysConfig:
     """`[broker_keys]`: broker keys entered on the site (docs/broker-keys.md): the credentials
     worker, and the folders the bot shares with it. An environment takes part when its
@@ -815,6 +824,7 @@ class Config:
     massive: MassiveConfig
     parity: ParityConfig
     broker_keys: BrokerKeysConfig
+    live: LiveConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
     webull_connections: dict[str, WebullConnectionConfig]  # by environment name
@@ -864,6 +874,7 @@ _SECTIONS: dict[str, type] = {
     "massive": MassiveConfig,
     "parity": ParityConfig,
     "broker_keys": BrokerKeysConfig,
+    "live": LiveConfig,
 }
 
 
@@ -1532,6 +1543,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
+    if not PLAIN_FILE.match(built["live"].store_file) or built["live"].record_keep_days < 1:
+        raise ConfigError("[live] store_file must be one plain file name in the data folder and "
+                          "record_keep_days at least 1")
     if not PLAIN_FILE.match(built["api"].settings_overrides_file):
         raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
                           "folder")
@@ -1778,6 +1792,17 @@ def _config_values(text: bytes, schema_file: Path) -> tuple[str, tuple[str, ...]
 def _values_digest(values: Mapping[str, object]) -> str:
     text = "\n".join(f"{key} = {values[key]!r}" for key in sorted(values))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def authorization_revision(config: Config, env: EnvironmentConfig) -> int:
+    """The revision of the owner authorization in place; 0 when there is none to read. Says
+    nothing of its validity (`trading_gate`)."""
+    try:
+        found = tomllib.loads((config.root / env.authorization_file).read_text("utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return 0
+    revision = found.get("revision")
+    return revision if type(revision) is int else 0
 
 
 # Fields of an owner authorization file, and those that bind it to a committed broker key.

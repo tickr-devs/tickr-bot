@@ -31,6 +31,7 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 from tickr.broker.base import (
     BrokerCapabilities,
@@ -80,6 +81,8 @@ from tickr.broker.webull.wire import (
     to_decimal,
 )
 from tickr.config import Config, trading_gate
+from tickr.live.control import Store
+from tickr.live.fence import LiveFence
 
 # The adapter's public names: callers import them from the package.
 __all__ = [
@@ -205,7 +208,20 @@ def broker_from_config(config: Config, transport: Transport | None = None,
         follow_account_class=config.connection.follow_account_class,
         account_relist_seconds=float(config.connection.account_relist_seconds),
         handle_key=handle_key,
+        fence=live_fence(config),
     )
+
+
+def live_fence(config: Config) -> LiveFence | None:
+    """The Live switch's fence for an environment that requires owner authorization."""
+    if not config.environment.requires_owner_authorization:
+        return None
+    folder = config.root / config.run.data_dir
+    folder.mkdir(parents=True, exist_ok=True)
+    longest = config.connection.http_connect_timeout_seconds \
+        + config.connection.http_read_timeout_seconds
+    return LiveFence(Store(folder / config.live.store_file), config, lambda: datetime.now(UTC),
+                     timedelta(seconds=2 * longest))
 
 
 def bot_handle_key(config: Config) -> bytes:

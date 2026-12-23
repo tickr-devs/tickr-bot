@@ -232,6 +232,7 @@ closed_tables = [
   "environments.production",
   "brokers.webull",
   "broker_keys",
+  "live",
 ]
 # Single keys closed inside an engineering table: the active environment and the names of the
 # environment variables and files that hold secrets or pairing; read by tickr.settings_schema.classify.

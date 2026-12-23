@@ -2056,6 +2056,14 @@ shown_digits = 4
 # bot; read by the credentials worker.
 report_max_age_seconds = 60
 
+[live]
+# The switch for an environment that requires owner authorization (docs/live-control.md); no other environment uses it.
+# The switch, its confirmations and the record of every admitted send, one file name in [run] data_dir; read by the
+# broker adapter's fence.
+store_file = "live-control.sqlite3"
+# Days a settled send, a closed confirmation and its receipt stay in that file; read by the broker adapter's fence.
+record_keep_days = 30
+
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
 # factory and the config checks.

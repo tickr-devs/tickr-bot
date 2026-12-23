@@ -7,6 +7,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -72,6 +73,8 @@ from tickr.broker.webull.wire import (
 )
 from tickr.calendar import NEW_YORK, ny_date_of
 from tickr.config import GateResult
+from tickr.live.dispatch import Kind
+from tickr.live.fence import LiveFence
 from tickr.types import (
     ComboRole,
     OrderDetail,
@@ -139,6 +142,7 @@ class WebullBroker:
         follow_account_class: bool = False,
         account_relist_seconds: float | None = None,
         handle_key: bytes | None = None,
+        fence: LiveFence | None = None,
     ) -> None:
         if open_orders_max_pages < 1:
             raise AdapterConfigError("open_orders_max_pages must be at least 1")
@@ -155,6 +159,9 @@ class WebullBroker:
             raise AdapterConfigError("own client order id prefixes must be non-empty")
         self._own_prefixes = own_client_order_id_prefixes
         self._gate = gate
+        # Admits every trading request of an environment that requires owner authorization
+        # (live/fence.py); None: this environment has no Live switch.
+        self.fence = fence
         self._transport = transport
         self._budget = budget
         self._open_orders_max_pages = open_orders_max_pages
@@ -198,6 +205,14 @@ class WebullBroker:
         result = self._gate(protective)
         if not result.open:
             raise Refused(GATE_CLOSED, result.cause)
+
+    def _admitted(self, kind: Kind, client_order_id: str,
+                  request: OrderRequest | None = None) -> AbstractContextManager[None]:
+        """Around the one request of a place, cancel or replace, after every local check."""
+        if self.fence is None:
+            return nullcontext()
+        return self.fence.admitting(kind, client_order_id, request,
+                                    lambda: (self.positions(), self.open_orders()))
 
     def _history_window(self, day: date) -> dict[str, str]:
         """The history query for New York date `day`: its midnight to the next midnight, an
@@ -541,6 +556,13 @@ class WebullBroker:
         raise BrokerReadFailed(Route.OPEN_ORDERS.name, None, "PAGE_LIMIT_REACHED")
 
     def order_detail(self, client_order_id: str) -> OrderDetail:
+        if self.fence is None:
+            return self._order_detail(client_order_id)
+        with self.fence.reading(client_order_id) as found:
+            found.append(self._order_detail(client_order_id))
+        return found[0]
+
+    def _order_detail(self, client_order_id: str) -> OrderDetail:
         response = self._send(Route.ORDER_DETAIL, {"client_order_id": client_order_id})
         if response.ok:
             return read_order_detail(
@@ -554,11 +576,15 @@ class WebullBroker:
         self._require_gate(protective=request.side is Side.SELL)
         # Refused before any budget is taken or anything is sent.
         body = build_order_body(request, self._client_order_id_max_length)
+        with self._admitted(Kind.PLACE, request.client_order_id, request):
+            return self._place(body, request.client_order_id)
+
+    def _place(self, body: dict[str, Any], client_order_id: str) -> Acknowledgement:
         response = self._send(Route.PLACE, {"new_orders": [body]})
         if response.ok:
             try:
                 return read_acknowledgement(
-                    response.body, request.client_order_id, self._transport.is_own_account
+                    response.body, client_order_id, self._transport.is_own_account
                 )
             except MalformedResponse as exc:
                 # The broker accepted something; we cannot tell what. Detail decides.
@@ -575,6 +601,8 @@ class WebullBroker:
         echo the combo id (`read_combo_acknowledgement`, shape from probe F8); any other
         success body is OutcomeUnknown, with its top-level keys named in the evidence."""
         self._require_gate(protective=False)  # its master is an entry
+        if self.fence is not None:
+            raise Refused("LOCAL_COMBO", "the Live fence admits no combo")
         if not combo_id or len(combo_id) > self._client_order_id_max_length:
             raise Refused("LOCAL_CLIENT_ORDER_ID", "combo id empty or longer than the limit")
         masters = [r for role, r in legs if role is ComboRole.MASTER]
@@ -603,6 +631,10 @@ class WebullBroker:
 
     def cancel(self, client_order_id: str) -> None:
         self._require_gate(protective=True)
+        with self._admitted(Kind.CANCEL, client_order_id):
+            self._cancel(client_order_id)
+
+    def _cancel(self, client_order_id: str) -> None:
         response = self._send(Route.CANCEL, {"client_order_id": client_order_id})
         if response.ok:
             return
@@ -616,6 +648,10 @@ class WebullBroker:
         self._require_gate(protective=True)
         body = build_replace_stop_body(client_order_id, quantity, stop_price,
                                        self._client_order_id_max_length)
+        with self._admitted(Kind.AMEND, client_order_id):
+            return self._replace(body, client_order_id)
+
+    def _replace(self, body: dict[str, Any], client_order_id: str) -> ReplaceAck:
         response = self._send(Route.REPLACE, {"modify_orders": [body]})
         if response.ok:
             try:

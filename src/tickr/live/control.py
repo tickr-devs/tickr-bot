@@ -20,6 +20,7 @@ import hashlib
 import os
 import secrets
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
@@ -203,7 +204,12 @@ class Store:
             raise RuntimeError("SQLite is older than the live control store needs")
         self._path = path
         # Created owner-only before SQLite opens it, so it is never readable by others.
-        os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            if stat.S_IMODE(os.fstat(fd).st_mode) & 0o077:
+                raise RuntimeError("the live control store is open to other accounts")
+        finally:
+            os.close(fd)
         with self._write() as db:
             version = db.execute("PRAGMA user_version").fetchone()[0]
             if version == 0 and not db.execute(
@@ -498,6 +504,20 @@ class Store:
             db.execute("UPDATE switch SET sender_epoch = sender_epoch + 1 WHERE environment = ?",
                        (environment,))
             return self.read_switch(db, environment).sender_epoch
+
+    def prune(self, before: datetime) -> None:
+        """Forget resolved admissions, closed intents and receipts older than `before`."""
+        with self._write() as db:
+            for (op_id, at) in db.execute("SELECT op_id, resolved_at FROM admissions WHERE "
+                                          "resolved_at IS NOT NULL").fetchall():
+                if datetime.fromisoformat(at) < before:
+                    db.execute("DELETE FROM admissions WHERE op_id = ?", (op_id,))
+            for (intent_id, at) in db.execute(
+                    "SELECT intent_id, expires_at FROM intents WHERE state != ?",
+                    (IntentState.ISSUED.value,)).fetchall():
+                if datetime.fromisoformat(at) < before:
+                    db.execute("DELETE FROM intents WHERE intent_id = ?", (intent_id,))
+                    db.execute("DELETE FROM receipts WHERE intent_id = ?", (intent_id,))
 
     @contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:

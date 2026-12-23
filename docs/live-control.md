@@ -2,14 +2,15 @@
 
 `src/tickr/live/` holds the owner's switch for opening risk in an environment that requires
 owner authorization, and the admission fence that every broker send of that environment passes.
-It is not wired into the API, the engine or the broker adapter yet; until it is, `trading_gate()`
-and the owner authorization file stay the only barrier (CLAUDE.md rule 5).
+The Webull adapter passes every trading request of such an environment through it
+(`live/fence.py`), after `trading_gate()`, which stays the first barrier (CLAUDE.md rule 5).
+Nothing can turn the switch on yet (see "Not yet done"), so today it refuses every send there.
 
 ## States
 
 | State | Meaning |
 |---|---|
-| `off` | Nothing is sent for the environment. |
+| `off` | No opening send. Before Live was ever on, nothing at all. Afterwards a fill that arrived late still gets its stop and its close: reducing sends are admitted as in `winding_down`. |
 | `on` | Entries, stops and closes are admitted. The switch records the authority it was armed under: owner, account digest, generation, money limits (their digest), authorization revision and the session's security version. |
 | `winding_down` | Opening sends are refused. Only reducing sends on the bot's own holdings are admitted, until every admitted send has a known outcome and the armed account is read flat by a read taken after the last admission and resolution. Then `finish_off` turns the switch `off`. The owner may also confirm again before that, under the same account and key, which turns it back `on`. |
 
@@ -56,7 +57,7 @@ again (CLAUDE.md rule 3).
 Every start of a sender takes a new sender epoch; an older epoch admits nothing more. A send's
 outcome is settled with `resolve` by its own sender, or by any sender once its epoch is fenced.
 
-In `winding_down`:
+In `winding_down`, and in `off` once Live has been on:
 
 - a cancel of an entry is admitted only for an order the holding lists among the bot's working
   entries and never among its stops or closes, so a stop cannot be cancelled under another role;
@@ -81,36 +82,43 @@ they are and the exposure is reported, never managed from another account.
 `proof_used`, `proof_mismatch`, `live_not_winding_down`, `not_flat`, `admissions_unresolved`.
 
 `tickr.live.dispatch.Refusal`: `live_off`, `entries_stopped`, `authority_changed`, `old_sender`,
-`exposure_unknown`, `over_reconciled_quantity`, `not_a_staged_step`, `not_a_bot_order`.
+`exposure_unknown`, `over_reconciled_quantity`, `not_a_staged_step`, `not_a_bot_order`: what each
+means to an operator is in `docs/reference.md`. The fence also refuses with `authority_unknown` when
+the process has not read which broker key it runs.
 
-They join `docs/reference.md` when the fence is wired and they can reach an operator.
 
 ## Storage
 
 One SQLite file, created owner-only (0600) before SQLite opens it; rollback journal, `synchronous
-= FULL`, `BEGIN IMMEDIATE` for every write. Unknown layouts are refused, never migrated silently.
+= FULL`, `BEGIN IMMEDIATE` for every write. Unknown layouts are refused, never migrated silently, and so is
+a file other accounts can open. Settled records older than `[live] record_keep_days` are dropped.
+
+How the adapter uses it (`live/fence.py`):
+
+- the role comes from the order: the bot is long only, so a buy opens, a sell with a stop type
+  protects and any other sell closes; an amend or a cancel takes the role of the order it names;
+- the broker key is the one the process runs. While a key change is under way that key still
+  protects the positions it opened, and nothing opens;
+- the holding is read from the broker (positions and open orders) only when the switch is not
+  `on`, and again when the last read is too old to size the send. The held quantity is the
+  account's; the engine's own records bound a sell further to the bot's shares;
+- a store or a holding read that does not answer means not sent, tried again at the next step. An
+  answer the store does not take is kept and settled before the next send;
+- a lost answer is settled by a Detail read: a place by its order, a change by the finished order.
+  Absence, and a change not seen, count only in a read begun after twice the request's longest
+  time, because the request could still have been on its way;
+- one process sends. The bot takes the sender epoch at its start, a command at its first send,
+  both under the bot's lock, so the older sender is gone. A process that only reads never takes it;
+- a combo is refused.
+
+The owner authorization is written by `tickr authorize-environment` (`src/tickr/live/authorize.py`,
+`docs/deploy-server.md`); its `revision` field, which only rises, is the authorization revision of
+the authority.
 
 ## Not yet done
 
-Wiring into the broker adapter and the engine, importing session floors from tickr-auth, config keys
-for intent lifetime and proof retention, and the API routes. The owner authorization is written by
-`tickr authorize-environment` (`src/tickr/live/authorize.py`, `docs/deploy-server.md`); its
-`revision` field, which only rises, is the authorization revision of the authority.
+Importing session floors from tickr-auth, config keys for intent lifetime and proof retention, the
+API routes, the bot's step that ends a wind-down and returns to the other environment, and:
 
-The wiring must settle, with tests:
-
-- **Sends in flight from a fenced sender.** An epoch fences admission, not transport. A new
-  sender starts only after the old process is known dead, or an absent outcome of a fenced epoch
-  is settled only after the transport's longest send time has passed.
-- **Protection while off.** `off` refuses every send, protective ones too. If a bot position can
-  exist while off (a late fill, or the first day the fence is wired), the behaviour is decided
-  and tested, for example reducing sends on reconciled bot holdings admitted in every state with
-  an alert.
-- **Store errors.** An exception from `admit` (a locked store, a naive time) means not sent; one
-  from `resolve` or `off` is retried and reported, and Off is never lost to a busy store.
 - **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
   it and has a path to act.
-- **Long only.** The fence treats stops and closes as sells; the mapping of orders to roles says
-  so where it is written.
-- **Housekeeping.** Pruning of intents, receipts and admissions, and refusing a store file with
-  wider permissions than 0600.
