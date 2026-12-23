@@ -46,11 +46,15 @@ def model_evaluator(config: Config, engine: Engine, inbox: StreamInbox,
     """See the module docstring. `alert` tells the owner that a day has no scores."""
     name = model_id(config)
 
-    def version(cfg: Config) -> settings_version.SettingsVersion:
-        return settings_version.for_active(cfg, {})
-
-    recorded = settings_version_recorded(STRATEGY, lambda: version(config), engine.store)
+    recorded = settings_version_recorded(
+        STRATEGY, lambda: settings_version.for_active(config, {}), engine.store)
     running = ModelVersions.of(engine.store, recorded)
+
+    def version(cfg: Config) -> settings_version.SettingsVersion:
+        """Of an adopted protection: the bundles stay those of the start, never read again, so no
+        trade of this run is stored under bundles that did not decide it."""
+        return settings_version.compute(settings_version.platform_part(cfg), running.running)
+
     desk = EntryDesk(engine, config, calendar=calendar, last_broker_read_at=last_broker_read_at,
                      log=DecisionLog.from_config(config), settings_version=recorded,
                      versions=version)

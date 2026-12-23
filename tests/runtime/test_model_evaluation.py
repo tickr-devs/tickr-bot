@@ -262,7 +262,9 @@ def test_a_trade_of_another_version_gets_no_exit_and_stops_new_entries_until_it_
     assert (crossed.verdict, crossed.decisive.note) == (Verdict.IGNORE,
                                                         "other_model_version_open")
     assert [r.body for r in rig.store.journal(VERSION_HELD)] == [{"trades": {"OLD": cause}}]
-    assert len(rig.alerts) == 1 and "OLD" in rig.alerts[0]
+    said = {"model_version_changed": "OLD (opened by another version or a strategy)",
+            "model_version_unknown": "OLD (no version recorded, as for a manual trade)"}
+    assert len(rig.alerts) == 1 and said[cause] in rig.alerts[0]
     rig.engine.request_exit(old, "flatten")  # the platform's own exit goes on
     rig.step()
     sale = next(o for o in rig.engine.orders(old) if o.leg is Leg.EXIT)

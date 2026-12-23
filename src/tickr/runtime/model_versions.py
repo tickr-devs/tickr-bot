@@ -21,6 +21,8 @@ from tickr.store import Store, marks
 
 CHANGED = "model_version_changed"  # another model version, or a strategy, opened it
 UNKNOWN = "model_version_unknown"  # stored without a version: a manual trade among them
+WORDS = {CHANGED: "opened by another version or a strategy",
+         UNKNOWN: "no version recorded, as for a manual trade"}  # for the owner
 
 
 class ModelVersions:

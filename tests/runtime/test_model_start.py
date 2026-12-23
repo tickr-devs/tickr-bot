@@ -3,6 +3,7 @@ without entries and says why (runtime.model_start)."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -165,6 +166,7 @@ def test_a_run_decides_by_the_bundles_it_started_with(tmp_path):
     """New files under the same names give no decider until a restart, and a restart then takes the
     trades of the run before for another version's."""
     cfg = config.load(switch_on(tmp_path))
+    cfg = dataclasses.replace(cfg, risk=dataclasses.replace(cfg.risk, max_open_positions=2))
     write_bundle(tmp_path, "entry", "enthit", decision=ENTRY)
     write_bundle(tmp_path, "exit", "exdn", decision=EXIT)
     store = Store.open(tmp_path / "db.sqlite3", busy_timeout_seconds=0)
@@ -185,7 +187,15 @@ def test_a_run_decides_by_the_bundles_it_started_with(tmp_path):
     manifest.write_text(manifest.read_text().replace('"level": "0.2"', '"level": "0.3"'))
     with pytest.raises(ModelRefused, match="bundles_changed"):
         first._make()
+    # a protection adopted now: the desk's new version names the bundles that still decide
+    tight = dataclasses.replace(cfg, risk=dataclasses.replace(
+        cfg.risk, planned_loss_usd=cfg.risk.planned_loss_usd - 1))
+    adopted = first.desk.versions(tight)
+    assert adopted.value != first.desk.settings_version
+    store.record_settings_version(adopted.value, adopted.contents)
+    engine.open_trade("DEF", D(2), D(10), D("9.80"), D(1), settings_version=adopted.value)
+    assert first.versions.others() == {}
     again = start()
     assert again._make().exits.level == D("0.3")
-    assert again.versions.others() == {"ABC": "model_version_changed"}
+    assert again.versions.others() == dict.fromkeys(("ABC", "DEF"), "model_version_changed")
     store.close()

@@ -61,6 +61,7 @@ from tickr.runtime.evaluation import (
     open_positions,
 )
 from tickr.runtime.market import StreamInbox
+from tickr.runtime.model_versions import WORDS
 from tickr.runtime.protection import busy
 from tickr.strategy.base import PositionView, SizingLimits, Verdict, usable_quote
 
@@ -201,9 +202,9 @@ class ModelEvaluator:
         more, self._others = others.keys() - self._others.keys(), others
         self._journal(VERSION_HELD, {"trades": others})
         if more:
-            self.alert("no new entries by the model until these trades are closed, another version "
-                       f"opened them: {', '.join(sorted(more))}. It asks no exit for them; "
-                       "their stops and the flatten stay.")
+            trades = ", ".join(f"{s} ({WORDS[others[s]]})" for s in sorted(more))
+            self.alert(f"no new entries by the model until these trades are closed: {trades}. "
+                       "It asks no exit for them; their stops and the flatten stay.")
 
     def _lists(self, market: CandidateSource, now: datetime) -> None:
         """The lists' discovery once a minute, as beside a strategy; outside the regular session
