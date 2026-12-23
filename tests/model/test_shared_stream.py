@@ -505,7 +505,7 @@ def test_a_refusal_still_in_the_router_when_the_socket_closed_counts(make):
 
     def held(item, recv_ns):  # connection 1's status is routed only after its socket ended
         if item[0] == 1:
-            until(closed.is_set)  # not Event.wait: the test patches it
+            until(closed.is_set)
             assert stream._live is None
         original(item, recv_ns)
 
