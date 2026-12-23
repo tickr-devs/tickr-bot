@@ -8,12 +8,14 @@ from datetime import UTC, datetime
 
 import pytest
 
+from tickr import config
 from tickr.api import brokerview, contract
 from tickr.api.contract import BrokerChangeKind, BrokerChangeState, BrokerKeyState
+from tickr.api.server import settings_from_config
 from tickr.broker.keystate import KeyState, KeyStateRefused
 
 from .test_server import api as api  # noqa: F401 - fixtures used below
-from .test_server import doc, request
+from .test_server import ROOT, doc, request
 from .test_server import settings as settings  # noqa: F401
 
 T0 = datetime(2026, 11, 13, 15, 0, tzinfo=UTC)
@@ -153,3 +155,23 @@ def test_a_first_key_is_shown_before_any_bot_wrote_its_file(api, settings, state
     assert (row["environment"], row["real_money"], row["active"], row["live_ready"],
             row["live_on"]) == ("live", True, None, False, False)
     assert (row["change"]["state"], row["change"]["key_last4"]) == ("restart_pending", "8K2Q")
+
+
+def test_the_api_takes_the_key_states_and_real_money_from_the_config(tmp_path):
+    cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
+    real = {name: env.requires_owner_authorization for name, env in cfg.environments.items()}
+    assert sorted(real.values()) == [False, True]
+    states = {name: tmp_path / f"{name}.json" for name in real}
+    entered = settings_from_config(replace(cfg, environments={
+        name: replace(env, credential_state_file=str(states[name]))
+        for name, env in cfg.environments.items()}))
+    assert entered.key_states == states
+    assert entered.real_money == {name for name, needs in real.items() if needs}
+    assert settings_from_config(cfg).key_states == {}
+
+
+def test_before_any_bot_an_environment_without_real_money_has_no_live_flags(tmp_path):
+    paper = KeyState(tmp_path / "paper.json", "paper")
+    paper.create()
+    (row,) = brokerview.without_bot({"paper": paper._path}, {"live"}).environments
+    assert row == PAPER
