@@ -102,7 +102,7 @@ class Rig:
 def test_live_protection_is_the_at_once_risk_settings():
     keys = {s.key for s in protection_specs()}
     assert SLOTS in keys and CEILING in keys
-    assert "risk.entry_snapshot_interval_seconds" not in keys  # applies when flat
+    assert "session.postmarket_enabled" not in keys  # applies from the next day
     assert all(k.startswith("risk.") for k in keys)
 
 
@@ -212,20 +212,19 @@ def test_an_invalid_file_is_ignored_with_an_alert_and_a_later_valid_one_is_adopt
 
 def test_a_change_outside_live_protection_is_ignored_whole(tmp_path):
     rig = Rig(tmp_path)
-    write(rig.path, (SLOTS, "2"), ("risk.entry_snapshot_interval_seconds", "7"))
+    write(rig.path, (SLOTS, "2"), ("orders.fees_unknown_alert_seconds", "601"))
     rig.pass_()
     (row,) = rig.rows(IGNORED)
     assert row["cause"] == "other_keys"
-    assert "risk.entry_snapshot_interval_seconds" in row["detail"]
+    assert "[orders]" in row["detail"]
     assert rig.in_force()[SLOTS] == "3"
 
 
 def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_path):
-    """The settings API answers restart_needed only for the when-flat change; the tightening
+    """The settings API answers restart_needed only for the first change; the tightening
     applied after it in the same run must then take effect without a restart."""
     rig = Rig(tmp_path)
-    snapshot = "risk.entry_snapshot_interval_seconds"
-    write(rig.path, (snapshot, "7"))
+    write(rig.path, ("orders.fees_unknown_alert_seconds", "601"))
     rig.pass_()
     assert [r["cause"] for r in rig.rows(IGNORED)] == ["other_keys"]
     write(rig.path, (SLOTS, "1"))
@@ -234,8 +233,7 @@ def test_a_tightening_after_a_change_that_waits_for_a_restart_is_adopted(tmp_pat
     assert row["changes"] == [{"key": SLOTS, "before": "3", "after": "1"}]
     assert len(rig.rows(IGNORED)) == 1 and len(rig.alerts.sent) == 1
     # The waiting change is still not in force: it applies at the next start.
-    assert rig.protection.config.risk.entry_snapshot_interval_seconds == \
-        rig.cfg.risk.entry_snapshot_interval_seconds
+    assert rig.protection.config.orders == rig.cfg.orders
     assert rig.desk.enter("AAA").admission == "taken"
     assert rig.desk.enter("BBB").refusal_cause.startswith("POSITION_LIMIT_REACHED")
 

@@ -43,7 +43,7 @@ later version by priority.
 | Version | Goal | Done when (built, not waited for) |
 |---|---|---|
 | **v1** (current, running) | The bot trades safely in the Sandbox on the AWS server and records everything; the apps sign in to it; the tickr.bot site is live | done |
-| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8, T10 and X3 turned on |
+| **v2** (next) | The model trades the Sandbox alone, in every session | R24, R33 (R34, R37), R26, R28, R27, T13, T21, T22 and A8 merged and released; T8 and T10 turned on |
 | **v3** | The owner sets the bot up from the apps | S2, S4, S6 merged in both apps; R30 turned on if R29 passes; X5 only if its condition holds |
 | **v4** | Real money at small size | R23 passed, M2-M7 done, T11 and X2 turned on; enabling Production stays an owner decision |
 | **v5** | The product: one cloud bot per user, accounts on tickr.bot | W1 agreed with the owner, W3-W7, W15-W17 and the kept P items built |
@@ -284,8 +284,7 @@ Model live in the Sandbox (the model thread owns R24 to R37):
   owner (which way, and the sum).
 - **R26** Sandbox, regular session. Status: decided, after R24 (no shadow run first).
 - **R28** Cleanup of the old hand-written strategies, right after R26 once the models trade the
-  regular session; it does not wait for R27. It also removes the dropped T1's
-  unused stop-tightening rule (`src/tickr/risk/trailing.py`, `[trailing_stop]`). Status: decided, after R26.
+  regular session; it does not wait for R27. Status: decided, after R26.
 - **R14** The apps follow mockup v126 (https://claude.ai/artifact/FzDPRpGgQPmKWi3AJyzztN): "model
   version" everywhere, confidence against the threshold with the top reasons, "Closest to entry", the
   Model lab, candidate versions and the "New model version" flow. Training runs as a job (W13).
@@ -311,9 +310,8 @@ Built and switched off, turned on in v2 once the owner gives the probe or the nu
   the first reference, then MARKET in the regular session (old Q22, Q110). Needed by X4: outside the regular session
   only limit orders work, so the exit has to chase; X4 step 2b builds its extended LIMIT exit on X3's
   cancel-then-place re-pricing. Using the chase in the regular session instead of a MARKET close is
-  optional and not needed for X4. Status: merged off (old repo #813); the owner
-  reconfirms the 4 numbers.
-  Moved from v1 (built, switched off) on 2026-11-28.
+  optional and not needed for X4. Status: dropped (2026-12-23), code removed: it was never
+  wired to live prices, and the extended sessions close by their own LIMIT exits.
 - **T10** Price collar: refuse an entry whose price is implausibly far from the last completed bar
   and the previous quote. Status: merged off (old repo #807); the owner picks the width.
   Moved from v1 (built, switched off) on 2026-11-28.
@@ -643,8 +641,8 @@ Kept for the record; ids are never reused.
 - **T1** Trailing stop / stop tightening by replace (best price since entry minus 1.5 ATR, at
   least the fill after +1.0 R), with the mockup boards MacTrailing and IOSTrailing. Status: dropped
   (2026-11-28): it belonged to the hand-written strategy, and the model manages its own exits
-  (R17, T13). The pure rule `src/tickr/risk/trailing.py` and `[trailing_stop]` (off, never in the
-  loop) go with R28's cleanup; the replace facts (V1, F5) stay in `docs/webull-facts.md`.
+  (R17, T13). The unused rule and its settings
+  are removed (2026-12-23); the replace facts (V1, F5) stay in `docs/webull-facts.md`.
 - **V3** GTC protective stop at entry (decided 2026-11-18): the broker-side stop placed GTC instead
   of DAY. Status: dropped (2026-11-28): outside the regular session Webull refuses every DAY and
   every session-ALL stop and accepts a GTC CORE stop, which could act only in the regular session (unproven)

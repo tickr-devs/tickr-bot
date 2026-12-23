@@ -177,6 +177,10 @@ _UP = Loosens.RAISE
 _DOWN = Loosens.LOWER
 _NO = Loosens.NEVER
 
+# Platform settings that existed once. A value of one kept from the apps in the owner's settings
+# file is ignored (tickr.overrides), so removing a setting never keeps the bot from starting.
+RETIRED = frozenset({"risk.entry_snapshot_interval_seconds"})
+
 RECORDS: tuple[Setting, ...] = (
     # Platform [risk], config/bot.toml.
     Setting(_P, "risk.planned_loss_usd", Kind.DECIMAL, Unit.USD, "risk.position",
@@ -243,12 +247,6 @@ RECORDS: tuple[Setting, ...] = (
             "Tiempo máximo que puede estar activa una entrada límite en espera, en barras de un "
             "minuto completas.",
             _PROTECT, _UP, minimum=D(1)),
-    Setting(_P, "risk.entry_snapshot_interval_seconds", Kind.DECIMAL, Unit.SECONDS, "risk.entries",
-            "Time between snapshot reads of a working entry's symbol while its stream quote is "
-            "too old.",
-            "Tiempo entre lecturas de instantánea del símbolo de una entrada activa mientras su "
-            "cotización en streaming es demasiado antigua.",
-            _FLAT, _NO, minimum=D(0), minimum_inclusive=False),
     # Platform [session], config/bot.toml. The hours of a running day never change: turning a
     # window off could leave its trades without their flatten.
     Setting(_P, "session.premarket_enabled", Kind.BOOL, Unit.SWITCH, "session.windows",

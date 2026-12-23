@@ -101,7 +101,6 @@ class RiskConfig:
     symbol_cooldown_after_loss_enabled: bool
     symbol_cooldown_minutes_after_loss: int
     max_entry_rest_bars: int
-    entry_snapshot_interval_seconds: Decimal
     max_weekly_loss_usd: Decimal
     """0 = the weekly loss ceiling is off (backlog T11)."""
     stop_out_streak_limit: int
@@ -472,7 +471,6 @@ class ObserversConfig:
     decisions_dir: str
     forget_symbol_seconds: Decimal
     history_sends_per_pass: int
-    ignition: str
 
 
 @dataclass(frozen=True)
@@ -490,16 +488,6 @@ class AdvisorConfig:
     backtest_price_edges_usd: tuple[Decimal, ...]
     backtest_stop_distance_edges_percent: tuple[Decimal, ...]
     backtest_excursion_edges_r: tuple[Decimal, ...]
-
-
-@dataclass(frozen=True)
-class TrailingStopConfig:
-    """Stop tightening by replace (backlog T1), read by `risk.trailing`; not in the loop yet."""
-
-    enabled: bool
-    atr_multiple: Decimal
-    breakeven_after_r: Decimal
-    min_move_usd: Decimal
 
 
 @dataclass(frozen=True)
@@ -523,17 +511,6 @@ class SizingConfig:
     by_confidence: bool
     min_usd: Decimal
     max_usd: Decimal
-
-
-@dataclass(frozen=True)
-class ExitChaseConfig:
-    """Limit-exit chase before a market exit (backlog X3; tickr.engine.chase)."""
-
-    enabled: bool
-    ticks_through_bid: int
-    reprice_seconds: Decimal
-    max_reprices: int
-    max_worse_atr: Decimal
 
 
 @dataclass(frozen=True)
@@ -568,7 +545,6 @@ class MassiveConfig:
     stream_release_pause_seconds: Decimal
     stream_refused_retry_seconds: Decimal
     stream_refused_retry_max_seconds: Decimal
-    stream_ack_timeout_seconds: Decimal
     bars_backfill_settle_seconds: Decimal
     bars_before_lookback_days: int
     rest_read_workers: int
@@ -791,8 +767,6 @@ class Config:
     model: ModelConfig
     confidence_sizing: SizingConfig
     massive: MassiveConfig
-    exit_chase: ExitChaseConfig
-    trailing_stop: TrailingStopConfig
     parity: ParityConfig
     environments: dict[str, EnvironmentConfig]
     brokers: dict[str, BrokerProfileConfig]
@@ -840,8 +814,6 @@ _SECTIONS: dict[str, type] = {
     "model": ModelConfig,
     "confidence_sizing": SizingConfig,
     "massive": MassiveConfig,
-    "exit_chase": ExitChaseConfig,
-    "trailing_stop": TrailingStopConfig,
     "parity": ParityConfig,
 }
 
@@ -1233,16 +1205,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] live_table_workers must be at least 1")
     check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
-    trailing: TrailingStopConfig = built["trailing_stop"]
-    if trailing.enabled:
-        raise ConfigError("[trailing_stop] enabled must stay false: stop replacement is not in "
-                          "the trading loop yet (it waits for the Webull replace check, "
-                          "docs/webull-facts.md F5)")
-    if trailing.atr_multiple <= 0 or trailing.breakeven_after_r <= 0:
-        raise ConfigError("[trailing_stop] atr_multiple and breakeven_after_r must be above 0")
-    if trailing.min_move_usd < 0:
-        raise ConfigError("[trailing_stop] min_move_usd must be at least 0 (0 = no minimum "
-                          "step)")
     parity: ParityConfig = built["parity"]
     if (min(parity.disk_reserve_gb, parity.memory_reserve_gb, parity.duckdb_memory_gb,
             parity.probe_rows) < 1 or parity.disk_poll_seconds <= 0):
@@ -1251,7 +1213,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     massive: MassiveConfig = built["massive"]
     if (massive.http_timeout_seconds < 1 or massive.page_limit < 1 or massive.max_pages < 1
             or massive.stream_max_message_bytes < 1 or massive.stream_reconnect_seconds <= 0
-            or massive.stream_release_pause_seconds < 0 or massive.stream_ack_timeout_seconds < 0
+            or massive.stream_release_pause_seconds < 0
             or massive.stream_refused_retry_seconds <= 0
             or massive.stream_refused_retry_max_seconds < massive.stream_refused_retry_seconds
             or massive.calendar_lookback_days < 1
@@ -1271,8 +1233,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             or massive.watch_rest_timeout_seconds < 1
             or massive.unfollow_after_seconds <= 0):
         raise ConfigError("[massive] timeouts, page sizes and the message limit must be at least "
-                          "1, stream_reconnect_seconds above 0, stream_release_pause_seconds and "
-                          "stream_ack_timeout_seconds not below 0, stream_refused_retry_seconds "
+                          "1, stream_reconnect_seconds above 0, stream_release_pause_seconds "
+                          "not below 0, stream_refused_retry_seconds "
                           "above 0 and stream_refused_retry_max_seconds not below it, "
                           "stock_types not empty, "
                           "revision_report_quantiles each above 0 and below 1, "
@@ -1299,15 +1261,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[massive] arrival_flush_seconds and arrival_loop_seconds must be above "
                           "0, arrival_tail_seconds at least 0, arrival_report_points_seconds "
                           "rising and not below 0")
-    chase: ExitChaseConfig = built["exit_chase"]
-    if (chase.ticks_through_bid < 0 or chase.reprice_seconds <= 0 or chase.max_reprices < 0
-            or chase.max_worse_atr <= 0):
-        raise ConfigError("[exit_chase] ticks_through_bid and max_reprices must be at least 0, "
-                          "reprice_seconds and max_worse_atr above 0")
-    if chase.enabled:
-        raise ConfigError("[exit_chase] enabled must stay false: the chase is not wired to a "
-                          "live bid and ATR yet (backlog X3), and its numbers are old-tracker "
-                          "proposals the owner has not reconfirmed")
     risk: RiskConfig = built["risk"]
     if risk.symbol_cooldown_minutes_after_loss < 1:
         raise ConfigError("[risk] symbol_cooldown_minutes_after_loss must be at least 1; to "
@@ -1360,8 +1313,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "trade is checked once per loop pass)")
     if risk.max_entry_rest_bars < 1:
         raise ConfigError("[risk] max_entry_rest_bars must be at least 1")
-    if risk.entry_snapshot_interval_seconds <= 0:
-        raise ConfigError("[risk] entry_snapshot_interval_seconds must be above 0")
     if risk.entry_collar_bar_ratio < 0 or risk.entry_collar_quote_ratio < 0:
         raise ConfigError("[risk] entry_collar_bar_ratio and entry_collar_quote_ratio must be "
                           "at least 0 (0 = that side of the collar off)")

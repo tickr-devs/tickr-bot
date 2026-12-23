@@ -67,7 +67,8 @@ def bounds(raw: bytes, root: Path) -> tuple[schema.Setting, ...]:
 
 def parse(raw: bytes, name: str, settings: tuple[schema.Setting, ...]) -> dict[str, str]:
     """Dotted key -> value as TOML text. Refuses anything but usable platform settings, checked
-    against `settings` (`bounds`)."""
+    against `settings` (`bounds`). A setting the bot no longer has (`schema.RETIRED`) is left
+    out."""
     try:
         data = tomllib.loads(raw.decode("utf-8"), parse_float=Decimal)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
@@ -77,6 +78,8 @@ def parse(raw: bytes, name: str, settings: tuple[schema.Setting, ...]) -> dict[s
     specs = schema.settings_of(settings, schema.PLATFORM)
     found: dict[str, str] = {}
     for key, value in data.get(schema.PLATFORM, {}).items():
+        if key in schema.RETIRED:
+            continue
         spec = specs.get(key)
         if spec is None:
             raise OverridesRefused(f"{name}: {key} is not a setting the owner may change")

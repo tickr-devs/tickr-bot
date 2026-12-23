@@ -13,14 +13,7 @@ WebSocket connection?").
   `{"ev":"status","status":"success","message":"subscribed to: T.AAPL"}`; a parameter without
   one has not taken. Every subscribe request is recorded with its send time and every parameter
   with its acknowledgment receipt, per connection (`acks`). A decision on a channel whose
-  parameter is not acknowledged at its cutoff refuses (`stream_not_acknowledged`). A missing
-  acknowledgment: after `[massive] stream_ack_timeout_seconds` (experimental,
-  unmeasured; 0 = off) the missing parameters are re-sent once on the same connection (logged,
-  recorded in `requests` as a resend); still missing that long after the resend, the stream
-  closes the connection itself and reconnects (cause `ack_timeout`, a gap like any drop) with
-  every subscription. Each send-to-acknowledgment wait is recorded on the monotonic clock
-  (`ack_waits`) so the timeout can be set from a measurement. A late acknowledgment is judged
-  only once the router has caught up, so a queued one is never taken as missing.
+  parameter is not acknowledged at its cutoff refuses (`stream_not_acknowledged`).
 - **Backpressure.** Massive drops a client that reads too slowly once its server-side buffer
   fills, and advises reading packets into a queue before parsing them. The socket thread only
   stamps the receipt time and queues the raw text; a router thread parses and hands each event
@@ -85,7 +78,6 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Protocol
 
 from tickr.config import Config
@@ -106,7 +98,6 @@ BARS_PARAM = "AM.*"
 ACK_PREFIX = "subscribed to: "  # protocol constant of Massive's subscribe acknowledgment
 STREAM_REFUSALS = ("auth_failed", "max_connections", "error")
 NS_PER_S = 10**9
-ACK_TIMEOUT = "ack_timeout"  # the cause of a controlled reconnect after a missing acknowledgment
 
 log = logging.getLogger(__name__)
 
@@ -123,8 +114,6 @@ class Ack:
     acked_ns: int | None = None
     acked_mono: int | None = None
     offset_ns: int | None = None
-    resent_ns: int | None = None
-    resent_mono: int | None = None
     dropped_ns: int | None = None
 
     @property
@@ -144,10 +133,6 @@ class Link:
     closed_ns: int | None = None
     closed_mono: int | None = None
     cause: str | None = None
-
-
-class AckTimeout(Exception):
-    """A parameter stayed unacknowledged after its one resend: end the connection, reconnect."""
 
 
 class GapBarSink(Protocol):
@@ -336,7 +321,7 @@ class SharedStream:
         # Symbols whose trades are wanted (module text); None: every followed symbol's.
         self.trades: set[str] | None = None if all_trades else set()
         self.acks: dict[str, list[Ack]] = {}  # param -> one entry per connection it was sent on
-        # (connection, sent wall ns, params, "subscribe" or "resend")
+        # (connection, sent wall ns, params, "subscribe" or "unsubscribe")
         self.requests: list[tuple[int, int, tuple[str, ...], str]] = []
         self.links: list[Link] = []
         # Receipt (wall ns) of the newest message of any kind on the current connection; None
@@ -383,18 +368,12 @@ class SharedStream:
             return [f"{CHANNELS[kind]}.{key}" for kind in KINDS]
         return [f"{CHANNELS[QUOTES]}.{key}"]
 
-    def _send(self, ws: Any, params: list[str], resend: list[Ack] | None = None) -> None:
-        """One subscribe request, recorded before it is sent; `resend` names the entries whose
-        parameters it sends again (once each)."""
+    def _send(self, ws: Any, params: list[str]) -> None:
+        """One subscribe request, recorded before it is sent."""
         sent, sent_mono = self.clock(), self.mono()
-        self.requests.append((self._conn, sent, tuple(params),
-                              "resend" if resend is not None else "subscribe"))
-        if resend is not None:
-            for entry in resend:
-                entry.resent_ns, entry.resent_mono = sent, sent_mono
-        else:
-            for param in params:
-                self.acks.setdefault(param, []).append(Ack(param, self._conn, sent, sent_mono))
+        self.requests.append((self._conn, sent, tuple(params), "subscribe"))
+        for param in params:
+            self.acks.setdefault(param, []).append(Ack(param, self._conn, sent, sent_mono))
         ws.send(json.dumps({"action": "subscribe", "params": ",".join(params)}))
 
     def add(self, symbol: str) -> bool:
@@ -525,42 +504,6 @@ class SharedStream:
                    and (e.dropped_ns is None or e.dropped_ns > cutoff_ns)
                    for e in self.acks.get(param, []))
 
-    def _check_acks(self, ws: Any, conn: int) -> None:
-        """A missing acknowledgment: one logged resend on this connection after the timeout,
-        then `AckTimeout` (a controlled reconnect) after the timeout again (module text)."""
-        timeout = Decimal(self.m.stream_ack_timeout_seconds)
-        if timeout <= 0 or not self.router.caught_up(self.clock()):
-            return  # off, or an acknowledgment may still wait in the router
-        limit = int(timeout * NS_PER_S)
-        now = self.mono()
-        with self._lock:
-            if self._ws is None:
-                return
-            missing = [e for entries in self.acks.values() for e in entries
-                       if e.conn == conn and e.acked_ns is None and e.dropped_ns is None]
-            expired = [e.param for e in missing
-                       if e.resent_mono is not None and now - e.resent_mono >= limit]
-            if expired:
-                log.warning("stream: %d parameter(s) still unacknowledged after one resend on "
-                            "connection %d (first %s); reconnecting", len(expired), conn,
-                            expired[0])
-                raise AckTimeout(",".join(expired))
-            due = [e for e in missing if e.resent_mono is None and now - e.sent_mono >= limit]
-            if due:
-                log.warning("stream: no acknowledgment of %d parameter(s) within %ss on "
-                            "connection %d (first %s); re-sending once", len(due), timeout,
-                            conn, due[0].param)
-                self.counts["ack_resends"] += 1
-                self._send(ws, [e.param for e in due], resend=due)
-
-    def ack_waits(self) -> list[tuple[str, int, int, bool]]:
-        """The measurement of the acknowledgment delay: (param, connection, monotonic ns from
-        the first send to the acknowledgment, whether it was re-sent) of every acknowledged
-        parameter. Recorded, no limit applied."""
-        with self._lock:
-            return [(e.param, e.conn, e.wait_ns, e.resent_mono is not None)
-                    for entries in self.acks.values() for e in entries if e.wait_ns is not None]
-
     def _dropped(self, down: int, down_mono: int, cause: str) -> None:
         """Every channel of the connection that ended at `down` is gapped until re-acked."""
         with self._lock:
@@ -687,12 +630,10 @@ class SharedStream:
                     try:
                         raw = ws.recv(timeout=float(self.m.stream_reconnect_seconds))
                     except TimeoutError:
-                        self._check_acks(ws, conn)
                         continue
                     recv_ns, recv_mono = self.clock(), self.mono()
                     self.last_message_ns = recv_ns
                     self.router.put((conn, raw, recv_mono), recv_ns, recv_mono)
-                    self._check_acks(ws, conn)
             finally:
                 with self._lock:
                     self._ws = None
@@ -715,8 +656,6 @@ class SharedStream:
                     self.session(stop)
                 except ModelRefused:
                     raise
-                except AckTimeout:
-                    cause = ACK_TIMEOUT
                 except Exception as exc:  # noqa: BLE001 - any transport end is a gap
                     cause = type(exc).__name__
                 # A refusal status can still wait in the router when Massive closed the socket

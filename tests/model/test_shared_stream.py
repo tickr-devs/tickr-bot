@@ -35,16 +35,15 @@ def until(check):
 
 
 class Server:
-    """Frames to send, an acknowledgment per subscribed parameter (except `unacked`, and
-    `unacked_once` the first time), `after` frames once the first subscribe was acknowledged,
-    `idle` hooks run one per empty read, and at the end either a drop or the stop flag."""
+    """Frames to send, an acknowledgment per subscribed parameter (except `unacked`),
+    `after` frames once the first subscribe was acknowledged, `idle` hooks run one per empty
+    read, and at the end either a drop or the stop flag."""
 
-    def __init__(self, frames, drop=False, unacked=(), unacked_once=(), after=(), idle=()):
+    def __init__(self, frames, drop=False, unacked=(), after=(), idle=()):
         self.incoming = [json.dumps(f) for f in frames]
         self.sent = []
         self.drop = drop
         self.unacked = set(unacked)
-        self.unacked_once = set(unacked_once)
         self.after = [json.dumps(f) for f in after]
         self.idle = list(idle)
         self.stream = None
@@ -64,8 +63,7 @@ class Server:
             params = msg["params"].split(",")
             self.incoming.append(json.dumps([
                 {"ev": "status", "status": "success", "message": f"subscribed to: {p}"}
-                for p in params if p not in self.unacked and p not in self.unacked_once]))
-            self.unacked_once -= set(params)
+                for p in params if p not in self.unacked]))
             self.incoming.extend(self.after)
             self.after = []
 
@@ -169,7 +167,7 @@ def test_one_connection_subscribes_both_channel_sets_and_records_each_acknowledg
     for param in params:
         [entry] = stream.acks[param]
         assert entry.sent_ns == sent and entry.acked_ns > sent and entry.dropped_ns is None
-        assert entry.conn == 1 and entry.wait_ns > 0 and entry.resent_ns is None
+        assert entry.conn == 1 and entry.wait_ns > 0
     assert store.subscribed == {"AAPL": stream.acks["Q.AAPL"][0].acked_ns}  # when both took
     assert len(bars.rows) == 1 and len(store.versions["trades"]) == 1
     assert stream.bars_refusal(ALL) is None
@@ -424,52 +422,6 @@ def test_readiness_needs_acknowledgment_drained_messages_and_verified_coverage(m
     with pytest.raises(ModelRefused) as exc:
         stream.tick_snapshot(ALL)
     assert exc.value.cause == "stream_backlog"
-
-
-def ack_cfg(seconds):
-    return dataclasses.replace(CFG0, massive=dataclasses.replace(
-        CFG0.massive, stream_ack_timeout_seconds=seconds))
-
-
-def test_a_missing_acknowledgment_is_re_sent_once_on_the_same_connection(make, caplog):
-    jump = lambda: MONO.jump(2 * SECOND)  # noqa: E731 - past the 1 s test timeout
-    server = Server([[AUTH]], unacked_once=["Q.AAPL"], idle=[jump],
-                    after=[[trade(), quote()]])
-    stream, stop, _, store, made = make([server], ack_cfg(1))
-    stream.add("AAPL")
-    with caplog.at_level("WARNING", logger="tickr.model.stream"):
-        stream.run(stop)
-    assert len(made) == 1
-    assert server.sent[1:] == [{"action": "subscribe", "params": "AM.*,T.AAPL,Q.AAPL"},
-                               {"action": "subscribe", "params": "Q.AAPL"}]
-    assert [r[3] for r in stream.requests] == ["subscribe", "resend"]
-    [entry] = stream.acks["Q.AAPL"]
-    assert entry.resent_ns is not None and entry.acked_ns is not None
-    assert stream.counts["ack_resends"] == 1
-    assert "re-sending once" in caplog.text and "Q.AAPL" in caplog.text
-    waits = {param: (wait, resent) for param, _, wait, resent in stream.ack_waits()}
-    assert waits["Q.AAPL"][0] >= 2 * SECOND and waits["Q.AAPL"][1] is True
-    assert waits["AM.*"][0] < SECOND and waits["AM.*"][1] is False
-    assert "AAPL" in store.subscribed
-
-
-def test_still_unacknowledged_after_the_resend_reconnects_and_resubscribes(make, caplog):
-    jump = lambda: MONO.jump(2 * SECOND)  # noqa: E731
-    first = Server([[AUTH]], unacked=["Q.AAPL"], idle=[jump, jump])
-    second = Server([[AUTH]])
-    stream, stop, bars, store, made = make([first, second], ack_cfg(1))
-    stream.add("AAPL")
-    with caplog.at_level("WARNING", logger="tickr.model.stream"):
-        stream.run(stop)
-    assert len(made) == 2
-    assert [r[3] for r in stream.requests] == ["subscribe", "resend", "subscribe"]
-    assert first.sent[2] == {"action": "subscribe", "params": "Q.AAPL"}  # the one resend
-    assert second.sent[1] == {"action": "subscribe", "params": "AM.*,T.AAPL,Q.AAPL"}
-    assert [link.cause for link in stream.links] == ["ack_timeout", "stopped"]
-    assert "reconnecting" in caplog.text
-    assert [g.cause for g in store.gaps["AAPL"]] == ["ack_timeout"]
-    assert [g[2] for g in bars.gaps] == ["ack_timeout"]
-    assert stream.acks["Q.AAPL"][1].acked_ns is not None
 
 
 def test_receipt_offset_and_monotonic_durations_are_recorded_apart(make):

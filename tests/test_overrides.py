@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from tickr import config, overrides
+from tickr import settings_schema as schema
 
 ROOT = Path(__file__).resolve().parents[1]
 BOT = ROOT / "config" / "bot.toml"
@@ -63,6 +64,13 @@ def test_anything_but_a_usable_owner_setting_refuses_the_whole_config(owner, tmp
     with pytest.raises(config.ConfigError) as refused:
         config.load(BOT, tmp_path)
     assert cause in str(refused.value)
+
+
+def test_a_kept_value_of_a_removed_setting_is_ignored(owner, tmp_path):
+    assert not schema.RETIRED & {s.key for s in schema.RECORDS}
+    for key in schema.RETIRED:
+        owner.write_text(f'[platform]\n"{key}" = 7\n"{SLOTS}" = 7\n', "utf-8")
+        assert config.load(BOT, tmp_path).risk.max_open_positions == 7
 
 
 def test_a_value_above_the_schema_files_maximum_is_refused(owner, tmp_path):
