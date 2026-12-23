@@ -44,8 +44,8 @@ echo "bucket=${bucket}" > /work/README
 # before the job gets its SIGTERM: "<unix time> <reason> <detail>", reason one of spot-notice,
 # until-passed, done-marker, until-unreadable, job-finished, job-finished-unrecorded,
 # job-stopped (the job wrote /work/STOP itself), failure-limit, boot-mismatch (a dispatch's own
-# script is missing, unreadable, or differs from its digest tag), job-failed (a pilot machine's
-# job exited non-zero).
+# script is missing, unreadable, or differs from its digest tag, or the machine's tickr:run tag
+# is unreadable or of an unknown shape), job-failed (a pilot machine's job exited non-zero).
 cat > /usr/local/bin/tickr-job <<'WRAP'
 #!/bin/bash
 set -u
