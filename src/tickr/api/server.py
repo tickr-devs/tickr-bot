@@ -55,6 +55,7 @@ from tickr.api import (
     authpoll,
     authsocket,
     authsync,
+    brokerview,
     contract,
     devicelist,
     devices,
@@ -129,6 +130,7 @@ from tickr.api.settingsview import (
 )
 from tickr.api.system import SystemSettings, system_document
 from tickr.api.warm import PastDayWarmer
+from tickr.broker.keystate import KeyStateRefused
 from tickr.calendar import ny_date_of
 from tickr.config import Config, ConfigError
 from tickr.data.capture import CapturedBarsDays, CaptureError
@@ -291,6 +293,7 @@ class ApiSettings:
     account_path: Path  # the bot's account-v1 file, served at GET /account
     broker_accounts_path: Path  # the bot's broker-accounts-v1 file, GET /broker-accounts
     broker_path: Path  # the bot's broker-v1 file, GET /broker
+    key_states: dict[str, Path]  # key state files, of environments with keys from the site
     account_stale_seconds: Decimal
     quotes_path: Path  # the bot's quotes-v1 file, served at GET /quotes
     # the watchdog's Live Activity state file, served at GET /live-activity
@@ -519,6 +522,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         account_path=data / api.account_file,
         broker_accounts_path=data / api.broker_accounts_file,
         broker_path=data / api.broker_file,
+        key_states={name: Path(env.credential_state_file)
+                    for name, env in cfg.environments.items() if env.credential_state_file},
         account_stale_seconds=api.account_stale_seconds,
         quotes_path=data / api.quotes_file,
         live_activity_path=data / cfg.live_activity.state_file,
@@ -966,9 +971,13 @@ class ApiServer(ThreadingHTTPServer):
             return ErrorV1("unavailable", f"broker accounts file is invalid ({safe_cause(exc)})")
 
     def broker(self) -> contract.BrokerV1 | ErrorV1:
-        """The bot's broker-v1 file; an `unavailable` error when it is missing or invalid."""
+        """The bot's broker-v1 file with the keys entered on the site (api/brokerview.py); an
+        `unavailable` error when the file or a key state is missing or invalid."""
         try:
-            return contract.read_broker(self.settings.broker_path)
+            return brokerview.with_entered_keys(contract.read_broker(self.settings.broker_path),
+                                                self.settings.key_states)
+        except KeyStateRefused as refused:
+            return ErrorV1("unavailable", refused.cause)
         except FileNotFoundError:
             return ErrorV1("unavailable", "the bot has not written a broker file")
         except (ContractError, OSError) as exc:

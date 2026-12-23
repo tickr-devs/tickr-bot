@@ -1008,7 +1008,8 @@ class BrokerKeyState(StrEnum):
 
 
 class BrokerChangeKind(StrEnum):
-    REPLACE = "replace"  # a checked new key waits to take the active key's place
+    # a checked new key waits to take the active key's place; the first key, with none active
+    REPLACE = "replace"
     REMOVE_WHEN_FLAT = "remove_when_flat"  # removed once no position, order or unknown is left
     REMOVE_NOW = "remove_now"  # local use stopped at once; removal is being completed
 
@@ -1044,7 +1045,7 @@ class BrokerKeyV1:
 class BrokerChangeV1:
     """A change waiting on an environment's key, kept apart from the active key that still
     trades until the change completes. `key_last4` and `account_label` are the new key's for a
-    replacement, null for a removal."""
+    replacement (null while it is not stored yet), null for a removal."""
 
     kind: BrokerChangeKind
     state: BrokerChangeState

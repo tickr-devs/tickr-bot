@@ -99,14 +99,14 @@ def test_live_is_not_ready_while_the_chosen_account_is_missing(tmp_path):
     assert (row.active.state, row.live_ready) == (WORKING, False)
 
 
-def test_a_key_entered_on_the_site_is_never_shown_as_an_env_file_key(tmp_path):
-    before = Bot(tmp_path)
-    _keys(before, tmp_path, {LOADED: "8K2Q"}).write()
-    assert (tmp_path / "broker.json").exists()
-    before.store.close()
+def test_a_key_entered_on_the_site_is_shown_with_the_generation_the_bot_runs(
+        tmp_path, monkeypatch):
+    monkeypatch.setenv(CFG.environment.generation_variable, "3")
     bot = _real_bot(tmp_path, Chooser(), credential_state_file="credential-state.json")
-    _keys(bot, tmp_path, {LOADED: "8K2Q"}).write()
-    assert not (tmp_path / "broker.json").exists()
+    assert _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED).active.generation == 3
+    bot.store.close()
+    bot = Bot(tmp_path)  # a key of the env file has none, whatever the variable says
+    assert _row(_keys(bot, tmp_path, {LOADED: "8K2Q"}), tmp_path, LOADED).active.generation == 0
 
 
 def test_the_run_command_writes_the_file_the_api_serves(tmp_path, monkeypatch):

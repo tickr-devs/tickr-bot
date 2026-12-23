@@ -2795,9 +2795,13 @@ apps can be built against them.
   `refused`. The active key keeps trading until a change completes. `live_ready` (a checked key
   with a chosen account) and `live_on` are null unless `real_money` is true.
   Today the bot (`runtime/broker_keys.py`) writes it to `[api] broker_file` when it changes, for
-  the keys in its env file: `change` is always null, `generation` 0 (nothing was activated from
-  the site) and `account_digest` null. With a `credential_state_file` set it writes no file and
-  removes an earlier one, so the route answers `503`. The running
+  the key it was started with: `generation` 0 for one from its env file, `change` and
+  `account_digest` null. For an environment with a `credential_state_file` the API adds what the
+  key state says (`api/brokerview.py`), so the row is right while no bot runs too: the connected
+  key (`checking` until a bot has read with it), the change under way and the digest. A first key
+  is a `replace` with no `active`. During a replacement `active` stays the key the bot still runs
+  until it runs the new one; `live_ready` and `live_on` are false until a change is over. An
+  unreadable key state is `503`. The running
   environment's key is `working` while the reads of its account list succeed (`checked_at` the
   latest), `checking` before the first or while they fail; a key refused at the start stops the
   bot in its preflight, so `refused` is not written yet. Another environment's key is

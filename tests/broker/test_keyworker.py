@@ -151,7 +151,7 @@ def test_a_first_key_is_stored_then_committed_and_waits_for_the_bot(worker, desk
     assert _select(worker, desk, _offered(worker, desk)) == 1
     assert store.kept == {1: (PAIR["app_key"], "ACC-0001-4821", "TOKEN-1")}
     record = state.read()
-    assert (record.owner, record.generation, record.pending) == ("1", 1, "connect")
+    assert (record.owner, record.generation, record.pending) == ("1", 1, "replace")
 
 
 def test_a_new_key_leaves_the_old_generation_in_the_store(worker, desk, state, store):
@@ -201,7 +201,7 @@ def test_a_change_under_way_or_an_old_view_starts_nothing(worker, desk, state):
     envelope = desk.seal(1)
     with pytest.raises(EnrollmentRefused, match="changed since"):
         worker.create(desk.create(envelope, 1), envelope, NOW)
-    state.begin("connect", None)
+    state.begin("replace", None, NOW)
     envelope = desk.seal()
     with pytest.raises(EnrollmentRefused, match="under way"):
         worker.create(desk.create(envelope), envelope, NOW)
@@ -227,7 +227,7 @@ def test_a_key_stored_but_not_committed_never_shares_its_number(
         broken.setattr(state, "install", fails)
         with pytest.raises(KeyStateRefused, match="written"):
             _select(worker, desk, view)
-    assert (state.read().pending, state.read().generation) == ("connect", 0)  # entries closed
+    assert (state.read().pending, state.read().generation) == ("replace", 0)  # entries closed
     state.settle()
     assert _select(worker, desk, _offered(worker, desk)) == 2
     assert set(store.kept) == {1, 2}
@@ -310,7 +310,7 @@ def test_a_waiting_removal_can_be_hastened_but_not_slowed(worker, desk, state):
 
 def test_a_removal_a_crash_interrupted_is_finished(worker, desk, state):
     _connected(worker, desk)
-    state.begin("remove_now", 1)
+    state.begin("remove_now", 1, NOW)
     worker.advance_removal(_never_asked)
     assert (state.read().generation, state.read().pending) == (0, "remove_now")
 
@@ -343,7 +343,7 @@ def test_a_failed_deletion_leaves_the_change_pending_and_is_tried_again(
 
 def test_a_change_a_crash_interrupted_ends_with_the_key_the_bot_runs(worker, desk, state, store):
     _connected(worker, desk)
-    state.begin("replace", 1)
+    state.begin("replace", 1, NOW)
     store.kept[2] = ("half-made change", "ACC")
     assert worker.adopted(1)
     assert (state.read().generation, state.read().pending, set(store.kept)) == (1, None, {1})

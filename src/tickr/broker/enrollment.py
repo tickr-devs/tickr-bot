@@ -143,6 +143,7 @@ class Activation:
     attempt_id: str
     candidate_digest: str
     account_digest: str
+    account_label: str  # masked, as the choice showed it
     expected_generation: int | None  # the active generation the owner replaced; None = first key
     candidate: Candidate = field(repr=False)
     account_id: str = field(repr=False)
@@ -291,11 +292,11 @@ class AttemptBook:
         candidate = attempt.candidate
         if candidate is None:  # cannot happen: a VALID attempt keeps its candidate
             raise EnrollmentRefused("the attempt has no key any more")
-        token = self._validator(attempt).token()
+        token, label = self._validator(attempt).token(), attempt.labels[handle]
         self._finish(attempt, AttemptState.SELECTED, None)
         return Activation(owner, environment, attempt_id, candidate.digest,
                           account_digest(self._digest_key, owner, environment, account.account_id),
-                          attempt.expected_generation, candidate, account.account_id, token)
+                          label, attempt.expected_generation, candidate, account.account_id, token)
 
     def supersede(self, owner: str, environment: str) -> None:
         """End the current attempt of this owner and env (a new attempt or a removal)."""

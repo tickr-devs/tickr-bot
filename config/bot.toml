@@ -2031,8 +2031,9 @@ requires_owner_authorization = false
 # Owner authorization file, relative to the repo root (empty = none); read by the trading gate.
 authorization_file = ""
 # State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
-# owner, account digest and any pending change, an absolute path directly in [broker_keys] state_dir; "" = keys come
-# from the env file alone and no generation is checked; read by the trading gate.
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
 # for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
@@ -2059,8 +2060,9 @@ requires_owner_authorization = true
 # Owner authorization file, relative to the repo root; created by the owner, never committed.
 authorization_file = "authorization/production.toml"
 # State file of broker keys entered on the site, written by the credentials worker with the committed key generation,
-# owner, account digest and any pending change, an absolute path directly in [broker_keys] state_dir; "" = keys come
-# from the env file alone and no generation is checked; read by the trading gate.
+# owner, account digest, any pending change and what may be shown of the key, an absolute path directly in
+# [broker_keys] state_dir; "" = keys come from the env file alone and no generation is checked; read by the trading
+# gate, runtime/key_change.py and GET /broker (api/brokerview.py).
 credential_state_file = ""
 # Name of the env variable holding the key generation this process was started with (a counter, not a secret; unset
 # for the env file's own key); read by the trading gate and runtime/key_change.py when credential_state_file is set,
