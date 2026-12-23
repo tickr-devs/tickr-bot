@@ -20,7 +20,8 @@ OTHER = "cd" * 32
 @pytest.fixture
 def bot(tmp_path):
     cfg = config.load(BOT)
-    env = replace(cfg.environment, credential_state_file="keys.json")
+    env = replace(cfg.environment, credential_state_file=str(
+        tmp_path / cfg.run.data_dir / "keys.json"))
     (tmp_path / cfg.run.data_dir).mkdir(parents=True)
     return replace(cfg, root=tmp_path, environments={**cfg.environments,
                                                      cfg.environment_name: env})

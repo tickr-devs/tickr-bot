@@ -132,13 +132,9 @@ def _key_mounts(config: Config) -> dict[str, str]:
     containers, whether they may be missing (no environment takes its key from the site), and
     for the entrypoint the key file of every environment that does, with the variables only those
     files may set (the bot may start in any of them, see runtime/live_switch.py). Every key state
-    must lie in the one mounted folder."""
+    lies in the one mounted folder (`config.check_key_states`)."""
     keys = config.broker_keys
     entered = [name for name, env in config.environments.items() if env.credential_state_file]
-    for state in (config.environments[name].credential_state_file for name in entered):
-        if Path(state).parent != Path(keys.state_dir):
-            raise ConfigError("[environments.*] credential_state_file must be a file directly in "
-                              "[broker_keys] state_dir, the folder the containers mount")
     folders = {"STATE": keys.state_dir, "SOCKET": keys.socket_dir,
                "HANDOVER": keys.handover_dir, "REPORT": keys.report_dir}
     if len(set(folders.values())) != len(folders):

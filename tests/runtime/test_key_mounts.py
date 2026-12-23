@@ -4,6 +4,7 @@ broker read."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import replace
 from pathlib import Path
@@ -14,7 +15,7 @@ from tickr import config as config_module
 from tickr.config import ConfigError, key_variables
 from tickr.runtime import systemd
 
-from .test_systemd import _deploy
+from .test_systemd import _deploy, _nothing_changed
 
 ROOT = Path(__file__).resolve().parents[2]
 WHOLE = {"KEYS_STATE", "KEYS_SOCKET", "KEYS_HANDOVER", "KEYS_REPORT"}
@@ -106,13 +107,6 @@ def test_two_environments_never_share_a_key_variable(cfg):
         _values(changed)
 
 
-@pytest.mark.parametrize("state", ["sandbox.json", "/srv/tickr-keys/sandbox.json",
-                                   "/srv/tickr-keys/state/deep/sandbox.json"])
-def test_a_state_outside_the_mounted_folder_is_refused(cfg, state):
-    with pytest.raises(ConfigError, match="state_dir"):
-        _values(_entered(cfg, state))
-
-
 @pytest.mark.parametrize("change", [
     {"report_dir": "/run/tickr-keys/handover"}, {"socket_dir": "run/socket"},
     {"handover_dir": "/"}, {"report_dir": "/run/../report"}, {"state_dir": "/srv/a b"}])
@@ -135,16 +129,56 @@ def test_the_worker_runs_apart_from_the_bot_with_the_folders_of_the_config(cfg):
                                           keys.report_dir)} == {"/run/tickr-keys"}
 
 
+KEYS_UID = 4242  # the credentials worker's account; no real one is needed
+
+
+def _deploy_with_keys(tmp_path, **changed: str):
+    """A deploy with keys from the site, whose key folders `stat` shows as the docs' table has them
+    but for `changed` (folder name to "uid:gid mode")."""
+    own = f"{os.getuid()}:{os.getgid()}"
+    shown = {"state": f"{KEYS_UID}:{KEYS_UID} 755", "socket": f"{KEYS_UID}:{os.getgid()} 2750",
+             "handover": f"{KEYS_UID}:{os.getgid()} 2750", "report": f"{own} 755", **changed}
+    cases = "".join(f"  '%n %u:%g %a /k/{name}') echo '/k/{name} {found}' ;;\n"
+                    for name, found in shown.items())
+    fake = tmp_path / "bin"
+    fake.mkdir(parents=True)
+    (fake / "stat").write_text(
+        "#!/bin/sh\nshift\ncase \"$*\" in\n"
+        f"  '%u /k/state') echo {shown['state'].split(':')[0]} ;;\n"
+        f'{cases}  *) exec /usr/bin/stat -c "$@" ;;\nesac\n', "utf-8")
+    (fake / "stat").chmod(0o755)
+    return _deploy(tmp_path, flat=True, KEY_FILE="/k/handover/sandbox.env",
+                   PATH=f"{fake}:/usr/bin:/bin")
+
+
 def test_the_deploys_broker_read_uses_the_key_the_bot_would(tmp_path):
     (tmp_path / "plain").mkdir()
     assert _deploy(tmp_path / "plain", flat=True).returncode == 0
     log = (tmp_path / "plain" / "docker.log").read_text("utf-8")
     assert "TICKR_KEY_FILES" not in log
-    (tmp_path / "keys").mkdir()
-    done = _deploy(tmp_path / "keys", flat=True, KEY_FILE="/k/handover/sandbox.env")
+    done = _deploy_with_keys(tmp_path / "keys")
     assert done.returncode == 0, done.stderr
     (read,) = [line for line in (tmp_path / "keys" / "docker.log").read_text().splitlines()
                if line.endswith("require-flat")]
     assert "-e TICKR_KEY_FILES=/k/handover/sandbox.env -e TICKR_KEY_NAMES=A,B " in read
     for folder in ("/k/handover", "/k/state"):
         assert f"type=bind,source={folder},target={folder},readonly" in read
+
+
+@pytest.mark.parametrize("folder", ["state", "socket", "handover"])
+def test_a_deploy_refuses_key_folders_docker_made_as_root(tmp_path, folder):
+    done = _deploy_with_keys(tmp_path, **{folder: "0:0 755"})
+    assert done.returncode == 1
+    assert f"refused: keys-folder-unsafe: /k/{folder} must" in done.stderr
+    _nothing_changed(tmp_path)
+    assert "require-flat" not in (tmp_path / "docker.log").read_text("utf-8")
+
+
+@pytest.mark.parametrize(("folder", "found"), [
+    ("state", f"{os.getuid()}:{os.getgid()} 755"), ("state", f"{KEYS_UID}:{KEYS_UID} 777"),
+    ("report", f"{KEYS_UID}:{KEYS_UID} 755"),
+    ("handover", f"{KEYS_UID}:{os.getgid()} 750"), ("socket", f"{KEYS_UID}:{KEYS_UID} 2750")])
+def test_a_deploy_refuses_a_key_folder_open_to_the_wrong_account(tmp_path, folder, found):
+    done = _deploy_with_keys(tmp_path, **{folder: found})
+    assert done.returncode == 1 and f"keys-folder-unsafe: /k/{folder} " in done.stderr
+    _nothing_changed(tmp_path)

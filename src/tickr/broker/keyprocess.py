@@ -163,7 +163,7 @@ def _desk(config: Config, name: str, opener: Opener, data_key: bytes, digest_key
           grant_key: signin.PublicKey, validators: Callable[[str, Candidate], Validator],
           log: Callable[[str], None]) -> tuple[KeyDesk, KeyServer]:
     keys, env = config.broker_keys, config.environments[name]
-    state = KeyState(config.root / config.run.data_dir / env.credential_state_file, name)
+    state = KeyState(Path(env.credential_state_file), name)
     store = SealedKeyStore(Path(keys.store_dir) / name, name, data_key)
     book = AttemptBook(
         lambda candidate: validators(name, candidate),
@@ -230,7 +230,7 @@ def set_up(config: Config, environment: str) -> None:
     except FileExistsError:
         raise ConfigError(f"{environment} was set up already") from None
     try:
-        KeyState(config.root / config.run.data_dir / env.credential_state_file,
+        KeyState(Path(env.credential_state_file),
                  environment).create()
     except BaseException:
         folder.rmdir()

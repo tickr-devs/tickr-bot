@@ -47,7 +47,8 @@ def state(tmp_path):
 @pytest.fixture
 def bot(tmp_path, monkeypatch):
     monkeypatch.setenv(CFG.environment.generation_variable, "2")
-    env = replace(CFG.environment, credential_state_file=STATE)
+    env = replace(CFG.environment, credential_state_file=str(
+        tmp_path / CFG.run.data_dir / STATE))
     keys = replace(CFG.broker_keys, handover_dir=str(tmp_path))
     return Bot(tmp_path, cfg=replace(CFG, root=tmp_path, broker_keys=keys,
                                      environments={**CFG.environments, NAME: env}))

@@ -873,7 +873,8 @@ DIGEST = "ab" * 32
 
 
 def _with_state(cfg: config.Config) -> config.Config:
-    env = replace(cfg.environment, credential_state_file=STATE)
+    env = replace(cfg.environment,
+                  credential_state_file=str(cfg.root / cfg.run.data_dir / STATE))
     return replace(cfg, environments={**cfg.environments, cfg.environment_name: env})
 
 
@@ -899,6 +900,28 @@ def _code(cfg: config.Config) -> str:
     assert gate.open is (gate_reason(gate.cause).code in ("trading_enabled",
                                                            "authorization_valid"))
     return gate_reason(gate.cause).code
+
+
+def _with_key_states(tmp_path, states: list[str]) -> Path:
+    text = BOT.read_text("utf-8")
+    for state in states:  # each takes the next environment
+        text = text.replace('\ncredential_state_file = ""\n',
+                            f'\ncredential_state_file = "{state}"\n', 1)
+    return _copy(tmp_path, text)
+
+
+@pytest.mark.parametrize("states", [
+    ["keys.json"], ["/srv/tickr-keys/keys.json"], ["/srv/tickr-keys/state/deep/keys.json"],
+    ["/srv/tickr-keys/state/.."], ["/srv/tickr-keys/state/a.json"] * 2])
+def test_a_key_state_outside_its_folder_or_shared_is_refused_at_load(tmp_path, states):
+    with pytest.raises(config.ConfigError, match="credential_state_file"):
+        config.load(_with_key_states(tmp_path, states))
+
+
+def test_each_environment_may_have_its_own_key_state(tmp_path):
+    states = ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/b.json"]
+    cfg = config.load(_with_key_states(tmp_path, states))
+    assert [e.credential_state_file for e in cfg.environments.values()] == states
 
 
 def test_the_shipped_config_checks_no_generation():

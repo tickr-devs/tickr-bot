@@ -165,8 +165,10 @@ that way in CI. The folders have the same path on the host and in every containe
 The API runs under the bot's account, so what it may not see is what its container does not mount.
 The account, the folders, the secret and the refusal of instance metadata are tickr-infra's.
 `render-systemd` writes the folders into `limits.env`. While no environment names a
-`credential_state_file`, a missing folder stops nothing; once one does, a container refuses to
-start without them.
+`credential_state_file`, a missing folder stops nothing: Docker makes it, owned by root. So
+tickr-infra's `tickr-keys-setup` sets the owner and mode of folders that are already there too.
+Once an environment names one, a container refuses to start without them and `deploy-server.sh`
+refuses folders that differ from this table (`keys-folder-unsafe`).
 
 ## Not yet done
 

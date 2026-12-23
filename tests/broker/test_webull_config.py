@@ -84,9 +84,9 @@ def broker_during_a_key_change(tmp_path, monkeypatch, pending: str):
     name = next(n for n, e in config.load(BOT).environments.items()
                 if e.trading_enabled and not e.requires_owner_authorization)
     cfg = load_env(tmp_path, name)
-    env = replace(cfg.environment, credential_state_file="broker-state.json")
+    state = cfg.root / cfg.run.data_dir / "broker-state.json"
+    env = replace(cfg.environment, credential_state_file=str(state))
     cfg = replace(cfg, environments={**cfg.environments, name: env})
-    state = cfg.root / cfg.run.data_dir / env.credential_state_file
     state.parent.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps({"format": 1, "environment": name, "owner": "1", "generation": 3,
                                  "issued": 4, "account_digest": "ab" * 32, "pending": pending}),

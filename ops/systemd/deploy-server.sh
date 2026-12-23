@@ -40,7 +40,8 @@
 # limits.env with `render-systemd --image --compose` in a throwaway container of the image (no
 # network; bot.toml and compose.yaml mounted read-only, compose.yaml at its own host path; only
 # a scratch folder, owned by the image's user, is writable) and refuse unless the rendered
-# limits.env names the release image; (3) prove flat with a fresh read-only broker read and the
+# limits.env names the release image; (2b) once broker keys are entered on the site, refuse unless
+# the credentials worker's folders have their owners and modes (keys-folder-unsafe); (3) prove flat with a fresh read-only broker read and the
 # database: `require-flat` runs in a throwaway container of the image with the image's own
 # entrypoint (it sources the env file, mounted read-only, as for a real job), host networking
 # (the broker read) and the data folder mounted read-write (the database is read read-only, but
@@ -213,13 +214,31 @@ fi
 
 # require-flat in the release image, with the mounts and network of the jobs (compose.yaml). Once
 # broker keys are entered on the site the key comes from the credentials worker's handover, as for
-# the bot; docker refuses a missing folder.
+# the bot.
 key_files=$(sed -n 's/^TICKR_KEY_FILES=//p' "$scratch/limits.env")
 set --
 if [ -n "$key_files" ]; then
+  limit() { sed -n "s/^$1=//p" "$scratch/limits.env"; }
+  # While keys came from the env file Docker made each missing folder as root's (compose.yaml,
+  # "Broker keys"), and those exist now: checked exactly, never fixed here (tickr-infra's
+  # tickr-keys-setup sets them). The worker's account is the owner of the key state.
+  keys_uid=$(stat -c %u "$(limit TICKR_KEYS_STATE)") || keys_uid=0
+  case "$keys_uid" in 0|"$image_uid")
+    echo "refused: keys-folder-unsafe: $(limit TICKR_KEYS_STATE) must belong to the credentials worker's account (run tickr-keys-setup, docs/broker-keys.md); nothing was changed" >&2
+    exit 1 ;;
+  esac
+  for want in "$(limit TICKR_KEYS_STATE) $keys_uid:$keys_uid 755" \
+      "$(limit TICKR_KEYS_SOCKET) $keys_uid:$image_gid 2750" \
+      "$(limit TICKR_KEYS_HANDOVER) $keys_uid:$image_gid 2750" \
+      "$(limit TICKR_KEYS_REPORT) $image_uid:$image_gid 755"; do
+    if [ "$(stat -c '%n %u:%g %a' "${want%% *}")" != "$want" ]; then
+      echo "refused: keys-folder-unsafe: ${want%% *} must be owned by ${want#* } (uid:gid mode; run tickr-keys-setup, docs/broker-keys.md); nothing was changed" >&2
+      exit 1
+    fi
+  done
   key_folder=$(dirname "${key_files%%,*}")  # all in one folder
-  key_names=$(sed -n 's/^TICKR_KEY_NAMES=//p' "$scratch/limits.env")
-  key_state=$(sed -n 's/^TICKR_KEYS_STATE=//p' "$scratch/limits.env")
+  key_names=$(limit TICKR_KEY_NAMES)
+  key_state=$(limit TICKR_KEYS_STATE)
   set -- -e "TICKR_KEY_FILES=$key_files" -e "TICKR_KEY_NAMES=$key_names" \
     --mount "type=bind,source=$key_folder,target=$key_folder,readonly" \
     --mount "type=bind,source=$key_state,target=$key_state,readonly"

@@ -37,9 +37,9 @@
 
 # Broker keys entered on the site (docs/broker-keys.md): the credentials worker's folders, at the
 # same path on the host and in the containers ([broker_keys] in bot.toml). TICKR_KEYS_OFF is true
-# while no environment names a credential_state_file: Docker may then make a missing folder and
-# nothing reads it. Once keys are entered on the site it is false, and a missing folder refuses the
-# start, never made root-owned. The API gets the socket and the key state only, never the key or
+# while no environment names a credential_state_file: Docker may then make a missing folder, owned
+# by root, and nothing reads it. Once keys are entered on the site it is false: a missing folder
+# refuses the start, and deploy-server.sh refuses one Docker made before. The API gets the socket and the key state only, never the key or
 # the bot's report.
 
 # Project name: the host units (tickr-bot-restart.service passes -p tickr) and a person typing
