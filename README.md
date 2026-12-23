@@ -29,3 +29,7 @@ Tickr was split on 2026-11-27. This repository holds the bot, its API, the model
 ## Releases
 
 Actions > release > Run workflow tags main with the next semver and opens a GitHub Release.
+
+## License
+
+All rights reserved; see [LICENSE](LICENSE).
