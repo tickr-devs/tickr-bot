@@ -474,7 +474,7 @@ in its Swift tests, so a contract change it does not model fails its CI job.
 | GET | `/settings/history` | `200` `settings-history-v1`: every journaled settings version, oldest first; `503` when the history file is unreadable. |
 | GET | `/jobs` | `200` `jobs-v1`: the bot's scheduled work for the Settings jobs strip (read-only; see GET /jobs below). |
 | GET | `/system` | `200` `system-v1`: the apps' System card: the broker and stream links, the latest preflight (the 03:30 morning check), model training progress and the trained model's switch and state (`model`), read-only (see GET /system below). |
-| GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). |
+| GET | `/readiness` | `200` `readiness-v1`: the Production readiness view: `trading_gate()` of every configured environment without switching to it, the owner authorization record field by field, and the readiness checklist (read-only, informs only; see GET /readiness below). `503 unavailable` when the settings schema cannot be read, so no configuration fingerprint can be given. |
 | GET | `/alerts` | `200` `alerts-v1`: the notification settings: each owner-facing channel and whether the latest preflight proved it works, and every alert kind with its group, whether it is locked on, and the channels it goes to (see Notification settings below). |
 | PUT | `/alerts/routing` | Body `{"kind": "<alert kind>", "channel": "telegram"\|"push", "on": true\|false}`, or a non-empty array of such objects. Changes those cells of the owner's alert routing, all or nothing (every change is checked first, then one write): `200` `alerts-v1`; `400 bad_request` for an unknown kind or channel, the same cell twice in one array (cause `repeated-cell: ...`) or another body; `409 conflict` for a locked kind turned off (cause `locked-kind: ...`) or a routing file that cannot be used. Changes are checked in order and the first bad one is refused (a change out of shape in an array: cause `bad-change: ...`); a refusal writes nothing, and in an array its cause names that change's position (`change <n>:`, from 0; not for an empty array or an unusable file). Not a bot command. |
 | POST | `/push-token` | Body `{"token": "<hex>", "environment": "development"\|"production", "bundle_id": "<id>", "platform": "ios"\|"macos"}` and optionally `"kind": "alert"\|"activity_start"\|"activity_update"` (default `alert`). Stores this device's APNs token of that kind, replacing only that kind's earlier one: `200` `push-token-v1` (see Push tokens below); `400 bad_request` for a token that is not hex, another environment, a bundle id not in `[alerts] apns_topics`, an unknown kind or another body; `503` when the token file is unreadable. |
@@ -578,7 +578,11 @@ clients show the text.
 - `trading_gate.code` / `params`: `trading_enabled`, `authorization_valid`, `trading_disabled`
   `{environment}`, `authorization_file_not_set`, `authorization_file_missing` `{file}`,
   `authorization_not_toml`, `authorization_keys_wrong` `{keys}`,
-  `authorization_other_environment`, `authorization_digest_mismatch`.
+  `authorization_other_environment`, `authorization_no_revision`, `authorization_digest_mismatch`,
+  `authorization_not_checked` `{cause}`, `authorization_other_key`; of the broker key entered on the
+  site: `credential_state_missing`, `credential_state_unreadable`, `credential_state_malformed`,
+  `credential_state_other_environment`, `credentials_changing` `{change}`, `no_broker_key`,
+  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`.
 - `fences[].code` / `params`, by kind: `startup_reconcile_pending`; `positions_read_failed` /
   `open_orders_read_failed` `{error}` (an exception type name); `detail_budget`;
   `send_outcome_unknown`, `crashed_during_send`; `order_missing`; `status_unmapped` `{status}`;
@@ -1542,18 +1546,21 @@ The readiness view of Settings › Environment (Mac) and Settings › Safety (iO
 `src/tickr/api/readiness.py`. It only informs: the single barrier stays `trading_gate()` in
 `src/tickr/config.py` (rule 5), which this view calls and never changes. The API never writes
 the config or the authorization file, and has no route that enables an environment: the owner
-edits `[environments.<name>] trading_enabled` and creates the authorization file by hand.
+edits `[environments.<name>] trading_enabled` and writes the authorization file on the server with
+`tickr authorize-environment` (`docs/deploy-server.md`).
 Which environments the checklist is about comes from the config alone (those with
 `requires_owner_authorization`); the code never names an environment. (The plan in
 `docs/api-planned.md` called it `GET /production`; no source file may contain an environment's
 name, `tests/test_config.py`.)
 
-- `environment`: the environment the API process loaded; `config_digest`: `config.digest` of
-  the file it loaded, the value an authorization record's `config_digest` must equal (a hash of
-  the committed config, not a secret). A config edited after the API started shows in GET
+- `environment`: the environment the API process loaded; `config_digest`: the value
+  an authorization record's `config_digest` must equal: a hash of every value of the loaded config
+  that no app can change (`config.config_digests`), not a secret. A setting changed from an app
+  leaves the record valid; a release that changes another value voids it. A config edited after the API started shows in GET
   /config `changed_since_start`; restart the API to see its digest here.
-- `gate`: `trading_gate()` of the loaded environment, `{open, cause, code, params}` as
-  `status.trading_gate` (codes under "Reason codes").
+- `gate`: `trading_gate()` of the loaded environment for a bot started now (the committed broker key
+  stands for the one it would run; GET /broker says what the running bot uses),
+  `{open, cause, code, params}` as `status.trading_gate` (codes under "Reason codes").
 - `environments[]`, in config order: `name`, `loaded`, `trading_enabled`,
   `requires_owner_authorization`; `keys_present`: the app key, app secret and account
   variables are all set. The API process holds none of them, so it is what today's preflight

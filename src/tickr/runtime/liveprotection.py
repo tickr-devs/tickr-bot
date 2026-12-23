@@ -41,7 +41,7 @@ from tickr.settings_schema import PLATFORM, RECORDS, Applies, Loosens, Setting
 ADOPTED = "protection-adopted"  # journal kind: stricter protection values now in force
 IGNORED = "protection-change-ignored"  # journal kind: a new config version not adopted
 RISK = "risk"
-_NOT_SECTIONS = frozenset({RISK, "root", "digest", "renamed_keys"})
+_NOT_SECTIONS = frozenset({RISK, "root", "digest", "text", "renamed_keys"})
 
 
 class IgnoredCause(StrEnum):

@@ -105,6 +105,9 @@ class Setting:
     maximum: Decimal | None = None
     step: Decimal | None = None
     requires_retraining: bool = False
+    money_limit: bool = False
+    """How much money can be lost or put in: live trading is on with these values, so a change of
+    one stops new entries until the owner confirms it (docs/live-control.md)."""
 
     @property
     def needs_face_id(self) -> bool:
@@ -191,46 +194,46 @@ RECORDS: tuple[Setting, ...] = (
     Setting(_P, "risk.planned_loss_usd", Kind.DECIMAL, Unit.USD, "risk.position",
             "Planned loss of one trade at its stop; every position is sized from it.",
             "Pérdida prevista de una operación en su stop; con ella se dimensiona cada posición.",
-            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False),
+            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False, money_limit=True),
     Setting(_P, "risk.position_notional_cap_usd", Kind.DECIMAL, Unit.USD, "risk.position",
             "Largest value of one position when it is opened.",
             "Valor máximo de una posición al abrirla.",
-            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False),
+            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False, money_limit=True),
     Setting(_P, "risk.max_daily_loss_usd", Kind.DECIMAL, Unit.USD, "risk.daily_loss",
             "Daily loss ceiling: today's net realized loss plus open reservations plus the new "
             "trade's planned loss.",
             "Límite de pérdida diaria: pérdida neta realizada hoy más reservas abiertas más la "
             "pérdida prevista de la nueva operación.",
-            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False),
+            _PROTECT, _UP, minimum=D(0), minimum_inclusive=False, money_limit=True),
     Setting(_P, "risk.min_daily_room_usd", Kind.DECIMAL, Unit.USD, "risk.daily_loss",
             "Smallest daily-loss room a new trade is sized into; below it entries stop.",
             "Margen mínimo de pérdida diaria en el que se dimensiona una nueva operación; por "
             "debajo se detienen las entradas.",
-            _PROTECT, _DOWN, minimum=D(0)),
+            _PROTECT, _DOWN, minimum=D(0), money_limit=True),
     Setting(_P, "risk.planned_loss_percent", Kind.DECIMAL, Unit.PERCENT, "risk.position",
             "Planned loss of one trade as a percent of the account; the smaller of this and the "
             "dollar limit counts; 0 = off.",
             "Pérdida prevista de una operación como porcentaje de la cuenta; cuenta el menor entre "
             "este y el límite en dólares; 0 = desactivado.",
-            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0), money_limit=True),
     Setting(_P, "risk.position_notional_cap_percent", Kind.DECIMAL, Unit.PERCENT, "risk.position",
             "Largest value of one position as a percent of the account; the smaller of this and "
             "the dollar limit counts; 0 = off.",
             "Valor máximo de una posición como porcentaje de la cuenta; cuenta el menor entre "
             "este y el límite en dólares; 0 = desactivado.",
-            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0), money_limit=True),
     Setting(_P, "risk.max_daily_loss_percent", Kind.DECIMAL, Unit.PERCENT, "risk.daily_loss",
             "Daily loss ceiling as a percent of the account; the smaller of this and the dollar "
             "limit counts; 0 = off.",
             "Límite de pérdida diaria como porcentaje de la cuenta; cuenta el menor entre este y "
             "el límite en dólares; 0 = desactivado.",
-            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0), money_limit=True),
     Setting(_P, "risk.max_weekly_loss_usd", Kind.DECIMAL, Unit.USD, "risk.loss_locks",
             "Weekly loss ceiling: this week's net realized loss plus open reservations plus the "
             "new trade's planned loss; 0 = off.",
             "Límite de pérdida semanal: pérdida neta realizada esta semana más reservas abiertas "
             "más la pérdida prevista de la nueva operación; 0 = desactivado.",
-            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0)),
+            _PROTECT, Loosens.RAISE_OR_OFF, minimum=D(0), money_limit=True),
     Setting(_P, "risk.stop_out_streak_limit", Kind.INT, Unit.COUNT, "risk.loss_locks",
             "Stop-outs in a row today after which no new entry is taken until tomorrow; 0 = off.",
             "Stops ejecutados seguidos hoy tras los que no se abre ninguna entrada hasta mañana; "
@@ -243,7 +246,7 @@ RECORDS: tuple[Setting, ...] = (
     Setting(_P, "risk.max_open_positions", Kind.INT, Unit.COUNT, "risk.positions",
             "Position slots: most open trades at once.",
             "Plazas de posición: máximo de operaciones abiertas a la vez.",
-            _PROTECT, _UP, minimum=D(1)),
+            _PROTECT, _UP, minimum=D(1), money_limit=True),
     Setting(_P, "risk.max_working_entries", Kind.INT, Unit.COUNT, "risk.positions",
             "Most entry orders working at once.",
             "Máximo de órdenes de entrada activas a la vez.",

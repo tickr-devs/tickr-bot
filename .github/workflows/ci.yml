@@ -163,6 +163,7 @@ jobs:
       TICKR_KEYS_OFF: "true"
       TICKR_KEY_FILES: ""
       TICKR_KEY_NAMES: ""
+      TICKR_AUTHORIZATION_HOST: /srv/tickr/authorization
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t tickr:ci .

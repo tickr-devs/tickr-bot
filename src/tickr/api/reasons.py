@@ -58,6 +58,8 @@ _GATE = _shapes(
     ("authorization_not_toml", r"owner authorization file is not valid TOML"),
     ("authorization_keys_wrong", r"owner authorization file must have exactly: (?P<keys>.+)"),
     ("authorization_other_environment", r"owner authorization is for another environment"),
+    ("authorization_no_revision", r"owner authorization has no revision number"),
+    ("authorization_not_checked", r"owner authorization cannot be checked: (?P<cause>.+)"),
     ("authorization_digest_mismatch",
      r"owner authorization does not match the current config digest"),
     ("authorization_other_key", r"owner authorization is for another broker key"),

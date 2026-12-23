@@ -80,7 +80,8 @@ when a read confirms it, exactly as for other orders (rule 3). An alert kind `st
 
 Built: `GET /readiness` (`readiness-v1`), see `docs/api.md`. Not built yet: the
 checklist item `backtest_verdict` (the latest `judge` verdict of the active strategy) and the
-apps' screens. There is no route that writes the authorization file: the owner creates it.
+apps' screens. There is no route that writes the authorization file: the owner writes it on the
+server (`tickr authorize-environment`).
 
 ## 4. Notification settings
 

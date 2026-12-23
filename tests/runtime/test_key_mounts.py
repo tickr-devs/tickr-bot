@@ -129,6 +129,27 @@ def test_the_worker_runs_apart_from_the_bot_with_the_folders_of_the_config(cfg):
                                           keys.report_dir)} == {"/run/tickr-keys"}
 
 
+@pytest.mark.parametrize("service", ["api", "preflight", "bot", "watchdog"])
+def test_what_asks_the_gate_reads_the_owner_authorization_and_cannot_write_it(service):
+    block = _block(service)
+    if "    volumes:\n" not in block:
+        block = _block("x-with-key")
+    (mount,) = [v for v in block.split("- type: ") if "target: /app/authorization\n" in v]
+    assert "source: ${TICKR_AUTHORIZATION_HOST:?" in mount and "read_only: true\n" in mount
+
+
+def test_the_authorization_folder_is_the_one_the_config_reads(cfg):
+    assert _values(cfg)["TICKR_AUTHORIZATION_HOST"] == cfg.runtime.authorization_host_dir
+    for folder in ("authorization", "/", "/srv/../x"):
+        with pytest.raises(ConfigError, match="authorization_host_dir"):
+            _values(replace(cfg, runtime=replace(cfg.runtime, authorization_host_dir=folder)))
+    name = next(n for n, e in cfg.environments.items() if e.authorization_file)
+    for file in ("data/record.toml", "authorization/x/record.toml", "/authorization/record.toml"):
+        moved = replace(cfg.environments[name], authorization_file=file)
+        with pytest.raises(ConfigError, match="authorization_file"):
+            _values(replace(cfg, environments={**cfg.environments, name: moved}))
+
+
 KEYS_UID = 4242  # the credentials worker's account; no real one is needed
 
 

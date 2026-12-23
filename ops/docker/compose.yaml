@@ -146,12 +146,15 @@ x-with-key: &with-key
       target: ${TICKR_KEYS_REPORT:?run render-systemd and load its limits.env}
       bind:
         create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
-    # Production only: the owner authorization file read by trading_gate(), for example
-    # ([environments.production] authorization_file = "authorization/production.toml"):
-    # - type: bind
-    #   source: /absolute/path/to/authorization
-    #   target: /app/authorization
-    #   read_only: true
+    # The owner authorizations ([environments.*] authorization_file), read by trading_gate() and
+    # written only by `tickr authorize-environment` (docs/deploy-server.md). Docker makes a missing
+    # folder, owned by root and empty: no record, and the gate stays closed.
+    - type: bind
+      source: ${TICKR_AUTHORIZATION_HOST:?run render-systemd and load its limits.env}
+      target: /app/authorization
+      read_only: true
+      bind:
+        create_host_path: true
 
 services:
   # The API is internet-facing: it gets no env file and no credential, and every environment's
@@ -201,6 +204,13 @@ services:
         read_only: true
         bind:
           create_host_path: ${TICKR_KEYS_OFF:?run render-systemd and load its limits.env}  # see "Broker keys" above
+      # The owner authorizations, read-only: GET /readiness shows the record of each environment.
+      - type: bind
+        source: ${TICKR_AUTHORIZATION_HOST:?run render-systemd and load its limits.env}
+        target: /app/authorization
+        read_only: true
+        bind:
+          create_host_path: true
     restart: unless-stopped
     # Memory cap = [runtime] api_memory_limit_mb in bot.toml, through the rendered limits.env: an
     # API that outgrows it is killed inside its own cgroup and restarted, never the bot or the
