@@ -12,13 +12,14 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
 from tickr.calendar import NEW_YORK, MarketDay, SessionCalendar
 from tickr.model import features
-from tickr.model.features import full
+from tickr.model.features import full, held
 
 CALENDAR_DIR = Path(__file__).parents[2] / "config" / "calendar"
 
@@ -43,6 +44,17 @@ def _ny_utc(day: str, minute: int, second: int = 0) -> str:
 
 def _ident(path: Path) -> list:
     return [path.stat().st_size, hashlib.md5(path.read_bytes()).hexdigest()]
+
+
+def write_ticks(frame: pd.DataFrame, path: Path) -> Path:
+    """`frame` as a day's tick table (parquet)."""
+    import duckdb
+
+    con = duckdb.connect()
+    con.register("frame", frame)
+    con.execute(f"COPY (SELECT * FROM frame) TO '{path}' (FORMAT parquet)")
+    con.close()
+    return path
 
 
 def tick_file(path: Path, symbols: list[str], minutes: range, seed: int = 3) -> Path:
@@ -70,13 +82,7 @@ def tick_file(path: Path, symbols: list[str], minutes: range, seed: int = 3) -> 
     frame["m"] = frame["m"].astype(np.int32)
     for c in INTEGER_COLUMNS:
         frame[c] = frame[c].astype(np.int64)
-    import duckdb
-
-    con = duckdb.connect()
-    con.register("frame", frame)
-    con.execute(f"COPY (SELECT * FROM frame) TO '{path}' (FORMAT parquet)")
-    con.close()
-    return path
+    return write_ticks(frame, path)
 
 
 def reference(folder: Path, day: str, symbols: list[str], minutes: list[int]) -> Path:
@@ -302,3 +308,29 @@ def published_receipts(day: str):
 
 
 CAPTURED = {"reference": "ref", "benzinga": "bz", "fl_facts": "fl.csv"}  # `capture`'s names
+
+
+def held_tick_code() -> tuple[Any, Any]:
+    """The training's tick columns with the held rows, and its `l1top`, as private modules."""
+    texts = full._pinned_texts()
+    top = full._private_module("l1top", texts[held.ROWS_FILE], {},
+                               frozenset({"place", "age"}))
+    text = held.replaced(texts["wm2tk_l1.py"], held.HELD_TICK_RULE)
+    assert hashlib.md5(text.encode()).hexdigest() == held.HELD_TICK_MD5
+    return full._private_module("wm2tk_l1", text, {"l1top": top},
+                                full.LIVE_SURFACE["wm2tk_l1"]), top
+
+
+def held_ticks(rows: pd.DataFrame, table: Path, folder: Path, day: str, code: Any) -> None:
+    """Adds the training's tick columns and `q_age` to `rows` (sym, m, cand) from the day's tick
+    table, as its `assemble` does."""
+    import duckdb
+
+    trained, top = held_tick_code()
+    (folder / day[:4]).mkdir(parents=True)
+    (folder / day[:4] / f"{day}.parquet").symlink_to(table)
+    trained.Tick(str(folder)).add(rows, day)
+    code.tk2.add(rows, str(table))
+    quotes = duckdb.sql(f"SELECT sym, m FROM read_parquet('{table}') WHERE qn > 0").df()
+    rows["q_age"] = top.age(rows.sym, rows.m.astype("int64") + DAY_MINUTE_ZERO, quotes.sym,
+                            quotes.m).astype(np.float32)

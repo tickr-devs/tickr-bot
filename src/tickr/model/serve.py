@@ -15,7 +15,8 @@ and the bot decides (`tickr.runtime.model_evaluation`).
   is of no use. The receipt cutoff of a close is the mark, so it uses exactly what the bot had
   received by then.
 - ENTRY heads score every row, the exit bundle's heads only the rows of the symbols the bot says
-  it holds (`held`). A symbol the features refused has its cause and no probability.
+  it holds (`held`), also at a minute they are no candidates of (`LiveFeatures.close`). A symbol
+  the features refused has its cause and no probability.
 - A failure ends the process for the day with one cause; it never restarts itself.
 
 THE PREVIOUS SESSION. The published minute file of yesterday may not be there before 04:00. When
@@ -114,17 +115,16 @@ class DayScores:
 
     def score(self, minute: int) -> dict[str, Score]:
         held = self.held()
-        result = self.live.close(minute, wanted=sorted(held))
-        rows = result.rows
+        result = self.live.close(minute, held=held)
         out = {s: Score(s, minute, refused=r.cause) for s, r in result.refused.items()}
-        if len(rows):
-            p = _by_symbol(rows, self.entry.score(rows))
-            mine = rows[rows.sym.isin(held)]
+        p: dict[str, dict[str, float]] = {}
+        if len(result.rows):
+            p = _by_symbol(result.rows, self.entry.score(result.rows))
+        for mine in (result.rows[result.rows.sym.isin(held)], result.later):
             if len(mine):
                 for symbol, more in _by_symbol(mine, self.exits.score(mine)).items():
-                    p[symbol] |= more
-            out |= {s: Score(s, minute, values) for s, values in p.items()}
-        return out
+                    p[symbol] = p.get(symbol, {}) | more
+        return out | {s: Score(s, minute, values) for s, values in p.items()}
 
 
 def _by_symbol(rows: Any, heads: dict[str, Any]) -> dict[str, dict[str, float]]:

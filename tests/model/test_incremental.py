@@ -282,3 +282,34 @@ def test_a_tape_with_no_bar_yet_has_no_row_and_another_day_refuses(world):
     _same(table.rows_tape(tape, 340, _cutoff(today, 340)),
           _whole(_cut(bars, today, 340), today, 340, state, None))
     assert table.rebuilds == 1
+
+
+# Minutes of held rows: mid-day, between the sessions (09:29, 15:53: they belong to the next one),
+# the last minute before a flatten (15:49), post-market, the day's last row (19:54)
+HELD_MINUTES = (329, 480, 709, 713, 800, 954)
+
+
+def test_the_held_rows_equal_the_training_s_whole_market_rows(world):
+    """Every symbol held: the rows without a candidate row are the ones the training's own table
+    code (`features.held`) makes on the whole market, value for value; its candidate rows are the
+    bot's in every column, `gap` and `pmhic` included."""
+    today, bars, state, _ = world
+    ctx = _context(today)
+    every = list(bars.ticker.unique())
+    table = incremental.DayTable(ctx, state, None)
+    seen = set()
+    for m in HELD_MINUTES:
+        cut = _cut(bars, today, m)
+        rows = table.rows(cut, m, _cutoff(today, m), held=[*every, "NEVER"])
+        frame = features.bars_frame(ctx.received_bars(cut, m, _cutoff(today, m)), today)
+        whole = ctx.table(frame, state, None, held_rows=True)
+        whole = whole[whole.m == m]
+        assert _same(table.held, whole[whole.cand == 0]) > 0
+        cand = whole[whole.cand == 1]
+        assert (cand.has_bar == 1).all() and (cand.bar_age == 0).all()
+        _same(rows, cand.drop(columns=["cand", "has_bar", "bar_age"]))
+        seen |= set(table.held.has_bar)
+    assert seen == {0, 1} and table.held.sess.unique().tolist() == [2]
+    m = 955  # after the day's last flatten
+    assert table.rows(_cut(bars, today, m), m, _cutoff(today, m), held=every) is None
+    assert table.held is None

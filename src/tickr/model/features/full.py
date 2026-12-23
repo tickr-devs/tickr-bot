@@ -166,7 +166,7 @@ from typing import Any
 from tickr.calendar import NEW_YORK, MarketDay
 from tickr.model import features as base
 from tickr.model.errors import ModelRefused
-from tickr.model.features import calendar_ext, tick_windows, ticks
+from tickr.model.features import calendar_ext, held, tick_windows, ticks
 
 # md5 of every pinned file of the feature builder (l1features-set7e/md5-code.txt, the same as the
 # set 6 job folder; wm2tk_l1.py is the text l1feat.modules writes from wm2tk.py e480668b).
@@ -250,6 +250,13 @@ OUTCOME_RULE = (
      ""),
 )
 WM2_L1F_FEATURE_ONLY_MD5 = "d1dcb116efadef87553e4b765b756207"
+# The same in the table code with the held rows (`held.held_table_text`), whose row mask differs.
+CANDIDATE_CUT = "g = rq <= rf - 2;"
+HELD_CUT = "g = (rq <= rf - 2) | ~CANDM[ri, rq];"
+HELD_OUTCOME_RULE = tuple((name, old.replace(CANDIDATE_CUT, HELD_CUT),
+                           new.replace(CANDIDATE_CUT, HELD_CUT))
+                          for name, old, new in OUTCOME_RULE)
+HELD_FEATURE_ONLY_MD5 = "40f20435ed4beab23ac4d9b49baafda6"
 # The sessions of every training day as table minutes from 04:00 New York: premarket open,
 # regular open, regular close, extended close (04:00, 09:30, 16:00, 20:00; the pinned day2's
 # 330:720 regular slices, its NM = 960 and wide.SESS). The pinned table has no early close.
@@ -297,7 +304,7 @@ def full_digests() -> dict[str, str]:
 def _pinned_texts() -> dict[str, str]:
     """Every pinned builder and table file read once; its md5 is checked on the bytes that are
     run."""
-    pins = {**FULL_PINS, **base.PINS}
+    pins = {**FULL_PINS, **base.PINS, held.ROWS_FILE: held.ROWS_MD5}
     got = {name: (base.PINNED_DIR / name).read_bytes() for name in pins}
     differ = sorted(n for n, b in got.items() if hashlib.md5(b).hexdigest() != pins[n])
     if differ:
@@ -305,21 +312,11 @@ def _pinned_texts() -> dict[str, str]:
     return {name: b.decode("utf-8") for name, b in got.items()}
 
 
-def _replaced(src: str, patch: tuple) -> str:
-    """`src` with every declared replacement applied, each old text exactly once."""
-    new = src
-    for name, old, replacement in patch:
-        if src.count(old) != 1 or new.count(old) != 1:
-            raise ModelRefused("table_code_replacement", name)
-        new = new.replace(old, replacement)
-    return new
-
-
 def dated_text(src: str, day: str | None) -> str:
     """The pinned l1labels.py text for the live day `day` (DATE_RULE, md5-checked); `None`
     keeps the pinned date (used only to read the group map, never with inputs)."""
     name, _, placeholder = DATE_RULE
-    template = _replaced(src, (DATE_RULE,))
+    template = held.replaced(src, (DATE_RULE,))
     if hashlib.md5(template.encode("utf-8")).hexdigest() != L1LABELS_DATE_TEMPLATE_MD5:
         raise ModelRefused("table_code_replacement", name)
     if day is None:
@@ -330,9 +327,17 @@ def dated_text(src: str, day: str | None) -> str:
 def feature_only_text(src: str) -> str:
     """The pinned wm2_l1f.py text with OUTCOME_RULE applied (md5-checked): `day2` builds the
     table rows and their features and evaluates no outcome."""
-    text = _replaced(src, OUTCOME_RULE)
+    text = held.replaced(src, OUTCOME_RULE)
     if hashlib.md5(text.encode("utf-8")).hexdigest() != WM2_L1F_FEATURE_ONLY_MD5:
         raise ModelRefused("table_code_replacement", "wm2_l1f.py feature-only day2")
+    return text
+
+
+def held_only_text(src: str) -> str:
+    """`feature_only_text` of the table code with the held rows (`tickr.model.features.held`)."""
+    text = held.replaced(held.held_table_text(src), HELD_OUTCOME_RULE)
+    if hashlib.md5(text.encode("utf-8")).hexdigest() != HELD_FEATURE_ONLY_MD5:
+        raise ModelRefused("table_code_replacement", "wm2_l1f.py feature-only held rows")
     return text
 
 
@@ -396,7 +401,22 @@ def _table(texts: dict[str, str]) -> dict[str, ModuleType]:
         if stem == "wm2_l1f":
             text = feature_only_text(text)
         modules[stem] = _private_module(stem, text, modules, TABLE_SURFACE[stem], imported=True)
-    w = modules["wm2_l1f"]
+    _table_settings(modules["wm2_l1f"])
+    return modules
+
+
+def _held_table(texts: dict[str, str], table: dict[str, ModuleType]) -> tuple[ModuleType, Any]:
+    """The table code whose `day2` also gives the held rows, on the modules of `table`, and the
+    training's place of a row among the candidates (`l1top.place`)."""
+    rows = _private_module("l1top", texts[held.ROWS_FILE], {}, frozenset({"topup", "place"}))
+    w = _private_module("wm2_l1f", held_only_text(texts["wm2_l1f.py"]),
+                        {**table, "l1top": rows}, TABLE_SURFACE["wm2_l1f"], imported=True)
+    _table_settings(w)
+    return w, rows.place
+
+
+def _table_settings(w: ModuleType) -> None:
+    """The training's settings, and no reader of files."""
     w._CAP = {}
     w.load = _refusal("wm2_l1f", "load")
     for name, value in base.TABLE_DEFAULTS.items():
@@ -404,7 +424,6 @@ def _table(texts: dict[str, str]) -> dict[str, ModuleType]:
             raise ModelRefused("table_code_settings", f"{name} = {getattr(w, name)}")
     if w.REF is not None or w.TK is not None or w.TSPAN is not None:
         raise ModelRefused("table_code_settings", "reference, tick or TSPAN columns are on")
-    return modules
 
 
 def _builder(day: str | None) -> SimpleNamespace:
@@ -416,6 +435,7 @@ def _builder(day: str | None) -> SimpleNamespace:
     texts = _pinned_texts()
     table = _table(texts)
     w = table["wm2_l1f"]
+    held_w, place = _held_table(texts, table)
     modules: dict[str, ModuleType] = {}
     for stem in BUILDER:
         text = texts[f"{stem}.py"]
@@ -425,7 +445,7 @@ def _builder(day: str | None) -> SimpleNamespace:
     labels, feat = modules["l1labels"], modules["l1feat"]
     _extend_calendar(labels)
     feat.gzip = _FAST_GZIP
-    if texts["wm2tk_l1.py"] != _replaced(texts["wm2tk.py"], feat.TKPATCH):
+    if texts["wm2tk_l1.py"] != held.replaced(texts["wm2tk.py"], feat.TKPATCH):
         raise ModelRefused("table_code_replacement", "wm2tk_l1.py is not TKPATCH on wm2tk.py")
     tail = _private_module("wm2tk_l1", tick_windows.window_text(texts["wm2tk_l1.py"]), modules,
                            LIVE_SURFACE["wm2tk_l1"])
@@ -445,8 +465,8 @@ def _builder(day: str | None) -> SimpleNamespace:
         raise ModelRefused("feature_group_map", "the feature list digest differs")
     return SimpleNamespace(feat=feat, labels=labels, bz=modules["l1bz"], fl=modules["l1fl"],
                            tk2=modules["l1tk2"], ref=modules["wm2ref16"], tk=modules["wm2tk_l1"],
-                           tk_tail=tail,
-                           w=w, table=SimpleNamespace(**table), settings=settings,
+                           tk_tail=tail, held=held_w, place=place, w=w,
+                           table=SimpleNamespace(**table), settings=settings,
                            groups=ordered, names=names)
 
 
@@ -515,6 +535,11 @@ def served_features() -> list[str]:
 
 def _served(groups: dict[str, list[str]]) -> list[str]:
     return [c for g, cs in groups.items() if g in SERVED_GROUPS for c in cs]
+
+
+def scored_features() -> list[str]:
+    """What a bundle may read: the served features and those of the held rows."""
+    return [*served_features(), *held.HELD_FEATURES]
 
 
 def tick_digests() -> dict[str, str]:
@@ -606,10 +631,12 @@ class LiveContext:
                                           datetime.time(base.DAY_START_MINUTE // 60), NEW_YORK)
         return (start + datetime.timedelta(minutes=minute + 1)).astimezone(datetime.UTC)
 
-    def table(self, frame: Any, state: base.DayState, types: set[str] | None) -> Any:
+    def table(self, frame: Any, state: base.DayState, types: set[str] | None,
+              held_rows: bool = False) -> Any:
         """The day's table from `frame` by the context's feature-only `day2`; no outcome is
-        evaluated."""
-        w = self.code.w
+        evaluated. `held_rows`: also the rows after a candidate minute (`features.held`), with
+        the columns cand, has_bar and bar_age."""
+        w = self.code.held if held_rows else self.code.w
         with base._LOCK:
             w.load = lambda _path: frame  # the declared replacement of the bar read
             w._CAP.clear()
@@ -691,24 +718,38 @@ class LiveContext:
                 shutil.rmtree(work, ignore_errors=True)
         return out[cols].reset_index(drop=True)
 
-    def assemble_ticks(self, t: Any, minute: int, tail: tick_windows.TickWindows) -> Any:
-        """The SERVED_GROUPS of the table rows `t` of `minute` (`table_rows`), equal to those
-        columns of `assemble_rows` (module text). `tail`: the day's tick rows so far, moved on to
-        `minute` by the caller with what it had received by the minute's cutoff."""
+    def assemble_ticks(self, t: Any, minute: int, tail: tick_windows.TickWindows,
+                       later: Any = None) -> tuple[Any, Any]:
+        """The `scored_features` of the table rows `t` of `minute` (`table_rows`): the
+        SERVED_GROUPS equal to those columns of `assemble_rows` (module text), and
+        `held.HELD_FEATURES`. `tail`: the day's tick rows so far, moved on to `minute` by the
+        caller with what it had received by the minute's cutoff. `later`: held rows of the minute
+        that are no candidates (`incremental.DayTable.held`). Returns the rows of `t` and those of
+        `later`."""
         import numpy as np
         import pandas as pd
 
-        if t is None or not len(t):
-            return pd.DataFrame(columns=["sym", *_served(self.code.groups)])
+        names = [*_served(self.code.groups), *held.HELD_FEATURES]
+        parts = []
+        if t is not None and len(t):  # a candidate has a bar at its minute
+            parts.append(t.assign(cand=1, has_bar=1, bar_age=0))
+        if later is not None and len(later):
+            parts.append(later)
+        if not parts:
+            none = pd.DataFrame(columns=["sym", *names])
+            return none, none.copy()
+        t = pd.concat(parts, ignore_index=True)
         if (t.m != minute).any() or tail.minute != minute:
             raise ModelRefused("table_rows_of_another_minute", f"minute {minute}")
+        cand = t.cand.to_numpy() == 1
         with base._LOCK:
-            ticked = tail.values(list(t.sym))
+            ticked = tail.values(list(t.sym), cand)
         out: dict[str, Any] = {"sym": t["sym"].values.astype(str)}
-        for c in _served(self.code.groups):
+        for c in names:
             kind = {"m": np.int16, "sess": np.int8}.get(c, np.float32)
             out[c] = ticked[c] if c in ticked else t[c].values.astype(kind)
-        return pd.DataFrame(out)
+        rows = pd.DataFrame(out)
+        return rows[cand].reset_index(drop=True), rows[~cand].reset_index(drop=True)
 
     def minute_rows(self, rows: Any, minute: int, state: base.DayState,
                     types: set[str] | None, inputs: FullInputs,

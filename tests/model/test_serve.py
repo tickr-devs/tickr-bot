@@ -39,14 +39,16 @@ class Live:
         self.closed = -1
         self.rows, self.refused = list(rows), refused or {}
         self.asked = []
+        self.later = []
 
     def _end(self, minute):
         return (minute + 1) * MINUTE
 
-    def close(self, minute, wanted=()):
+    def close(self, minute, held=()):
         self.closed = minute
-        self.asked.append((minute, list(wanted)))
-        return MinuteResult(minute, pd.DataFrame({"sym": self.rows}), self.refused, {})
+        self.asked.append((minute, sorted(held)))
+        return MinuteResult(minute, pd.DataFrame({"sym": self.rows}), self.refused, {},
+                            pd.DataFrame({"sym": self.later}))
 
 
 class Stream:
@@ -164,3 +166,11 @@ def test_the_tick_folder_is_emptied(tmp_path):
     (folder / "2026-11-16").mkdir(parents=True)
     assert serve._tick_dir(cfg) == folder and not folder.exists()
     assert (tmp_path / cfg.run.data_dir).exists()
+
+
+def test_a_held_symbol_that_is_no_candidate_gets_the_exit_heads_alone():
+    live = Live(["A", "B"])
+    live.later = ["H"]
+    sent = closes(live, Stream([2 * MINUTE]), end_minute=1, held=frozenset({"B", "H"}))
+    assert {s: set(score.p) for s, score in sent[0][1].items()} == {
+        "A": {"in"}, "B": {"in", "out"}, "H": {"out"}}
