@@ -60,6 +60,7 @@ from tickr.api import (
     contract,
     devicelist,
     devices,
+    dpop,
     flow,
     keyrelay,
     live,
@@ -231,6 +232,7 @@ WEB_READABLE = ("/status", "/account", "/days", "/performance", "/journal", "/ev
                 DEVICES_ROUTE, ONBOARDING_ROUTE, BROKER)
 # Fewest random bytes in a token or pairing code: 128 bits, the usual floor for a bearer secret.
 MIN_SECRET_BYTES = 16
+ORIGIN = re.compile(r"^https://[a-z0-9.-]+$")  # a public origin: scheme and host only
 IPV6_BITS = 128  # length of an IPv6 address (protocol constant)
 TOKEN_ROUTE_KIND = "token"  # the budget names in the block log line and the alert
 PAIR_ROUTE_KIND = "pair"
@@ -248,6 +250,14 @@ class StepUpSettings:
 
 # A sign-in's step-up key as sent, with its (key id, attestation) when one came with it.
 SentKey = tuple[str, tuple[str, str] | None]
+
+
+@dataclass(frozen=True)
+class BoundSessions:
+    enabled: bool  # [api] bound_sessions_enabled: a sign-in that proves a key is bound to it
+    origin: str  # [api] bound_session_origin
+    nonce_seconds: int  # [api] bound_session_nonce_seconds
+    alert_seconds: int  # [api] bound_session_alert_seconds
 
 
 @dataclass(frozen=True)
@@ -286,6 +296,7 @@ class ApiSettings:
     auth_sync: authpoll.SyncSettings | None
     web: websession.WebRules | None  # the site's browser sessions; None while off
     session_lifetimes: sessions.Lifetimes  # a signed-in device's access, refresh, sign-in limits
+    bound_sessions: BoundSessions  # refresh tokens bound to a device's key (api/dpop.py)
     auth_max_addresses: int  # addresses each budget tracks; full of live ones = fail closed
     auth_ipv6_prefix_length: int  # an IPv6 client counts as its network of this length
     # [api] app_min_build_<platform>: the oldest app build per platform the remote port serves.
@@ -418,6 +429,12 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
     if api.signin_max_request_bytes < api.max_request_body_bytes:
         raise ConfigError("[api] signin_max_request_bytes must not be below "
                           "max_request_body_bytes")
+    if api.bound_session_nonce_seconds <= 0:
+        raise ConfigError("[api] bound_session_nonce_seconds must be positive")
+    if api.bound_session_alert_seconds <= 0:
+        raise ConfigError("[api] bound_session_alert_seconds must be positive")
+    if not ORIGIN.match(api.bound_session_origin):
+        raise ConfigError("[api] bound_session_origin must be https://<host>, nothing after it")
     if api.remote_pairing_code_ttl_seconds <= 0:
         raise ConfigError("[api] remote_pairing_code_ttl_seconds must be positive")
     try:
@@ -517,6 +534,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         auth_sync=_auth_sync(cfg),
         web=web,
         session_lifetimes=_session_lifetimes(cfg),
+        bound_sessions=BoundSessions(api.bound_sessions_enabled, api.bound_session_origin,
+                                     api.bound_session_nonce_seconds,
+                                     api.bound_session_alert_seconds),
         auth_max_addresses=api.remote_auth_max_addresses,
         auth_ipv6_prefix_length=api.remote_auth_ipv6_prefix_length,
         app_min_builds={contract.PushPlatform.IOS: api.app_min_build_ios,
@@ -690,6 +710,12 @@ class ApiServer(ThreadingHTTPServer):
         self.challenges = shared.challenges if shared is not None else stepup.ChallengeBook(
             lifetime_seconds=step_up.challenge_seconds, challenge_bytes=step_up.challenge_bytes,
             max_open=step_up.max_open)
+        # DPoP nonces and the proofs taken (in memory: a restart voids every nonce).
+        self.proofs = dpop.ProofBook(origin=settings.bound_sessions.origin,
+                                     nonce_seconds=settings.bound_sessions.nonce_seconds)
+        # When each sign-in (its family) last raised the alert that its bound token came without
+        # its key; under pair_lock.
+        self.unproven_alerts: dict[str, datetime] = {}
         # The alert for a command that raises risk (see _risk_used); one Alerter for both
         # listeners (set by python -m tickr.api; None = no alert, as in most tests).
         self.alerter: Alerter | None = shared.alerter if shared is not None else None
@@ -1374,6 +1400,8 @@ _ERROR_CODES = {
     "internal": 500, "unavailable": 503, "unauthorized": 401, "conflict": 409,
     "auth_rate_limited": 429, "sign_out_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
+    # RFC 9449, sections 5 and 8: a DPoP proof that is none, and one that needs a new nonce.
+    "invalid_dpop_proof": 400, "use_dpop_nonce": 400,
 }
 LIVE_UNREADABLE = "the live trading switch cannot be read"
 # The body of each live trading route: these texts, no more and no less.
@@ -2501,7 +2529,9 @@ class Handler(BaseHTTPRequestHandler):
         "step_up_attestation" (api/attest.py), on the remote port: a grant tickr.bot signed for
         one of `[api] remote_signin_accounts` buys one token pair for the device `name` (added,
         or its earlier tokens and step-up key replaced, its push tokens dropped: the app
-        registers again), 200 session-v1, and a `device-session` alert. A
+        registers again), 200 session-v1, and a `device-session` alert. With a DPoP header
+        (api/dpop.py), while `[api] bound_sessions_enabled`, the refresh token is bound to the
+        key it proves. A
         reserved name (`devices.RESERVED`) is refused, 400. Each grant is redeemed once; a
         refused grant changes nothing and counts against the POST /pair budget. Neither the
         grant nor a token is ever logged or echoed. A proof that does not hold leaves the
@@ -2541,9 +2571,14 @@ class Handler(BaseHTTPRequestHandler):
             refused = self._admit(PAIR_ROUTE_KIND)
             if refused is None:
                 self._last_error = None
-                issued = account = client = left = key = None
+                issued = account = client = left = key = dpop_proof = None
                 try:
-                    result = self._sign_in_locked(body["grant"], body["name"], sent_key)
+                    # The proof is checked before the grant, which is taken once: an app told
+                    # to sign a nonce sends the same grant again.
+                    bound = settings.bound_sessions.enabled
+                    known, dpop_proof = self._proof(SESSION_ROUTE) if bound else (True, None)
+                    result = self._sign_in_locked(body["grant"], body["name"], sent_key,
+                                                  proof=dpop_proof) if known else None
                     if result is not None:
                         issued, account, client, left, _, family, key = result
                 finally:  # every 401 here is a grant that failed; a 503 tested none
@@ -2555,20 +2590,61 @@ class Handler(BaseHTTPRequestHandler):
             # gets ahead of the alert, nor finds a previous holder's push tokens under its name.
             about = "" if key is None else (", step-up key registered" + (
                 " and confirmed by Apple" if key.attested else ""))
+            if dpop_proof is not None:
+                about += ", bound to its device"
             self._device_session_alert(f"device {body['name']!r} signed in with tickr.bot "
                                        f"(account {account!r}, app {client!r}{about}){left}",
                                        family)
-            self._json(200, self._session_answer(issued, key))
+            self._json(200, self._session_answer(issued, key, dpop_proof is not None))
 
-    def _session_answer(self, issued: sessions.Issued, key: stepup.DeviceKey | None
-                        ) -> SessionV1:
+    def _proof(self, route: str) -> tuple[bool, dpop.Proof | None]:
+        """The request's DPoP proof, None without one; (False, None) once answered 400. A
+        refusal tests no credential, so it counts against no budget."""
+        now = self.server.clock()
+        try:
+            return True, self.server.proofs.check(self.headers.get_all(dpop.HEADER) or [],
+                                                  "POST", route, now)
+        except dpop.NonceNeeded as exc:
+            self._error("use_dpop_nonce", "sign the nonce in the DPoP-Nonce header",
+                        {dpop.NONCE_HEADER: exc.nonce})
+        except dpop.BadProof as exc:
+            self._error("invalid_dpop_proof", exc.cause)
+        return False, None
+
+    def _take(self, proof: dpop.Proof) -> bool:
+        """Use `proof` up; False once answered 400 because it was used before."""
+        if self.server.proofs.take(proof, self.server.clock()):
+            return True
+        self._error("invalid_dpop_proof", "this proof was used already")
+        return False
+
+    def _unproven_alert(self, device: devices.Device) -> None:
+        """A bound refresh token came without its device's key: one alert per sign-in in
+        `[api] bound_session_alert_seconds`, so repeats cannot flood the owner. The caller holds
+        `pair_lock`."""
+        if device.session is None:
+            return
+        now, sent = self.server.clock(), self.server.unproven_alerts
+        pause = timedelta(seconds=self.server.settings.bound_sessions.alert_seconds)
+        for family in [f for f, at in sent.items() if now - at >= pause]:
+            del sent[family]
+        if device.session.family in sent:
+            return
+        sent[device.session.family] = now
+        self._device_session_alert(
+            f"a copy of the refresh token of device {device.name!r}, without the key of the "
+            "device, was refused (the device stays signed in)")
+
+    def _session_answer(self, issued: sessions.Issued, key: stepup.DeviceKey | None,
+                        refresh_bound: bool) -> SessionV1:
         now = self.server.clock()
         return SessionV1(
             access_token=issued.access_token,
             access_expires_in=int((issued.access_expires_at - now).total_seconds()),
             refresh_token=issued.refresh_token,
             refresh_expires_in=int((issued.refresh_expires_at - now).total_seconds()),
-            step_up_key=key is not None, step_up_attested=key is not None and key.attested)
+            step_up_key=key is not None, step_up_attested=key is not None and key.attested,
+            refresh_bound=refresh_bound)
 
     def _device_key(self, sent: SentKey | None, grant: str,
                     now: datetime) -> stepup.DeviceKey | None:
@@ -2590,13 +2666,14 @@ class Handler(BaseHTTPRequestHandler):
         return stepup.DeviceKey(base64.b64encode(point).decode("ascii"), attested)
 
     def _sign_in_locked(self, grant: str, name: str, sent_key: SentKey | None,
-                        web: websession.WebRules | None = None
+                        web: websession.WebRules | None = None,
+                        proof: dpop.Proof | None = None
                         ) -> tuple[Any, str, str, str, str, str | None,
                                    stepup.DeviceKey | None] | None:
         """`_sign_in` (or, with `web`, `_web_sign_in`) under the pairing locks: the new token
         pair (for the site: the cookie secret), the grant's account and app,
         `drop_push_tokens`' clause for the name, the device name and the new sign-in's family
-        (`Session.family`); or None once refused."""
+        (`Session.family`); or None once refused. `proof` names the key to bind the sign-in to."""
         settings = self.server.settings
         rules = settings.signin_rules if web is None else web.signin
         if rules is None or settings.signin_key is None:
@@ -2630,6 +2707,8 @@ class Handler(BaseHTTPRequestHandler):
             self._error("unauthorized", "the grant was signed before a security change on the "
                         "account; sign in again")
             return None
+        if proof is not None and not self._take(proof):  # leaves the grant unused too
+            return None
         key = self._device_key(sent_key, grant, now)
         used[digest] = checked.expires_at
         # The grant is spent before the token exists: a crash between the two loses a grant
@@ -2643,7 +2722,8 @@ class Handler(BaseHTTPRequestHandler):
         issued: Any
         if web is None:
             device, issued = sessions.sign_in(name, now, settings.session_lifetimes,
-                                              settings.token_bytes)
+                                              settings.token_bytes,
+                                              None if proof is None else proof.key)
         else:
             device, issued = websession.new_device(now, web, settings.token_bytes)
             name = device.name
@@ -2780,9 +2860,12 @@ class Handler(BaseHTTPRequestHandler):
         """POST /session/refresh with {"refresh_token": "<token>"} on the remote port, no bearer
         token: a signed-in device's live refresh token buys a new pair, 200 session-v1; the
         presented token is retired in the same write. A retired token presented again signs the
-        device out (a copy may exist) and raises `device-session`. Every refusal is a 401 counted
-        against the POST /pair budget; an address over it is refused 429 unless the token names a
-        sign-in here. Neither token is ever logged or echoed."""
+        device out (a copy may exist) and raises `device-session`. A token bound to a key
+        (api/dpop.py) needs a proof by it in the DPoP header and is not retired; without one it
+        gets 400 and an alert and ends nothing. Every other refused token is a 401 counted against
+        the POST /pair budget; an address over it is refused 429 unless the token names an unbound
+        sign-in here or is a bound one's current token (`_no_guess`). Neither token is ever
+        logged or echoed."""
         body = self._read_json_body()
         if body is None:
             return
@@ -2791,47 +2874,53 @@ class Handler(BaseHTTPRequestHandler):
             self._error("bad_request", 'body must be exactly {"refresh_token": "<token>"}')
             return
         settings = self.server.settings
-        issued: sessions.Issued | None = None
+        answer: SessionV1 | None = None
         with self.server.pair_lock, _pairing_lock(settings):
             refused = self._admit(PAIR_ROUTE_KIND)
             if refused is None:
                 self._last_error = None
                 try:
-                    issued, key = self._refresh_locked(body["refresh_token"])
+                    known, proof = self._proof(REFRESH_ROUTE)
+                    if known:
+                        answer = self._refresh_locked(body["refresh_token"], proof)
                 finally:  # every 401 here is a refresh token that failed; a 503 tested none
                     self._settle(PAIR_ROUTE_KIND, self._last_error == "unauthorized")
-            elif self._names_sign_in(body["refresh_token"]):
-                # A sign-in's token is no guess (its family is random): it gets the same answer from
-                # a blocked address, so a used one signs the device out there too.
+            elif self._no_guess(body["refresh_token"]):
+                # The same answer from a blocked address as from any other, so a used token signs
+                # the device out there too.
                 refused = None
-                issued, key = self._refresh_locked(body["refresh_token"])
+                known, proof = self._proof(REFRESH_ROUTE)
+                if known:
+                    answer = self._refresh_locked(body["refresh_token"], proof)
         if refused is not None:
             self._refuse(PAIR_ROUTE_KIND, refused)
             return
-        if issued is not None:
-            self._json(200, self._session_answer(issued, key))
+        if answer is not None:
+            self._json(200, answer)
 
-    def _names_sign_in(self, presented: str) -> bool:
-        """Whether the refresh token `presented` names a sign-in of the device list; False when
-        the list cannot be read. The caller holds the pairing locks."""
+    def _no_guess(self, presented: str) -> bool:
+        """Whether a blocked address may present this refresh token: one that names an unbound
+        sign-in (its family is random, and a wrong secret ends the sign-in, so there is no second
+        try), or a bound sign-in's current one (there a wrong secret ends nothing, so it is a
+        guess). False when the device list cannot be read. The caller holds the pairing locks."""
         try:
-            sessions.signed_in(load_devices(self.server.settings), presented)
+            _, session = sessions.signed_in(load_devices(self.server.settings), presented)
         except (OSError, devices.DeviceFileError, sessions.RefreshRefused):
             return False
-        return True
+        return session.refresh_key is None or sessions.is_current(session, presented)
 
-    def _refresh_locked(self, presented: str
-                        ) -> tuple[sessions.Issued | None, stepup.DeviceKey | None]:
-        """`_refresh` under the pairing locks: the new pair and the step-up key the device
-        keeps, or None once refused (a refusal signs out the device it names, if any).
-        A token of no device signs nothing out and raises no alert."""
+    def _refresh_locked(self, presented: str, proof: dpop.Proof | None) -> SessionV1 | None:
+        """`_refresh` under the pairing locks: the answer with the new pair, or None once
+        refused. A used token or an ended sign-in signs its device out with an alert; a bound token
+        without its key is refused with an alert and ends nothing; a token of no device, or never
+        issued, does neither."""
         settings = self.server.settings
         try:
             paired = load_devices(settings)
             floors = revocation.load(settings.revocation_path)
         except (OSError, devices.DeviceFileError, revocation.FloorFileError) as exc:
             self._device_list_unreadable(exc)
-            return None, None
+            return None
         paired, ended = revocation.swept(paired, floors)
         if ended:
             # A sign-in a floor ended never refreshes: it is removed here (its token then belongs
@@ -2845,7 +2934,8 @@ class Handler(BaseHTTPRequestHandler):
                                            f"its account ended its sign-in{left}")
         try:
             renewed, issued = sessions.refresh(paired, presented, self.server.clock(),
-                                               settings.session_lifetimes, settings.token_bytes)
+                                               settings.session_lifetimes, settings.token_bytes,
+                                               None if proof is None else proof.key)
         except sessions.RefreshRefused as exc:
             if exc.revoked is not None:
                 self.server.challenges.void(exc.revoked)
@@ -2860,8 +2950,12 @@ class Handler(BaseHTTPRequestHandler):
                        "exist (or the app lost the answer to its own refresh)" if exc.reused
                        else "its sign-in expired")
                 self._device_session_alert(f"device {exc.revoked!r} signed out: {why}{left}")
+            if exc.unproven is not None:
+                self._unproven_alert(exc.unproven)
+                self._error("invalid_dpop_proof", exc.cause)
+                return None
             self._error("unauthorized", exc.cause)
-            return None, None
+            return None
         device = next(d for d in renewed if d.sha256 == devices.digest(issued.access_token))
         if device.session is not None:  # an updated app says so at its next refresh
             device = replace(device, session=replace(device.session, about=devicelist.refreshed(
@@ -2871,10 +2965,14 @@ class Handler(BaseHTTPRequestHandler):
             renewed = devices.with_device(renewed, device)
         # Before anything is written: a refusal here leaves the presented refresh token live.
         session = device.session
+        bound = session is not None and session.refresh_key is not None
+        if bound and proof is not None and not self._take(proof):
+            return None
         if self._authority_refused(session, None if session is None else session.account,
                                    None if session is None else session.security_version):
-            return None, None
-        # One write retires the presented token and records the new one, before the answer.
+            return None
+        # One write, before the answer: it records the new pair and so retires the presented token
+        # (a bound one stays, with a later end).
         _write_private(settings.devices_path, devices.render(renewed))
         name = device.name
         # The old access token is gone: its sockets close now, never at a failing re-check.
@@ -2890,9 +2988,9 @@ class Handler(BaseHTTPRequestHandler):
             # end, are dropped, and the app registers again at its next launch.
             sys.stderr.write(f"api: push tokens of device {name!r} not renewed "
                              f"({type(exc).__name__})\n")
-        if session is None or session.step_up_key is None:
-            return issued, None
-        return issued, stepup.DeviceKey(session.step_up_key, session.step_up_attested)
+        key = None if session is None or session.step_up_key is None else stepup.DeviceKey(
+            session.step_up_key, session.step_up_attested)
+        return self._session_answer(issued, key, bound)
 
     def _challenge(self) -> None:
         """POST /commands/challenge with {"kind": "live-on"} on the remote port: 200

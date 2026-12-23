@@ -25,6 +25,9 @@
     },
     "step_up_attested": {
       "type": "boolean"
+    },
+    "refresh_bound": {
+      "type": "boolean"
     }
   },
   "required": [

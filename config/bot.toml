@@ -772,6 +772,23 @@ remote_refresh_token_seconds = 2592000
 # How long one sign-in lasts at most, however often it refreshes, seconds: 90 days, so every device proves the owner's
 # passkey or second factor at tickr.bot again at least once a quarter; read by the api server (POST /session).
 remote_session_max_seconds = 7776000
+# Whether an app that proves a key of its device at sign-in (POST /session with a DPoP header, api/dpop.py) gets a
+# refresh token bound to that key, which stays the same at every refresh, so a lost answer never ends the sign-in;
+# off ignores the header and every refresh replaces the token. Sign-ins already bound stay bound either way. A bot
+# version without this key cannot read a device list that holds one, so turn it on only once the version to roll back
+# to has it too; read by the api server at start.
+bound_sessions_enabled = false
+# The remote port's public origin, scheme and host exactly as the apps call it: a proof signs this and the route, so
+# one made for another server is refused; read by the api server (POST /session, /session/refresh).
+bound_session_origin = "https://api.tickr.bot"
+# How long a nonce for a DPoP proof is current, seconds: the app asks for one and sends its proof right after, so a
+# minute covers a slow network and keeps a captured proof worthless soon after; the server also remembers each proof
+# for this long, to take it once; read by the api server.
+bound_session_nonce_seconds = 60
+# Shortest time between two device-session alerts that the refresh token of one bound sign-in came without its device's
+# key, seconds: each such request is refused and ends nothing, and one alert a day says that a copy of the token is in
+# use without letting its holder flood the owner; read by the api server (POST /session/refresh).
+bound_session_alert_seconds = 86400
 # Most client addresses each budget tracks, count. A tracked address takes at most about 650 bytes (measured: a /64 key
 # and 10 failures), so the token table stays under about 42 MB and the /pair table under about 26 MB. When every
 # tracked address still counts, a new address is refused 429 (fail closed) instead of checked unlimited: an attacker

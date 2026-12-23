@@ -423,6 +423,11 @@ def documents() -> dict[str, object]:
             access_expires_in=900,
             refresh_token="0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
             refresh_expires_in=2592000, step_up_key=True, step_up_attested=True),
+        "session-v1.bound": SessionV1(
+            access_token="example-access-not-a-secret_0123456789-abcdef",
+            access_expires_in=900,
+            refresh_token="0123456789abcdef0123456789abcdef.example-refresh-not-a-secret_0123",
+            refresh_expires_in=2592000, step_up_key=True, refresh_bound=True),
         "command-challenge-v1": contract.CommandChallengeV1(
             "q2X9vK3mT7pL1sN8wR4yB6dF0hJ5cE2a-_example-not-a-secret", T0 + timedelta(seconds=60)),
         **_broker(),

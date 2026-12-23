@@ -967,8 +967,9 @@ class OnboardingV1:
 class SessionV1:
     """POST /session and POST /session/refresh on the remote port: a signed-in device's token
     pair (api/sessions.py). `access_token` is the bearer token until it expires; the app then
-    trades `refresh_token` for a new pair, once (the presented one is retired). Lifetimes are in
-    seconds from the answer. The server keeps only the tokens' SHA-256."""
+    trades `refresh_token` for a new pair, once (the presented one is retired), unless the token
+    is bound to the device's key (`refresh_bound`). Lifetimes are in seconds from the answer. The
+    server keeps only the tokens' SHA-256."""
 
     access_token: str
     access_expires_in: int
@@ -982,6 +983,11 @@ class SessionV1:
     # Whether Apple attested that key (`step_up_attestation` of the sign-in): without it the
     # device cannot turn live trading on while `[api] step_up_attested_only` is set.
     step_up_attested: bool = _added_later(False)
+    # Whether `refresh_token` is bound to the key this device proved at sign-in (api/dpop.py):
+    # it then stays the same at every refresh, each of which needs a proof by that key, and a
+    # refresh whose answer was lost may be asked again. Added after v1 shipped; false from an
+    # older API, which replaces the token at each refresh.
+    refresh_bound: bool = _added_later(False)
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ from tickr.api.server import LIVE_ACTIVITY, make_server
 
 from .test_authsync import FRESH
 from .test_authsync import Clock as MonoClock
+from .test_dpop import Phone, bound_refresh, nonce_of, post
 from .test_remote import NOW, paired, remote
 from .test_revocation import ACCOUNT, grant, sign_in, stored
 from .test_revocation import provider as provider  # noqa: F401 - fixtures used below
@@ -188,3 +189,20 @@ def test_a_paired_device_and_the_local_port_are_not_gated(settings, serve, tmp_p
     finally:
         local.shutdown()
         local.server_close()
+
+
+def test_a_refused_bound_refresh_leaves_its_token_live(gated, provider):  # noqa: F811
+    server, clock = gated
+    server.settings = replace(server.settings, bound_sessions=replace(
+        server.settings.bound_sessions, enabled=True))
+    phone = Phone()
+    body = {"grant": grant(provider, sv=1), "name": NAME}
+    nonce = nonce_of(server, phone, "/session", body)
+    token = doc(post(server, "/session", body, phone.proof(nonce, "/session"))[1])["refresh_token"]
+    clock.now += FRESH.max_age_seconds + 1
+    assert bound_refresh(server, phone, token)[0].status == 503
+    assert server.reconciler.snapshot(snapshot(6)) is None
+    assert bound_refresh(server, phone, token)[0].status == 200
+    # The account's version moved on: the bound sign-in ends like any other.
+    assert server.reconciler.snapshot(snapshot(7, version=2)) is None
+    assert bound_refresh(server, phone, token)[0].status == 401
