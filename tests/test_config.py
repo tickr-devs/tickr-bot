@@ -170,6 +170,8 @@ SAME_NAME_DIFFERENT_MEANING = {
     "reader_uid": TWO_WORKERS,
     "answer_timeout_seconds": TWO_WORKERS,
     "max_request_bytes": TWO_WORKERS,
+    "grant_audience": "signer and checker, two processes that read no shared file; "
+                      "tests/auth/test_broker_grant.py keeps the values equal",
     "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
                   "apns_channel_hosts (channel management): different hosts",
 }
@@ -315,9 +317,10 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
 
 @pytest.mark.parametrize(("key", "value"), [
     *((key, "0") for key in (
-        "grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
-        "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds", "handle_bytes",
-        "shown_digits", "report_max_age_seconds", "reader_uid")),
+        "grant_max_lifetime_seconds", "read_grant_max_lifetime_seconds",
+        "answer_timeout_seconds", "socket_backlog", "max_request_bytes", "loop_seconds",
+        "approve_seconds", "choose_seconds", "handle_bytes", "shown_digits",
+        "report_max_age_seconds", "reader_uid")),
     ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
     *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
     ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
