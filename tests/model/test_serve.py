@@ -212,6 +212,26 @@ def test_a_day_the_bot_did_not_listen_through_refuses(published, tmp_path, acks,
         list(serve.earlier_days(cfg, CALENDAR, TODAY))
 
 
+@pytest.mark.parametrize("ended", ["the next day's record", "the bot's stop"])
+def test_a_drop_from_before_the_close_that_ends_in_no_record_of_the_day_refuses(
+        published, tmp_path, ended):
+    """The connection was gone from 19:00 on: its drop is written on the next day, or never."""
+    published["2026-11-16"] = "history_file_missing"
+    cfg = dataclasses.replace(BASE, root=tmp_path)
+    log = BarArrivals(cfg, lambda *a: pytest.fail(str(a)), clock=lambda: CLOSE + 30 * MINUTE)
+    log.live_since = lambda at: OPEN - MINUTE
+    down = CLOSE - 60 * MINUTE
+    for start in (OPEN, down - 2 * MINUTE):
+        log.add({"sym": "AAA", "s": start // 10**6, "o": 1.0, "c": 1.1, "h": 1.2, "l": 0.9,
+                 "v": 10}, start + 61 * SECOND)
+    log.down(down, "closed")
+    if ended == "the next day's record":
+        log.gap(down, CLOSE + 360 * MINUTE, "closed")
+    log.stop()
+    with pytest.raises(ModelRefused, match="previous_day_gaps"):
+        list(serve.earlier_days(cfg, CALENDAR, TODAY))
+
+
 def test_a_night_restart_of_the_bot_leaves_the_day_whole(published, tmp_path):
     """The run before it wrote a drop of the night into the day's folder and ended."""
     published["2026-11-16"] = "history_file_missing"
