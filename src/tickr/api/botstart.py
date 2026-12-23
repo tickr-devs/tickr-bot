@@ -24,7 +24,10 @@ decision to trade again, the same as `tickr clear-stop`. It is removed before th
 command runs, because preflight refuses while it exists; if the command then fails, the marker
 stays removed and the next scheduled start runs as usual (the answer says so). Removing it is
 written to the API's log (stderr) with the time, the only trace of why the
-bot started again later.
+bot started again later. A stop-bot still waiting in the inbox (sent while the bot was down) is
+withdrawn just before it: it never expires (`contract.HELD_KINDS`), so the started bot would obey
+it and stop again. The bot records it as refused at its next inbox read. A waiting
+entry-stop is left: Start does not end the operator's pause.
 """
 
 from __future__ import annotations
@@ -37,9 +40,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+from tickr.api import contract
 from tickr.api.contract import BotStartV1, BotState, StatusResponseV1
 from tickr.config import Config, credential_variables, environ_without
 from tickr.lock import LOCK_FILE, recorded_holder
+from tickr.runtime import stopmarker
 
 UID_PLACEHOLDER = "{uid}"
 
@@ -68,6 +73,7 @@ class StartSettings:
     command: tuple[str, ...]  # with this user's id filled in; empty = not available here
     timeout_seconds: float
     stop_marker: Path
+    inbox: Path  # the commands waiting for the bot
     lock_file: Path  # the bot's single-instance lock (lock.LOCK_FILE under data_dir)
     scrub: frozenset[str]  # credential variable NAMES the command never gets
 
@@ -77,7 +83,8 @@ class StartSettings:
         data = cfg.root / cfg.run.data_dir
         return cls(tuple(part.replace(UID_PLACEHOLDER, uid) for part in cfg.api.start_bot_command),
                    float(cfg.api.start_bot_timeout_seconds),
-                   data / cfg.runtime.stop_marker_file, data / LOCK_FILE,
+                   data / cfg.runtime.stop_marker_file,
+                   data / cfg.api.commands_dir / contract.INBOX, data / LOCK_FILE,
                    credential_variables(cfg))
 
 
@@ -104,13 +111,14 @@ def start_bot(settings: StartSettings, state: StatusResponseV1, now: datetime,
         raise StartRefused("conflict", f"a bot process (pid {pid}) still holds the lock: wait "
                            "for it to end, then start again")
     try:
-        cleared = settings.stop_marker.exists()
-        settings.stop_marker.unlink(missing_ok=True)
+        cleared, withdrawn = stopmarker.clear(settings.stop_marker, settings.inbox)
     except OSError as exc:
         raise StartRefused("unavailable", f"the operator stop could not be cleared "
                            f"({type(exc).__name__}): nothing was started") from exc
     if cleared:
         _note(f"{now.isoformat()} start-bot: operator stop cleared by Start")
+    for command_id in withdrawn:
+        _note(f"{now.isoformat()} start-bot: waiting stop-bot {command_id} withdrawn by Start")
     after = " (the operator stop was cleared, so the next scheduled start runs)" if cleared else ""
     try:
         code = runner(settings.command, settings.timeout_seconds,

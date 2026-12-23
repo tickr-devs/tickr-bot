@@ -106,25 +106,30 @@ and a test start with a deadline ten minutes ahead must end with the group back 
 Stop it early: `set-desired-capacity ... 0` (the machine gets SIGTERM and saves), or write a past
 time into `until`.
 
-The boot wrapper (`user-data.sh`) runs the job script and:
+The boot wrapper (`user-data.sh`) runs the job script. Its controls folder is `jobs/<job>/`, except
+on a pilot machine whose `tickr:run` tag names a run under `Models/Entry/<pin8>/run/<tag>` or
+`Models/Exit/<pin8>/run/<tag>`: there it is that run's own `<run>/ctl/`, so two runs side by side
+never stop each other. A pilot machine whose tag has neither that shape nor
+`l1/search/<pin8>/run/<tag>` (the earlier layout, which keeps `jobs/<job>/`), or whose tag cannot
+be read, ends itself before it reads any control. The wrapper:
 - watches the spot interruption notice every 5 s; on it, creates `/work/STOP` and sends SIGTERM
   so the job saves within the 2-minute warning;
-- checks `jobs/<job>/until` every minute and stops the job and the group when it has passed,
-  holds no digits, is deleted, or `jobs/<job>/done` is set; a check that cannot read it (S3,
+- checks `until` in its controls folder every minute and stops the job and the group when it has
+  passed, holds no digits, is deleted, or `done` is set there; a check that cannot read it (S3,
   credentials or the metadata service failing) is not a stop by itself: only
   `job_max_unreadable_checks` (5) such checks in a row are, so a passing failure does not end a
   paid run;
-- before it stops a job, writes why to `jobs/<job>/stop-<instance id>.txt` ("<unix time>
+- before it stops a job, writes why to `stop-<instance id>.txt` in its controls folder ("<unix time>
   <reason> <detail>", reason one of spot-notice, until-passed, done-marker, until-unreadable,
   job-finished, failure-limit, boot-mismatch, job-failed);
 - checks `until` and `done` again right after the job script is fetched, so a deadline that
   passed or a done marker set during the download stops the machine before the job starts;
-- on exit 0 writes `jobs/<job>/done` and sets the group to 0, so a finished job never restarts
+- on exit 0 writes `done` in its controls folder and sets the group to 0, so a finished job never restarts
   (with several machines, exit 0 must mean the whole job is done, not only this machine's share:
   setting 0 stops every machine of the group);
 - on SIGTERM gives the job 90 s to save, then SIGKILL;
 - on any other exit, and when the job script cannot be fetched from the bucket, counts it in
-  `jobs/<job>/failures`, powers off, and the group starts a fresh
+  `failures` in its controls folder, powers off, and the group starts a fresh
   machine; after `job_max_failures` (3) failed runs it sets the group to 0 (the counter is shared
   by all machines of a group);
 - installs the AWS CLI and uv only at the versions pinned in the `installers` variable, and

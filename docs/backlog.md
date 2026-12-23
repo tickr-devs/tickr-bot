@@ -66,8 +66,8 @@ The bot, its safety and its server:
   since 2026-11-27, first trading day by timer Mon 2026-11-30. The 5 clean days of spec section 1 are
   collected while later versions are built; they block nothing.
 - **V4** Safety controls redesign (decided 2026-11-18, own thread): a Close button per position;
-  "Close all" in the positions header (pauses entries, cancels working entries, closes every
-  position); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
+  "Close all" in the positions header (cancels working entries, closes every position; new
+  entries go on); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
   "Pause entries" and "Stop bot"; stopping asks "Close and stop / Leave open / Cancel"; while the
   bot is stopped with positions open, a warning "bot stopped, N positions open" stays on screen.
   Both apps and the API. Status: done: Close per position, "Close all" (`POST /commands/emergency`), stop-bot modes `close_and_stop` and `leave_open`.
@@ -125,12 +125,12 @@ The bot, its safety and its server:
   comes later as a second channel), several device tokens in the API,
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
-  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
+  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale went (O7).
   Trading-critical and auth parts: independent review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac fallback
-  and Tailscale removal are owner tasks O6 and O7.
+  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac's
+  data copy is owner task O6; Tailscale is gone (O7, done).
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
@@ -212,6 +212,9 @@ Items from earlier versions of this file that are built:
 - Screener rank and source, acceleration check: studied on history 2026-11-15 (R7 rechecks live).
 - **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
   2026-11-18). Status: done: the merge queue's check timeout is 60 minutes.
+- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
+  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
+  on the server, where Caddy forwards api.tickr.bot to it).
 
 ## Owner's own tasks (open, outside the repository, any time)
 
@@ -229,8 +232,6 @@ Items from earlier versions of this file that are built:
   releases are removed and the repository no longer has a Mac mode (there is no Mac rollback); the
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
-- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: waiting on the owner.
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
@@ -406,9 +407,10 @@ is built in v1.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
   entitlement applies to Sandbox L1 (old #080). Status: questions doc merged (#814); the owner sends them.
 - **T11** Loss locks: weekly loss ceiling and a stop-out streak lock, beyond v1's per-symbol pause.
-  Status: merged off (old repo #812); the owner picks the values.
+  Status: merged off; both are owner settings (0 = off), switched on in the apps.
   Moved from v1 (built, switched off) on 2026-11-28.
-- **X2** Risk as percent of equity. Status: merged off (old repo #819); the owner picks the percents.
+- **X2** Risk as percent of equity. Status: merged off; the three percents are owner settings (0 = off),
+  switched on in the apps, and size the entry as well as admit it.
   Moved from v1 (built, switched off) on 2026-11-28.
 - **M7** Live trading gate in the apps (mockup backlog boards MacGateAlerts and IOSGateAlerts):
   Settings > Environment, Paper to Live with the readiness checks and the authorization of M1. The
@@ -492,7 +494,7 @@ from being redone later. Each lists the items it applies to; a PR on those items
 the rule.
 
 - **W9** Apps talk only to the API, over a server address plus a bearer token, never to bot files
-  and never assuming Tailscale or a LAN (Tailscale is only today's transport). The token check sits
+  and never assuming a VPN or a LAN. The token check sits
   in one place, so an account token can replace pairing tokens later. Applies to: V5, A1, A2, V4,
   S4, S6, every app screen.
 - **W10** One bot instance = one config folder + one data folder. Nothing global outside them, so

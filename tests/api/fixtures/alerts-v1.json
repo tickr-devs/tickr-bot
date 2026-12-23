@@ -326,6 +326,15 @@
         "telegram": true,
         "push": true
       }
+    },
+    {
+      "kind": "operator-hold",
+      "group": "day",
+      "locked": false,
+      "channels": {
+        "telegram": true,
+        "push": true
+      }
     }
   ],
   "routing_cause": null,

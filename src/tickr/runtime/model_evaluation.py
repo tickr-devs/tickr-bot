@@ -219,6 +219,7 @@ class ModelEvaluator:
     def _decide(self, minute: _Minute) -> bool:
         """Decide what is left of `minute`; False when an order now needs the loop."""
         positions = open_positions(self.engine)
+        self.desk.refresh_equity(self.now())
         budget = loss_budget(self.engine, self.desk.in_force, self.now())
         left = len(minute.left)
         late = 0
@@ -254,6 +255,8 @@ class ModelEvaluator:
         assert self._decider is not None and self._day is not None
         quote = self.inbox.latest(score.symbol)
         crossed = score.symbol in self._decider.crossed
+        if not late:
+            self.desk.refresh_equity(self.now())
         decision = self._decider.decide(
             score, quote, position, SizingLimits.of(self.desk.in_force.risk), budget,
             session=minute.session,
