@@ -42,7 +42,8 @@ class Reading:
 class KeyStore(Protocol):
     """Where the bot's start reads its key from."""
 
-    def put(self, generation: int, candidate: Candidate, account_id: str) -> None:
+    def put(self, generation: int, candidate: Candidate, account_id: str,
+            token: str | None) -> None:
         """Keep the key for `generation`, whole or not at all. Never touches the key of another
         generation, so the active one works until the bot restarts. A generation is stored once
         at most: a key whose change failed keeps its number, and no later key gets it."""
@@ -111,7 +112,8 @@ class KeyWorker:
             generation = self._state.begin(
                 "connect" if grant.generation is None else "replace", grant.generation)
             try:
-                self._store.put(generation, chosen.candidate, chosen.account_id)
+                self._store.put(generation, chosen.candidate, chosen.account_id,
+                                chosen.token)
             except Exception:  # noqa: BLE001 - whatever failed, the active key was not touched
                 stored = False
             else:
