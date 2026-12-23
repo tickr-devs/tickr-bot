@@ -6,6 +6,9 @@ and the chosen account's handle: a keyed digest of the broker's account id
 command and restarts; the broker adapter reads it at the start and trades the listed account
 with that handle. No file: the account named by the connection's account variable.
 
+A key entered on the site comes with the account picked for it, so a choice counts only for the key
+it was made under: the file then holds that key's generation too.
+
 The digest is keyed by a random key of this bot (`[environments.<name>]
 account_handle_key_file`, made once, 0600), not by a broker credential: a handle names the same
 account after the broker key is rotated, and a handle seen by an app says nothing of the id.
@@ -80,8 +83,13 @@ def account_handle(key: bytes, account_id: str) -> str:
     return hmac.new(key, account_id.encode(), hashlib.sha256).hexdigest()
 
 
+def _generation(config: Config) -> str | None:
+    """The generation of the key this process was started with; None for the env file's own."""
+    return os.environ.get(config.environment.generation_variable) or None
+
+
 def read_choice(config: Config) -> str | None:
-    """The chosen account's handle, or None when no account was chosen (no file). Raises
+    """The chosen account's handle, or None when no account was chosen under this key. Raises
     ChoiceUnreadable for a file that is unreadable, malformed or for another environment:
     refused, never read as "no choice"."""
     try:
@@ -92,12 +100,15 @@ def read_choice(config: Config) -> str | None:
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         raise ChoiceUnreadable(f"account choice file is unreadable ({type(exc).__name__})") \
             from None
-    if (not isinstance(record, dict) or set(record) != {"format", "environment", "account"}
+    if (not isinstance(record, dict)
+            or set(record) - {"generation"} != {"format", "environment", "account"}
             or record["format"] != CHOICE_FORMAT or not isinstance(record["account"], str)
             or not HANDLE.match(record["account"])):
         raise ChoiceUnreadable("account choice file is malformed")
     if record["environment"] != config.environment_name:
         raise ChoiceUnreadable("account choice file is for another environment")
+    if record.get("generation") != _generation(config):
+        return None
     return str(record["account"])
 
 
@@ -108,8 +119,11 @@ def write_choice(config: Config, handle: str) -> None:
         raise ValueError("an account handle is 64 lowercase hex characters")
     path = choice_path(config)
     path.parent.mkdir(parents=True, exist_ok=True)
+    generation = _generation(config)
     text = json.dumps({"format": CHOICE_FORMAT, "environment": config.environment_name,
-                       "account": handle}, sort_keys=True) + "\n"
+                       "account": handle,
+                       **({} if generation is None else {"generation": generation})},
+                      sort_keys=True) + "\n"
     temp = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
     try:
         fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)

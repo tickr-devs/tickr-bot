@@ -1154,7 +1154,7 @@ def _run(path: Path) -> int:
             clean = bot.run(should_stop=lambda: stop.requested, sleep=SLEEP,
                             monotonic=MONOTONIC)
             how = (f"operator command {bot.stopped_by}" if bot.stopped_by is not None
-                   else stop.signal_name)
+                   else "broker key removed" if bot.key_removed else stop.signal_name)
             cause = f"stopped ({how})" if clean else "shutdown-deadline"
         finally:
             # Each step guarded: a failing SDK disconnect must not skip recording the run end.

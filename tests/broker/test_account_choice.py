@@ -183,6 +183,17 @@ def test_a_choice_file_that_cannot_be_used_refuses_never_reads_as_no_choice(cfg,
         chosen_account(cfg)
 
 
+def test_a_choice_counts_only_for_the_key_it_was_made_under(cfg, monkeypatch):
+    variable = cfg.environment.generation_variable
+    write_choice(cfg, "a" * 64)
+    monkeypatch.setenv(variable, "2")  # a key from the site, with the account picked for it
+    assert read_choice(cfg) is None
+    write_choice(cfg, "b" * 64)
+    assert read_choice(cfg) == "b" * 64
+    monkeypatch.setenv(variable, "3")
+    assert read_choice(cfg) is None
+
+
 def test_only_a_handle_is_ever_written(cfg):
     with pytest.raises(ValueError):
         write_choice(cfg, MARGIN)
