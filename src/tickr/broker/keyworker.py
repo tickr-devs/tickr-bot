@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
@@ -26,6 +27,16 @@ from tickr.broker.keystate import KeyState
 
 REMOVALS = {RemoveMode.NOW: BrokerChangeKind.REMOVE_NOW,
             RemoveMode.WHEN_FLAT: BrokerChangeKind.REMOVE_WHEN_FLAT}
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What a read answers. The attempt alone cannot tell how a choice or a removal ended: it says
+    `selected` even if storing the key failed, and a removal drops it. The key state can."""
+
+    attempt: AttemptView | None
+    generation: int | None  # the committed key; None = none
+    pending: str | None  # the change under way
 
 
 class KeyStore(Protocol):
@@ -71,12 +82,14 @@ class KeyWorker:
                                           self._environment, grant.generation)
             return self._book.create(grant.owner, self._environment, candidate, now)
 
-    def latest(self, token: str, now: datetime) -> AttemptView | None:
-        """The owner's latest attempt as `poll` last left it. Asks the broker nothing, so a read
-        grant may be used again until it expires."""
+    def read(self, token: str, now: datetime) -> Reading:
+        """The key state, and the owner's latest attempt as `poll` last left it. Asks
+        the broker nothing, so a read grant may be used again until it expires."""
         with self._lock:
             grant = self._grant(token, Action.READ, now)
-            return self._book.latest(grant.owner, self._environment)
+            record = self._state.read()
+            return Reading(self._book.latest(grant.owner, self._environment),
+                           record.generation or None, record.pending)
 
     def poll(self, now: datetime) -> None:
         """Ask the broker once about each attempt under way. The worker's own loop calls this;

@@ -49,7 +49,6 @@ visible.
 tickr check-config
 tickr status                                 # environment, gate, bot pid, last run
 tickr check-quote SYMBOL                     # read-only: is the Massive quote fresh?
-tickr probe-tradability SYM [SYM...]         # read-only probe T8: how a halt or a non-tradable stock shows
 tickr probe-prev-day [--summary]             # read-only, overnight: when the previous session's data appears
 tickr trade SYMBOL --limit 12.34            # quantity and stop default from [brokers.webull.probe]
 tickr trade SYMBOL --limit 12.34 --stop 12.10
@@ -254,39 +253,6 @@ a few seconds between orders without one.
 5. Paste `run.txt` and the `summary.json` it names into the project chat; restart the bot as in
    the extended-hours probe.
 
-## Tradability probe (T8)
-
-`tickr probe-tradability SYM [SYM...]` answers how Webull shows a halted or non-tradable
-instrument (docs/webull-facts.md, the open fact "how a halt or a non-tradable instrument
-shows"). The tradability check before an entry (`[risk] tradability_check_enabled`, backlog T8)
-stays off until this has run. It is read only: it sends no orders and reads no account. Per run
-it sends one instrument profile read for all the symbols together, then
-one `GET /trade/instrument` per profile row (per `instrument_id`). Every answer is kept as
-received, refusals included, in `tradability.jsonl` of
-`<data_dir>/<[probe] evidence_dir>/<NY date>/tradability-<UTC time>/`; nothing is retried.
-It can run next to the bot (a few reads on the bot's own route limits), but a quiet moment is
-better.
-
-When: in the regular session (a halt only shows while the market trades), on a day with a halt.
-
-1. Pick the symbols:
-   - a normal liquid common stock (for example `AAPL`), as the baseline;
-   - a currently halted US stock from the Nasdaq trade-halts page (nasdaqtrader.com, "Trade
-     Halts"; a LULD pause lasts 5 minutes, so run right after it appears, or pick a news halt);
-   - an OTC or otherwise non-tradable symbol if you know one, and `OPENW` (a warrant with two
-     instrument rows, one `NT`).
-2. `mkdir -p data/probe-tradability && tickr probe-tradability AAPL HALTED OTCSYM OPENW 2>&1 | tee -i data/probe-tradability/run.txt`
-   (with the real symbols). Exit 0: every read answered; 3: one was not (throttled or no
-   response; the others are still recorded); 2: not a symbol.
-3. What to look for in the printed lines (`absent: ...` names a field the answer did not have):
-   - `profiles`: `status` of each row (seen OC, CO, NT): what does the halted one and the OTC
-     one show?
-   - `trade-instrument <symbol> <instrument_id>`: `trade_policy` (ALL, CLOSE_ONLY or DENIED per
-     the SDK) and `forbid_reason`, or the error code the route gives. Never answered before:
-     its whole body is the evidence (is it a bare object, or wrapped in `data`?).
-4. Paste `run.txt` and the `tradability.jsonl` it names into the project chat. From them the
-   owner decides the profile status lists (`ENTRY_PROFILE_STATUSES`, `BLOCKED_PROFILE_STATUSES` in
-   broker/webull/adapter.py) and whether to turn the check on.
 ## Trade-events probe (M3)
 
 `tickr probe-trade-events [--minutes N]` answers whether Webull's gRPC trade events (order and
@@ -381,20 +347,15 @@ chat at the end; an agent then writes webull-facts.md and the fixtures from them
 mkdir -p data/probe-2026-11-16
 cat > data/probe_reads.py <<'EOF'
 import json, sys, time
-from collections import namedtuple
 from datetime import UTC, datetime
 from tickr import config
 from tickr.broker.base import BrokerError
-from tickr.broker.webull import (INSTRUMENT_CATEGORY, Route, SdkTransport, budget_from_config,
-                                    send_once, settings_from_config)
+from tickr.broker.webull import (Route, SdkTransport, budget_from_config, send_once,
+                                 settings_from_config)
 
 cfg = config.load("config/bot.toml")
 transport = SdkTransport(settings_from_config(cfg))
 budget = budget_from_config(cfg)  # this process's own [brokers.webull.*] route limits
-category = INSTRUMENT_CATEGORY
-# Not an Tickr route, so the transport adds account_id to its query (output is scrubbed).
-TRADE_INSTRUMENT = namedtuple("R", "name method path mutating")(
-    "TRADE_INSTRUMENT", "GET", "/trade/instrument", False)
 
 def show(label, route, params):
     try:
@@ -407,16 +368,7 @@ def show(label, route, params):
     return response.body
 
 mode, args = sys.argv[1], sys.argv[2:]
-if mode == "raw":    # raw SYMBOL...: profiles, trade instrument, positions, open orders
-    symbols = ",".join(args)
-    body = show("profiles", Route.PROFILES, {"symbols": symbols, "category": category})
-    for row in body if isinstance(body, list) else (body or {}).get("data", []):
-        iid = row.get("instrument_id") if isinstance(row, dict) else None
-        if iid is None:
-            print(f"--- unexpected profile row: {transport._scrub(str(row))}", flush=True)
-            continue
-        show(f"trade instrument {row.get('symbol')} {iid}", TRADE_INSTRUMENT,
-             {"instrument_id": iid})
+if mode == "raw":    # raw: positions, open orders
     show("positions", Route.POSITIONS, {})
     show("open orders", Route.OPEN_ORDERS, {})
 elif mode == "held":    # held CLIENT_ORDER_ID...: order Detail only
@@ -468,28 +420,13 @@ It prints `SYM: bid B ask A, provider time T, age N s, limit 5 s`, then:
   skip step 3 (F5 refuses on a stale quote). Steps 1, 2 and 4
   still run; take the step 2 limit price from the Webull app.
 
-### Step 1, after 09:30: tradability and halts (read-only)
-
-Look up a currently halted US stock on the Nasdaq trade-halts page
-(nasdaqtrader.com, "Trade Halts"), if any; call it `HALTED`. Then:
+### Step 1, after 09:30: the account is empty (read-only)
 
 ```
-.venv/bin/python data/probe_reads.py raw SYM AAPL OPENW HALTED 2>&1 | tee -i data/probe-2026-11-16/1-tradability.txt
+.venv/bin/python data/probe_reads.py raw 2>&1 | tee -i data/probe-2026-11-16/1-account.txt
 ```
 
-(Leave `HALTED` out if nothing is halted.) What each block answers:
-
-- `profiles`: `status` per row (seen OC, CO, NT; what does a halted stock show?) and the two
-  OPENW rows.
-- `trade instrument <symbol> <id>`: `GET /trade/instrument` per instrument id:
-  `trade_policy` (ALL / CLOSE_ONLY / DENIED per the SDK) and `forbid_reason`, or the error
-  Sandbox gives for this route. Never read by Tickr before. This route is not one of the
-  adapter's account-free routes, so the transport adds `account_id` to its query; the
-  printed output is scrubbed like the rest.
-- `positions`, `open orders`: should be empty now before any trade.
-
-Answers backlog "Tradability check before entry" (how a halt or a non-tradable instrument shows)
-and the meaning of profile `status`.
+`positions` and `open orders` should be empty now, before any trade.
 
 ### Step 2, 10:00 or later: one protected trade (F1, F2, F4, F6, new-stop listing delay)
 
@@ -560,7 +497,7 @@ the end), so the marker is the watcher: the first line listing the `ap-` STOP_LO
      arguments; it recovers and closes every open trade). Then go to step 4 of the day.
    - No position: the trade had already closed; start step 3 again.
 6. Terminal B (no trade command runs now): positions and open orders while held (F9):
-   `.venv/bin/python data/probe_reads.py raw SYM 2>&1 | tee -i data/probe-2026-11-16/3-held.txt`
+   `.venv/bin/python data/probe_reads.py raw 2>&1 | tee -i data/probe-2026-11-16/3-held.txt`
 7. Look up the bid in the app. Pick a new stop above the current stop, below the bid, at most
    `[brokers.webull.probe] replace_max_move_usd` (0.50) above the current stop, whole cents.
 8. Terminal A: `tickr probe-replace-stop --to NEW_STOP 2>&1 | tee -i data/probe-2026-11-16/3-replace.txt`.
@@ -620,8 +557,6 @@ F5 results:
 
 Each open fact in docs/webull-facts.md, the output that answers it, and its file:
 
-- Halt / non-tradable instrument: profile `status` (OC/CO/NT and a halted stock); `/trade/instrument` `trade_policy`,
-  `forbid_reason` (`1-tradability.txt`).
 - F1 fill and its Detail shape, fees: the entry's Detail (`2-after.txt`).
 - F2 STOP_LOSS SELL accepted and listed in RTH, `stop_price` field name: `2-held.txt` and the
   raw body in `2-watch.txt`.
