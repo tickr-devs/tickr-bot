@@ -471,8 +471,8 @@ known. Every closed trade that held shares therefore makes that New York day's m
 so the daily loss refuses entries for the rest of that day and, with `[risk]
 max_weekly_loss_usd` on, the weekly loss for the rest of that week: run it on the day of the
 reset, before midnight New York time. Operator fences (`stop-rejected`, `exit-refused`,
-`replace-unresolved`, ...) stay: the command prints the fences left, and `tickr clear-fence`
-clears one once you have looked.
+`replace-unresolved`, ...) stay until two reads in a row of the running bot show no unknown sell order
+in the symbol; `tickr clear-fence` clears one earlier.
 
 ### `refused: the database holds runs of environment ...`
 
@@ -825,8 +825,8 @@ normal exit path. The watchdog itself never places, cancels or replaces anything
   started at once, once a day, recorded in `data/watchdog-entry-restart.json` (`[runtime]
   watchdog_entry_restart_file`), so the flatten restart stays available. The started bot cancels
   every working entry and protects any fill, but it sets the `watchdog-started` fence: no new
-  entry that day until you look and clear it (`tickr clear-fence watchdog-started`). It is set
-  once per record, so a later start the same day after you cleared it is not fenced again.
+  entry until the broker shows no working entry and every position protected. It is set once per
+  record, so a later start the same day is not fenced again.
 - To keep the bot down on purpose with a position open (a manual trade), stop its timer, or
   keep a stop marker left from an earlier stop made while flat, or send `stop-bot` with mode
   `leave_open` (without a mode it is refused while any trade is open). See docs/manual-trade.md.

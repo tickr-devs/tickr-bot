@@ -984,7 +984,7 @@ the cause.
   owner's and left out, docs/decisions.md), AND no fence says otherwise: quantity mismatch,
   resurrected, unknown send outcome, order missing, unknown order status, over-protected.
   `mismatch` lists those fences' causes (`name: cause; ...`), or one plain sentence when only
-  the comparison fails. `resurrected` is an operator fence that stays until it is cleared, so
+  the comparison fails. `resurrected` stays until two reconciles after its trade closed, so
   `mismatch` may describe something the broker has already resolved.
 - Balances come from the latest successful balance read (`GET /trading/assets/balances/get`,
   docs/webull-facts.md), made on the bot's own display-read thread every
@@ -1086,8 +1086,8 @@ configured environment, bucketed by the New York date of their journal time. Dis
   reconcile rows that name it, the `unprotected-position` alerts about it, one per channel, also
   one journaled after the clear) are one occurrence from the fence's set (which may be an
   earlier date) to its clear; an `unprotected_position` occurrence ends at its trade's close
-  when that comes first (an operator fence such as `stop-rejected` stays until it is cleared by
-  hand); a run of reconcile rows that disagree with
+  when that comes first (an operator fence such as `stop-rejected` stays until two reconciles
+  after the close); a run of reconcile rows that disagree with
   no fence named is one, from its first row to the next row that does not; every other fault
   row is one. `ended_at` is null when the end is not in the journal (still set, or the kind has
   none). `symbol` is the trade's or order's the occurrence is about, null when the journal
@@ -2606,7 +2606,7 @@ preconditions to every command.
   time, price, fees or an order type the bot knows, or one listed twice, or with a price
   of zero or below or negative fees. A `stop-rejected:<trade>` fence is cleared with the close
   only when it was set after the mismatch (stops refused for shares already sold); one set
-  before stays for the operator. A partial hand sale (the broker still
+  before clears after two more reconciles. A partial hand sale (the broker still
   holds some) is refused too. The apps ask it on a position whose
   `quantity-mismatch:<trade>` fence says the broker holds 0.
 - **stop-bot**: a graceful stop, obeyed only when the bot is flat. The bot writes its stop

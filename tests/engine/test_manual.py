@@ -189,6 +189,42 @@ def test_cli_exit_closes_open_trade_after_restart(tmp_path, monkeypatch, capsys)
     assert cli.main(["--config", str(bot), "clear-fence", "unprotected:t1"]) == 1
 
 
+def test_cli_clear_fence_allows_entries_after_refused_stops(tmp_path, monkeypatch, capsys):
+    """`tickr clear-fence stops-refused` clears it as the operator, once, and the trades in a
+    row start again from none: the next refused stop alone does not block entries."""
+    bot = copy_config(tmp_path)
+    cfg = config.load(bot)
+    database, _ = cli.data_paths(cfg)
+    market = Market()
+
+    def refuse(engine, trade_id):
+        with engine.store.transaction():
+            engine._failed_stop_row(Fence.STOP_REJECTED, trade_id, "refused")
+
+    store = Store.open(database, busy_timeout_seconds=0)
+    engine = Engine(store, market, cfg, "refused1", lambda: GateResult(True, "t"))
+    for n in range(cfg.orders.stops_refused_trades_limit):
+        refuse(engine, f"x{n}")
+    assert str(Fence.STOPS_REFUSED) in engine.fences()
+    store.close()
+
+    monkeypatch.setattr(cli, "BROKER_FACTORY", lambda cfg: market)
+    monkeypatch.setattr(cli, "SLEEP", lambda s: market.tick())
+    monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
+    assert cli.main(["--config", str(bot), "clear-fence", "stops-refused"]) == 0
+    assert "cleared stops-refused" in capsys.readouterr().out
+    assert cli.main(["--config", str(bot), "clear-fence", "stops-refused"]) == 1
+
+    store = Store.open(database, busy_timeout_seconds=0)
+    engine = Engine(store, market, cfg, "refused2", lambda: GateResult(True, "t"))
+    assert str(Fence.STOPS_REFUSED) not in engine.fences()
+    assert [row.body for row in store.journal("fence-cleared", "stops-refused")] == [
+        {"by": "operator"}]
+    refuse(engine, "next")
+    assert str(Fence.STOPS_REFUSED) not in engine.fences()
+    store.close()
+
+
 def test_cli_exit_closes_a_position_even_without_a_code_version(tmp_path, monkeypatch,
                                                                capsys):
     """Closing a position is never blocked by an unknown code version (only commands that can

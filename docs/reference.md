@@ -81,7 +81,8 @@ cause. Each blocks that one entry only; the bot tries again at the next signal.
 ### Entry fences: `tickr.engine.core.Fence`
 
 A fence blocks all new entries until its condition is gone. It never blocks stops, cancels or exits.
-Most clear by themselves; those marked "You:" need you to look first.
+Every one except `entry-stop` and `stops-refused` clears by itself; while a trade with refused or unfilled orders is still
+open, its fence waits for the trade to close.
 
 | Code | What it means | You do |
 | --- | --- | --- |
@@ -94,24 +95,25 @@ Most clear by themselves; those marked "You:" need you to look first.
 | `unprotected` | A position has no verified stop yet. | Nothing; the bot places the stop. See the `unprotected-position` alert. |
 | `closing` | A closing order is selling a position whose stop was cancelled for it; no new entry until it ends. | Nothing; if it does not fill in time, see the `exit-not-filled` alert. |
 | `over-protected` | More stops are working than shares held. | Nothing; the bot fixes it. |
-| `unprotected-timeout` | A position stayed without a verified stop too long. | You: look in the Webull app. |
-| `stop-rejected` | The broker refused the stop order. | You: see the `stop-rejected` alert. |
-| `exit-refused` | The broker refused a closing order. | You: see the `exit-refused` alert. |
+| `unprotected-timeout` | A position stayed without a verified stop too long; the bot sells it. | Nothing if it sells: clears once the trade is closed. |
+| `stop-rejected` | The broker refused the stop order. | See the `stop-rejected` alert; clears once the trade is closed. |
+| `stops-refused` | The broker refused, or never showed working, the stops of `[orders] stops_refused_trades_limit` trades in a row. | You: check the broker, then run `entry-stop-off` (Resume in the app) or `tickr clear-fence stops-refused`. |
+| `exit-refused` | The broker refused a closing order. | See the `exit-refused` alert: close by hand; clears once the trade is closed. |
 | `cancel-unknown` | A cancel had an unknown outcome. | Nothing; the bot reads the broker. |
-| `cancel-failed` | A cancel failed. | You: look in the Webull app. |
+| `cancel-failed` | A cancel failed. | Look in the Webull app; clears once the order ended. |
 | `cancel-not-sent` | A cancel was held back by the request budget. | Nothing. |
-| `resurrected` | An order the bot thought finished is working again at the broker. | You: look in the Webull app. |
+| `resurrected` | An order the bot thought finished is working again at the broker. | Nothing; clears once its trade is closed. |
 | `foreign-position` | The account holds a position the bot did not open. | Close it or leave it. |
 | `foreign-order` | The account has an open order the bot did not send. | Cancel it or leave it. |
 | `quantity-mismatch` | The account holds more of the bot's symbol than its orders explain. | Sell or explain the extra shares in the Webull app (see "`quantity-mismatch`" in operations). |
 | `shutting-down` | The bot is stopping. | Nothing. |
 | `entry-stop` | You switched entries off. | Run `entry-stop-off` when ready. |
-| `replace-unresolved` | A stop change was sent and its result is not confirmed. | You: look in the Webull app. |
+| `replace-unresolved` | A stop change was sent and its result is not confirmed. | Look in the Webull app; clears once the trade is closed and no unknown sell order works in the symbol. |
 | `stop-held` | There is no stop and no close was sent: an unseen sell order may rest at the broker. | You: look in the Webull app. |
 | `exit-not-filled` | A closing order is still not filled after the allowed time. | You: see the `exit-not-filled` alert. |
 | `market-closed` | A close was due while the market was shut, so no market order was sent; the stop stays. | You: close by hand if you want it closed. |
 | `detail-unreadable` | An order's detail keeps failing to read, so its state is unknown. | Nothing; it clears on the next good read. |
-| `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | You: clear it when ready. |
+| `watchdog-started` | The watchdog started the bot early to protect and flatten; no new entry. | Nothing; clears once no entry works and every position is protected. |
 | `disk-low` | The data disk is nearly full. | Free disk space; see the `disk-low` alert. |
 | `broker-account` | The account chosen in the app is not listed for the broker key (a reset paper account gets a new id, or the key no longer reaches it); the bot trades nothing new. | Choose an account in the app (Settings, broker account); the bot restarts on it. Alert `broker-reads-failing`. |
 | `account-changing` | Another broker account was chosen; the bot asked for its own restart, which applies it. | Nothing: the restart clears it. |
@@ -245,7 +247,7 @@ risk). **Today** means look before the next session. **Info** means no action is
 | Code | Urgency | What it means and what you do |
 | --- | --- | --- |
 | `unprotected-position` | Now | A position has no stop at the broker. The bot tries to place one. If it stays, open the Webull app and protect or close the position. |
-| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. |
+| `stop-rejected` | Now | The broker refused the protective stop. Entries are blocked. Look in the Webull app and close the position or set a stop by hand. If the text says it happened on several trades in a row (fence `stops-refused`), there is nothing to close: check the broker, then run `entry-stop-off` (Resume in the app). |
 | `exit-refused` | Now | The broker refused a closing order; the stop is back in place. Look in the Webull app and close by hand if needed. |
 | `unknown-order-status` | Now | An order's outcome is unknown; the bot never resends. See [operations.md](operations.md#unknown-order-status-on-a-closing-order-or-stop). |
 | `foreign-exposure` | Today | A position or order the bot did not create is in the account. Entries are blocked in that symbol. Close or cancel it, or leave it. |

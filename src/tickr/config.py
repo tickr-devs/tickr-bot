@@ -165,6 +165,7 @@ class OrdersConfig:
     probe_client_order_id_prefix: str
     detail_poll_seconds: Decimal
     stop_retry_attempts: int
+    stops_refused_trades_limit: int
     stop_retry_spacing_seconds: Decimal
     detail_reads_per_step: int
     cancel_retry_attempts: int
@@ -1388,6 +1389,8 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                  "max_daily_loss_percent"):
         if not 0 <= getattr(risk, name) <= 100:
             raise ConfigError(f"[risk] {name} must be between 0 (off) and 100")
+    if built["orders"].stops_refused_trades_limit < 1:
+        raise ConfigError("[orders] stops_refused_trades_limit must be at least 1")
     if built["orders"].detail_unreadable_seconds <= 0:
         raise ConfigError("[orders] detail_unreadable_seconds must be above 0")
     if built["orders"].stop_held_proof_seconds <= 0:

@@ -119,6 +119,7 @@
   "status_unknown",
   "stop_held",
   "stop_rejected",
+  "stops_refused",
   "unknown_order",
   "unprotected",
   "unprotected_timeout",
@@ -357,6 +358,12 @@
    [
     "covered",
     "held"
+   ]
+  ],
+  "stops_refused": [
+   [
+    "broker",
+    "trades"
    ]
   ],
   "unprotected_close_by_hand": [
