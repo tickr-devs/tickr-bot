@@ -259,8 +259,10 @@ class Evaluator:
         money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
         sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
         DAILY_CEILING), so the refusal is recorded once, by the platform."""
-        room = daily_loss_room(self.engine, self.desk.in_force, now)
-        if room is None or room < self.desk.in_force.risk.min_daily_room_usd:
+        self.desk.refresh_equity(now)
+        config = self.desk.in_force
+        room = daily_loss_room(self.engine, config, now)
+        if room is None or room < config.risk.min_daily_room_usd:
             return None
         return room
 
@@ -655,6 +657,8 @@ class Evaluator:
             quote = usable_quote(quote, self.now(),
                                  timedelta(seconds=float(risk.max_quote_age_seconds)),
                                  timedelta(seconds=float(risk.max_clock_skew_seconds)))
+        if not late:
+            self.desk.refresh_equity(self.now())
         context = SymbolContext(symbol, bars, prior, quote, position, self._budget,
                                 session_open, SizingLimits.of(self.desk.in_force.risk),
                                 extended=self._session is not ScreenerSession.REGULAR,

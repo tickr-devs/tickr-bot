@@ -46,6 +46,7 @@ from tickr.risk.admission import (
     refusal_before_buying_power,
 )
 from tickr.risk.causes import ENGINE_REFUSED
+from tickr.risk.equity import at_equity
 from tickr.risk.ticks import round_to_tick
 from tickr.risk.timers import trading_windows, window_at
 from tickr.settings_version import SettingsVersion
@@ -356,8 +357,8 @@ class EntryDesk:
         self.last_broker_read_at = last_broker_read_at
         self.log = log
         # The config new entries are decided and admitted under: the started one, with the [risk]
-        # values a running bot adopted since (`adopt`). The evaluator sizes new entries from it too.
-        self.in_force = config
+        # values a running bot adopted since (`adopt`), its percent limits still percents.
+        self._admitted = config
         self.limits = AdmissionLimits.from_config(config)
         # The latest successful balance read: (day buying power, net liquidation, when).
         self._balance: tuple[Decimal, Decimal, datetime] | None = None
@@ -370,11 +371,24 @@ class EntryDesk:
         (runtime/liveprotection.py). The evaluator takes the active strategy's sizing limits and
         daily room from `in_force`, so entries shrink instead of being refused. Nothing
         already placed is touched: a trade opened before keeps the version it was opened under."""
-        self.in_force = replace(self.config, risk=risk)
-        self.limits = AdmissionLimits.from_config(self.in_force)
+        self._admitted = replace(self.config, risk=risk)
+        self.limits = AdmissionLimits.from_config(self._admitted)
         self.settings_version = settings_version
 
+    @property
+    def in_force(self) -> Config:
+        """The config the evaluator sizes new entries from: the admitted one, each USD limit at
+        its amount for the latest equity read when a percent limit is on (`risk.equity`)."""
+        return replace(self._admitted, risk=at_equity(self._admitted.risk, self.equity().usd))
+
     # --- money -----------------------------------------------------------------------------
+
+    def refresh_equity(self, now: datetime) -> None:
+        """Before an entry is sized: with a percent limit on, a balance read no older than
+        admission takes, so sizing and admission use one figure. At most one request per
+        `[risk] buying_power_max_age_seconds`; none with every percent off."""
+        if self.limits.percent_limits_on:
+            self._read_balance(now)
 
     def _reservations(self) -> Decimal:
         return sum((t.reservation for t in self.engine.trades()), ZERO)
@@ -404,7 +418,7 @@ class EntryDesk:
             return BuyingPower(None, None, committed)
         return BuyingPower(self._balance[0], self._balance[2], committed)
 
-    def _equity(self) -> Equity:
+    def equity(self) -> Equity:
         """The latest balance read's net liquidation (no read here)."""
         if self._balance is None:
             return Equity()
@@ -447,7 +461,7 @@ class EntryDesk:
             realized_loss_today_usd=realized_loss_today(engine, now),
             open_reservations_usd=self._reservations(),
             buying_power=self._buying_power(),
-            equity=self._equity(),
+            equity=self.equity(),
             entry_budget_available=engine.broker.can_place(1),
             stop_budget_available=engine.broker.can_place(1 + stop_requests_owed(engine)),
             realized_loss_week_usd=(realized_loss_week(engine, now)
@@ -464,8 +478,7 @@ class EntryDesk:
         admission = RecordAdmission.NOT_APPLICABLE
         cause: str | None = None
         if decision.verdict is Verdict.ENTER:
-            if self.limits.percent_limits_on:
-                self._read_balance(now)  # the percent limits need a fresh equity (X2)
+            self.refresh_equity(now)  # the percent limits need a fresh equity (X2)
             inputs = self._inputs(decision, quote, now)
             # The balance is read only for an entry every check before it admits.
             refused = refusal_before_buying_power(inputs, self.limits)

@@ -28,6 +28,27 @@ step = 1
 # Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
 step = 1
 
+[platform."risk.planned_loss_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
+[platform."risk.position_notional_cap_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
+[platform."risk.max_daily_loss_percent"]
+# Largest share of the account this limit takes, percent (the config loader's own bound); read by
+# tickr.settings_schema.
+maximum = 100
+# Step of this setting in the app forms, the validator and the config loader, percent; read by tickr.settings_schema.
+step = 0.1
+
 [platform."risk.max_weekly_loss_usd"]
 # Step of this setting in the app forms, the validator and the config loader, USD; read by tickr.settings_schema.
 step = 1

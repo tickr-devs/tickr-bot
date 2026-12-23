@@ -704,6 +704,16 @@ class AccountOrder:
 
 
 @dataclass(frozen=True)
+class LimitAmounts:
+    """The dollar limits a new entry meets now: each the smaller of its USD setting and its
+    percent of the equity when that percent is on (`risk.*_percent`, 0 = off)."""
+
+    planned_loss_usd: Decimal
+    position_notional_cap_usd: Decimal
+    max_daily_loss_usd: Decimal
+
+
+@dataclass(frozen=True)
 class AccountV1:
     """What the bot's latest successful broker read of positions and open orders showed, and
     whether it agreed with the bot's records. Written by the bot, never by the API; no
@@ -732,6 +742,9 @@ class AccountV1:
     # Today's fills from the broker's order history, read with the balance; empty until read.
     fills_read_at: datetime | None = _added_later(None)
     fills: tuple[AccountFill, ...] = _added_later(())
+    # Added after v1 shipped: the dollar limits in force; null while a percent limit is on and
+    # no equity has been read, and from an older bot.
+    limits_in_force: LimitAmounts | None = _added_later(None)
     schema_version: int = _const(ACCOUNT_SCHEMA_VERSION)
 
 

@@ -43,8 +43,9 @@ from tickr.engine.core import OPERATOR_FENCES, Engine, Fence, Leg, OrderRow, Sen
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
-from tickr.risk.admission import Admission, AdmissionLimits, entry_window
+from tickr.risk.admission import Admission, AdmissionLimits, Equity, entry_window
 from tickr.risk.causes import AdmissionCause
+from tickr.risk.equity import at_equity, percent_on, usable
 from tickr.risk.timers import WindowKind, flatten_times, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
@@ -258,6 +259,8 @@ class Service:
         self.entries_off = entries_off  # why there is no evaluator (status says so)
         self.observers = observers
         self.watch = watch
+        if watch is not None:
+            watch.daily_ceiling = lambda: self._entry_config().risk.max_daily_loss_usd
         self.config = engine.config
         # Protection tightened while running (backlog S5); None: the started values throughout.
         self.protection = protection
@@ -290,7 +293,8 @@ class Service:
         # facts write held (None before the start write): a change writes the run facts again.
         self._trade_versions: tuple[api.TradeSettingsVersion, ...] = ()
         self._facts_trades: tuple[api.TradeSettingsVersion, ...] | None = None
-        # Balances, account kind and today's fills, read on their own thread (display only).
+        # Balances, account kind and today's fills, read on their own thread (display, and the
+        # equity the status counts percent limits from).
         self.account_reads = account_reads
         # The broker account the operator chooses (choose-account, broker-accounts-v1).
         self.account_choices = AccountChoices(self.config, engine, account_reads,
@@ -677,8 +681,34 @@ class Service:
 
     def _entry_config(self) -> Config:
         """The config new entries are admitted under: the started one with the protection
-        values in force."""
-        return self.config if self.protection is None else self.protection.config
+        values in force, each USD limit at its amount for the latest equity (`_at_equity`)."""
+        return self._at_equity(self.config if self.protection is None
+                               else self.protection.config)
+
+    def _equity_usd(self) -> Decimal | None:
+        """The account's equity from the newest balance read, the desk's or the display's; None
+        before one."""
+        reads = [] if self.evaluator is None else [self.evaluator.desk.equity()]
+        if self.account_reads is not None:
+            shown = self.account_reads.snapshot()
+            if shown.balance is not None:
+                reads.append(Equity(shown.balance.net_liquidation, shown.read_at))
+        dated = [(e.read_at, e.usd) for e in reads if e.read_at is not None]
+        return max(dated, key=lambda found: found[0])[1] if dated else None
+
+    def _limit_amounts(self) -> api.LimitAmounts | None:
+        """The dollar limits in force now, for the settings screens; None while a percent limit
+        is on and the equity has not been read (entries are then refused)."""
+        risk = self._entry_config().risk
+        if percent_on(risk) and not usable(self._equity_usd()):
+            return None
+        return api.LimitAmounts(risk.planned_loss_usd, risk.position_notional_cap_usd,
+                                risk.max_daily_loss_usd)
+
+    def _at_equity(self, config: Config) -> Config:
+        if not percent_on(config.risk):
+            return config
+        return replace(config, risk=at_equity(config.risk, self._equity_usd()))
 
     def check_protection(self) -> None:
         """Once per loop pass, before any strategy work: adopt protection the owner tightened
@@ -780,7 +810,7 @@ class Service:
 
         market = self.market
         latest = market.inbox.latest if market is not None else _no_quote
-        guard_entries(self.engine, self.config, self.calendar, latest, self.now())
+        guard_entries(self.engine, self._at_equity(self.config), self.calendar, latest, self.now())
 
     # --- strategy --------------------------------------------------------------------------
 
@@ -1354,7 +1384,7 @@ class Service:
         if self.account_reads is not None:
             self.account_reads.journal_failures(self.engine)
             balances = self.account_reads.snapshot()
-        document = account_document(self.engine, self.now(), balances)
+        document = account_document(self.engine, self.now(), balances, self._limit_amounts())
         if document is None:
             return
         try:

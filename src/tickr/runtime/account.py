@@ -82,7 +82,7 @@ class AccountReads:
     fills), made on their own
     daemon thread every `[orders] balance_read_seconds`, so a slow or paging broker route never
     delays the trading loop: the loop only takes the latest snapshot and journals the failures
-    collected since its last look. Nothing decides on these numbers. The thread touches no
+    collected since its last look. No entry is admitted on these numbers. The thread touches no
     engine or store state; a failed read keeps the last good one (the document carries its
     time) and is reported once per stretch of failures."""
 
@@ -413,10 +413,11 @@ def record_exact_fills(engine: Engine, snapshot: Balances) -> int:
     return recorded
 
 
-def account_document(engine: Engine, read_at: datetime,
-                     balances: Balances | None) -> api.AccountV1 | None:
+def account_document(engine: Engine, read_at: datetime, balances: Balances | None,
+                     limits: api.LimitAmounts | None = None) -> api.AccountV1 | None:
     """The document for the latest reconciliation, or None when it did not read the broker.
-    `balances` None: no display reads run (their fields stay null and the fills empty)."""
+    `balances` None: no display reads run (their fields stay null and the fills empty).
+    `limits`: the dollar limits in force (`AccountV1.limits_in_force`)."""
     balances = balances if balances is not None else Balances()
     view = engine.broker_view
     causes = mismatch_causes(engine)
@@ -440,6 +441,7 @@ def account_document(engine: Engine, read_at: datetime,
             limit_price=o.limit_price, stop_price=o.stop_price, ours=o.client_order_id in ours)
             for o in view.open_orders),
         matches_records=not causes,
+        limits_in_force=limits,
         mismatch="; ".join(causes) or None,
         balance_read_at=balances.read_at,
         cash_usd=None if b is None else b.cash,
