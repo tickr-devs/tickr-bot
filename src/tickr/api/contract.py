@@ -1942,7 +1942,8 @@ class DayEventKind(StrEnum):
     ORDER_REFUSED = "order-refused"  # an order was not created or was rejected: symbol, leg,
     # cause (the broker's or our own code)
     STOP_PLACED = "stop-placed"  # the broker took a stop order: symbol, quantity, stop_price
-    STOP_MOVED = "stop-moved"  # a stop replace was confirmed: symbol, stop_price
+    STOP_MOVED = "stop-moved"  # a stop replace was confirmed, or the bot raised the stop it
+    # watches itself (once per trade and minute, the minute's last raise): symbol, stop_price
     EXIT_REQUESTED = "exit-requested"  # the bot asked to close a trade: symbol, cause
     TRADE_CLOSED = "trade-closed"  # a trade ended: symbol, cause (exit reason)
     FENCE_SET = "fence-set"  # new entries blocked: subject (the fence), symbol when one, cause.

@@ -319,7 +319,7 @@ passkeys; the whole file is checked before anything is written), `list-passkeys 
 ## Image and server
 
 `ops/auth/Dockerfile` builds the service's own image: the hashed pins of
-`ops/auth/requirements.txt`, `src/tickr/auth`, `tickr.api.authlimit` and `config/auth.toml`,
+`ops/auth/requirements.txt`, `src/tickr/auth`, `tickr.api.authlimit`, `tickr.localsocket` and `config/auth.toml`,
 nothing else of the bot (its allowlist is `ops/auth/Dockerfile.dockerignore`). It runs as its own
 user (`tickr-auth`, uid 1501 on the server, never the bot's 1500), with a read-only root, no
 capabilities, and one writable folder for the store. `server-image.yml` pushes it from main as

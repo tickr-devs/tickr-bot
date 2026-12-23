@@ -25,6 +25,7 @@ from tickr.calendar import CalendarRefused, SessionCalendar, ny_date_of
 from tickr.data.base import MarketData, QuoteSource
 from tickr.data.massive_lists import MassiveScreeners, StreamTotals
 from tickr.data.massive_profiles import MassiveProfiles
+from tickr.data.security_types import TypesLog
 from tickr.engine.core import GONE_CLOSED, ORDER_OBSERVED, ORDER_RESOLVED, Engine, EntryRefused
 from tickr.engine.manual import (
     CLOSE_WAITS,
@@ -45,6 +46,7 @@ from tickr.lock import (
 from tickr.model.stream import GapBarSink
 from tickr.risk.timers import current_window
 from tickr.runtime import stopmarker
+from tickr.runtime.bar_arrivals import BarArrivals
 from tickr.runtime.extended_watch import ExtendedWatchFeed
 from tickr.runtime.massive_bars import StreamBars
 from tickr.runtime.massive_feed import MassiveFeed
@@ -161,10 +163,11 @@ def _configured_broker(cfg: config_module.Config) -> Broker:
 
 @dataclass(frozen=True)
 class RunAdapters:
-    """What `tickr run` talks to: the broker, market data, and a stream lifecycle of the market
-    data's own (the demo's and the tests' fakes). `on_feed`, when set, gives the run's market
-    data on the run's Massive feed (`runtime.massive_market`: every quote from that stream);
-    without it `market` is used as it is (one of the two is set)."""
+    """What `tickr run` talks to: the broker, market data, and the start and stop of what runs
+    beside the Massive feed (the arrival record; the demo's and the tests' own streams).
+    `on_feed`, when set, gives the run's market data on the run's Massive feed
+    (`runtime.massive_market`: every quote from that stream); without it `market` is used as it
+    is (one of the two is set)."""
 
     broker: Broker
     market: MarketData | None
@@ -188,24 +191,27 @@ def _configured_run_adapters(cfg: config_module.Config,
                              on_token_pending: Callable[[], None]) -> RunAdapters:
     broker = registry.adapter(cfg).bot_adapters(cfg, on_token_pending)
     profiles = MassiveProfiles(cfg, now=NOW)
-    # the one pair of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
-    # the lists' whole-market totals, both in the stream's bars slot
+    # the one set of sinks `run` builds on its calendar, before `on_feed`: the minute bars and
+    # the lists' whole-market totals, in the stream's bars slot with the arrival record
     built: list[tuple[StreamBars, GuardedTotals]] = []
+    arrivals = BarArrivals(cfg, on_stream_error) if cfg.massive.arrival_log_enabled else None
 
     def stream_bars(calendar: SessionCalendar) -> GapBarSink:
         built.append((StreamBars(cfg, calendar, known_by(profiles)),
                       GuardedTotals(StreamTotals(cfg, calendar), on_stream_error)))
-        return BarSinks(*built[-1])
+        return BarSinks(*built[-1], *(() if arrivals is None else (arrivals,)))
 
     def on_feed(feed: MassiveFeed) -> MarketData:
         if len(built) != 1:  # run builds exactly one bars sink, before it builds the feed
             raise RuntimeError(f"on_feed needs one stream_bars sink, has {len(built)}")
         bars, totals = built[0]
-        lists = DayLists(cfg, MassiveScreeners(cfg, totals), now=NOW)
+        lists = DayLists(cfg, MassiveScreeners(
+            cfg, totals, record=TypesLog(cfg, now=NOW, on_error=on_stream_error)), now=NOW)
         return MassiveMarket(cfg, lists, profiles, bars, feed, now=NOW,
                              on_error=on_stream_error)
 
-    return RunAdapters(broker, None, _nothing, _nothing, display_reads=broker,
+    return RunAdapters(broker, None, _nothing if arrivals is None else arrivals.start,
+                       _nothing if arrivals is None else arrivals.stop, display_reads=broker,
                        key_endings=registry.adapter(cfg).app_key_endings(cfg),
                        on_feed=on_feed,
                        stream_bars=stream_bars)
@@ -572,28 +578,6 @@ def _probe_trailing(args: argparse.Namespace) -> int:
                                   sleep=SLEEP, out=print)
         print(f"summary: {folder / 'summary.json'}")
         return code
-
-
-def _probe_tradability(args: argparse.Namespace) -> int:
-    """Read-only probe T8 (docs/manual-trade.md): how a halted or non-tradable instrument shows
-    in the instrument profile and the trade instrument. Sends no orders. Exit 0 when every
-    read was answered, 3 otherwise."""
-    from tickr.engine import session_probe, tradability_probe
-
-    bad = [s for s in args.symbols if not session_probe.SYMBOL.match(s)]
-    if bad:
-        print(f"refused: not a symbol: {', '.join(bad)}", file=sys.stderr)
-        return 2
-    cfg = config_module.load(args.config)
-    broker, _ = PROBE_ADAPTERS(cfg)
-    if not isinstance(broker, tradability_probe.TradabilitySources):
-        print("refused: this broker cannot run probe T8", file=sys.stderr)
-        return 2
-    folder = session_probe.evidence_folder(cfg, NOW(), "tradability")
-    print(f"probe-tradability {' '.join(args.symbols)}; evidence in {folder}")
-    code = tradability_probe.run(broker, args.symbols, folder, print)
-    print(f"answers: {folder / tradability_probe.READS_FILE}")
-    return code
 
 
 def _configured_trade_events_source(cfg: config_module.Config, broker: Any = None) -> Any:
@@ -1291,10 +1275,6 @@ def main(argv: list[str] | None = None) -> int:
     quote = sub.add_parser("check-quote", help="read-only: is the Massive quote fresh enough "
                            "for the probes? Sends no orders")
     quote.add_argument("symbol")
-    tradable = sub.add_parser("probe-tradability", help="read-only probe T8: "
-                              "instrument profile and trade instrument (trade_policy, "
-                              "forbid_reason) of each symbol; sends no orders")
-    tradable.add_argument("symbols", nargs="+")
     events = sub.add_parser("probe-trade-events", help="read-only probe M3: record the "
                             "account's gRPC trade events next to the polling; sends no orders")
     events.add_argument("--minutes", type=int, help="how long to listen (default "
@@ -1391,8 +1371,6 @@ def main(argv: list[str] | None = None) -> int:
             return _compare_stream_day(args)
         if args.command == "check-quote":
             return _check_quote(args)
-        if args.command == "probe-tradability":
-            return _probe_tradability(args)
         if args.command == "probe-trade-events":
             return _probe_trade_events(args)
         if args.command == "probe-prev-day":

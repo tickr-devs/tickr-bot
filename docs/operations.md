@@ -207,6 +207,18 @@ Per session it counts symbol-minutes equal in every column, different (which col
 much), only in the stream and only in the file, with the minutes a gap may have touched counted
 apart.
 
+The running bot makes the same captures by itself on its own stream connection
+(`[massive] arrival_log_enabled`): `arrival-<HHMMSS>-bot.jsonl.gz` in the same folder, one per run
+and New York day, bars and drops with the wall-clock receipt. `report-feed-arrival` reads them like the probe's;
+only the probe writes the stream-built day `compare-stream-day` needs.
+Nothing deletes them; the size is estimated at 50 MB a day and has not been measured on a live
+day. A failed write ends the recording for that run and shows as a stream error
+`bar-arrivals-error` in the journal; bars, lists and trading go on.
+
+The bot also keeps the day's stock types under `data/massive/security_types/`: what the lists' read
+of Massive's ticker table returned that day (type, exchange, company ids). Massive's table only
+answers with today's types, so these files are the only record of the types known on a past day.
+
 ## Disk upkeep: `tickr maintain`
 
 What grows under `data/`, per environment and New York date: `capture/<env>/<date>/`

@@ -1,6 +1,6 @@
 # Questions for Webull OpenAPI support
 
-For the owner to paste to Webull OpenAPI support (backlog M5, with the open unknowns of T1, T8 and X4).
+For the owner to paste to Webull OpenAPI support (backlog M5, with the open unknowns of T1 and X4).
 Each question is complete on its own. "Facts" says what `docs/webull-facts.md` already holds, so the owner
 can see what we know and what we are asking to confirm. No account id, key or personal detail is here.
 Questions the facts file answers by probe are left out (for example: stops outside the regular session are
@@ -18,8 +18,8 @@ refused, F7; a Sandbox `/trade/calendar` answers 404, Calendar section).
 
 ## 3. Halts, LULD pauses and non-tradable instruments
 - **Question:** How is a trading halt or a limit-up/limit-down pause shown in the instrument profile (`status`)? What do `trade_policy` and `forbid_reason` (CLOSE_ONLY, DENIED, HALTED) on `GET /trade/instrument` mean exactly, and how fast do they change? Can a resting SELL stop be placed or kept while a symbol is halted?
-- **Why:** The bot must refuse entries in a halted stock, never block exits, and know what happens to a protected position during a halt.
-- **Facts:** Only the profile `status` values OC, CO and NT have been seen (M1); `trade_policy`/`forbid_reason` are never read by us. The facts list halt display as an open probe.
+- **Why:** The bot must never block exits, and must know what happens to a protected position during a halt.
+- **Facts:** Only the profile `status` values OC, CO and NT have been seen (M1); a halted stock still shows OC, and `GET /trade/instrument` answered 404 for every symbol in the Sandbox.
 
 ## 4. Buying power for extended-hours buys
 - **Question:** Which buying power field pays for a pre-market or post-market BUY (`day_buying_power`, `overnight_buying_power` or `night_trading_buying_power`) on a cash or margin account?

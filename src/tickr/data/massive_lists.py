@@ -121,11 +121,14 @@ class MassiveScreeners:
     provider = PROVIDER
 
     def __init__(self, cfg: Config, totals: DayTotals,
-                 reference: Listing | None = None) -> None:
+                 reference: Listing | None = None,
+                 record: Callable[[datetime.date, list[dict[str, Any]]], None] | None = None
+                 ) -> None:
         self.m = cfg.massive
         self.size = cfg.massive.lists_size
         self.totals = totals
         self.reference = reference if reference is not None else massive.Reference(cfg)
+        self.record = record  # given the universe's rows once per load (data.security_types)
         self.types = dict(cfg.massive.profile_security_types)
         self.day: datetime.date | None = None
         self._universe: dict[str, _Instrument] = {}
@@ -142,7 +145,7 @@ class MassiveScreeners:
         if not previous:
             raise ListsRefused("previous_closes_missing", today.isoformat())
         try:
-            universe = self._read_universe()
+            universe, rows = self._read_universe()
             iso = today.isoformat()
             factors = self.reference.splits(iso, iso).get(iso, ())
         except ModelRefused as exc:
@@ -152,15 +155,20 @@ class MassiveScreeners:
             if ticker in closes:
                 closes[ticker] *= factor
         self._universe, self._previous, self.day = universe, closes, today
+        if self.record is not None:
+            self.record(today, rows)
 
-    def _read_universe(self) -> dict[str, _Instrument]:
+    def _read_universe(self) -> tuple[dict[str, _Instrument], list[dict[str, Any]]]:
+        """The instruments by ticker, and the rows as Massive sent them (with the asked type)."""
         universe: dict[str, _Instrument] = {}
+        rows: list[dict[str, Any]] = []
         for kind in self.m.stock_types:
             for row in self.reference.listing(TICKERS_PATH, {"market": "stocks", "type": kind,
                                                              "active": "true"}):
                 ticker = row.get("ticker") if isinstance(row, dict) else None
                 if not isinstance(ticker, str) or not ticker.strip():
                     raise ModelRefused("reference_unreadable", "a ticker row without a ticker")
+                rows.append({**row, "type": kind})
                 exchange = row.get("primary_exchange")
                 currency = row.get("currency_name")
                 universe[ticker] = _Instrument(
@@ -169,7 +177,7 @@ class MassiveScreeners:
                     currency.upper() if isinstance(currency, str) else "")
         if not universe:
             raise ModelRefused("universe_empty", TICKERS_PATH)
-        return universe
+        return universe, rows
 
     def screener(self, kind: ScreenerKind,
                  session: ScreenerSession = ScreenerSession.REGULAR) -> list[ScreenerRow]:

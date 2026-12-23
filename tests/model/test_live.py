@@ -264,7 +264,8 @@ class Harness:
     """One live day: the stream thread, the stores, the backfill and LiveFeatures, with a wall
     clock the test moves to just after each minute's end."""
 
-    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None, tape=False):
+    def __init__(self, w, tmp, cfg=CFG, fail=(), inputs_root=None, tape=False,
+                 ticks_only=False):
         self.w = w
         self.now = feed.day_bounds_ns(DAY)[0]
         clock = lambda: self.now  # noqa: E731
@@ -285,6 +286,7 @@ class Harness:
         back = feed.TickBackfill(cfg, self.store, self.rest, clock=clock)
         self.live = live.LiveFeatures(cfg, w.context, w.state, None, self.bars, self.store,
                                       self.stream, back,
+                                      None if ticks_only else
                                       live.FolderInputs(inputs_root or w.prepared, PREPARED),
                                       tmp / "ticks", clock)
         self.fed = self.now
@@ -358,31 +360,40 @@ LATE_START = "15:22"  # the first close of a fresh day whose cohort is all enter
 WARM = {"15:30": LATE_START}
 
 
-def _equals_training(world, got, m):
+def _equals_training(world, got, m, ticks_only=False):
     """A close of table minute `m` (with `wanted=[tp.NO_BARS]`) gives the training's rows."""
     hm = _label(m)
     want = world.table[world.table.m == m]
     assert got.refused == {tp.NO_BARS: live.Refusal("not_in_cohort")}, hm
+    if ticks_only:
+        names = ["sym", *full.served_features()]
+        assert len(want) > 0
+        pd.testing.assert_frame_equal(got.rows.sort_values("sym", ignore_index=True),
+                                      want.sort_values("sym", ignore_index=True)[names],
+                                      check_exact=True)
+        return
     r = parity.compare(got.rows, want, full.full_groups(), None)
     assert r["rows_compared"] == len(want) == len(got.rows) > 0, hm
     assert r["columns"] == {} and r["bar_groups_exact"], hm
     assert list(got.rows.columns) == ["sym", *full.full_features()]
 
 
-@pytest.mark.parametrize("tape", [False, True], ids=["day_bars", "bar_tape"])
-def test_a_live_day_equals_the_training_run_with_the_marker(world, harness, tape):
+@pytest.mark.parametrize(("tape", "ticks_only"), [(False, False), (True, False), (True, True)],
+                         ids=["day_bars", "bar_tape", "bar_tape_ticks_only"])
+def test_a_live_day_equals_the_training_run_with_the_marker(world, harness, tape, ticks_only):
     """15:30 on a day whose closes start at LATE_START; 09:44 and 09:45 are checked the same way
     in test_a_close_uses_only_what_had_arrived_by_its_cutoff, 12:00 in
     test_the_marker_stays_inside_the_weighting (one warm-up per day). The bars come from a
-    DayBars or from the bot's bar tape: the same rows."""
-    h = harness(cfg=with_model(live_marker_quote=True), tape=tape)
+    DayBars or from the bot's bar tape: the same rows. The last case runs without the
+    company, Benzinga and fl folders (the served groups alone, equal to the training's columns)."""
+    h = harness(cfg=with_model(live_marker_quote=True), tape=tape, ticks_only=ticks_only)
     closed = []
     for hm in MINUTES:
         m = parity.table_minutes([hm])[0]
         if WARM[hm] != hm:
             h.warm(WARM[hm], _label(m - 1))
         closed.extend(range(_minute(WARM[hm]), m + 1))
-        _equals_training(world, h.close(m, wanted=[tp.NO_BARS]), m)
+        _equals_training(world, h.close(m, wanted=[tp.NO_BARS]), m, ticks_only=ticks_only)
     # the parts are the training's whole-day tick file up to the last close, row for row, each
     # with the receipt of the close that wrote it (the instant that close took the clock)
     import duckdb
@@ -664,6 +675,28 @@ def test_a_converter_refusal_loses_the_day_and_says_so(world, harness, monkeypat
     with pytest.raises(ModelRefused) as exc:
         h.close(_minute("09:45"))
     assert exc.value.cause == "live_state_lost" and "tick_converter_refused" in exc.value.detail
+
+
+def test_without_the_folders_a_refused_close_has_the_served_columns_and_no_row(world, harness):
+    h = harness(ticks_only=True)
+    got = h.close(_minute("09:44"))  # the first close: nothing has entered yet
+    assert {r.cause for r in got.refused.values()} == {"tick_not_subscribed"}
+    assert got.rows.empty and list(got.rows.columns) == ["sym", *full.served_features()]
+
+
+def test_without_the_folders_a_refusal_of_the_tick_tail_loses_the_day(world, harness,
+                                                                      monkeypatch):
+    h = harness(ticks_only=True)
+
+    def refuse(*a, **k):
+        raise ModelRefused("tick_rows_unexpected", "x")
+
+    with monkeypatch.context() as mp, pytest.raises(ModelRefused):
+        mp.setattr(h.live.tail, "add", refuse)
+        h.close(_minute("09:44"))
+    with pytest.raises(ModelRefused) as exc:
+        h.close(_minute("09:45"))
+    assert exc.value.cause == "live_state_lost" and "tick_rows_unexpected" in exc.value.detail
 
 
 def test_a_minute_closed_before_its_end_refuses_and_changes_nothing(world, harness):
