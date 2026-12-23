@@ -2019,6 +2019,9 @@ app_key_variable = "WEBULL_SANDBOX_APP_KEY"
 app_secret_variable = "WEBULL_SANDBOX_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_SANDBOX_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_SANDBOX_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-sandbox"
 # Request budget per route per 60 seconds (Webull Sandbox limit); read by the request budget.
@@ -2071,6 +2074,9 @@ app_key_variable = "WEBULL_APP_KEY"
 app_secret_variable = "WEBULL_APP_SECRET"
 # Name of the env variable holding the account id; read by the broker adapter (presence only elsewhere).
 account_variable = "WEBULL_ACCOUNT_ID"
+# Name of the env variable holding the access token approved while a key entered on the site was checked; unset with
+# keys from the env file; read by the broker adapter at its start.
+access_token_variable = "WEBULL_TOKEN"
 # Token folder for this environment, relative to data_dir; read by the broker adapter.
 token_dir = "webull-token-production"
 # Request budget per route per 60 seconds: the strictest documented Production route (accounts, 10 per 30 s; docs, unverified) until per-route keys exist; read by the request budget.

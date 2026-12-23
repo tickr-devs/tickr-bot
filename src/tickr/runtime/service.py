@@ -96,7 +96,7 @@ COMMAND = "command"
 COMMAND_FILE_REFUSED = "command-file-refused"
 COMMAND_EFFECT = "command-effect"
 COMMAND_STEP = "command-step"  # one row per finished step of an emergency command
-EMERGENCY_STEPS = ("entry-stop-on", "cancel-own-orders", "flatten")
+EMERGENCY_STEPS = ("cancel-own-orders", "flatten")
 CLOSE_IN_PROGRESS = "a close is in progress; send stop-bot again after it completes"
 # One row per step of an obeyed or running stop-bot (api.StopStep), keyed by its command_id.
 STOP_PROGRESS = "stop-progress"
@@ -657,8 +657,10 @@ class Service:
         return api.StopProgress(cid, mode, step, since, len(self.engine.trades()))
 
     def _emergency(self, command: api.CommandV1) -> None:
-        """Entry-stop on, then cancel own orders, then flatten all: the existing handlers, each
-        step journaled and run whatever an earlier step did. cancel-own-orders never touches a
+        """The apps' Close all: cancel own orders, then flatten all, the existing handlers, each
+        step journaled and run whatever an earlier step did. A buy still working would open a
+        position right after the close, so it is cancelled, and what of it filled is sold with
+        the rest. New entries are neither stopped nor resumed. cancel-own-orders never touches a
         broker stop: the flatten's exit path cancels a stop only right before the close it
         sends, and keeps protection when that close cannot be sent. Steps already journaled
         (a crash before the command record) are not repeated; the record comes last."""
@@ -670,10 +672,6 @@ class Service:
             store.append(COMMAND_STEP, body, key=cid, run_id=engine.run_id)
             done[name] = body
 
-        if "entry-stop-on" not in done:
-            with store.transaction():
-                engine.entry_stop_row(True, f"operator emergency {cid}")
-                step("entry-stop-on", api.CommandOutcome.DONE, None)
         if "cancel-own-orders" not in done:
             asked = engine.cancel_entries()
             with store.transaction():

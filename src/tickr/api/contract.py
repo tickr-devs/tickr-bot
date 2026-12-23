@@ -191,7 +191,7 @@ class CommandKind(StrEnum):
     CANCEL_OWN_ORDERS = "cancel-own-orders"
     FLATTEN = "flatten"
     STOP_BOT = "stop-bot"  # graceful stop, only when flat; start refused until cleared
-    EMERGENCY = "emergency"  # entry-stop on, then cancel own orders, then flatten all
+    EMERGENCY = "emergency"  # the apps' Close all: cancel own orders, then flatten all
     # Turn trading on for a real-money environment's active key generation (broker-v1
     # `live_ready`). Queued only after a one-use challenge signed by the device's step-up key.
     LIVE_ON = "live-on"

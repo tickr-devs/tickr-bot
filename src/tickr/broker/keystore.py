@@ -29,7 +29,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from tickr.api.contract import fsync_dir
-from tickr.broker.enrollment import Candidate
+from tickr.broker.enrollment import Candidate, one_line
 
 KEY_BYTES = 32  # AES-256
 NONCE_BYTES = 12  # the GCM nonce size NIST SP 800-38D recommends
@@ -78,10 +78,10 @@ class SealedKeyStore:
         """Keep the key for `generation`, on disk when this returns; never replaces a file."""
         if generation <= 0:
             raise KeyStoreRefused("a stored key needs a generation")
-        if not isinstance(account_id, str) or not account_id:
+        if not isinstance(account_id, str) or not one_line(account_id):
             raise KeyStoreRefused("a stored key needs its account")
-        if token is not None and (not isinstance(token, str) or not token):
-            raise KeyStoreRefused("the access token is empty")
+        if token is not None and (not isinstance(token, str) or not one_line(token)):
+            raise KeyStoreRefused("the access token is not one line of text")
         nonce = secrets.token_bytes(NONCE_BYTES)
         sealed = nonce + self._cipher.encrypt(nonce, json.dumps({
             "app_key": candidate.app_key, "app_secret": candidate.app_secret,

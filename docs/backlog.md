@@ -66,8 +66,8 @@ The bot, its safety and its server:
   since 2026-11-27, first trading day by timer Mon 2026-11-30. The 5 clean days of spec section 1 are
   collected while later versions are built; they block nothing.
 - **V4** Safety controls redesign (decided 2026-11-18, own thread): a Close button per position;
-  "Close all" in the positions header (pauses entries, cancels working entries, closes every
-  position); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
+  "Close all" in the positions header (cancels working entries, closes every position; new
+  entries go on); the "Cancel orders" and "Emergency stop" buttons are removed; the Safety card keeps
   "Pause entries" and "Stop bot"; stopping asks "Close and stop / Leave open / Cancel"; while the
   bot is stopped with positions open, a warning "bot stopped, N positions open" stays on screen.
   Both apps and the API. Status: done: Close per position, "Close all" (`POST /commands/emergency`), stop-bot modes `close_and_stop` and `leave_open`.
