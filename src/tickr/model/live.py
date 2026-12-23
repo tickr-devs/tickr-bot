@@ -317,8 +317,8 @@ class LiveFeatures:
         seconds["bars"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        fresh = self._track((*cohort, *later))
         if self.histories is not None:
+            fresh = self._track((*cohort, *later))
             ahead = self._track(self.table.near(self.ahead))
             waiting = [s for s in (*cohort, *later) if self.symbols[s].entered is None]
             self.histories.ask(fresh, now=True)
@@ -330,6 +330,8 @@ class LiveFeatures:
         t0 = time.perf_counter()
         snap = self.store.snapshot(received)  # what had arrived by the cutoff, frozen
         self.snapshot = snap
+        if self.histories is None:  # subscribed after the cutoff: nothing of them is proven at it
+            self._track((*cohort, *later))
         seconds["snapshot"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
