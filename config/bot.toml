@@ -581,9 +581,9 @@ host = "127.0.0.1"
 port = 8766
 # Host names the API answers to; requests whose Host (name:port) or Origin (http://name:port) is not one of these are refused (DNS rebinding / cross-site guard); read by the api server.
 allowed_hosts = ["127.0.0.1", "localhost"]
-# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name of the HTTPS proxy in front of it, such as `tailscale serve` on this Mac, e.g. "mac.tailnet-name.ts.net". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
+# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name the HTTPS proxy in front of it serves (Caddy on the bot server), e.g. "api.example.com". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
 remote_hosts_file = "remote-hosts.txt"
-# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and `tailscale serve` points here, never at `port`; read by the api server.
+# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and the HTTPS proxy (Caddy) points here, never at `port`; read by the api server.
 remote_port = 8767
 # File that held the SHA-256 (hex) of the one paired phone's bearer token before several devices could be paired, relative to data_dir; no longer written: when found, the api server and `python -m tickr.api devices` move it once into remote_devices_file as the device "default" (so that phone keeps working) and delete it.
 remote_token_hash_file = "remote-token.sha256"
@@ -610,8 +610,8 @@ remote_pairing_code_ttl_seconds = 600
 # are therefore set by the owner's side: how long a device that failed is locked out, and how many failures a correct
 # device can cause by itself. Read by the api server.
 # TCP peer address of the HTTPS proxy in front of the remote port, an IP address: Caddy on the server
-# (ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host) and `tailscale serve` on the Mac both
-# connect from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
+# (tickr-infra ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host)
+# connects from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
 # appends to what its caller sent); from any other peer, or without the header, the client is the peer; read by the api
 # server.
 remote_auth_trusted_proxy = "127.0.0.1"
@@ -885,7 +885,7 @@ live_fast_watch_seconds = 1
 live_watch_seconds = 5
 # Maximum unconsumed commands waiting in the inbox; more = new commands refused; read by the api server.
 max_pending_commands = 20
-# A command older than this many seconds when the bot reads it is refused as expired, never executed late; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
+# A command older than this many seconds when the bot reads it is refused as expired, never executed late, except entry-stop on and stop-bot (contract.HELD_KINDS), which hold trading back and never expire; read by the bot via read_commands, and served at GET /settings so the apps keep a lost send's Idempotency-Key no longer than this.
 command_max_age_seconds = 60
 # How many of the latest processed commands the bot lists in status.json (recent_commands); read by the bot's status writer.
 status_recent_commands = 10
@@ -1202,6 +1202,19 @@ live_wait_after_minute_seconds = ""
 # on chunks of at most 500 tickers, tickr.model.features.incremental); 1 = in the bot's own process, no worker. A count
 # of processes, at least 1; read by config.load and tickr.model.live.
 live_table_workers = 1
+# Symbols whose whole day so far one run of the pinned tick feature code takes when they enter
+# (tickr.model.features.tick_windows): more = fewer runs, but each symbol of a run holds about 60 arrays of the day's 960
+# minutes; no feature value depends on it. A count of symbols, at least 1; read by config.load and tickr.model.live.
+tick_enter_symbols = 100
+# Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
+# sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never
+# takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load
+# and tickr.model.relay.
+relay_max_waiting_bytes = 67108864
+# How often the bot tells the model's process up to which receipt it has everything (a minute is closed only after
+# such a mark), in seconds. More = later scores, less = more messages between the processes; read by config.load and
+# tickr.model.relay.
+relay_mark_seconds = 0.1
 # Entry heads of the model (tickr.model.decide): ENT = the product of these heads' probabilities, as the training's
 # evaluation reads entries (p_enthit x p_entup); names of heads in the entry bundle's manifest; read by
 # tickr.model.decide.
@@ -1408,11 +1421,17 @@ news_probe_earnings_lookback_days = 7
 # tickr.model.newsprobe.
 news_probe_dir = "massive/news-probe"
 # Folder, relative to [run] data_dir, of the feed-arrival captures of `tickr probe-feed-arrival` (one sub-folder per New
-# York date, one gzip JSONL file per run): every Massive minute bar with its receipt time, for measurement only; read
-# by tickr.model.arrival.
+# York date, one gzip JSONL file per run) and of the running bot's own captures (arrival_log_enabled): every Massive
+# minute bar with its receipt time, for measurement only; read by tickr.model.arrival.
 arrival_dir = "massive/arrival"
+# true: the running bot records when each minute bar reached it, on its own stream connection, in arrival_dir (the
+# record a training row needs to use only bars the live bot had in hand); false: it does not. About 24 bytes a bar on
+# synthetic bars, so an estimated 50 MB a day at 2 million bars (not measured on a live day); no decision depends on
+# it; read by tickr.runtime.bar_arrivals through tickr.cli.
+arrival_log_enabled = true
 # Seconds between two flushes of the open capture to disk (a crash loses at most this much); a convenience pace of the
-# recorder, no decision depends on it; read by tickr.model.arrival.
+# recorder, no decision depends on it; the running bot writes its waiting bars at the same pace; read by
+# tickr.model.arrival and tickr.runtime.bar_arrivals.
 arrival_flush_seconds = 5
 # Seconds of the recorder's main loop between two checks for the end of the day; a convenience pace; read by
 # tickr.model.arrival.
@@ -1435,6 +1454,11 @@ stream_day_dir = "massive/stream_days"
 # Benzinga delay (receipt - last_updated, receipt - report time, receipt - published); a description of the measured
 # distribution, never a guard (`--out` writes every value); read by tickr.model.revisions.
 revision_report_quantiles = [0.5, 0.9, 0.99]
+# Folder, relative to [run] data_dir, of the dated stock types: the active tickers of stock_types with their type,
+# exchange and company ids, as the lists' once-a-day read of Massive returned them, one gzip JSON file per read whose
+# rows changed (<date>T<HHMMSS>.json.gz); kept forever, because Massive's table answers with today's types only; read by
+# tickr.data.security_types.
+security_types_dir = "massive/security_types"
 # Folder, relative to [run] data_dir, of the instrument profiles cache (tickr.data.massive_profiles): every active
 # stocks ticker of Massive's /v3/reference/tickers, downloaded once per New York day into <folder>/YYYY-MM-DD.json; a
 # file of an earlier day is deleted when today's is written; read by tickr.data.massive_profiles.
@@ -1565,6 +1589,10 @@ launch_weekdays = [1, 2, 3, 4, 5]
 # its calendar-derived broker checks;
 # read by runtime.jobtimes.
 watchdog_start_local = "03:30"
+# Time of the once-a-day reminder that the operator's stop or entry-stop is still in force, New York time HH:MM, on days
+# with a session: half an hour before the regular open. One set after this time is first reminded of the next day; read
+# by runtime.watchdog.
+operator_hold_reminder_local = "09:00"
 # Nightly backtest-data refresh job start (`python -m tickr.backtest nightly`), server local time HH:MM, same weekdays: at
 # the extended close, when the bot's trading day ends (the job refuses to start inside it); it stops itself before the
 # next pre-market open (config/backtest.toml); read by runtime.jobtimes.

@@ -148,6 +148,30 @@ def _first_fill_seen(engine: Engine, client_order_id: str) -> datetime | None:
     return None
 
 
+def open_positions(engine: Engine) -> dict[str, PositionView]:
+    """What a decision may know of each symbol the bot holds (a filled entry not yet closed)."""
+    views = {}
+    for trade in engine.trades():
+        orders = engine.orders(trade.trade_id)
+        quantity = engine.expected_quantity(orders)
+        entry = next((o for o in orders if o.leg is Leg.ENTRY), None)
+        if quantity > 0 and entry is not None and entry.average_fill_price is not None:
+            views[trade.symbol] = PositionView(
+                entry.average_fill_price, quantity, engine.entry_stop(trade),
+                entry_quantity=entry.filled_quantity,
+                filled_at=_first_fill_seen(engine, entry.client_order_id))
+    return views
+
+
+def loss_budget(engine: Engine, config: Config, now: datetime) -> Decimal | None:
+    """The daily loss room a decision sizes into. None when today's money is unknown or the room
+    is below `[risk] min_daily_room_usd`: the decision then sizes normally and admission refuses
+    with its typed cause (DAILY_MONEY_UNKNOWN or DAILY_CEILING), so the refusal is recorded once,
+    by the platform."""
+    room = daily_loss_room(engine, config, now)
+    return None if room is None or room < config.risk.min_daily_room_usd else room
+
+
 def _chunks(items: Sequence[str], size: int) -> list[Sequence[str]]:
     return [items[i:i + size] for i in range(0, len(items), size)]
 
@@ -225,17 +249,7 @@ class Evaluator:
             self.engine.store.append(kind, body, run_id=self.engine.run_id)
 
     def _positions(self) -> dict[str, PositionView]:
-        views = {}
-        for trade in self.engine.trades():
-            orders = self.engine.orders(trade.trade_id)
-            quantity = self.engine.expected_quantity(orders)
-            entry = next((o for o in orders if o.leg is Leg.ENTRY), None)
-            if quantity > 0 and entry is not None and entry.average_fill_price is not None:
-                views[trade.symbol] = PositionView(
-                    entry.average_fill_price, quantity, self.engine.entry_stop(trade),
-                    entry_quantity=entry.filled_quantity,
-                    filled_at=_first_fill_seen(self.engine, entry.client_order_id))
-        return views
+        return open_positions(self.engine)
 
     def _pending_remainder(self) -> Remainder | None:
         """The latest put-aside remainder (protect-first, or the part a remainder's slice left)
@@ -255,16 +269,8 @@ class Evaluator:
                 None if budget is None else Decimal(budget))
 
     def _loss_budget(self, now: datetime) -> Decimal | None:
-        """The strategy sizes into this room. None when today's
-        money is unknown or the room is below `[risk] min_daily_room_usd`: the strategy then
-        sizes normally and admission refuses with its typed cause (DAILY_MONEY_UNKNOWN or
-        DAILY_CEILING), so the refusal is recorded once, by the platform."""
         self.desk.refresh_equity(now)
-        config = self.desk.in_force
-        room = daily_loss_room(self.engine, config, now)
-        if room is None or room < config.risk.min_daily_room_usd:
-            return None
-        return room
+        return loss_budget(self.engine, self.desk.in_force, now)
 
     def tick(self, market: CandidateSource) -> None:
         """Once per loop pass; does work only when a new minute has completed, its candidates

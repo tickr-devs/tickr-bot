@@ -14,9 +14,16 @@ CODE IN A CONTEXT). `minute_rows` is `table_rows` (the minute's cohort and table
 `assemble_rows` (the cut and `assemble`), each with the minute's bounds and receipt cutoff, for
 a live caller that needs the cohort before the ticks are converted.
 
-Computable here, not live: no feed fills these inputs yet and nothing at runtime calls this
-module. `tickr.model.bundle` still serves only `LIVE_GROUPS`; COMPUTABLE_GROUPS is the list of
-the groups this module can compute when it is handed the files below.
+Computable here, not live: nothing at runtime calls this module yet and `tickr.model.bundle`
+serves only `LIVE_GROUPS`. SERVED_GROUPS (the table groups with the two tick groups) need only the
+bot's own stream; COMPUTABLE_GROUPS adds the groups that need the company, Benzinga and fl files
+below, which no feed fills.
+
+WITHOUT THE COMPANY, NEWS AND FL FILES. `LiveContext.assemble_ticks` gives the SERVED_GROUPS of
+a minute equal to `assemble_rows`, value for value, and opens none of those files (their reading,
+checking and cutting is most of `assemble_rows`' time, on the whole market at every minute). Its
+tick groups come from `tickr.model.features.tick_windows`, the pinned code on the last minutes of
+the tick table.
 
 INPUTS (the contract the live feeds must fill; formats are the training's, unchanged):
 
@@ -160,7 +167,7 @@ from typing import Any
 from tickr.calendar import NEW_YORK, MarketDay
 from tickr.model import features as base
 from tickr.model.errors import ModelRefused
-from tickr.model.features import calendar_ext
+from tickr.model.features import calendar_ext, tick_windows
 
 # md5 of every pinned file of the feature builder (l1features-set7e/md5-code.txt, the same as the
 # set 6 job folder; wm2tk_l1.py is the text l1feat.modules writes from wm2tk.py e480668b).
@@ -184,6 +191,8 @@ COMPUTABLE_GROUPS = ("bars", "bz", "company", "cross", "fl", "hist", "lists", "m
 # the names joined by newlines (the trainer's feature_list_md5).
 GROUP_MAP_SHA256 = "15b8237c72e7d30d5bfa9332f80a0199ed3957becaaebbb9e6ca8524ae93a772"
 FEATURE_LIST_MD5 = "098e7eb91329bdaf66505b9501961256"
+# The groups `LiveContext.assemble_ticks` gives: what the bot's own stream feeds.
+SERVED_GROUPS = (*base.LIVE_GROUPS, "tk", "tk2")
 # The builder's modules in load order (each imports only modules before it).
 BUILDER = ("l1labels", "l1tk2", "wm2ref16", "wm2tk_l1", "l1bz", "l1fl", "l1feat")
 # What stays callable of each module in a live context: the as-of feature path, `cut_inputs`
@@ -418,6 +427,8 @@ def _builder(day: str | None) -> SimpleNamespace:
     feat.gzip = _FAST_GZIP
     if texts["wm2tk_l1.py"] != _replaced(texts["wm2tk.py"], feat.TKPATCH):
         raise ModelRefused("table_code_replacement", "wm2tk_l1.py is not TKPATCH on wm2tk.py")
+    tail = _private_module("wm2tk_l1", tick_windows.window_text(texts["wm2tk_l1.py"]), modules,
+                           LIVE_SURFACE["wm2tk_l1"])
     if any(getattr(modules[s], "L", labels) is not labels for s in ("l1feat", "l1bz", "l1fl")):
         raise ModelRefused("table_code_shadowed", "a module holds another l1labels")
     if (feat.PIN["wm2ref16.py"] != FULL_PINS["wm2ref16.py"]
@@ -434,6 +445,7 @@ def _builder(day: str | None) -> SimpleNamespace:
         raise ModelRefused("feature_group_map", "the feature list digest differs")
     return SimpleNamespace(feat=feat, labels=labels, bz=modules["l1bz"], fl=modules["l1fl"],
                            tk2=modules["l1tk2"], ref=modules["wm2ref16"], tk=modules["wm2tk_l1"],
+                           tk_tail=tail,
                            w=w, table=SimpleNamespace(**table), settings=settings,
                            groups=ordered, names=names)
 
@@ -494,6 +506,15 @@ def full_groups() -> dict[str, list[str]]:
 def full_features() -> list[str]:
     """The 191 features in the training's order (feature-schema-191.csv)."""
     return list(_group_code().names)
+
+
+def served_features() -> list[str]:
+    """The features of SERVED_GROUPS in the training's order."""
+    return _served(_group_code().groups)
+
+
+def _served(groups: dict[str, list[str]]) -> list[str]:
+    return [c for g, cs in groups.items() if g in SERVED_GROUPS for c in cs]
 
 
 def _session_minutes(market_day: MarketDay) -> tuple[int, ...]:
@@ -662,6 +683,25 @@ class LiveContext:
                 self.records.end_close()
                 shutil.rmtree(work, ignore_errors=True)
         return out[cols].reset_index(drop=True)
+
+    def assemble_ticks(self, t: Any, minute: int, tail: tick_windows.TickWindows) -> Any:
+        """The SERVED_GROUPS of the table rows `t` of `minute` (`table_rows`), equal to those
+        columns of `assemble_rows` (module text). `tail`: the day's tick rows so far, moved on to
+        `minute` by the caller with what it had received by the minute's cutoff."""
+        import numpy as np
+        import pandas as pd
+
+        if t is None or not len(t):
+            return pd.DataFrame(columns=["sym", *_served(self.code.groups)])
+        if (t.m != minute).any() or tail.minute != minute:
+            raise ModelRefused("table_rows_of_another_minute", f"minute {minute}")
+        with base._LOCK:
+            ticked = tail.values(list(t.sym))
+        out: dict[str, Any] = {"sym": t["sym"].values.astype(str)}
+        for c in _served(self.code.groups):
+            kind = {"m": np.int16, "sess": np.int8}.get(c, np.float32)
+            out[c] = ticked[c] if c in ticked else t[c].values.astype(kind)
+        return pd.DataFrame(out)
 
     def minute_rows(self, rows: Any, minute: int, state: base.DayState,
                     types: set[str] | None, inputs: FullInputs,

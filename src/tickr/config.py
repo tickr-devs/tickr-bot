@@ -510,6 +510,9 @@ class ModelConfig:
     live_marker_quote: bool
     live_wait_after_minute_seconds: str
     live_table_workers: int
+    tick_enter_symbols: int
+    relay_max_waiting_bytes: int
+    relay_mark_seconds: Decimal
     entry_heads: tuple[str, ...]
     exit_head: str
     entry_level: str
@@ -587,12 +590,14 @@ class MassiveConfig:
     news_probe_earnings_lookback_days: int
     news_probe_dir: str
     arrival_dir: str
+    arrival_log_enabled: bool
     arrival_flush_seconds: Decimal
     arrival_loop_seconds: Decimal
     arrival_tail_seconds: int
     arrival_report_points_seconds: tuple[Decimal, ...]
     stream_day_dir: str
     revision_report_quantiles: tuple[Decimal, ...]
+    security_types_dir: str
     profile_cache_dir: str
     profile_security_types: dict[str, str]
     profile_unknown_refresh_seconds: Decimal
@@ -628,6 +633,7 @@ class RuntimeConfig:
     bot_start_local: str
     launch_weekdays: tuple[int, ...]
     watchdog_start_local: str
+    operator_hold_reminder_local: str
     nightly_fetch_start_local: str
     nightly_fetch_out: str
     nightly_fetch_seed: str
@@ -1230,6 +1236,11 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
                           "yet) or a number of seconds of at least 0 written as text")
     if model.live_table_workers < 1:
         raise ConfigError("[model] live_table_workers must be at least 1")
+    if model.tick_enter_symbols < 1:
+        raise ConfigError("[model] tick_enter_symbols must be at least 1")
+    if model.relay_max_waiting_bytes < 1 or model.relay_mark_seconds <= 0:
+        raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
+                          "relay_mark_seconds above 0")
     check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     trailing: TrailingStopConfig = built["trailing_stop"]
