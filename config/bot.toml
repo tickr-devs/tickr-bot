@@ -600,9 +600,9 @@ host = "127.0.0.1"
 port = 8766
 # Host names the API answers to; requests whose Host (name:port) or Origin (http://name:port) is not one of these are refused (DNS rebinding / cross-site guard); read by the api server.
 allowed_hosts = ["127.0.0.1", "localhost"]
-# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name of the HTTPS proxy in front of it, such as `tailscale serve` on this Mac, e.g. "mac.tailnet-name.ts.net". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
+# File, relative to data_dir, listing the Host headers (name, or name:port when not 443) the remote port answers to, one per line: the name the HTTPS proxy in front of it serves (Caddy on the bot server), e.g. "api.example.com". It names this machine, so it lives with the machine's data, never in this file; missing or empty = remote access off (the remote port is not opened); read by the api server and `pair` at start.
 remote_hosts_file = "remote-hosts.txt"
-# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and `tailscale serve` points here, never at `port`; read by the api server.
+# Second loopback port, for remote access only: every request on it must carry the paired bearer token whatever its Host, and the HTTPS proxy (Caddy) points here, never at `port`; read by the api server.
 remote_port = 8767
 # File that held the SHA-256 (hex) of the one paired phone's bearer token before several devices could be paired, relative to data_dir; no longer written: when found, the api server and `python -m tickr.api devices` move it once into remote_devices_file as the device "default" (so that phone keeps working) and delete it.
 remote_token_hash_file = "remote-token.sha256"
@@ -629,8 +629,8 @@ remote_pairing_code_ttl_seconds = 600
 # are therefore set by the owner's side: how long a device that failed is locked out, and how many failures a correct
 # device can cause by itself. Read by the api server.
 # TCP peer address of the HTTPS proxy in front of the remote port, an IP address: Caddy on the server
-# (ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host) and `tailscale serve` on the Mac both
-# connect from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
+# (tickr-infra ops/aws/bot/files/Caddyfile, reverse_proxy 127.0.0.1, network_mode host)
+# connects from 127.0.0.1. From this peer only, the last X-Forwarded-For entry is the client (each proxy replaces or
 # appends to what its caller sent); from any other peer, or without the header, the client is the peer; read by the api
 # server.
 remote_auth_trusted_proxy = "127.0.0.1"

@@ -125,12 +125,12 @@ The bot, its safety and its server:
   comes later as a second channel), several device tokens in the API,
   the Mac app paired by address and token like the iPhone, `render-systemd` and a server deploy that
   refuses unless flat, an off-server heartbeat alarm, and the infrastructure as code. Cut over on a
-  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale goes.
+  weekend while flat, not before V2; the Mac stays the fallback for two weeks, then Tailscale went (O7).
   Trading-critical and auth parts: independent review. Status: done 2026-11-27: the bot runs on the AWS
   server (api.tickr.bot); device tokens (old repo #794), systemd and flat-only deploy (#803), Telegram
   (#809) and the iMessage removal (#823) merged; APNs push tickr-bot#7 and Live Activity tickr-bot#8
-  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac fallback
-  and Tailscale removal are owner tasks O6 and O7.
+  merged (switched on later, A7). Follow-ups: T20 (done), T21, T22; the Mac's
+  data copy is owner task O6; Tailscale is gone (O7, done).
 - **T16** Discovery stamps candle completeness per request; no symbol starved (#750).
 - **T17** Reads scale with today's work, not with history (#749).
 - **T18** Daily backup retried the same day after a failure (#745).
@@ -212,6 +212,9 @@ Items from earlier versions of this file that are built:
 - Screener rank and source, acceleration check: studied on history 2026-11-15 (R7 rechecks live).
 - **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
   2026-11-18). Status: done: the merge queue's check timeout is 60 minutes.
+- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
+  iPhone after its reinstall). Status: done (nothing on the Mac serves or listens on 8767; the port stays
+  on the server, where Caddy forwards api.tickr.bot to it).
 
 ## Owner's own tasks (open, outside the repository, any time)
 
@@ -229,8 +232,6 @@ Items from earlier versions of this file that are built:
   releases are removed and the repository no longer has a Mac mode (there is no Mac rollback); the
   6.9 GB data copy stays until about 2026-12-11, deleted only with the owner's yes. Status: waiting
   on the owner (date).
-- **O7** Remove Tailscale serve and port 8767 on the Mac once both apps sign in to api.tickr.bot (the
-  iPhone after its reinstall). Status: waiting on the owner.
 - **O9** First TestFlight upload in Xcode on the Mac (Archive, Distribute, internal testing); the
   repository side is ready. Status: waiting on the owner.
 - **O8** Live checks on the owner's devices: the Mac app's chart pinch zoom and first-open build-up
@@ -495,7 +496,7 @@ from being redone later. Each lists the items it applies to; a PR on those items
 the rule.
 
 - **W9** Apps talk only to the API, over a server address plus a bearer token, never to bot files
-  and never assuming Tailscale or a LAN (Tailscale is only today's transport). The token check sits
+  and never assuming a VPN or a LAN. The token check sits
   in one place, so an account token can replace pairing tokens later. Applies to: V5, A1, A2, V4,
   S4, S6, every app screen.
 - **W10** One bot instance = one config folder + one data folder. Nothing global outside them, so
