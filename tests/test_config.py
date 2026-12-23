@@ -141,18 +141,18 @@ def test_environments_have_identical_keys():
 # purpose (spec section 4): they count as one home. Every strategy.toml counts as one file, and
 # settings_schema.toml only describes keys that live elsewhere, so it is not scanned.
 # Add a name here only after checking that the two keys really are different settings.
+TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] credentials worker"
 SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
     "history_dir": "different caches: [market_data] live bars, [massive] model minute files",
     "history_max_pages": "different routes: [brokers.webull.probe] probe H2, "
                          "[brokers.webull.<environment>] display read",
-    "enabled": "different switches: [model] the trained model, [trailing_stop] stop tightening",
+    "enabled": "different switches: [model], [live_activity], [offsite_alarm]",
     "atr_period": "research.toml measures moves in ATR itself, not the strategy indicator",
     "environment": "config/demo.toml names the demo run, bot.toml [run] the real one",
     "observers": "config/demo.toml is the demo copy of bot.toml [strategy] observers",
     "max_open_positions": "config/demo.toml is the demo copy of bot.toml [risk]",
-    "max_session_dollar_volume_usd": "rules of different strategies ([liquidity] vs [signal])",
     "lookback_bars": "different strategy features: [breakout] and [spike]",
     "window_minutes": "different strategy features: [no_progress] and [signal]",
     "block": "structural key of strategy rule lists, not a setting",
@@ -163,6 +163,13 @@ SAME_NAME_DIFFERENT_MEANING = {
     "symbol": "structural key of demo scenario lists, not a setting",
     "development": "the APNs environment names keying [alerts] apns_hosts (push) and "
                    "apns_channel_hosts (channel management): different hosts",
+    "store_dir": TWO_WORKERS,
+    "data_key_variable": TWO_WORKERS,
+    "handle_bytes": TWO_WORKERS,
+    "socket_dir": TWO_WORKERS,
+    "reader_uid": TWO_WORKERS,
+    "answer_timeout_seconds": TWO_WORKERS,
+    "max_request_bytes": TWO_WORKERS,
     "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
                   "apns_channel_hosts (channel management): different hosts",
 }
@@ -304,6 +311,22 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    *((key, "0") for key in (
+        "grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
+        "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds", "handle_bytes",
+        "shown_digits", "report_max_age_seconds", "reader_uid")),
+    ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
+    *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
+    ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
+def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
+    head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)
+    changed, count = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", keys, count=1)
+    assert count == 1
+    with pytest.raises(config.ConfigError, match=rf"\[broker_keys\].*{key}"):
+        config.load(_copy(tmp_path, f"{head}[broker_keys]\n{changed}"))
 
 
 @pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
@@ -855,41 +878,6 @@ def test_apns_off_needs_no_hosts_or_topics(tmp_path):
     text = re.sub(r"(?m)^(\[live_activity\]\n(?:#.*\n)*)enabled = true$", r"\1enabled = false",
                   text, count=1)
     assert config.load(_copy(tmp_path, text)).alerts.apns_topics == ()
-
-
-def test_trailing_stop_ships_off_with_the_backlog_starting_values():
-    trailing = config.load(BOT).trailing_stop
-    assert trailing.enabled is False
-    assert (trailing.atr_multiple, trailing.breakeven_after_r, trailing.min_move_usd) == (
-        Decimal("1.5"), Decimal("1.0"), Decimal(0))
-
-
-@pytest.mark.parametrize("value", ["0", "0.05"])
-def test_trailing_stop_min_move_accepts_zero_and_a_positive_step(tmp_path: Path, value: str):
-    text = BOT.read_text("utf-8")
-    assert "min_move_usd = 0\n" in text
-    cfg = config.load(_copy(tmp_path, text.replace("min_move_usd = 0\n",
-                                                   f"min_move_usd = {value}\n", 1)))
-    assert cfg.trailing_stop.min_move_usd == Decimal(value)
-
-
-@pytest.mark.parametrize(("old", "new"), [
-    ("[trailing_stop]\n", None),
-    ("atr_multiple = 1.5", "atr_multiple = 0"),
-    ("breakeven_after_r = 1.0", "breakeven_after_r = -1"),
-    ("min_move_usd = 0\n", "min_move_usd = -0.01\n"),
-])
-def test_trailing_stop_refuses_on_and_non_positive_values(tmp_path: Path, old: str,
-                                                          new: str | None):
-    text = BOT.read_text("utf-8")
-    if new is None:  # switch it on
-        head, tail = text.split(old, 1)
-        new_text = head + old + tail.replace("enabled = false", "enabled = true", 1)
-    else:
-        assert old in text
-        new_text = text.replace(old, new, 1)
-    with pytest.raises(config.ConfigError, match=r"\[trailing_stop\]"):
-        config.load(_copy(tmp_path, new_text))
 
 
 # ------------------------------------------------------- broker key generation (trading gate)
