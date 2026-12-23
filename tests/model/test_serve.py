@@ -236,6 +236,30 @@ def test_a_drop_before_the_last_minute_s_bars_are_in_refuses(published, tmp_path
         list(serve.earlier_days(cfg, CALENDAR, TODAY))
 
 
+@pytest.mark.parametrize("alive", [True, False])
+def test_the_record_of_a_running_bot_is_whole_and_of_a_killed_one_is_not(published, tmp_path,
+                                                                         alive):
+    """No record comes after the last bar and nothing stops the bot: its writer ends the day's
+    file after midnight. A bot killed after the last bar leaves the same bars without an end."""
+    published["2026-11-16"] = "history_file_missing"
+    cfg = dataclasses.replace(BASE, root=tmp_path)
+    now = [CLOSE + 2 * SECOND]
+    log = BarArrivals(cfg, lambda *a: pytest.fail(str(a)), clock=lambda: now[0])
+    log.live_since = lambda at: OPEN - MINUTE
+    for start in (OPEN, CLOSE - MINUTE):
+        log.add({"sym": "AAA", "s": start // 10**6, "o": 1.0, "c": 1.1, "h": 1.2, "l": 0.9,
+                 "v": 10}, start + 61 * SECOND)
+    log.write()
+    if alive:
+        now[0] = CLOSE + 450 * MINUTE  # 03:30
+        log.write()  # what the writer's thread does at each wake
+        assert len(list(serve.earlier_days(cfg, CALENDAR, TODAY))[-1][1]) == 2
+    else:
+        with pytest.raises(ModelRefused, match="previous_day_gaps"):
+            list(serve.earlier_days(cfg, CALENDAR, TODAY))
+    log.stop()
+
+
 def test_a_night_restart_of_the_bot_leaves_the_day_whole(published, tmp_path):
     """The run before it wrote a drop of the night into the day's folder and ended."""
     published["2026-11-16"] = "history_file_missing"
