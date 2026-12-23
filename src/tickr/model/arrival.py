@@ -198,7 +198,9 @@ class Captured:
     values: dict[str, array] = field(
         default_factory=lambda: {k: array("d") for k in PRICE_KEYS})
     # Each run's (start, stop). The bot's own record starts when the connection that delivered its
-    # first record was acknowledged: every bar sent since then was delivered to it.
+    # first record was acknowledged: every bar sent since then was delivered to it. It ends with
+    # its last bar or drop: its stop record says when the file ended, and a drop that is not over
+    # by then is written nowhere, or in the next day's file.
     spans: list[tuple[int, int]] = field(default_factory=list)
     outages: list[tuple[int, int, str]] = field(default_factory=list)  # (from, to, cause)
     drops: list[tuple[int, int, str]] = field(default_factory=list)  # (down, reconnected, cause)
@@ -227,6 +229,7 @@ def read_captures(paths: Sequence[Path]) -> Captured:
     out = Captured()
     for path in paths:
         first = last = None
+        bot = False
         stopped = False
         bars_from = len(out.received)
         gaps: list[tuple[int, int, str]] = []
@@ -234,8 +237,10 @@ def read_captures(paths: Sequence[Path]) -> Captured:
             w, m = rec["w"], rec["m"]
             if first is None:
                 first = min(w, rec.get("live") or w)
-            last = w
+                bot = "live" in rec
             kind = rec["t"]
+            if not (bot and kind == "stop"):
+                last = w
             if kind == "bar":
                 msg = rec.get("msg")
                 try:
