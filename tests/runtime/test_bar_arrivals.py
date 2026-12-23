@@ -139,9 +139,11 @@ def test_the_run_records_arrivals_only_while_the_switch_is_on(tmp_path, monkeypa
     and the run's stream start and stop are the record's; off, it is not there at all."""
     cfg = config.load(ROOT / "config" / "bot.toml", root=tmp_path)
     cfg = replace(cfg, massive=replace(cfg.massive, arrival_log_enabled=enabled))
+    broker = SimpleNamespace(fence=object())
     monkeypatch.setattr(cli.registry, "adapter", lambda _: SimpleNamespace(
-        bot_adapters=lambda *a: object(), app_key_endings=lambda _: None))
+        bot_adapters=lambda *a: broker, app_key_endings=lambda _: None))
     adapters = cli._configured_run_adapters(cfg, lambda *a: None, lambda: None)
+    assert adapters.live_fence is broker.fence
     sinks = adapters.stream_bars(SessionCalendar.load(ROOT / "config" / "calendar"))
     assert [type(s).__name__ for s in sinks.others] == ["GuardedTotals"] + (
         ["BarArrivals"] if enabled else [])
