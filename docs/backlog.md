@@ -140,6 +140,10 @@ The bot, its safety and its server:
   and the config, the watchdog docstring and `docs/decisions.md` say so; a restart request that is
   not from the current New York day is refused, and the deploy refuses a service user that is not the
   image's (tickr-bot#34). Status: done.
+- **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
+  day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
+  per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
+  needs a design choice first. Status: done (#272).
 - **X1** Several simultaneous positions, top-up. The cheapest of the three limits; needs the owner's
   risk-sharing design first, and a risk budget per strategy (share of the daily ceiling, position
   limit) before two strategies are active at once. Status: done: 20 positions at once
@@ -162,6 +166,9 @@ The bot, its safety and its server:
   Status: done: live tightening merged (old repo #815); the rest of the apply rules come with S4.
 - **M1** Production readiness view: authorization record form, readiness checklist
   (`docs/api-planned.md` section 3), enabling day. Status: merged (old repo #776).
+- **M3** gRPC trade events (faster fill and order updates than polling), if the probe shows they are
+  reliable. Status: done: a Webull trade event naming an order wakes its Detail read (#191);
+  probe merged (old repo #811).
 
 The model path so far:
 - **R5** Slippage measured from the bot's own records; replay uses the measured value (#762).
@@ -203,11 +210,11 @@ Items from earlier versions of this file that are built:
 - Trigger confirmation and no-progress exit built in candidate `price-action-v2`, not active (R8
   judges them).
 - Screener rank and source, acceleration check: studied on history 2026-11-15 (R7 rechecks live).
+- **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
+  2026-11-18). Status: done: the merge queue's check timeout is 60 minutes.
 
 ## Owner's own tasks (open, outside the repository, any time)
 
-- **O1** Merge-queue timeout 30 to 60 minutes in the GitHub repository settings (decided
-  2026-11-18). Status: owner to change.
 - **O2** Ask Massive (Polygon) in writing: is training models on their data allowed (personal plan
   now, business plan later), may we keep derived per-minute numbers after the subscription ends,
   and what Benzinga news allows (R31). Needed before R19 and before the closed beta. Status: email
@@ -339,10 +346,6 @@ Unattended days:
   before a login (`auth_failed`) keep the `market-feed-down` fence set, so its alert goes once; a
   connection refused after a login (`max_connections`) is up while logged in, so the fence clears
   and sets again each cycle, at the growing pause).
-- **T26** The API `DecisionCache` keeps every decision record of the day in memory (200k to 230k a
-  day), so API memory grows all day. Fix: keep only the fields the active routes read, plus
-  per-symbol file offsets for `/decisions?symbol`; `/observers` lists every observer decision and
-  needs a design choice first. Status: proposed.
 - **A8** App follow-ups to the bot's sessions and schedule (tickr-ios, the app sign-in thread):
   done: the rest screen by the bot's schedule and the last trading day as history (tickr-ios#21,
   #32, #210). Left: (1) `schedule.run_started_at` is decoded but both apps pass `runStartedAt: nil`
@@ -398,8 +401,6 @@ is built in v1.
   layer 2 and no threshold. Status: decided, not passed.
 - **M2** Account page completeness: done 2026-11-16 (balances, account kind, per-position P&L,
   today's fills with fees); left: fee evidence on real fills against the backtest assumptions (report merged, old repo #808; waits for real fills).
-- **M3** gRPC trade events (faster fill and order updates than polling), if the probe shows they are
-  reliable. Status: probe merged (old repo #811); the owner runs it.
 - **M4** Slippage and fill quality on real fills against the Sandbox and backtest assumptions (R5
   applied to Production). Status: report merged (old repo #808); waits for real fills.
 - **M5** Webull support questions: is there a documented Sandbox calendar endpoint; which real-time
@@ -537,9 +538,9 @@ The cloud bot (W6) replaces the standalone Mac product (2026-11-19). Rough notes
 - **W20** One product name for people: every text a person sees says "Tickr.bot" (the app name), not "Tickr";
   internal names stay (repositories, code, bundle ids, service names, the `Tickr-App` header). The
   apps are renamed first (display name, in-app texts, the `tickrbot://` scheme, tickr-ios#155).
-  Done: the apps, and (1) the bot's alert titles, from the one `ALERT_TITLE` (runtime/alerts.py).
-  Left: (2) the site's texts (tickr-web), checked against W18; (3) e-mails, among them the sign-in
-  code mail (W19). Status: decided; (2) and (3) proposed.
+  Done: the apps, (1) the bot's alert titles, from the one `ALERT_TITLE` (runtime/alerts.py), and
+  (2) the site's texts (tickr-web#52). Left: (3) e-mails, among them the sign-in code mail (W19).
+  Status: (3) waits with W19 for the move to Production.
 - **W5** Site features: settings, model training, maybe statistics; the dashboard stays in the apps.
   Status: decided, scope in W1.
 - **W6** One bot per user in the cloud on a rented server (AWS or similar), with a limited set of
