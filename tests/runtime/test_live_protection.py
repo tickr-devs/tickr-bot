@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal as D
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from api.schema_check import errors  # tests/ is on the path: each test package sits in it
@@ -21,7 +22,9 @@ from tickr import config, overrides, settings_version
 from tickr.api import contract as api
 from tickr.api.history import trade_strategy
 from tickr.api.settingsapply import edited
-from tickr.runtime import service
+from tickr.demo.world import cash_account
+from tickr.engine.core import Leg
+from tickr.runtime import entries, service
 from tickr.runtime.alerts import AlertKind
 from tickr.runtime.liveprotection import (
     ADOPTED,
@@ -33,10 +36,11 @@ from tickr.runtime.liveprotection import (
     protection_specs,
     stricter,
 )
+from tickr.runtime.watch import Watch
 from tickr.settings_schema import Loosens
 
 from .test_entries import CALENDAR, CFG, NOW, ROOT
-from .test_several_positions import Desk
+from .test_several_positions import Desk, quote
 
 pytestmark = pytest.mark.skipif(not config.trading_gate(CFG).open,
                                 reason="the configured trading gate is closed")
@@ -159,6 +163,8 @@ def test_a_tightening_beside_a_loosening_is_never_half_applied(tmp_path):
 
 STREAK = "risk.stop_out_streak_limit"
 WEEKLY = "risk.max_weekly_loss_usd"
+PERCENTS = ("risk.planned_loss_percent", "risk.position_notional_cap_percent",
+            "risk.max_daily_loss_percent")
 
 
 @pytest.mark.parametrize(("old", "new", "tighter"), [
@@ -169,7 +175,7 @@ WEEKLY = "risk.max_weekly_loss_usd"
     (0, 0, False), (3, 3, False)])  # unchanged
 def test_a_limit_where_0_is_off_is_stricter_only_turned_on_or_lowered(old, new, tighter):
     specs = {s.key: s for s in protection_specs()}
-    for key in (STREAK, WEEKLY):
+    for key in (STREAK, WEEKLY, *PERCENTS):
         assert specs[key].loosens is Loosens.RAISE_OR_OFF
         assert stricter(specs[key], D(old), D(new)) is tighter
 
@@ -191,6 +197,110 @@ def test_a_loss_lock_turned_on_or_lowered_is_adopted_and_raised_or_off_is_ignore
     rig.pass_()
     assert [r["changes"][0]["after"] for r in rig.rows(ADOPTED)] == ["3", "2"]
     assert rig.desk.desk.limits.stop_out_streak_limit == 2
+
+
+def funded(rig: Rig, equity: str) -> None:
+    rig.desk.broker.funds = cash_account(D(equity))
+
+
+@pytest.mark.parametrize(("key", "usd"), [
+    (PERCENTS[0], "planned_loss_usd"), (PERCENTS[1], "position_notional_cap_usd"),
+    (PERCENTS[2], "max_daily_loss_usd")])
+def test_a_percent_turned_on_or_lowered_sizes_and_admits_the_next_entry(tmp_path, key, usd):
+    rig = Rig(tmp_path)
+    desk = rig.desk.desk
+    funded(rig, "20000")
+    write(rig.path, (key, "0.2"))  # 40 USD
+    rig.pass_()
+    assert rig.rows(ADOPTED)[0]["changes"] == [{"key": key, "before": "0", "after": "0.2"}]
+    assert getattr(desk.limits, key.removeprefix("risk.")) == D("0.2")
+    desk.refresh_equity(NOW)
+    assert getattr(desk.in_force.risk, usd) == D(40)
+    for value in ("0", "0.3"):  # off, then raised: both loosen
+        write(rig.path, (key, value))
+        rig.pass_()
+        assert rig.rows(IGNORED)[-1]["cause"] == "loosens" and rig.in_force()[key] == "0.2"
+    write(rig.path, (key, "0.1"))
+    rig.pass_()
+    assert getattr(desk.in_force.risk, usd) == D(20)
+    # 3.50 USD at risk and 101 USD of notional: refused by the cap alone.
+    assert rig.desk.enter("AAA").admission == (
+        "refused" if usd == "position_notional_cap_usd" else "taken")
+    # 21 USD at risk, over the 20 USD of either loss limit.
+    assert rig.desk.enter("BBB", quantity=D(60)).admission == "refused"
+
+
+def ceiling_alerts(rig: Rig, monkeypatch, loss: str) -> list[str]:
+    """What a watch wired by the service alerts with today's net loss at `loss`."""
+    monkeypatch.setattr("tickr.runtime.watch.realized_loss_today", lambda engine, now: D(loss))
+    rig.service.watch.check()
+    return [text for kind, text in rig.alerts.sent if kind is AlertKind.DAILY_CEILING_REACHED]
+
+
+def watched(tmp_path) -> Rig:
+    rig = Rig(tmp_path)
+    watch = Watch(rig.desk.engine, rig.cfg, SimpleNamespace(completed=list), lambda: NOW)
+    watch.alert = rig.alerts.alert  # the text, before any channel
+    rig.service = service.Service(
+        rig.desk.engine, now=lambda: NOW, calendar=CALENDAR,
+        strategy=service.strategy_id(rig.cfg), paths=rig.service.paths,
+        evaluator=Evaluator(rig.desk.desk), watch=watch, protection=rig.protection)
+    return rig
+
+
+def test_the_ceiling_alert_follows_a_ceiling_tightened_while_running(tmp_path, monkeypatch):
+    rig = watched(tmp_path)
+    assert ceiling_alerts(rig, monkeypatch, "200") == []
+    write(rig.path, (CEILING, "200"))
+    rig.pass_()
+    (text,) = ceiling_alerts(rig, monkeypatch, "200")
+    assert "reached the 200 USD ceiling" in text
+
+
+def test_the_ceiling_alert_follows_the_percent_once_the_equity_is_known(tmp_path, monkeypatch):
+    rig = watched(tmp_path)
+    funded(rig, "5000")
+    write(rig.path, (PERCENTS[2], "1"))
+    rig.pass_()
+    assert ceiling_alerts(rig, monkeypatch, "299") == []  # no equity read: the 300 USD ceiling
+    rig.desk.desk.refresh_equity(NOW)
+    (text,) = ceiling_alerts(rig, monkeypatch, "50")
+    assert "reached the 50.00 USD ceiling" in text
+
+
+def test_a_working_entry_is_guarded_by_the_ceiling_it_was_admitted_under(tmp_path, monkeypatch):
+    """The equity falling between two reads cancels nothing; a realized loss that puts the open
+    reservations over that ceiling does. Before any entry the guard uses the USD ceiling."""
+    rig = Rig(tmp_path)
+    seen: list[D] = []
+    guard = entries.guard_entries
+
+    def spy(engine, config, *rest) -> None:
+        seen.append(config.risk.max_daily_loss_usd)
+        guard(engine, config, *rest)
+
+    monkeypatch.setattr(entries, "guard_entries", spy)
+    rig.service.market = SimpleNamespace(inbox=SimpleNamespace(latest=quote))
+    funded(rig, "5000")
+    write(rig.path, (PERCENTS[2], "0.2"))  # 10 USD
+    rig.pass_()
+    rig.service._guard_entries()
+    assert rig.desk.enter("AAA").admission == "taken"  # reserves 3.50 of the 10
+    funded(rig, "1500")  # 3 USD now: under the reservation
+    later = NOW + timedelta(seconds=float(CFG.risk.buying_power_max_age_seconds))
+    rig.desk.desk.refresh_equity(later)
+    assert rig.desk.desk.in_force.risk.max_daily_loss_usd == D(3)
+    rig.service._guard_entries()
+    assert seen == [D(300), D(10)] and entry_kept(rig)
+    monkeypatch.setattr(entries, "realized_loss_today", lambda engine, now: D(7))
+    rig.service._guard_entries()
+    assert not entry_kept(rig)
+
+
+def entry_kept(rig: Rig) -> bool:
+    (entry,) = [o for o in rig.desk.engine.orders(rig.desk.trade_of("AAA").trade_id)
+                if o.leg is Leg.ENTRY]
+    return entry.cancel_state is None
 
 
 def test_an_invalid_file_is_ignored_with_an_alert_and_a_later_valid_one_is_adopted(tmp_path):

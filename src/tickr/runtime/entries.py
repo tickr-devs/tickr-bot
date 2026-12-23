@@ -360,6 +360,9 @@ class EntryDesk:
         # values a running bot adopted since (`adopt`), its percent limits still percents.
         self._admitted = config
         self.limits = AdmissionLimits.from_config(config)
+        # The daily loss ceiling, USD, the latest entry taken in this run was admitted under; None
+        # before one. Working entries are guarded against it (`Service._guard_entries`).
+        self.taken_ceiling_usd: Decimal | None = None
         # The latest successful balance read: (day buying power, net liquidation, when).
         self._balance: tuple[Decimal, Decimal, datetime] | None = None
         # When the desk last tried to read the balance, whatever the outcome.
@@ -504,6 +507,7 @@ class EntryDesk:
                                            window=result.window,
                                            reserved_usd=result.reserved_usd)
                     admission = RecordAdmission.TAKEN
+                    self.taken_ceiling_usd = self.in_force.risk.max_daily_loss_usd
                 except EntryRefused as exc:
                     admission, cause = RecordAdmission.REFUSED, f"{ENGINE_REFUSED}: {exc.cause}"
         elif decision.verdict is Verdict.EXIT:

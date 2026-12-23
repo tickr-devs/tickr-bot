@@ -82,7 +82,9 @@ class AccountReads:
     fills), made on their own
     daemon thread every `[orders] balance_read_seconds`, so a slow or paging broker route never
     delays the trading loop: the loop only takes the latest snapshot and journals the failures
-    collected since its last look. No entry is admitted on these numbers. The thread touches no
+    collected since its last look. No entry is sized, admitted or
+    cancelled on these numbers; with a percent limit on, the status and the daily-ceiling alert
+    count its dollar amount from the net liquidation here. The thread touches no
     engine or store state; a failed read keeps the last good one (the document carries its
     time) and is reported once per stretch of failures."""
 

@@ -293,8 +293,9 @@ class Service:
         # facts write held (None before the start write): a change writes the run facts again.
         self._trade_versions: tuple[api.TradeSettingsVersion, ...] = ()
         self._facts_trades: tuple[api.TradeSettingsVersion, ...] | None = None
-        # Balances, account kind and today's fills, read on their own thread (display, and the
-        # equity the status counts percent limits from).
+        # Balances, account kind and today's fills, read on their own thread: for display, and as
+        # an equity the status, its entry blocks and the daily-ceiling alert count percent
+        # limits from. Entries are sized, admitted and guarded on the desk's own read.
         self.account_reads = account_reads
         # The broker account the operator chooses (choose-account, broker-accounts-v1).
         self.account_choices = AccountChoices(self.config, engine, account_reads,
@@ -805,12 +806,18 @@ class Service:
     def _guard_entries(self) -> None:
         """A working entry is cancelled once its quote leaves the price window or goes stale,
         at the last-entry time, and while new entries are blocked (spec 9). Without a market
-        there is no quote, so every working entry is cancelled ("no quote")."""
+        there is no quote, so every working entry is cancelled ("no quote"). The daily ceiling
+        is the one the latest entry was admitted under, with every reservation then open inside
+        it: only a new realized loss puts a working entry over it, never the equity moving
+        between two reads. Before the first entry of a run it is the USD ceiling."""
         from tickr.runtime.entries import guard_entries  # entries imports this module
 
         market = self.market
         latest = market.inbox.latest if market is not None else _no_quote
-        guard_entries(self.engine, self._at_equity(self.config), self.calendar, latest, self.now())
+        ceiling = None if self.evaluator is None else self.evaluator.desk.taken_ceiling_usd
+        config = self.config if ceiling is None else replace(
+            self.config, risk=replace(self.config.risk, max_daily_loss_usd=ceiling))
+        guard_entries(self.engine, config, self.calendar, latest, self.now())
 
     # --- strategy --------------------------------------------------------------------------
 
