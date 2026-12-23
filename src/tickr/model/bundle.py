@@ -124,6 +124,11 @@ class Bundle:
     def identity(self) -> str:
         return f"{self.name}-{self.version}"
 
+    @property
+    def held_rows(self) -> bool:
+        """Trained on the tables with rows of minutes a symbol is no candidate of."""
+        return held.ROWS_FILE in self.feature_code
+
 
 def _sha256(path: Path) -> str:
     h = hashlib.sha256()
