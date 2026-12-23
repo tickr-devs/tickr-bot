@@ -141,6 +141,7 @@ def test_environments_have_identical_keys():
 # purpose (spec section 4): they count as one home. Every strategy.toml counts as one file, and
 # settings_schema.toml only describes keys that live elsewhere, so it is not scanned.
 # Add a name here only after checking that the two keys really are different settings.
+TWO_WORKERS = "two processes under two accounts: tickr-auth, [broker_keys] credentials worker"
 SAME_NAME_DIFFERENT_MEANING = {
     "api_key_variable": "different services: [advisor] Anthropic, [massive] Massive",
     "request_timeout_seconds": "different servers: [advisor] one proposal, [api] one idle client",
@@ -162,6 +163,13 @@ SAME_NAME_DIFFERENT_MEANING = {
     "symbol": "structural key of demo scenario lists, not a setting",
     "development": "the APNs environment names keying [alerts] apns_hosts (push) and "
                    "apns_channel_hosts (channel management): different hosts",
+    "store_dir": TWO_WORKERS,
+    "data_key_variable": TWO_WORKERS,
+    "handle_bytes": TWO_WORKERS,
+    "socket_dir": TWO_WORKERS,
+    "reader_uid": TWO_WORKERS,
+    "answer_timeout_seconds": TWO_WORKERS,
+    "max_request_bytes": TWO_WORKERS,
     "production": "the APNs environment names keying [alerts] apns_hosts (push) and "
                   "apns_channel_hosts (channel management): different hosts",
 }
@@ -303,6 +311,22 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = {value}", BOT.read_text("utf-8"))
     with pytest.raises(config.ConfigError, match=key):
         config.load(_copy(tmp_path, text))
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    *((key, "0") for key in (
+        "grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
+        "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds", "handle_bytes",
+        "shown_digits", "report_max_age_seconds", "reader_uid")),
+    ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
+    *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
+    ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
+def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
+    head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)
+    changed, count = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", keys, count=1)
+    assert count == 1
+    with pytest.raises(config.ConfigError, match=rf"\[broker_keys\].*{key}"):
+        config.load(_copy(tmp_path, f"{head}[broker_keys]\n{changed}"))
 
 
 @pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
