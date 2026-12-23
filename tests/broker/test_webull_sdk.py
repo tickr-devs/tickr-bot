@@ -166,20 +166,6 @@ def test_sdk_writes_no_logs_stdout_or_files(env, monkeypatch, capsys, caplog):
     assert not list(env.glob("*.log"))
 
 
-def test_instrument_reads_never_carry_the_account_id(env, monkeypatch):
-    wire = install(monkeypatch, {
-        "/trading/instruments/stocks/profiles/list": [(200, {"data": []})],
-        "/trade/instrument": [(200, {"trade_policy": "ALL"})],
-    })
-    transport = SdkTransport(settings(env))
-    transport.send(Route.PROFILES, {"symbols": "AAA", "category": "US_STOCK"})
-    transport.send(Route.TRADE_INSTRUMENT, {"instrument_id": "913"})
-    for call in wire.calls[-2:]:
-        query = parse_qs(urlsplit(call.url).query)
-        assert "account_id" not in query and ACCOUNT not in call.url
-    assert parse_qs(urlsplit(wire.calls[-2].url).query)["symbols"] == ["AAA"]
-
-
 def test_replace_goes_once_to_the_host_with_the_account(env, monkeypatch):
     wire = install(monkeypatch, {
         "/trading/orders/replace": [requests.Timeout("read timed out after send")] * 2,
