@@ -15,6 +15,7 @@ Not wired: no process builds this.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -96,9 +97,9 @@ class SealedKeyStore:
         except OSError:
             cause = "the key could not be written"
             if linked:  # not known to survive a power cut, so not stored
-                path.unlink(missing_ok=True)
+                _discard(path)
         finally:
-            temp.unlink(missing_ok=True)
+            _discard(temp)
         if cause is not None:
             raise KeyStoreRefused(cause)
 
@@ -141,3 +142,10 @@ class SealedKeyStore:
 
     def _context(self, generation: int) -> bytes:
         return "\n".join((FORMAT, self._environment, str(generation))).encode("utf-8")
+
+
+def _discard(path: Path) -> None:
+    """Clean up after a write; a failure here never changes what the write came to. What stays
+    is sealed, and `keep_only` deletes it."""
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)

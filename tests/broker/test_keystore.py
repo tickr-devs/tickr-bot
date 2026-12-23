@@ -163,3 +163,19 @@ def test_a_folder_another_account_can_enter_is_refused(folder, tmp_path):
             SealedKeyStore(path, "paper", KEY)
     with pytest.raises(KeyStoreRefused, match="32 bytes"):
         SealedKeyStore(folder, "paper", KEY[:-1])
+
+
+def test_a_failed_clean_up_never_changes_the_outcome(store, folder, monkeypatch):
+    def fails(*_args, **_kwargs):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(Path, "unlink", fails)
+    store.put(1, FIRST, "ACC-1")  # only its temporary file could not be removed
+    assert store.get(1).candidate == FIRST
+    monkeypatch.setattr(keystore, "fsync_dir", fails)
+    with pytest.raises(KeyStoreRefused, match="could not be written") as refused:
+        store.put(2, SECOND, "ACC-2")
+    assert refused.value.__context__ is None
+    monkeypatch.undo()
+    store.keep_only(1)
+    assert _names(folder) == ["1.key"]
