@@ -131,7 +131,7 @@ def published(monkeypatch, tmp_path):
 
 def recorded(monkeypatch, gaps=(), unreadable=0):
     frame = pd.DataFrame({c: [1] for c in (*massive.FILE_COLUMNS, "corrections")})
-    monkeypatch.setattr(serve.streamday, "build", lambda captures, day: SimpleNamespace(
+    monkeypatch.setattr(serve.streamday, "build", lambda captures, day, tail: SimpleNamespace(
         rows=frame, gaps=list(gaps), unreadable=unreadable, captures=captures, day=day))
 
 
@@ -164,6 +164,7 @@ YESTERDAY = CALENDAR.day(datetime.date(2026, 11, 16))
 OPEN, CLOSE = (int(at.timestamp()) * 10**9
                for at in (YESTERDAY.premarket_open, YESTERDAY.extended_close))
 SECOND = 10**9
+TAIL = BASE.massive.arrival_tail_seconds * SECOND
 
 
 def bot_record(root, acks, drops=(), last=CLOSE - MINUTE):
@@ -171,7 +172,7 @@ def bot_record(root, acks, drops=(), last=CLOSE - MINUTE):
     just after the close. `acks`: when the bars were acknowledged; `drops`: (down, up)."""
     cfg = dataclasses.replace(BASE, root=root)
     log = BarArrivals(cfg, lambda name, exc: pytest.fail(f"{name}: {exc!r}"),
-                      clock=lambda: last + 62 * SECOND)
+                      clock=lambda: last + MINUTE + TAIL)
     log.live_since = lambda at: max((a for a in acks if a <= at), default=None)
     records = [(start + 61 * SECOND, start) for start in (OPEN, OPEN + 60 * MINUTE, last)]
     for at, start in sorted([*records, *((up, None) for _, up in drops)]):
@@ -212,22 +213,25 @@ def test_a_day_the_bot_did_not_listen_through_refuses(published, tmp_path, acks,
         list(serve.earlier_days(cfg, CALENDAR, TODAY))
 
 
-@pytest.mark.parametrize("ended", ["the next day's record", "the bot's stop"])
-def test_a_drop_from_before_the_close_that_ends_in_no_record_of_the_day_refuses(
-        published, tmp_path, ended):
-    """The connection was gone from 19:00 on: its drop is written on the next day, or never."""
+@pytest.mark.parametrize("ended", ["the same day", "the next day", "never"])
+@pytest.mark.parametrize("down", [CLOSE - 60 * MINUTE, CLOSE + 2 * SECOND, CLOSE + TAIL])
+def test_a_drop_before_the_last_minute_s_bars_are_in_refuses(published, tmp_path, down, ended):
+    """A drop is of the day until `arrival_tail_seconds` after the close, whenever it ends: its
+    end is in the day's file, in the next day's, or nowhere."""
     published["2026-11-16"] = "history_file_missing"
     cfg = dataclasses.replace(BASE, root=tmp_path)
-    log = BarArrivals(cfg, lambda *a: pytest.fail(str(a)), clock=lambda: CLOSE + 30 * MINUTE)
+    log = BarArrivals(cfg, lambda *a: pytest.fail(str(a)), clock=lambda: CLOSE + 400 * MINUTE)
     log.live_since = lambda at: OPEN - MINUTE
-    down = CLOSE - 60 * MINUTE
-    for start in (OPEN, down - 2 * MINUTE):
+    for start in (OPEN, min(down - 2 * MINUTE, CLOSE - MINUTE)):
         log.add({"sym": "AAA", "s": start // 10**6, "o": 1.0, "c": 1.1, "h": 1.2, "l": 0.9,
                  "v": 10}, start + 61 * SECOND)
     log.down(down, "closed")
-    if ended == "the next day's record":
-        log.gap(down, CLOSE + 360 * MINUTE, "closed")
+    if ended != "never":
+        log.gap(down, CLOSE + (30 if ended == "the same day" else 360) * MINUTE, "closed")
     log.stop()
+    if down == CLOSE + TAIL:
+        assert len(list(serve.earlier_days(cfg, CALENDAR, TODAY))[-1][1]) == 2
+        return
     with pytest.raises(ModelRefused, match="previous_day_gaps"):
         list(serve.earlier_days(cfg, CALENDAR, TODAY))
 
