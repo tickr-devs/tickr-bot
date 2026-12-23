@@ -221,7 +221,9 @@ address or place. `DELETE /devices?id=<id>` signs that device out, `DELETE /devi
 one but the caller, each exactly as `DELETE /session` would (sockets closed, push tokens dropped,
 `device-session` alert), in one registry write, `204`. `404` for an id the account does not have,
 `409` for the caller's own row (use `DELETE /session`) or a caller that is not a bound sign-in,
-`400` for any other query. The apps send it as plain HTTP with the bearer token, like `DELETE
+`400` for any other query, `429 sign_out_rate_limited` with `Retry-After` once the account made
+`[api] device_sign_out_limit` such calls (whatever their answers) within
+`device_sign_out_window_seconds`. The apps send it as plain HTTP with the bearer token, like `DELETE
 /session`; the site's page sends it on its live socket while `/devices` is in `[api]
 web_read_routes`, never over HTTP. The sign-in authority gate applies.
 
@@ -492,6 +494,7 @@ Errors are `error-v1` `{"error": code, "cause": text, "api_version": 1, "cause_c
 `too_many_pending` 429,
 `auth_rate_limited` 429 with `Retry-After` (remote port: too many failed authentications from this address, see
 "Failed authentication limit"),
+`sign_out_rate_limited` 429 with `Retry-After` (too many `DELETE /devices` calls from this account, see "The device list" under "Remote access"),
 `conflict` 409 (an `Idempotency-Key` already used for another command; a Lab replay that cannot
 start now; an alert routing write refused),
 `app_update_required` 409 (remote port: the app build is older than the oldest this bot serves, see

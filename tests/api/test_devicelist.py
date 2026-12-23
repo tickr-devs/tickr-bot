@@ -186,3 +186,36 @@ def test_the_record_survives_the_registry_file(on):
                               about)
     device = devices.Device("Dana iPhone", "b" * 64, ISSUED, None, session)
     assert devices.parse(devices.render((device,))) == (device,)
+
+
+def test_sign_outs_have_a_budget_per_account(on, serve):  # noqa: F811
+    server = serve(replace(on, sign_out_limit=2, sign_out_window_seconds=600))
+    mac = sign_in(server, "valid", "Dana Mac", MAC)
+    missing = "0" * devicelist.ID_LENGTH
+    # Every well-formed call counts, whatever its answer: here two ids the account does not have.
+    for _ in range(2):
+        assert remote(server, "DELETE", f"/devices?id={missing}", token=mac)[0].status == 404
+    resp, body = remote(server, "DELETE", "/devices?others=1", token=mac)
+    assert resp.status == 429 and json.loads(body)["error"] == "sign_out_rate_limited"
+    assert 1 <= int(resp.headers["Retry-After"]) <= 600
+    # A malformed query is answered before the budget and spends none of it.
+    assert remote(server, "DELETE", "/devices?id=nothex", token=mac)[0].status == 400
+    # Reads are not limited.
+    assert remote(server, "GET", "/live-activity", token=mac)[0].status == 200
+
+
+def test_the_budget_frees_a_call_once_it_leaves_the_window():
+    now = [100.0]
+    budget = devicelist.SignOutBudget(2, 600, clock=lambda: now[0])
+    assert budget.take("dana") is None
+    assert budget.take("other") is None  # an account has its own budget
+    now[0] = 200.0
+    assert budget.take("dana") is None
+    now[0] = 400.0
+    assert budget.take("dana") == 300  # until its first call is 600 s old; a refusal counts none
+    now[0] = 700.0
+    assert budget.take("dana") is None  # the first left the window, the second still counts
+    assert budget.take("dana") == 100
+    now[0] = 1301.0
+    assert budget.take("dana") is None
+    assert budget._calls.keys() == {"dana"}  # an account with no call in the window is dropped
