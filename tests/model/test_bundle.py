@@ -15,7 +15,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from tickr import config
+from tickr import config, settings_version
 from tickr.model import bundle as B
 from tickr.model import features
 from tickr.model.errors import ModelRefused
@@ -48,8 +48,9 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, **changes) -> Path:
-    folder = base / f"{NAME}-{VERSION}"
+def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, version=VERSION,
+                 **changes) -> Path:
+    folder = base / f"{NAME}-{version}"
     folder.mkdir(parents=True)
     heads = {}
     for k, head in enumerate(("h30e", "t10e")):
@@ -57,7 +58,7 @@ def write_bundle(base: Path, rows: pd.DataFrame, names=FEATURES, **changes) -> P
         path = folder / f"{head}.txt"
         booster.save_model(str(path))
         heads[head] = {"file": path.name, "sha256": sha256(path), "trees": booster.num_trees()}
-    manifest = {"schema": 1, "name": NAME, "version": VERSION, "lightgbm": lgb.__version__,
+    manifest = {"schema": 1, "name": NAME, "version": version, "lightgbm": lgb.__version__,
                 "feature_code": dict(features.PINS), "features": list(names),
                 "feature_list_md5": B.feature_list_md5(names), "heads": heads,
                 "training": {"labels": "l1/v14", "train_cutoff": "2026-11-18"}}
@@ -257,7 +258,6 @@ def test_bundle_paths_stay_under_the_data_folder(key, value):
 
 
 def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp_path, rows):
-    from tickr import settings_version
     from tickr.observers.loader import read_values
 
     cfg = config.load(ROOT / "config" / "bot.toml")
@@ -279,6 +279,63 @@ def test_the_manifest_hash_names_the_verified_bundle_in_the_settings_version(tmp
     with pytest.raises(settings_version.SettingsVersionRefused) as exc:
         settings_version.for_active(on, values)
     assert exc.value.cause == "model_bundle" and "bundle_file_sha256" in exc.value.detail
+
+
+@pytest.fixture
+def two_bundles(tmp_path, rows):
+    """The model on with its own entry and exit bundle, and the two folders."""
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    base = tmp_path / cfg.run.data_dir / cfg.model.bundles_dir
+    entry, exits = (write_bundle(base, rows, version=v) for v in ("2026-12-01a", "2026-12-01b"))
+    model = dataclasses.replace(cfg.model, enabled=True, bundle=entry.name,
+                                exit_bundle=exits.name)
+    return dataclasses.replace(cfg, model=model, root=tmp_path), entry, exits
+
+
+def with_model(cfg, **changes):
+    return dataclasses.replace(cfg, model=dataclasses.replace(cfg.model, **changes))
+
+
+def version_of(cfg) -> str:
+    return settings_version.for_active(cfg, {}).value
+
+
+def version_refusal(cfg) -> str:
+    with pytest.raises(settings_version.SettingsVersionRefused) as exc:
+        version_of(cfg)
+    assert exc.value.cause == "model_bundle"
+    return exc.value.detail
+
+
+def test_the_exit_bundle_has_its_own_part_in_the_settings_version(two_bundles, rows):
+    cfg, entry, exits = two_bundles
+    first = version_of(cfg)
+    assert "exit_bundle is empty" in version_refusal(with_model(cfg, exit_bundle=""))
+    assert "manifest_missing" in version_refusal(with_model(cfg, exit_bundle="l1-x"))
+    other = write_bundle(exits.parent, rows, version="2026-12-01c")
+    assert len({first, version_of(with_model(cfg, exit_bundle=other.name)),
+                version_of(with_model(cfg, exit_bundle=entry.name))}) == 3
+    rewrite(exits, training={"labels": "l1/v15"})
+    assert version_of(cfg) != first
+
+
+@pytest.mark.parametrize("key", ["entry_level", "exit_level", "entry_stop_fraction"])
+def test_a_level_counts_as_its_number_in_the_settings_version(two_bundles, key):
+    cfg, *_ = two_bundles
+    versions = [version_of(with_model(cfg, **{key: text})) for text in ("0.5", "0.50", "5e-1")]
+    assert len(set(versions)) == 1
+    others = {version_of(with_model(cfg, **{key: text})) for text in ("", "0.51")}
+    assert len(others | set(versions)) == 3
+
+
+@pytest.mark.parametrize("bad", [None, "x", 1, [["wm.py", "0" * 32]], {"wm.py": 1}])
+def test_feature_code_that_is_not_an_object_of_texts_is_refused(two_bundles, bad):
+    cfg, entry, _ = two_bundles
+    rewrite(entry, feature_code=bad)
+    with pytest.raises(ModelRefused, match="feature_code") as exc:
+        B.read_bundle(entry)
+    assert exc.value.cause == "manifest_keys"
+    assert "feature_code" in version_refusal(cfg)
 
 
 def test_a_bundle_is_read_without_the_model_libraries_and_opened_only_with_them(tmp_path, rows,

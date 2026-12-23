@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from tickr.config import Config
+from tickr.config import MODEL_FRACTIONS, MODEL_LEVELS, Config, model_level
 from tickr.model.bundle import ENTRY_BUNDLE, EXIT_BUNDLE, bundle_folder, read_bundle
 from tickr.model.errors import ModelRefused
 from tickr.settings_schema import PLATFORM, RECORDS
@@ -98,7 +98,8 @@ def strategy_part(values: Mapping[str, Any]) -> dict[str, Any]:
 
 def model_part(config: Config) -> dict[str, Any]:
     """The identity and manifest hash of the bundles that decide entries and exits, after their
-    files verify, and the `[model]` heads and levels their scores are read with."""
+    files verify, and the `[model]` heads and levels their scores are read with. A level is its
+    number, however it is written; one that is not fixed yet stays an empty text."""
     part: dict[str, Any] = {}
     for key in (ENTRY_BUNDLE, EXIT_BUNDLE):
         try:
@@ -108,7 +109,13 @@ def model_part(config: Config) -> dict[str, Any]:
         except OSError as exc:  # an unreadable folder or file: refused like a bundle that fails
             raise SettingsVersionRefused("model_bundle", f"{type(exc).__name__}: {exc}") from exc
         part[key] = {"bundle": bundle.identity, "manifest_sha256": bundle.manifest_sha256}
-    return part | {key: getattr(config.model, key) for key in MODEL_RULES}
+    for key in MODEL_RULES:
+        value = getattr(config.model, key)
+        if key in (*MODEL_LEVELS, *MODEL_FRACTIONS):
+            level = model_level(value, key)
+            value = "" if level is None else level
+        part[key] = value
+    return part
 
 
 def compute(platform: Mapping[str, Any], model: Mapping[str, Any]) -> SettingsVersion:
