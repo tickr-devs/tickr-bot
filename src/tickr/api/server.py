@@ -302,6 +302,8 @@ class ApiSettings:
     journal_rows: int  # GET /journal: latest journal rows served
     devices_enabled: bool  # [api] devices_enabled: GET and DELETE /devices answer
     onboarding_path: Path  # each account's first-run tour mark (api/onboarding.py)
+    sign_out_limit: int  # DELETE /devices calls per sign-in per window (api/devicelist.py)
+    sign_out_window_seconds: int
     advisor_dir: Path  # [advisor] proposals_dir: one folder per AI advisor run, GET /advisor
     advisor_runs: int  # GET /advisor: newest runs served
     closeness_places: int  # decimal places of GET /watching closeness
@@ -395,6 +397,9 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         ipaddress.ip_address(api.remote_auth_trusted_proxy)
     except ValueError:
         raise ConfigError("[api] remote_auth_trusted_proxy must be an IP address") from None
+    if min(api.device_sign_out_limit, api.device_sign_out_window_seconds) <= 0:
+        raise ConfigError("[api] device_sign_out_limit and device_sign_out_window_seconds must be "
+                          "positive")
     if min(api.remote_auth_window_seconds, api.remote_auth_failures, api.remote_pair_failures,
            api.remote_auth_max_addresses) <= 0:
         raise ConfigError("[api] remote_auth_window_seconds, remote_auth_failures, "
@@ -524,6 +529,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         journal_rows=api.journal_rows,
         devices_enabled=api.devices_enabled,
         onboarding_path=data / api.onboarding_file,
+        sign_out_limit=api.device_sign_out_limit,
+        sign_out_window_seconds=api.device_sign_out_window_seconds,
         advisor_dir=data / cfg.advisor.proposals_dir,
         advisor_runs=api.advisor_runs,
         closeness_places=api.watching_closeness_decimal_places,
@@ -656,6 +663,9 @@ class ApiServer(ThreadingHTTPServer):
         self.revoke_alerted: dict[str, str] = {}
         # One onboarding write at a time across both listeners (api/onboarding.py).
         self.onboarding_lock = shared.onboarding_lock if shared is not None else threading.Lock()
+        # DELETE /devices calls per calling sign-in (api/devicelist.py), shared by both listeners.
+        self.sign_outs = shared.sign_outs if shared is not None else devicelist.SignOutBudget(
+            settings.sign_out_limit, settings.sign_out_window_seconds)
         # The remote port's failed-authentication budgets per client address (api/authlimit.py).
         self.auth_limits = {
             TOKEN_ROUTE_KIND: authlimit.AuthLimiter(
@@ -742,7 +752,7 @@ class ApiServer(ThreadingHTTPServer):
         if self._table_full_logged[kind]:
             return
         self._table_full_logged[kind] = True
-        self._report_block(f"every new address refused on the remote port: the {kind} table "
+        self._report_block(f"{authlimit.TABLE_FULL}: the {kind} table "
                            f"holds {limiter.max_addresses} addresses with failed checks inside "
                            f"{limiter.window} s")
 
@@ -1292,7 +1302,7 @@ _ERROR_CODES = {
     "method_not_allowed": 405, "length_required": 411, "payload_too_large": 413,
     "unsupported_media_type": 415, "bad_request": 400, "too_many_pending": 429,
     "internal": 500, "unavailable": 503, "unauthorized": 401, "conflict": 409,
-    "auth_rate_limited": 429, "biometric_required": 403,
+    "auth_rate_limited": 429, "sign_out_rate_limited": 429, "biometric_required": 403,
     "app_update_required": 409,
 }
 CHART_LIVE = "/chart/live"  # the newest minutes of a charted symbol (api/chart_live.py)
@@ -3030,8 +3040,10 @@ class Handler(BaseHTTPRequestHandler):
     def _sign_out_devices(self) -> None:
         """DELETE /devices?id=<row id>: sign that device of the caller's account out; DELETE
         /devices?others=1: every one of them but the caller. 204, or 404 for an id the account
-        does not have; the caller's own row is refused (DELETE /session signs it out). Each
-        ended device goes exactly as at DELETE /session, in one registry write."""
+        does not have; the caller's own row is refused (DELETE /session signs it out); 429
+        sign_out_rate_limited once this sign-in spent its budget (devicelist.SignOutBudget, every
+        well-formed call counts). Each ended device goes exactly as at DELETE /session, in one
+        registry write."""
         if self._devices_off():
             return
         either = frozenset({"id", "others"})
@@ -3051,6 +3063,13 @@ class Handler(BaseHTTPRequestHandler):
             if found is None:
                 return
             paired, mine = found
+            # Per calling sign-in, so one sign-in (a stolen one too) spends only its own calls
+            # and the account's other devices can still sign it out.
+            wait = self.server.sign_outs.take(self.device_family)
+            if wait is not None:
+                self._error("sign_out_rate_limited", "too many device sign-outs from this "
+                            f"sign-in recently; retry after {wait} s", {"Retry-After": str(wait)})
+                return
             ended = devicelist.names(mine, wanted, self.device_name)
             if ended is None:
                 self._error("not_found", "no signed-in device of this account has that id")

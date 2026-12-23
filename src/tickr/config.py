@@ -332,6 +332,8 @@ class ApiConfig:
     web_read_routes: tuple[str, ...]
     devices_enabled: bool
     onboarding_file: str
+    device_sign_out_limit: int
+    device_sign_out_window_seconds: int
     remote_access_token_seconds: int
     remote_refresh_token_seconds: int
     remote_session_max_seconds: int
