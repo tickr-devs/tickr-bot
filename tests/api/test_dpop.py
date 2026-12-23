@@ -184,6 +184,17 @@ def test_a_proof_is_taken_once_and_forgotten_with_its_nonce(phone):
     assert len(book._taken) == 1
 
 
+def test_a_clock_set_back_never_lets_a_taken_proof_in_again(phone):
+    book = ProofBook(**BOOK)
+    proof = phone.proof(book.nonce(NOW))
+    assert book.take(book.check([proof], "POST", REFRESH, NOW), NOW)
+    ahead = NOW + timedelta(hours=1)
+    book.take(book.check([phone.proof(book.nonce(ahead))], "POST", REFRESH, ahead), ahead)
+    with pytest.raises(NonceNeeded) as needed:
+        book.check([proof], "POST", REFRESH, NOW)
+    assert book.check([phone.proof(needed.value.nonce)], "POST", REFRESH, NOW)  # and it goes on
+
+
 # ------------------------------------------------------------------ the sign-in
 
 
@@ -276,20 +287,32 @@ def test_a_captured_request_is_worth_nothing(on, serve, phone):  # noqa: F811
 
 
 @pytest.mark.parametrize("thief", [None, Phone()])
-def test_a_copied_token_buys_nothing_and_signs_the_device_out(
+def test_a_copied_token_buys_nothing_and_ends_nothing_but_is_reported(
         on, serve, phone, alerts, thief):  # noqa: F811
-    server = serve(on)
+    clock = Clock(NOW)
+    server = serve(on, clock=clock)
     first = bound_sign_in(server, phone)
     remote(server, "POST", PUSH, token=first["access_token"], body=push_body())
     assert push_tokens(on) == {NAME: {"alert": APNS_TOKEN}}
     token = first["refresh_token"]
-    resp, payload = refresh(server, token) if thief is None \
-        else bound_refresh(server, thief, token)
-    assert resp.status == 401 and token not in payload.decode("utf-8")
-    assert listed(on) == () and push_tokens(on) == {}
+    before = listed(on)
+
+    def stolen():
+        resp, payload = refresh(server, token) if thief is None \
+            else bound_refresh(server, thief, token)
+        assert resp.status == 400 and doc(payload)["error"] == "invalid_dpop_proof"
+        assert token not in payload.decode("utf-8")
+
+    for _ in range(3):
+        stolen()
+    assert listed(on) == before and push_tokens(on) == {NAME: {"alert": APNS_TOKEN}}
+    assert kinds(alerts) == ["device-session"] * 2  # the sign-in, and one for the three copies
     text = alerts.shown[-1][1]
     assert "without the key of the device" in text and token not in text
-    assert bound_refresh(server, phone, token)[0].status == 401
+    assert bound_refresh(server, phone, token)[0].status == 200
+    clock.now += timedelta(seconds=on.bound_sessions.alert_seconds)
+    stolen()
+    assert kinds(alerts) == ["device-session"] * 3
 
 
 def test_an_invented_token_of_a_known_family_ends_nothing(on, serve, phone, alerts):  # noqa: F811
@@ -349,13 +372,14 @@ def test_a_blocked_address_renews_a_bound_token_only_with_its_key(on, serve, pho
     assert refresh(server, "nodot")[0].status == 429
     assert doc(bound_refresh(server, phone, token)[1])["refresh_token"] == token
     assert refresh(server, "nodot")[0].status == 429  # the renewal freed no guess
-    assert refresh(server, token)[0].status == 401
-    assert listed(on) == () and "without the key of the device" in alerts.shown[-1][1]
-    assert refresh(server, token)[0].status == 429  # it names no sign-in any more
+    assert refresh(server, token)[0].status == 400
+    assert "without the key of the device" in alerts.shown[-1][1]
+    assert bound_refresh(server, phone, token)[0].status == 200
 
 
 @pytest.mark.parametrize("change", [
-    {"bound_session_nonce_seconds": 0}, {"bound_session_origin": "http://api.tickr.bot"},
+    {"bound_session_nonce_seconds": 0}, {"bound_session_alert_seconds": 0},
+    {"bound_session_origin": "http://api.tickr.bot"},
     {"bound_session_origin": "https://api.tickr.bot/"},
 ])
 def test_a_wrong_setting_is_refused_at_start(tmp_path, change):

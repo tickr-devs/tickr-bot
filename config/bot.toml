@@ -807,6 +807,10 @@ bound_session_origin = "https://api.tickr.bot"
 # minute covers a slow network and keeps a captured proof worthless soon after; the server also remembers each proof
 # for this long, to take it once; read by the api server.
 bound_session_nonce_seconds = 60
+# Shortest time between two device-session alerts that the refresh token of one bound sign-in came without its device's
+# key, seconds: each such request is refused and ends nothing, and one alert a day says that a copy of the token is in
+# use without letting its holder flood the owner; read by the api server (POST /session/refresh).
+bound_session_alert_seconds = 86400
 # Most client addresses each budget tracks, count. A tracked address takes at most about 650 bytes (measured: a /64 key
 # and 10 failures), so the token table stays under about 42 MB and the /pair table under about 26 MB. When every
 # tracked address still counts, a new address is refused 429 (fail closed) instead of checked unlimited: an attacker

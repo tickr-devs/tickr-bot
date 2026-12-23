@@ -341,6 +341,7 @@ class ApiConfig:
     bound_sessions_enabled: bool
     bound_session_origin: str
     bound_session_nonce_seconds: int
+    bound_session_alert_seconds: int
     remote_auth_max_addresses: int
     remote_auth_ipv6_prefix_length: int
     app_min_build_ios: int

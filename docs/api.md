@@ -173,8 +173,10 @@ a bearer token. No token is retired, so an app that never saw the answer asks ag
   `bound_session_nonce_seconds` and until the API restarts; the app signs it and sends the same body
   again. Any other fault of the proof is `400 invalid_dpop_proof`, a proof seen before included. Both
   come before the grant is spent, sign nothing out and count against no budget.
-- The right refresh token without a proof, or with another key's, means a copy exists: the device is
-  signed out with a `device-session` alert, as for a retired token. A token never issued is only `401`.
+- The right refresh token without a proof, or with another key's, means a copy exists. It buys nothing,
+  so it is refused `400 invalid_dpop_proof` and the device stays signed in: a copy alone never signs the
+  owner out. A `device-session` alert says so, at most one per sign-in in `bound_session_alert_seconds`;
+  revoking the device ends the sign-in. A token never issued is only `401`.
 - The stored key decides, never the request: a bound sign-in cannot go back to rotation, also once the
   switch is off, and a proof at a refresh never binds a sign-in made without one. An app that sends no
   proof, or a device without a Secure Enclave, keeps rotation.

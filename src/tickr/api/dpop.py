@@ -80,10 +80,11 @@ class ProofBook:
         self._lifetime = nonce_seconds
         self._mac_key = secrets.token_bytes(MAC_KEY_BYTES)
         self._taken: dict[bytes, int] = {}  # digest of a taken proof's key and id -> its time
+        self._latest = 0  # the latest time seen: a clock set back never revives a nonce
         self._lock = threading.Lock()
 
     def nonce(self, now: datetime) -> str:
-        seconds = str(int(now.timestamp()))
+        seconds = str(self._time(now))
         return f"{seconds}{SEPARATOR}{self._mac(seconds)}"
 
     def check(self, headers: Sequence[str], method: str, path: str,
@@ -113,15 +114,23 @@ class ProofBook:
         """Use `proof` up; False when it was used before. Called only once the token beside it
         is known to belong to its key, so no stranger can fill the memory."""
         mark = hashlib.sha256(f"{proof.key}{SEPARATOR}{proof.jti}".encode()).digest()
+        time = self._time(now)
         with self._lock:
-            self._taken = {m: t for m, t in self._taken.items() if self._current(t, now)}
+            self._taken = {m: t for m, t in self._taken.items() if self._current(t, time)}
             if mark in self._taken:
                 return False
             self._taken[mark] = proof.issued
             return True
 
-    def _current(self, issued: int, now: datetime) -> bool:
-        return 0 <= int(now.timestamp()) - issued < self._lifetime
+    def _time(self, now: datetime) -> int:
+        """`now` in whole seconds since the epoch, never before a time seen earlier: else a clock
+        set forward and back would forget a taken proof whose nonce is current again."""
+        with self._lock:
+            self._latest = max(self._latest, int(now.timestamp()))
+            return self._latest
+
+    def _current(self, issued: int, time: int) -> bool:
+        return time - issued < self._lifetime
 
     def _issued(self, nonce: object, now: datetime) -> int | None:
         """The time of a nonce this process made that is still current, else None."""
@@ -131,7 +140,7 @@ class ProofBook:
         if not hmac.compare_digest(mac, self._mac(seconds)):
             return None
         issued = int(seconds)  # this process wrote it: the MAC holds
-        return issued if self._current(issued, now) else None
+        return issued if self._current(issued, self._time(now)) else None
 
     def _mac(self, seconds: str) -> str:
         return _encode(hmac.digest(self._mac_key, seconds.encode(), "sha256"))

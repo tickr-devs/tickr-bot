@@ -241,6 +241,7 @@ class BoundSessions:
     enabled: bool  # [api] bound_sessions_enabled: a sign-in that proves a key is bound to it
     origin: str  # [api] bound_session_origin
     nonce_seconds: int  # [api] bound_session_nonce_seconds
+    alert_seconds: int  # [api] bound_session_alert_seconds
 
 
 @dataclass(frozen=True)
@@ -403,6 +404,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
                           "be positive")
     if api.bound_session_nonce_seconds <= 0:
         raise ConfigError("[api] bound_session_nonce_seconds must be positive")
+    if api.bound_session_alert_seconds <= 0:
+        raise ConfigError("[api] bound_session_alert_seconds must be positive")
     if not ORIGIN.match(api.bound_session_origin):
         raise ConfigError("[api] bound_session_origin must be https://<host>, nothing after it")
     if api.remote_pairing_code_ttl_seconds <= 0:
@@ -501,7 +504,8 @@ def settings_from_config(cfg: Config, config_path: Path | None = None) -> ApiSet
         web=web,
         session_lifetimes=_session_lifetimes(cfg),
         bound_sessions=BoundSessions(api.bound_sessions_enabled, api.bound_session_origin,
-                                     api.bound_session_nonce_seconds),
+                                     api.bound_session_nonce_seconds,
+                                     api.bound_session_alert_seconds),
         auth_max_addresses=api.remote_auth_max_addresses,
         auth_ipv6_prefix_length=api.remote_auth_ipv6_prefix_length,
         app_min_builds={contract.PushPlatform.IOS: api.app_min_build_ios,
@@ -667,6 +671,9 @@ class ApiServer(ThreadingHTTPServer):
         # DPoP nonces and the proofs taken (in memory: a restart voids every nonce).
         self.proofs = dpop.ProofBook(origin=settings.bound_sessions.origin,
                                      nonce_seconds=settings.bound_sessions.nonce_seconds)
+        # When each sign-in (its family) last raised the alert that its bound token came without
+        # its key; under pair_lock.
+        self.unproven_alerts: dict[str, datetime] = {}
         # The alert for a command that raises risk (see _risk_used); one Alerter for both
         # listeners (set by python -m tickr.api; None = no alert, as in most tests).
         self.alerter: Alerter | None = shared.alerter if shared is not None else None
@@ -2511,6 +2518,23 @@ class Handler(BaseHTTPRequestHandler):
             self._error("invalid_dpop_proof", exc.cause)
         return False, None
 
+    def _unproven_alert(self, device: devices.Device) -> None:
+        """A bound refresh token came without its device's key: one alert per sign-in in
+        `[api] bound_session_alert_seconds`, so repeats cannot flood the owner. The caller holds
+        `pair_lock`."""
+        if device.session is None:
+            return
+        now, sent = self.server.clock(), self.server.unproven_alerts
+        pause = timedelta(seconds=self.server.settings.bound_sessions.alert_seconds)
+        for family in [f for f, at in sent.items() if now - at >= pause]:
+            del sent[family]
+        if device.session.family in sent:
+            return
+        sent[device.session.family] = now
+        self._device_session_alert(
+            f"a copy of the refresh token of device {device.name!r}, without the key of the "
+            "device, was refused (the device stays signed in)")
+
     def _session_answer(self, issued: sessions.Issued, step_up_key: bool,
                         refresh_bound: bool) -> SessionV1:
         now = self.server.clock()
@@ -2685,8 +2709,8 @@ class Handler(BaseHTTPRequestHandler):
         presented token is retired in the same write. A retired token presented again signs the
         device out (a copy may exist) and raises `device-session`. A token bound to a key
         (api/dpop.py) needs a proof by it in the DPoP header and is not retired; without one it
-        signs the device out the same way. Every refused token is a 401 counted against the
-        POST /pair budget; an address over it is refused 429 unless the token names a sign-in
+        gets 400 and an alert and ends nothing. Every other refused token is a 401 counted against
+        the POST /pair budget; an address over it is refused 429 unless the token names a sign-in
         here. Neither token is ever logged or echoed."""
         body = self._read_json_body()
         if body is None:
@@ -2767,10 +2791,12 @@ class Handler(BaseHTTPRequestHandler):
                 left = drop_push_tokens(settings, exc.revoked)
                 why = ("a refresh token that was already used came back, so a copy of it may "
                        "exist (or the app lost the answer to its own refresh)" if exc.reused
-                       else "its refresh token came without the key of the device, so a copy of "
-                       "it exists" if exc.unproven
                        else "its sign-in expired")
                 self._device_session_alert(f"device {exc.revoked!r} signed out: {why}{left}")
+            if exc.unproven is not None:
+                self._unproven_alert(exc.unproven)
+                self._error("invalid_dpop_proof", exc.cause)
+                return None
             self._error("unauthorized", exc.cause)
             return None
         device = next(d for d in renewed if d.sha256 == devices.digest(issued.access_token))

@@ -56,11 +56,11 @@ class RefreshRefused(Exception):
     """A refresh token that buys nothing, with the one cause the app is told. `revoked` names
     the device whose sign-in it ended (a retired token presented again, or an expired sign-in),
     or is None when the token belongs to no device. `reused` tells a retired token presented
-    again (a copy may exist) from a sign-in that simply ran out; `unproven` is the same for a
-    bound token presented without its device's key."""
+    again (a copy may exist) from a sign-in that simply ran out. `unproven` is the device whose
+    bound token came without its key: a copy exists, but it buys nothing, so the sign-in stays."""
 
     def __init__(self, cause: str, revoked: str | None = None, reused: bool = False,
-                 unproven: bool = False):
+                 unproven: Device | None = None):
         super().__init__(cause)
         self.unproven = unproven
         self.cause = cause
@@ -96,9 +96,8 @@ def refresh(devices: tuple[Device, ...], presented: str, now: datetime, lifetime
     if now >= session.refresh_expires_at or now >= session.expires_at:
         raise RefreshRefused("the sign-in has expired; sign in again", device.name)
     if session.refresh_key is not None and proven != session.refresh_key:
-        raise RefreshRefused("this refresh token came without the key of its device, so a copy "
-                             "of it exists: the device is signed out; sign in again",
-                             device.name, unproven=True)
+        raise RefreshRefused("this refresh token needs a proof by the key of its device",
+                             unproven=device)
     issued, renewed = _pair(session.family, now, session.expires_at, lifetimes, token_bytes)
     if session.refresh_key is not None:
         issued = replace(issued, refresh_token=presented)
