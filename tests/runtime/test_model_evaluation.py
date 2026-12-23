@@ -15,7 +15,6 @@ from funded import FUNDS
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
-from tickr.data.base import FakeMarketData
 from tickr.engine.core import Engine
 from tickr.model.decide import STRATEGY, ModelDecider, Score
 from tickr.observers.log import DecisionLog
@@ -84,7 +83,7 @@ class Rig:
         desk = EntryDesk(self.engine, cfg, calendar=CALENDAR,
                          last_broker_read_at=lambda: self.now, log=DecisionLog(self.dir))
         self.evaluator = ModelEvaluator(
-            self.engine, cfg, FakeMarketData(), scores=self.scores,
+            self.engine, cfg, scores=self.scores,
             decider=lambda: ModelDecider(cfg.model, "e+x"), desk=desk, inbox=self.inbox,
             calendar=CALENDAR, now=lambda: self.now)
 
