@@ -763,7 +763,7 @@ web_cors_max_age_seconds = 600
 # GET paths a browser session may read and watch on the live socket; nothing else (no command, no Live, no settings
 # change) is reachable with the cookie, but DELETE /devices (sign the account's other devices out) on that socket when
 # "/devices" is listed; read by the api server.
-web_read_routes = ["/status", "/account", "/devices", "/journal"]
+web_read_routes = ["/status", "/account", "/devices", "/journal", "/events"]
 # Whether a signed-in device may list its account's devices and sign others out (GET and DELETE /devices,
 # api/devicelist.py); off answers 404. The model, system and app a device reports at sign-in are kept either way; read by
 # the api server at start.
