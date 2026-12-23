@@ -501,16 +501,17 @@ class TickStore:
                 any(m >= since for m, _, _ in self.first.get((kind, symbol), ()))
                 for kind in KINDS)
 
-    def snapshot(self, cutoff_ns: int) -> TickSnapshot:
+    def snapshot(self, cutoff_ns: int, rows_too: bool = True) -> TickSnapshot:
         """What had arrived by `cutoff_ns` (receipt time) and is not settled, frozen for one
-        decision."""
+        decision. Without `rows_too`: only what tells whether a symbol is complete, no row."""
         rows: dict[str, tuple[tuple[Any, ...], ...]] = {}
         with self._lock:
             if cutoff_ns < self._settled:
                 raise ModelRefused("tick_snapshot_settled", f"{cutoff_ns} < {self._settled}")
             last = dict(self._settled_last)  # ticker -> (last stream recv_ns, its SIP ns)
-            self._cutoff = max(self._cutoff, cutoff_ns)
-            for kind in KINDS:
+            if rows_too:
+                self._cutoff = max(self._cutoff, cutoff_ns)
+            for kind in KINDS if rows_too else ():
                 ts, seq = (self.cols[kind].index(c) for c in ("sip_timestamp", "sequence_number"))
                 chosen = []
                 for versions in self.versions[kind].values():
@@ -613,6 +614,28 @@ class TickSnapshot:
         cutoff, or None when it has none."""
         return min((self._from(symbol, kind, g) for g in self._gaps(symbol) for kind in KINDS),
                    default=None)
+
+    def gap_starts(self, symbol: str) -> dict[str, int]:
+        """Per kind the SIP ns a backfill must start at to fill the symbol's gaps that no complete
+        window fills yet; empty when none is left to fill or the stream is still down."""
+        found: dict[str, int] = {}
+        for gap in self._gaps(symbol):
+            if gap.up_ns is not None and self._coverage(symbol, gap, gap.up_ns) == "missing":
+                for kind in KINDS:
+                    start = self._from(symbol, kind, gap)
+                    found[kind] = min(start, found.get(kind, start))
+        return found
+
+    def delivered_ns(self, symbol: str, kind: str) -> int:
+        """The end of the millisecond of the last stream row of the kind before the symbol's
+        latest gap (0: no gap): what a gap's window holds before it was delivered already."""
+        last = max((g.before.get((kind, symbol), -1) for g in self._gaps(symbol)), default=-1)
+        return 0 if last < 0 else (last // NS_PER_MS + 1) * NS_PER_MS
+
+    def whole_since(self, symbol: str, at_ns: int) -> bool:
+        """Whether a complete window of each kind from midnight was received after `at_ns`."""
+        return all(any(w.from_ns <= self.start_ns and w.recv_ns > at_ns
+                       for w in self._complete(symbol, kind)) for kind in KINDS)
 
     def _gaps(self, symbol: str) -> tuple[Gap, ...]:
         return self.gaps.get(symbol, ()) + self.gaps.get(MARKET, ())
@@ -865,14 +888,22 @@ class TickBackfill:
     def backfill(self, symbol: str, from_ns: int, to_ns: int) -> dict[str, Window]:
         """Trades and quotes of `symbol` with SIP time in [from_ns, to_ns); returns each kind's
         window (see TickSnapshot.refusal for how a decision reads it)."""
-        if (not isinstance(symbol, str) or not symbol or isinstance(from_ns, bool)
-                or isinstance(to_ns, bool) or not isinstance(from_ns, int)
-                or not isinstance(to_ns, int) or from_ns >= to_ns):
-            raise ModelRefused("backfill_range", f"{symbol!r} {from_ns!r}..{to_ns!r}")
+        return self._fetch(symbol, dict.fromkeys(KINDS, from_ns), to_ns)
+
+    def since(self, symbol: str, starts: Mapping[str, int]) -> dict[str, Window]:
+        """The symbol's rows from `starts[kind]` to now: a gap's (TickSnapshot.gap_starts)."""
+        return self._fetch(symbol, starts, min(self.clock(), self.store.end_ns))
+
+    def _fetch(self, symbol: str, starts: Mapping[str, int], to_ns: int) -> dict[str, Window]:
+        if (not isinstance(symbol, str) or not symbol
+                or any(isinstance(ns, bool) or not isinstance(ns, int)
+                       for ns in (*starts.values(), to_ns))
+                or any(starts[kind] >= to_ns for kind in KINDS)):
+            raise ModelRefused("backfill_range", f"{symbol!r} {starts!r}..{to_ns!r}")
         fetched: dict[str, tuple[list[tuple[list[dict[str, Any]], int]], str | None, int]] = {}
         for kind in KINDS:
             pages: list[tuple[list[dict[str, Any]], int]] = []
-            began = self.mono()
+            began, from_ns = self.mono(), starts[kind]
             try:
                 cause = self._pages(kind, symbol, from_ns, to_ns, pages)
             except ModelRefused as exc:
@@ -884,8 +915,8 @@ class TickBackfill:
         for kind, (pages, cause, elapsed) in fetched.items():
             for rows, recv_ns in pages:
                 self.store.add(kind, rows, recv_ns, REST)
-            windows[kind] = Window(symbol, kind, from_ns, to_ns, pages[-1][1], len(pages), cause,
-                                   elapsed)
+            windows[kind] = Window(symbol, kind, starts[kind], to_ns, pages[-1][1], len(pages),
+                                   cause, elapsed)
             self.store.window(windows[kind])
         return windows
 

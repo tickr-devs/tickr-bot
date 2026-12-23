@@ -1223,6 +1223,11 @@ backfill_workers = 8
 # seconds, at least 0. More = more minutes with every row, but later scores; a chosen number, not measured on a live day;
 # read by config.load and tickr.model.live.
 backfill_wait_seconds = 5
+# How long the model makes no scores after a drop of the stream while the missing bars of the whole market and the
+# missing ticks of its symbols are fetched by REST, in seconds, at least 0. When it is over and bars are still missing,
+# the model's day ends (stream_gap_unrepaired). More = a longer drop is survived, and more minutes without exits by the
+# model; a chosen number, not measured; read by config.load and tickr.model.serve.
+stream_gap_hold_seconds = 600
 # Stream text the bot may hold for the model's process (tickr.model.relay) when that process reads slower than Massive
 # sends; above it the model is cut off for the run (feed_behind) and the bot goes on without it, so a slow model never
 # takes the bot's memory. Bytes: 67108864 = 64 MiB. A chosen bound, not measured on the live feed; read by config.load

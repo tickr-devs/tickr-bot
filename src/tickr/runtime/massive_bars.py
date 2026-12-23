@@ -78,6 +78,9 @@ class BarsRefused(MarketDataError):
         self.detail = detail
 
 
+START = "start"  # the cause of the hole before the bot's first bar
+
+
 @dataclass
 class Hole:
     """Minutes the stream did not deliver: [first_ms, last_ms] (minute starts, Unix ms, both
@@ -89,6 +92,7 @@ class Hole:
     cause: str
     up_ns: int | None = None
     last_ms: int | None = None
+    void: bool = False  # over before the day's first bar: nothing of the day is missing
 
 
 def _bar(symbol: str, start_ms: int, row: Mapping[str, Any], keys: tuple[str, ...]) -> Bar:
@@ -195,8 +199,9 @@ class StreamBars:
         self._latest_ms: int | None = None
         self._arrived_ns: int | None = None  # receipt of the latest bar of any symbol
         # the bot starts mid-day: everything before the first bar it receives is a hole
-        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), "start", up_ns=clock())]
+        self._holes: list[Hole] = [Hole(self._day_start_ms(), clock(), START, up_ns=clock())]
         self._repaired: dict[str, set[int]] = {}  # symbol -> indices of the holes repaired
+        self._market: set[int] = set()  # indices of the holes `repair_market` repaired
         self._revision = 0  # changes of any tape that were not appends at its end (feature_read)
         self.counts: collections.Counter[str] = collections.Counter()
 
@@ -254,7 +259,7 @@ class StreamBars:
         day's start."""
         open_hole = next((h for h in self._holes if h.last_ms is None), None)
         self._day, self._latest_ms = day, None
-        self._tapes, self._repaired, self._holes = {}, {}, []
+        self._tapes, self._repaired, self._market, self._holes = {}, {}, set(), []
         self._revision += 1
         if open_hole is not None:
             self._holes.append(Hole(self._day_start_ms(), open_hole.down_ns, open_hole.cause,
@@ -291,6 +296,37 @@ class StreamBars:
         bar since it came back), else None. Per-symbol repairs are the reads' business."""
         with self._lock:
             return "bars_gap" if any(h.last_ms is None for h in self._holes) else None
+
+    # --- the whole market's holes (tickr.model.live.StreamTape) -----------------------------
+
+    def void_until(self, at_ns: int) -> None:
+        """The caller knows that the bars were live at `at_ns`, the day's start: the bot's start
+        and every drop that was over by then left no hole in the day."""
+        with self._lock:
+            for hole in self._holes:
+                if hole.up_ns is not None and (hole.cause == START or hole.up_ns <= at_ns):
+                    hole.void = True
+
+    def market_refusal(self) -> str | None:
+        """`bars_gap` while a hole of the day is not repaired for the whole market, else None."""
+        with self._lock:
+            return "bars_gap" if any(not h.void and i not in self._market
+                                     for i, h in enumerate(self._holes)) else None
+
+    def repair_market(self, symbols: Sequence[str]) -> str | None:
+        """Repair every hole for `symbols`, the whole market the caller reads: one REST read a
+        symbol and hole. None when it is done, else the cause; what was read stays, and the next
+        call reads only the rest."""
+        with self._lock:
+            holes = {i for i, h in enumerate(self._holes) if not h.void}
+        try:
+            self._prepare(symbols)
+        except BarsRefused as exc:
+            return exc.cause
+        with self._lock:
+            if all(holes <= self._repaired.get(s, set()) for s in symbols):
+                self._market |= holes
+        return None
 
     # --- the model's read (tickr.model.features.incremental.BarTape) ----------------------
 
@@ -373,7 +409,8 @@ class StreamBars:
         settled = self._settled_ms()
         with self._lock:
             self._follow_clock()
-            day, holes = self._day, list(enumerate(self._holes))
+            day = self._day
+            holes = [(i, h) for i, h in enumerate(self._holes) if not h.void]
         for _, hole in holes:
             if hole.last_ms is None or hole.last_ms > settled:
                 raise BarsRefused("bars_gap", f"{hole.cause} from {hole.first_ms}")

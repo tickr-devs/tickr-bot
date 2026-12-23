@@ -772,6 +772,35 @@ class Heads:
         return {self.name: rows.c.to_numpy()}
 
 
+def _process(harness, held, first):
+    """The day of the model's process on the relay's messages: (harness, stream, LiveFeatures,
+    entry heads, exit heads, DayScores), the closes of `first` on next."""
+    cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
+    h = harness(cfg=cfg, tape=True, ticks_only=True)
+    h.shut()  # only its store, backfill and REST stand-in serve here
+    stream = relay.RelayedStream(h.feed, h.store, lambda symbols: _ack(h, stream, symbols))
+    lf = h.live
+    lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream, set(h.w.bars.ticker))
+    lf.clock = lambda: stream.mark_ns
+    lf.histories = Histories(lf.backfill.initial, lf.backfill.since, h.store.seen, 4,
+                             clock=lf.clock)
+    lf.patience = 0.5
+    entry, exits = Heads("enthit"), Heads("exdn")
+    day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
+    stream.handle(("acked", "AM.*", h.now, h.now))
+    lf.closed = first - 1
+    h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
+    h.stream.symbols = stream.symbols
+    h.thread = SimpleNamespace(is_alive=lambda: True)
+    return h, stream, lf, entry, exits, day
+
+
+def _ack(h, stream, symbols):
+    for s in symbols:
+        for c in "TQ":
+            stream.handle(("acked", f"{c}.{s}", h.now, h.now))
+
+
 def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness,
                                                                         tmp_path):
     """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
@@ -780,25 +809,9 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     day may start later than LATE_START, the latest start when the closes fetch.
     The exit heads are asked for the held symbols alone: one a candidate at 15:30, three that
     have no bar then, whose rows are the training's later rows (`features.held`)."""
-    cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
-    h = harness(cfg=cfg, tape=True, ticks_only=True)
-    h.shut()  # only its store, backfill and REST stand-in serve here
-    stream = relay.RelayedStream(h.feed, h.store, lambda symbols: [
-        stream.handle(("acked", f"{c}.{s}", h.now, h.now)) for s in symbols for c in "TQ"])
-    lf = h.live
-    lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream)
-    lf.clock = lambda: stream.mark_ns
-    lf.histories = Histories(lf.backfill.initial, h.store.seen, 4, clock=lf.clock)
-    lf.patience = 0.5
     first = _minute(LATE_START) + 1
     held = frozenset({tp.SYMBOLS[0], *NO_BAR_1530, "NEVER"})
-    entry, exits = Heads("enthit"), Heads("exdn")
-    day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
-    stream.handle(("acked", "AM.*", h.now, h.now))
-    lf.closed = first - 1
-    h.sock.push = lambda batch: stream.handle(("frame", json.dumps(batch), h.now))
-    h.stream.symbols = stream.symbols
-    h.thread = SimpleNamespace(is_alive=lambda: True)
+    h, stream, lf, entry, exits, day = _process(harness, held, first)
     got = {}
     for m in range(first, _minute("15:30") + 1):
         h.feed_to(m)
@@ -831,4 +844,81 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     assert mine.minute == m and mine.refused is None
     fetched = [urllib.parse.urlsplit(u).path for u in h.rest.requests]
     assert len(fetched) == len(set(fetched)) == 2 * len(lf.symbols)  # trades and quotes, once
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+class Aggregates:
+    """The REST minute aggregates of the day's bars; `asked` keeps each symbol read."""
+
+    def __init__(self, bars):
+        self.bars, self.asked = bars, []
+
+    def listing(self, path, _query):
+        *_, symbol, _range, _one, _minute, lo, hi = path.split("/")
+        self.asked.append(symbol)
+        b = self.bars[self.bars.ticker == symbol]
+        at = b.window_start // MS
+        return [{"t": r["window_start"] // MS, "o": r["open"], "h": r["high"], "l": r["low"],
+                 "c": r["close"], "v": r["volume"]}
+                for r in b[(at >= int(lo)) & (at <= int(hi))].to_dict("records")]
+
+
+def test_after_a_drop_the_closes_wait_for_the_repair_and_then_equal_the_training(world, harness):
+    """A minute and a half without the stream: no close before the whole market's bars and the
+    symbols' ticks of the hole are fetched, then one close catches up. The rows of 15:30 are the
+    training's. No converted symbol's day is fetched again except those without a stream row of
+    each kind since the drop: they left the conversion and came back with their whole day."""
+    first = _minute(LATE_START) + 1
+    h, stream, lf, entry, _, day = _process(harness, frozenset(), first)
+    h.feed.reference = rest = Aggregates(world.bars)
+    down, up = _minute("15:26"), _minute("15:27")  # nothing of 15:26 comes
+    push, add, left = h.sock.push, h.feed.add, set()
+    closed = []
+    for m in range(first, _minute("15:30") + 1):
+        if m == down:
+            entered = h.entered()
+            before = len(h.rest.requests)
+            stream.handle(("dropped", h.now, h.now, "ConnectionError"))
+            h.sock.push = h.feed.add = lambda *_: None
+        elif m == up:
+            stream.handle(("acked", "AM.*", h.now, h.now))
+            _ack(h, stream, sorted(stream.symbols))
+            h.sock.push, h.feed.add = push, add
+        h.feed_to(m)
+        h.now = lf._end(m) + 500 * MS
+        stream.handle(("mark", h.now))
+        assert day.due() == m
+        while held := day._hold():
+            if m <= up + 1:  # down, no bar since, or the hole's last minute not settled
+                break
+        if held:
+            continue
+        day.score(m)
+        closed.append(m)
+        left |= {s for s, i in lf.symbols.items() if i.left is not None}
+    assert closed == [*range(first, down), *range(up + 2, m + 1)]
+    assert set(rest.asked) == set(world.bars.ticker) and len(rest.asked) == len(set(rest.asked))
+    asked = [urllib.parse.urlsplit(u) for u in h.rest.requests[before:]]
+    midnight = str(h.store.start_ns)
+    again = {u.path.split("/")[3] for u in asked
+             if urllib.parse.parse_qs(u.query)["timestamp.gte"] == [midnight]}
+    assert again & entered == left & again and entered - left  # most only needed the hole
+    want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
+    names = ["sym", *full.served_features()]
+    rows = entry.asked[-1].sort_values("sym", ignore_index=True)
+    pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    h.thread = SimpleNamespace(is_alive=lambda: False)
+
+
+def test_a_hole_that_is_not_repaired_in_time_ends_the_day(world, harness):
+    first = _minute(LATE_START) + 1
+    h, stream, lf, _, _, day = _process(harness, frozenset(), first)
+    day.patience = 0.0
+    h.feed_to(first)
+    stream.handle(("dropped", h.now, h.now, "ConnectionError"))
+    h.now = lf._end(first) + 500 * MS
+    stream.handle(("mark", h.now))
+    with pytest.raises(ModelRefused) as exc:
+        day._hold()
+    assert exc.value.cause == "stream_gap_unrepaired" and lf.closed == first - 1
     h.thread = SimpleNamespace(is_alive=lambda: False)
