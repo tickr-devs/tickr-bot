@@ -499,6 +499,8 @@ class ModelConfig:
     live_wait_after_minute_seconds: str
     live_table_workers: int
     tick_enter_symbols: int
+    relay_max_waiting_bytes: int
+    relay_mark_seconds: Decimal
     entry_heads: tuple[str, ...]
     exit_head: str
     entry_level: str
@@ -1208,6 +1210,9 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         raise ConfigError("[model] live_table_workers must be at least 1")
     if model.tick_enter_symbols < 1:
         raise ConfigError("[model] tick_enter_symbols must be at least 1")
+    if model.relay_max_waiting_bytes < 1 or model.relay_mark_seconds <= 0:
+        raise ConfigError("[model] relay_max_waiting_bytes must be at least 1 and "
+                          "relay_mark_seconds above 0")
     check_model_levels(model)
     check_sizing(built["confidence_sizing"], built["risk"], model)
     parity: ParityConfig = built["parity"]

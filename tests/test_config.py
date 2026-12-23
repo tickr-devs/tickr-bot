@@ -305,6 +305,13 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
+def test_the_model_relay_needs_a_bound_and_a_pace(tmp_path, key):
+    text = re.sub(rf"(?m)^{key} = \S+", f"{key} = 0", BOT.read_text("utf-8"))
+    with pytest.raises(config.ConfigError, match=key):
+        config.load(_copy(tmp_path, text))
+
+
 @pytest.mark.parametrize(("key", "value"), [("entry_level", '"1.5"'),
                                           ("entry_stop_fraction", '"0"'), ("exit_head", '""')])
 def test_config_load_refuses_a_bad_model_level_or_head(tmp_path, key, value):
