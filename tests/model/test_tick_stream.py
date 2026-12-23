@@ -735,3 +735,36 @@ def test_settle_releases_what_is_done_and_keeps_what_came_later():
     with pytest.raises(ModelRefused) as exc:
         store.snapshot(T0 + 199)
     assert exc.value.cause == "tick_snapshot_settled"
+
+
+def test_a_row_handed_in_between_the_snapshot_and_its_settlement_stays_for_the_next_one():
+    """Its receipt is before the cutoff (it waited in a queue), but the conversion never saw it."""
+    store = ticks.TickStore(DAY)
+    store.add("trades", [_trade("A", 1, T0)], T0 + 90, ticks.STREAM)
+    store.snapshot(T0 + 100)
+    store.add("trades", [_trade("A", 2, T0 + 1), _trade("A", 1, T0, 11.0)], T0 + 95, ticks.STREAM)
+    assert store.settle({"A": T0 + 50}, T0 + 100) == 1
+    assert [(r[7], r[4]) for r in store.snapshot(T0 + 200).rows["trades"]] == [(1, 11.0), (2, 10.0)]
+
+
+@pytest.mark.parametrize(("seq", "repeated"), [
+    (3, True),    # of the last settled minute
+    (1, True),    # of a minute before it
+    (4, False),   # below the last minute's highest, never seen: a new event out of order
+    (9, False)])
+def test_a_settled_event_that_comes_again_with_a_later_time_refuses_its_symbol(
+        monkeypatch, seq, repeated):
+    monkeypatch.setattr(ticks.TickSnapshot, "_coverage", lambda *_: None)
+    store = ticks.TickStore(DAY)
+    minute = ticks.NS_PER_MINUTE
+    for k, rows in enumerate(([1, 2], [3, 5])):
+        store.add("trades", [_trade("A", s, T0 + k * minute + s) for s in rows],
+                  T0 + k * minute + 100, ticks.STREAM)
+        cutoff = T0 + (k + 1) * minute
+        store.snapshot(cutoff)
+        store.settle({"A": cutoff}, cutoff)
+    now = T0 + 2 * minute + 100
+    store.add("trades", [_trade("A", seq, now - 1)], now, ticks.STREAM)
+    assert store.snapshot(now - 1).repeated == frozenset()
+    store.subscribe(["A"], T0)
+    assert store.snapshot(now).refusal("A") == ("tick_conflict" if repeated else None)
