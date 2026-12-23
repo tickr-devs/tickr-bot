@@ -166,6 +166,21 @@ jobs:
             /app/ops/docker/compose.yaml | cmp - ops/docker/compose.yaml
           docker run --rm --pull never --network none --entrypoint cat tickr:ci \
             /app/ops/systemd/deploy-server.sh | cmp - ops/systemd/deploy-server.sh
+      # The model's libraries load and score in the image, and the API and the bot start without them.
+      - run: |
+          docker run --rm --pull never --network none --entrypoint python tickr:ci -c '
+          import sys
+          import tickr.cli, tickr.api.server
+          assert not {"numpy", "pandas", "lightgbm", "numba", "duckdb"} & set(sys.modules)
+          import duckdb, lightgbm, numba, numpy
+          x = numpy.arange(200.0).reshape(-1, 1)
+          booster = lightgbm.train({"objective": "binary", "verbose": -1},
+                                   lightgbm.Dataset(x, x[:, 0] > 99), 2)
+          assert booster.predict(x)[-1] > booster.predict(x)[0]
+          assert numba.njit(lambda a: a + 1)(1) == 2
+          assert duckdb.sql("select 1").fetchone() == (1,)
+          '
+          docker image ls tickr:ci
       # tickr-auth's own image (ops/auth/Dockerfile): built with the server's uid as
       # server-image.yml does, started the way the server runs it and checked to serve; its
       # compose file must refuse to run without each host variable.

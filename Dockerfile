@@ -4,9 +4,10 @@
 # data folder is a volume.
 FROM python:3.12-slim-bookworm
 
-# tzdata: the calendar converts to America/New_York with zoneinfo.
+# tzdata: the calendar converts to America/New_York with zoneinfo. libgomp1: LightGBM's library
+# links to it and its wheel does not carry it.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tzdata \
+    && apt-get install -y --no-install-recommends tzdata libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
 # The container user's uid must be able to read the env file (chmod 600 on the host). The
@@ -35,7 +36,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 COPY pyproject.toml ./
 COPY src ./src
-RUN pip install -e ".[webull]"
+# model: the trained model's libraries, loaded only by the model's own process and only while
+# [model] enabled is true (tickr.model.serve).
+RUN pip install -e ".[webull,model]"
 COPY config ./config
 COPY strategies ./strategies
 # The systemd unit templates render-systemd reads from <root>/ops/systemd and the deploy script:
