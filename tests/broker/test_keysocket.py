@@ -68,7 +68,8 @@ def ask(server, action: str, grant: str, **fields: object) -> dict:
 
 
 def test_a_key_is_checked_chosen_and_removed_through_the_socket(server, desk, state):
-    assert ask(server, "read", desk.grant("read")) == {"attempt": None}
+    assert ask(server, "read", desk.grant("read")) == {
+        "attempt": None, "generation": None, "pending": None}
     envelope = desk.seal()
     begun = ask(server, "create", desk.create(envelope), envelope=envelope)["attempt"]
     assert (begun["state"], begun["key_last4"], begun["choices"]) == ("pending", "8K2Q", [])
@@ -88,6 +89,34 @@ def test_a_key_is_checked_chosen_and_removed_through_the_socket(server, desk, st
     assert ask(server, "remove", remove) == {"removing": True}
     assert state.read().generation == 0
     assert server.lines == []
+
+
+def test_a_read_tells_what_a_lost_answer_said(server, desk):
+    def offered():
+        envelope = desk.seal()
+        ask(server, "create", desk.create(envelope), envelope=envelope)
+        server.worker.poll(NOW)
+        return ask(server, "read", desk.grant("read"))["attempt"]
+
+    def choose(attempt):
+        ask(server, "select", desk.grant("select", generation=None, attempt=attempt["id"]),
+            handle=attempt["choices"][0]["handle"])
+        return ask(server, "read", desk.grant("read"))
+
+    server.store.fails = True
+    kept = choose(offered())
+    assert (kept["attempt"]["state"], kept["generation"], kept["pending"]) \
+        == ("selected", None, None)  # not stored, so nothing changed
+    server.store.fails = False
+    stored = choose(offered())
+    assert (stored["attempt"]["state"], stored["generation"], stored["pending"]) \
+        == ("selected", 2, "connect")
+    assert server.worker.adopted(2)
+
+    for mode, generation in (("when_flat", 2), ("now", None)):
+        ask(server, "remove", desk.grant("remove", generation=2, mode=mode))
+        assert ask(server, "read", desk.grant("read")) == {
+            "attempt": None, "generation": generation, "pending": f"remove_{mode}"}
 
 
 def test_no_answer_holds_the_key_the_account_or_the_envelope(server, desk):
@@ -129,6 +158,18 @@ def test_a_request_of_another_shape_never_reaches_the_worker(server, desk, chang
     assert answer["refused"] == keysocket.BAD_REQUEST and server.lines == []
 
 
+@pytest.mark.parametrize("action,given,missing", [
+    ("read", {}, "grant"), ("read", {}, "action"), ("read", {}, "format"),
+    ("select", {}, "handle"), ("create", {}, "envelope"), ("remove", {}, "grant"),
+    ("select", {"handle": "h"}, "grant"), ("create", {"envelope": "e"}, "grant")])
+def test_a_request_that_lacks_a_field_never_reaches_the_worker(server, action, given, missing):
+    body = {"format": keysocket.REQUEST_FORMAT, "action": action, "grant": "g", **given}
+    body.pop(missing, None)
+    server._worker = None  # anything that reached it would be logged as failed
+    answer = json.loads(send(server, json.dumps(body).encode()))
+    assert answer["refused"] == keysocket.BAD_REQUEST and server.lines == []
+
+
 @pytest.mark.parametrize("body", [b"", b"[]", b"not json", b"{" * 8193])
 def test_text_that_is_no_request_is_refused(server, body):
     assert json.loads(send(server, body))["refused"] == keysocket.BAD_REQUEST
@@ -138,7 +179,7 @@ def test_an_unforeseen_failure_is_answered_and_logged_without_its_text(server, d
     def fail(*_args):
         raise RuntimeError(PAIR["app_secret"])
 
-    monkeypatch.setattr(server.worker, "latest", fail)
+    monkeypatch.setattr(server.worker, "read", fail)
     assert ask(server, "read", desk.grant("read")) == {"refused": keysocket.FAILED}
     assert server.lines == ["broker keys: read failed (RuntimeError)\n"]
 

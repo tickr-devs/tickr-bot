@@ -32,8 +32,9 @@ environment, and today's keys come from the bot's env file.
 
 The API reaches the worker only through a Unix socket (`broker/keysocket.py`) that answers no
 other account: one request, one answer. A refusal carries the worker's own words and nothing of
-the request. A lost answer is not asked for again, since the grant is spent; a read tells what
-came of it.
+the request. A lost answer is not asked for again, since the grant is spent. A read tells what
+came of it: a new key by its attempt, an account choice or a removal by the committed generation
+and the pending change, which it carries too.
 
 Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
 `remove_now` takes the key out of the key state in the same step: a position that is still open

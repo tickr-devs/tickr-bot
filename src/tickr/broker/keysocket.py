@@ -6,7 +6,9 @@ account; whoever that account is run by, a request does nothing without a broker
 One request per connection, a JSON object with `format`, `action`, `grant` and what the action
 needs (`FIELDS`). One answer:
 
-- create, read: {"format", "attempt"}: the attempt as the page may show it, null when none;
+- create: {"format", "attempt"}: the attempt as the page may show it;
+- read: {"format", "attempt", "generation", "pending"}: the latest attempt, the committed key's
+  generation and the change under way, each null when none;
 - select: {"format", "generation"}: the key's generation, pending until the bot runs it;
 - remove: {"format", "removing": true};
 - anything refused: {"format", "refused": cause}. A cause is plain words from the worker, never
@@ -14,7 +16,7 @@ needs (`FIELDS`). One answer:
   is logged.
 
 The API may lose an answer. It must not repeat the request: the grant is spent, and a read says
-what came of it.
+what came of it: a create by its attempt, a select or a remove by generation and pending.
 
 Not wired: no process runs this.
 """
@@ -95,8 +97,9 @@ class KeyServer(LocalServer[KeySocketRules]):
             case Action.CREATE:
                 return {"attempt": _shown(self._worker.create(grant, fields["envelope"], now))}
             case Action.READ:
-                view = self._worker.latest(grant, now)
-                return {"attempt": None if view is None else _shown(view)}
+                found = self._worker.read(grant, now)
+                return {"attempt": None if found.attempt is None else _shown(found.attempt),
+                        "generation": found.generation, "pending": found.pending}
             case Action.SELECT:
                 return {"generation": self._worker.select(grant, fields["handle"], now)}
             case Action.REMOVE:
