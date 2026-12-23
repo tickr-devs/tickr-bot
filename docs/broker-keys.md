@@ -127,7 +127,7 @@ settled.
 
 ## Not yet done
 
-The worker's account, container and secrets on the server, the bot's reports and its restart on a
-new key, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
-changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
-switched on, the whole path gets a security review of its own.
+The worker's container on the server, the bot's run writing its report and restarting on a new
+key, the broker grant in tickr-auth, the API's relay on the page's live socket, pending changes in
+`GET /broker`, and the page itself. Before any of it is switched on, the whole path gets a security
+review of its own.

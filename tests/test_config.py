@@ -314,6 +314,22 @@ def test_live_model_counts_must_be_at_least_one(tmp_path, key, value):
         config.load(_copy(tmp_path, text))
 
 
+@pytest.mark.parametrize(("key", "value"), [
+    *((key, "0") for key in (
+        "grant_max_lifetime_seconds", "answer_timeout_seconds", "socket_backlog",
+        "max_request_bytes", "loop_seconds", "approve_seconds", "choose_seconds", "handle_bytes",
+        "shown_digits", "report_max_age_seconds", "reader_uid")),
+    ("loop_seconds", "-5"), ("report_max_age_seconds", "5"),
+    *((key, '"run/keys"') for key in ("socket_dir", "store_dir", "handover_dir", "report_dir")),
+    ("data_key_variable", '""'), ("digest_key_variable", '"TICKR_KEYS_DATA_KEY"')])
+def test_values_the_credentials_worker_could_not_work_with_are_refused(tmp_path, key, value):
+    head, keys = BOT.read_text("utf-8").split("[broker_keys]\n", 1)
+    changed, count = re.subn(rf"(?m)^{key} = \S+", f"{key} = {value}", keys, count=1)
+    assert count == 1
+    with pytest.raises(config.ConfigError, match=rf"\[broker_keys\].*{key}"):
+        config.load(_copy(tmp_path, f"{head}[broker_keys]\n{changed}"))
+
+
 @pytest.mark.parametrize("key", ["relay_max_waiting_bytes", "relay_mark_seconds"])
 def test_the_model_relay_needs_a_bound_and_a_pace(tmp_path, key):
     text = re.sub(rf"(?m)^{key} = \S+", f"{key} = 0", BOT.read_text("utf-8"))

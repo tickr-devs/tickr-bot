@@ -7,7 +7,8 @@ under a generation of its own and names that generation in the key state. The ch
 pending, with entries closed, until a restarted bot has shown that it runs the new key. A
 removal goes the same way, to no key at all; only then are stored keys deleted.
 
-Not wired: no process runs this.
+`broker/keyprocess.py` runs it for an environment that names a `credential_state_file`; none
+does yet.
 """
 
 from __future__ import annotations

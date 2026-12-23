@@ -7,7 +7,8 @@ environment and the key generation the owner saw, so an envelope opens only for 
 made for. Sealing proves nothing about who sealed it (the public key is public): the worker opens
 an envelope only for a broker grant that names its digest (`api/brokergrant.py`).
 
-Not wired: no process holds a private key yet. No refusal carries any part of the content.
+`broker/keyprocess.py` holds the private key once it runs. No refusal carries any part of the
+content.
 """
 
 from __future__ import annotations

@@ -40,15 +40,19 @@ from tickr import version
 from tickr.api import signin
 from tickr.api.brokergrant import Rules
 from tickr.broker import keyreport
-from tickr.broker.enrollment import AttemptBook, Candidate, Validator
-from tickr.broker.keyentry import Opener, new_private_key
-from tickr.broker.keyhandover import Handover, Names
+from tickr.broker.enrollment import AttemptBook, Candidate, EnrollmentConfigError, Validator
+from tickr.broker.keyentry import EnvelopeRefused, Opener, new_private_key
+from tickr.broker.keyhandover import Handover, HandoverRefused, Names
 from tickr.broker.keysocket import KeyServer, KeySocketRules
 from tickr.broker.keystate import KeyState, KeyStateRefused
-from tickr.broker.keystore import KEY_BYTES, SealedKeyStore
+from tickr.broker.keystore import KEY_BYTES, KeyStoreRefused, SealedKeyStore
 from tickr.broker.keyworker import KeyWorker
 from tickr.config import Config, ConfigError, load
+from tickr.localsocket import LocalSocketError
 
+# What a command ends with in one line; each carries a plain cause and no secret.
+REFUSALS = (ConfigError, EnrollmentConfigError, EnvelopeRefused, HandoverRefused, KeyStateRefused,
+            KeyStoreRefused, LocalSocketError, signin.KeyFileError, OSError)
 DIGEST_KEY_BYTES = 32  # HMAC-SHA256 with a key as long as its output (RFC 2104)
 SECRET_FILE_MODE = 0o600
 STORE_FOLDER_MODE = 0o700  # `SealedKeyStore` refuses a wider one
@@ -211,9 +215,12 @@ def set_up(config: Config, environment: str) -> None:
     env = config.environments.get(environment)
     if env is None or not env.credential_state_file:
         raise ConfigError(f"[environments.{environment}] names no credential_state_file")
-    state = config.root / config.run.data_dir / env.credential_state_file
-    KeyState(state, environment).create()
-    (Path(config.broker_keys.store_dir) / environment).mkdir(mode=STORE_FOLDER_MODE)
+    # The folder first: a set-up that failed here made nothing and can be run again.
+    folder = Path(config.broker_keys.store_dir) / environment
+    folder.mkdir(mode=STORE_FOLDER_MODE, exist_ok=True)
+    if any(folder.iterdir()):
+        raise ConfigError(f"{environment} has stored keys already")
+    KeyState(config.root / config.run.data_dir / env.credential_state_file, environment).create()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -225,8 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("public-key")
     commands.add_parser("set-up").add_argument("environment")
     args = parser.parse_args(argv)
-    config = load(args.config)
     try:
+        config = load(args.config)
         if args.command == "new-keys":
             new_keys(config, args.out)
             print(f"wrote the worker's secrets to {args.out} (0600)")
@@ -237,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.environment}: no broker key is connected yet")
         else:
             _serve(config)
-    except (ConfigError, KeyStateRefused, OSError) as refused:
+    except REFUSALS as refused:
         print(f"broker keys: {refused}", file=sys.stderr)
         return 1
     return 0

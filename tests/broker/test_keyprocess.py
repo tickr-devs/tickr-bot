@@ -6,9 +6,11 @@ from __future__ import annotations
 import base64
 import json
 import os
+import signal
+import socket
 import threading
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -16,6 +18,7 @@ from cryptography.hazmat.primitives import serialization
 
 from tickr.broker import keyprocess, keyreport
 from tickr.broker.keyentry import Opener
+from tickr.broker.keysocket import ANSWER_FORMAT, REQUEST_FORMAT
 from tickr.broker.keystate import KeyState
 from tickr.config import ConfigError, load
 
@@ -86,6 +89,17 @@ def _enter(desk, site, generation=None):
     desk.round(NOW)
     view = desk._worker.read(site.grant("read"), NOW).attempt
     return _select(desk._worker, site, view, generation)
+
+
+def _ask(path: Path, action: str, grant: str) -> dict:
+    """One request as the API sends it, over the socket the worker opened."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(5)
+        conn.connect(str(path))
+        conn.sendall(json.dumps({"format": REQUEST_FORMAT, "action": action,
+                                 "grant": grant}).encode())
+        conn.shutdown(socket.SHUT_WR)
+        return json.loads(b"".join(iter(lambda: conn.recv(4096), b"")))
 
 
 def _sealed(config) -> list[str]:
@@ -182,14 +196,18 @@ def test_the_running_worker_answers_and_survives_a_failed_round(config, monkeypa
     rounds = []
 
     def round_(_now):
-        rounds.append(server.path.exists())
+        if rounds:
+            stop.set()  # before the request: a worker that does not answer must not run forever
+        rounds.append(None)
+        rounds[-1] = _ask(server.path, "read", site.grant("read", iat=now, exp=now + 60))
         if len(rounds) == 1:
             raise RuntimeError(PAIR["app_secret"])
-        stop.set()
 
+    site, now = Desk(), int(datetime.now(UTC).timestamp())
     monkeypatch.setattr(desk, "round", round_)
     keyprocess.run([(desk, server)], stop, 0, lines.append)
-    assert rounds == [True, True]
+    nothing = {"format": ANSWER_FORMAT, "attempt": None, "generation": None, "pending": None}
+    assert rounds == [nothing, nothing]
     assert lines == ["broker keys: a round failed (RuntimeError)\n"]
 
 
@@ -231,3 +249,75 @@ def test_a_set_up_environment_is_never_set_up_again(config, state):
     assert state.read() == before
     with pytest.raises(ConfigError, match="names no"):
         keyprocess.set_up(config, "other")
+
+
+def test_a_set_up_that_failed_can_be_run_again(config, state):
+    state_file = config.root / "data" / "keys.json"
+    state_file.unlink()
+    store = Path(config.broker_keys.store_dir)
+    (store / "paper").rmdir()
+    store.rmdir()
+    with pytest.raises(FileNotFoundError):
+        keyprocess.set_up(config, "paper")
+    assert not state_file.exists()
+    store.mkdir()
+    keyprocess.set_up(config, "paper")
+    assert state.read().generation == 0
+
+
+def test_a_lost_state_is_not_made_again_beside_stored_keys(config, desk, site):
+    _enter(desk, site)
+    (config.root / "data" / "keys.json").unlink()
+    with pytest.raises(ConfigError, match="stored keys already"):
+        keyprocess.set_up(config, "paper")
+
+
+@pytest.fixture
+def command(config, monkeypatch):
+    monkeypatch.setattr(keyprocess, "load", lambda _path: config)
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    return lambda *args: keyprocess.main(list(args))
+
+
+def test_serve_runs_every_desk_until_told_to_stop(config, command, monkeypatch):
+    ran = []
+    monkeypatch.setattr(keyprocess, "run", lambda desks, _stop, seconds: ran.append(
+        ([server.path.name for _, server in desks], seconds)))
+    assert command("serve") == 0
+    assert ran == [(["paper.sock"], config.broker_keys.loop_seconds)]
+
+
+def test_the_public_key_is_printed(command, capsys):
+    assert command("public-key") == 0
+    assert capsys.readouterr().out.strip() == OPENER.public_key()
+
+
+def _no_folder(config, _monkeypatch):
+    (Path(config.broker_keys.store_dir) / "paper").rmdir()
+
+
+def _no_socket(config, _monkeypatch):
+    (Path(config.broker_keys.socket_dir) / "paper.sock").write_text("not a socket")
+
+
+def _not_a_key(config, monkeypatch):
+    monkeypatch.setenv(config.broker_keys.private_key_variable, base64.b64encode(b"x").decode())
+
+
+def _bad_grant_key(config, _monkeypatch):
+    (config.root / "grant.pem").write_text("not a key")
+
+
+@pytest.mark.parametrize("broken", [_no_folder, _no_socket, _not_a_key, _bad_grant_key])
+def test_a_command_that_cannot_work_says_why_in_one_line(config, command, monkeypatch, capsys,
+                                                         broken):
+    broken(config, monkeypatch)
+    assert command("serve") == 1
+    said = capsys.readouterr().err
+    assert said.startswith("broker keys: ") and said.count("\n") == 1
+
+
+def test_an_unreadable_config_is_said_the_same_way(tmp_path, capsys):
+    (tmp_path / "bot.toml").write_text("[run]\n")
+    assert keyprocess.main(["--config", str(tmp_path / "bot.toml"), "public-key"]) == 1
+    assert capsys.readouterr().err.startswith("broker keys: missing sections")
