@@ -506,6 +506,11 @@ class ModelConfig:
     exit_level: str
     entry_stop_fraction: str
 
+    @property
+    def version(self) -> str:
+        """The version the model's decisions carry: both bundles' names."""
+        return f"{self.bundle}+{self.exit_bundle}"
+
 
 @dataclass(frozen=True)
 class SizingConfig:

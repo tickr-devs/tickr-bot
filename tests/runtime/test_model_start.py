@@ -19,8 +19,10 @@ from tickr.model import bundle, features
 from tickr.model.decide import STRATEGY
 from tickr.model.stream import SharedStream
 from tickr.runtime import service
+from tickr.runtime.alerts import AlertKind
 from tickr.runtime.massive_feed import IdleFeed
 from tickr.runtime.model_evaluation import SCORES_FAILED
+from tickr.runtime.watch import ALERT
 from tickr.store import Store
 
 ON = {"enabled = false\n# Folder of model bundles": "enabled = true\n# Folder of model bundles",
@@ -116,6 +118,8 @@ def test_the_model_decides_in_the_strategy_s_place(tmp_path, run):
     # Its first bars were at 04:00: a bot that starts at 11:00 has no scores that day.
     (row,) = store.journal(SCORES_FAILED)
     assert row.body == {"cause": "started_after_open"}
+    told = [r.body for r in store.journal(ALERT) if r.body["kind"] == AlertKind.STRATEGY_NOT_LOADED]
+    assert len(told) == 1 and "started_after_open" in told[0]["text"]
     store.close()
 
 

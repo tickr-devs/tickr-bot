@@ -12,6 +12,7 @@ import pytest
 
 from tickr.api import contract
 from tickr.api.contract import CommandKind, ContractError, StatusV1
+from tickr.strategy.base import MODEL_STRATEGY
 
 from .samples import T0, status
 from .schema_check import errors
@@ -255,13 +256,22 @@ def test_a_field_default_does_not_make_its_key_optional():
 STRATEGY_DECIDER = {"kind": "strategy", "name": "price-action-v1", "version": "1"}
 
 
-def test_decider_is_the_recorded_strategy_never_a_model():
-    """Every decision today is a strategy's: `decider` is built from the strategy identity next
-    to it when the document is encoded, and is null with it (a manual trade)."""
+def test_decider_is_the_recorded_strategy():
+    """`decider` is built from the strategy identity next to it when the document is encoded, and
+    is null with it (a manual trade)."""
     manual = replace(status().trades_today[0], strategy=None)
     raw = json.loads(contract.dumps(status(trades_today=(status().trades_today[0], manual))))
     assert raw["decider"] == STRATEGY_DECIDER
     assert [t["decider"] for t in raw["trades_today"]] == [STRATEGY_DECIDER, None]
+    assert errors(contract.json_schema(StatusV1), raw) == []
+
+
+def test_a_record_with_the_model_s_name_has_the_model_as_decider():
+    model = replace(status().strategy, name=MODEL_STRATEGY, version="in-1+out-2")
+    trade = replace(status().trades_today[0], strategy=model)
+    raw = json.loads(contract.dumps(status(strategy=model, trades_today=(trade,))))
+    want = {"kind": "model", "name": MODEL_STRATEGY, "version": "in-1+out-2"}
+    assert raw["decider"] == raw["trades_today"][0]["decider"] == want
     assert errors(contract.json_schema(StatusV1), raw) == []
 
 

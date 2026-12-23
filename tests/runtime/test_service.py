@@ -28,6 +28,7 @@ from tickr.lock import SingleInstanceLock
 from tickr.runtime import service, stopmarker
 from tickr.runtime.watchdog import BYTES_PER_MB
 from tickr.store import Store
+from tickr.strategy.base import MODEL_STRATEGY
 from tickr.types import OrderState
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -2001,6 +2002,21 @@ def test_with_both_extended_sessions_on_the_status_follows_the_window(tmp_path, 
         block = bot.service._ordinary_block()
         assert block is not None and (block.cause, block.params) == (
             "before_first_entry", {"time": "17:30"})
+
+
+@pytest.mark.parametrize("listed", [MODEL_STRATEGY, CFG.strategy.active])
+def test_while_the_model_decides_the_status_asks_for_its_listing_as_admission_does(tmp_path,
+                                                                                  listed):
+    from dataclasses import replace
+
+    bot = Bot(tmp_path, now=datetime(2026, 11, 16, 17, 0, tzinfo=NEW_YORK))
+    bot.service.config = replace(
+        CFG, session=replace(CFG.session, postmarket_enabled=True),
+        model=replace(CFG.model, enabled=True),
+        strategy=replace(CFG.strategy, extended_hours_strategies=(listed,)))
+    block = bot.service._ordinary_block()
+    assert (None if block is None else block.cause) == (
+        None if listed == MODEL_STRATEGY else "strategy_not_extended")
 
 
 def test_a_position_whose_stop_the_bot_watches_says_so(tmp_path):
