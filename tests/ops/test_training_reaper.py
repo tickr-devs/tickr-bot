@@ -577,7 +577,18 @@ def test_the_lifecycle_printer_only_reads(tmp_path):
             0,
             "ABORT RULE COVERS EVERY PILOT PREFIX: l1/search/ aborted after 7 day(s)",
         ),
+        "whole-models": (
+            whole,
+            0,
+            "Models/Entry/ aborted after 7 day(s); Models/Exit/ aborted after 7 day(s); "
+            "scripts/train2/ aborted after 7 day(s)",
+        ),
         "partial": (other, 0, "jobs/train/ NOT COVERED"),
+        "models": (
+            other,
+            0,
+            "Models/Entry/ NOT COVERED; Models/Exit/ NOT COVERED; scripts/train2/ NOT COVERED",
+        ),
         "denied": (denied, 2, "NOT READ"),
     }
     for name, (lc, rc, want) in cases.items():
