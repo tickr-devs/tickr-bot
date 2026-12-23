@@ -30,6 +30,11 @@ environment, and today's keys come from the bot's env file.
    store. The change ends once a restarted bot reads the chosen account with the new key; every
    other stored key is deleted just before that.
 
+The API reaches the worker only through a Unix socket (`broker/keysocket.py`) that answers no
+other account: one request, one answer. A refusal carries the worker's own words and nothing of
+the request. A lost answer is not asked for again, since the grant is spent; a read tells what
+came of it.
+
 Removing the key takes a grant of its own, for one of two ways. Both close entries at once.
 `remove_now` takes the key out of the key state in the same step: a position that is still open
 keeps only the stops already at the broker. `remove_when_flat` waits until the broker shows no
@@ -88,6 +93,6 @@ settled.
 
 ## Not yet done
 
-The worker process and its socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
+The worker process that runs the socket, its private key and data key on the server, the broker grant in tickr-auth, the API's relay on the page's live socket, pending
 changes in `GET /broker`, the restart that applies a key, and the page itself. Before any of it is
 switched on, the whole path gets a security review of its own.
