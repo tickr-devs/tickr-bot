@@ -106,7 +106,7 @@ def test_the_watchdog_ends_cleanly_on_another_key(cfg, config_path, handover, mo
     _give(handover, 2)
     _, lines = run_weekend_watchdog(config_path, monkeypatch, capsys,
                                     on_sleep=lambda _now: _give(handover, 3))
-    assert lines[-1]["record"] == watchdog.KEY_MOVED
+    assert _stopped(lines) == [watchdog.KEY_MOVED]
     assert not run_marker(cfg).exists()
     assert "'s'" not in json.dumps(lines)
     # Started again it holds the new key: it stays, and reports nothing.
