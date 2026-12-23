@@ -43,10 +43,8 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
-from tickr.broker.base import BrokerError
 from tickr.calendar import NEW_YORK, CalendarRefused, MarketDay, SessionCalendar
 from tickr.config import Config
-from tickr.data.base import MarketData, MarketDataError
 from tickr.engine.core import Engine
 from tickr.model.decide import ModelDecider, Score
 from tickr.observers.runner import ObserverFeed
@@ -60,8 +58,7 @@ from tickr.runtime.evaluation import (
 )
 from tickr.runtime.market import StreamInbox
 from tickr.runtime.protection import busy
-from tickr.strategy.base import PositionView, SizingLimits, Verdict
-from tickr.types import Bar
+from tickr.strategy.base import PositionView, SizingLimits
 
 M1 = timedelta(minutes=1)
 MODEL_CROSSING = "model-crossing"
@@ -119,14 +116,13 @@ class ModelCandidates(CandidateSource, Protocol):
 class ModelEvaluator:
     """See the module docstring. `decider` makes the decider of one trading day."""
 
-    def __init__(self, engine: Engine, config: Config, source: MarketData, *,
+    def __init__(self, engine: Engine, config: Config, *,
                  scores: ScoreSource, decider: Callable[[], ModelDecider], desk: EntryDesk,
                  inbox: StreamInbox, calendar: SessionCalendar,
                  now: Callable[[], datetime],
                  alert: Callable[[str], None] = lambda text: None) -> None:
         self.engine = engine
         self.config = config
-        self.source = source
         self.scores = scores
         self.desk = desk
         self.inbox = inbox
@@ -254,7 +250,7 @@ class ModelEvaluator:
         """One symbol's decision, recorded when it is a held one or a crossing; True when it
         went to the desk."""
         assert self._decider is not None and self._day is not None
-        quote, previous = self.inbox.latest_and_previous(score.symbol)
+        quote = self.inbox.latest(score.symbol)
         crossed = score.symbol in self._decider.crossed
         decision = self._decider.decide(score, quote, position,
                                         SizingLimits.of(self.desk.in_force.risk), budget)
@@ -270,17 +266,5 @@ class ModelEvaluator:
         if late:
             self.desk.record_late(decision, bar_start=minute.bar_start, now=self.now())
             return False
-        last = (self._last_bar(score.symbol, minute.bar_start)
-                if decision.verdict is Verdict.ENTER else None)
-        self.desk.on_decision(decision, bar_start=minute.bar_start, quote=quote, now=self.now(),
-                              last_bar=last, previous_quote=previous)
+        self.desk.on_decision(decision, bar_start=minute.bar_start, quote=quote, now=self.now())
         return True
-
-    def _last_bar(self, symbol: str, bar_start: datetime) -> Bar | None:
-        """The decision's own minute bar, the price collar's reference; None (the collar then
-        refuses the entry) when it cannot be read."""
-        try:
-            read = self.source.session_bars([symbol], bar_start, bar_start + M1, {})[symbol]
-        except (MarketDataError, BrokerError):
-            return None
-        return read.bars[-1] if read.bars else None

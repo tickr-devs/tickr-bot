@@ -8,8 +8,9 @@ the trading loop's. This module is what lies between the two:
 - `FrameRelay`, in the bot, is the stream's tap: each frame goes on as the text Massive sent, with
   the bot's receipt time, first in first out, by a sender thread. The stream's own threads only
   append to its queue. When more than `[model] relay_max_waiting_bytes` waits (the other side
-  reads slower than Massive sends), or the pipe breaks, the relay fails for the run with one cause
-  (`failed`), forgets what waits and detaches from the stream: the bot goes on without the model.
+  reads slower than Massive sends), the pipe breaks or the stream itself ends, the relay fails
+  for the run with one cause (`failed`), forgets what waits and detaches from the stream: the bot
+  goes on without the model.
 - Every `[model] relay_mark_seconds` a MARK follows the frames: everything the bot had received up
   to that receipt time has been sent before it. So "the model has all that had arrived by T" is a
   mark at or after T, never a guess from the clock.
@@ -47,6 +48,7 @@ from tickr.model.ticks import CHANNELS, KINDS, MARKET, STREAM, stream_row
 
 FEED_BEHIND = "feed_behind"  # why a relay failed: the other side reads too slowly
 PIPE_CLOSED = "pipe_closed"  # why a relay failed: the other side is gone
+SEND_FAILED = "send_failed"  # why a relay failed: a message could not be sent at all
 FRAME, ACKED, DROPPED, MARK = "frame", "acked", "dropped", "mark"
 
 log = logging.getLogger(__name__)
@@ -83,10 +85,12 @@ class FrameRelay:
         self._put(message)
 
     def stop(self, timeout_seconds: float) -> None:
-        """Detach from the stream and end the sender; what still waits is not sent."""
+        """Detach from the stream and end the sender; what still waits is not sent. The detach
+        does not wait for a send that is blocked."""
         with self._cond:
             self._stopped = True
             self._cond.notify_all()
+        self.stream.detach_tap(self)
         self._thread.join(timeout_seconds)
 
     # --- the stream's side (StreamTap) ------------------------------------------------------
@@ -99,6 +103,11 @@ class FrameRelay:
 
     def dropped(self, down_ns: int, mono_ns: int, cause: str) -> None:
         self._put((DROPPED, down_ns, mono_ns, cause))
+
+    def ended(self, cause: str) -> None:
+        with self._cond:
+            self._fail(cause)
+            self._cond.notify_all()
 
     def _put(self, item: tuple[Any, ...], size: int = 0) -> None:
         with self._cond:
@@ -113,9 +122,15 @@ class FrameRelay:
             self._cond.notify_all()
 
     def _fail(self, cause: str) -> None:
-        """Called with the condition held. The sender thread then detaches the tap: the caller
-        here may be the stream's own thread."""
+        """Called with the condition held. The detach has a thread of its own: the caller may be
+        the stream's, holding its lock, and the sender may be blocked in a send for good."""
+        if self.failed is not None:
+            return
         self.failed = cause
+        log.error("model relay: %s, %d bytes waited at most (bound %d); the model's process gets "
+                  "nothing more in this run", cause, self.max_waiting, self.max_bytes)
+        threading.Thread(target=self.stream.detach_tap, args=(self,), name="model-relay-detach",
+                         daemon=True).start()
         self._items.clear()
         self._waiting = 0
 
@@ -139,18 +154,16 @@ class FrameRelay:
                 if self.mono() >= due:
                     # queued behind the frames it speaks of: the router handed them before it
                     # counted them handled
-                    self._put((MARK, self.stream.router.handled_until(self.stream.clock())))
+                    until = self.stream.routed_until()
+                    if until is not None:
+                        self._put((MARK, until))
                     due = self.mono() + self.mark_ns
-        except (OSError, ValueError) as exc:  # the pipe is broken, or closed on this side
+        except Exception as exc:  # noqa: BLE001 - whatever ends the sender ends the relay
+            # OSError: the pipe is broken; ValueError: it is closed on this side
+            broken = isinstance(exc, OSError | ValueError)
+            log.error("model relay: a send failed (%s)", type(exc).__name__)
             with self._cond:
-                self._fail(PIPE_CLOSED)
-            log.error("model relay: the pipe to the model's process broke (%s)",
-                      type(exc).__name__)
-        finally:
-            if self.failed == FEED_BEHIND:
-                log.error("model relay: more than %d bytes waited for the model's process; it "
-                          "gets nothing more in this run", self.max_bytes)
-            self.stream.detach_tap(self)
+                self._fail(PIPE_CLOSED if broken else SEND_FAILED)
 
 
 class RelayedStream:

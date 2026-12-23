@@ -1114,7 +1114,7 @@ def _run(path: Path) -> int:
                     if calendar is not None:
                         from tickr.runtime.model_start import model_evaluator
                         evaluator, model = model_evaluator(
-                            cfg, engine, source, inbox, calendar, feed.stream,
+                            cfg, engine, inbox, calendar, feed.stream,
                             last_broker_read_at=lambda: bot.last_broker_read_at, now=NOW,
                             alert=lambda text: watch.alert(AlertKind.STRATEGY_NOT_LOADED, text))
                         strategy = dataclasses.replace(
