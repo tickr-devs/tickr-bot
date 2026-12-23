@@ -429,6 +429,15 @@ def test_settings_decider_is_the_active_strategy_the_bot_reports():
     assert shown.decider_cause is None
 
 
+def test_settings_decider_is_the_model_while_it_is_on():
+    cfg = config.load(ROOT / "config" / "bot.toml")
+    cfg = replace(cfg, model=replace(cfg.model, enabled=True, bundle="in-1", exit_bundle="out-2"))
+    bot = strategy_id(cfg)
+    assert shown_settings(cfg).decider == contract.DeciderV1(contract.DeciderKind.MODEL, bot.name,
+                                                             bot.version)
+    assert bot.version == "in-1+out-2"
+
+
 def test_schema_endpoint(api):
     server, _ = api
     body = doc(request(server, "GET", "/schema")[1])

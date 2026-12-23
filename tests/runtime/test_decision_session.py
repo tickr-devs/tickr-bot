@@ -6,10 +6,13 @@ from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
+import pytest
+
 from tickr import config
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.data.base import ScreenerSession
 from tickr.runtime.screeners import decision_session
+from tickr.strategy.base import MODEL_STRATEGY
 
 ROOT = Path(__file__).resolve().parents[2]
 CFG = config.load(ROOT / "config" / "bot.toml")
@@ -34,6 +37,15 @@ def test_a_strategy_not_listed_for_extended_hours_decides_in_the_regular_session
     assert decision_session(MONDAY, at(5, 0), unlisted) is None
     assert decision_session(MONDAY, at(17, 0), unlisted) is None
     assert decision_session(MONDAY, at(10, 0), unlisted) == (ScreenerSession.REGULAR, at(9, 30))
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_while_the_model_decides_its_own_listing_counts(listed):
+    names = (MODEL_STRATEGY,) if listed else (CFG.strategy.active,)
+    on = replace(CFG, model=replace(CFG.model, enabled=True),
+                 strategy=replace(CFG.strategy, extended_hours_strategies=names))
+    assert decision_session(MONDAY, at(5, 0), on) == (
+        (ScreenerSession.PRE, at(4, 0)) if listed else None)
 
 
 def test_a_disabled_window_is_never_decided_in():
