@@ -37,9 +37,8 @@ def day(tmp_path_factory):
     rows = rows.reset_index(drop=True)
     (root / DAY[:4]).mkdir()
     path = root / DAY[:4] / f"{DAY}.parquet"
-    con.register("changed", rows)
-    con.execute(f"COPY (SELECT * FROM changed) TO '{path}' (FORMAT parquet)")
     con.close()
+    inputs.write_ticks(rows, path)
     code = full.live_context(inputs.market_day(DAY)).code
     want = pd.DataFrame([(s, m) for m in range(LAST + 1) for s in SYMBOLS], columns=["sym", "m"])
     code.tk.Tick(str(root)).add(want, DAY)
@@ -51,8 +50,10 @@ def equal(day, tail, minute, symbols=SYMBOLS):
     code, _, want = day
     want = want[(want.m == minute) & want.sym.isin(symbols)].set_index("sym").loc[symbols]
     got = tail.values(symbols)
-    assert set(got) == {*code.tk.TKCOLS, *code.tk2.TK2COLS}
+    assert set(got) == {*code.tk.TKCOLS, *code.tk2.TK2COLS, "q_age"}
     for c, values in got.items():
+        if c == "q_age":
+            continue  # the last test
         if symbols != SYMBOLS and c.startswith("kr_"):
             continue  # places among other symbols than the whole table's
         assert values.dtype == np.float32
@@ -132,3 +133,27 @@ def test_the_replacement_is_checked():
     for changed in (code + "\n", code.replace("np.float32)", "np.float16)")):
         with pytest.raises(ModelRefused, match="table_code_replacement"):
             tick_windows.window_text(changed)
+
+
+def test_a_held_row_is_placed_among_the_candidates_and_itself(day, tmp_path):
+    """The training's own text with the held rows (`features.held`) on the whole day: the same
+    values, and `q_age` as `l1top.age` finds it on the day's quote minutes."""
+    code, rows, _ = day
+    cand = np.array([True, True, False, True, False, True])
+    want = pd.DataFrame([(s, m, int(c)) for m in range(LAST + 1)
+                         for s, c in zip(SYMBOLS, cand, strict=True)], columns=["sym", "m", "cand"])
+    table = inputs.write_ticks(rows, tmp_path / "day.parquet")
+    inputs.held_ticks(want, table, tmp_path / "days", DAY, code)
+    tail = tick_windows.windows(code, ENTER)
+    ages = set()
+    for m, after in ((3, None), (60, 3), (LAST, 60)):
+        tail.add(rows[rows.m <= MINUTE_ZERO + m] if after is None else between(rows, after, m), m,
+                 SYMBOLS if after is None else ())
+        got = tail.values(SYMBOLS, cand)
+        now = want[want.m == m]
+        for c in got:
+            np.testing.assert_array_equal(got[c], now[c].to_numpy(), err_msg=f"{c} at {m}")
+        ages |= set(got["q_age"])
+    assert max(ages) > 20  # DDD, without a quote since minute 19
+    nothing = tail.values(["DDD"], np.array([False]))
+    assert all(np.isnan(v).all() for c, v in nothing.items() if c.startswith("kr_"))

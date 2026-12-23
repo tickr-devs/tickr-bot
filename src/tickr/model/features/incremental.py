@@ -45,6 +45,11 @@ refuse first) and consumes the minutes after the last one. When a bar of a consu
 added, removed or changed since (the row count and a sum of row hashes of those minutes
 differ), the market part consumes the whole day again from 04:00 (`rebuilds`), so the rows are
 always those of the bars handed in.
+THE HELD ROWS (`held` of a close): a symbol the caller holds that has no candidate row at the
+minute but had one earlier today gets the training's later row (`tickr.model.features.held`) from
+the table code that makes them, run in chunks on those symbols' own days like part 2, its market
+columns from part 1 and never a candidate, whatever the lists of its small chunk say. They
+stay apart from the cohort (`DayTable.held`): no other row's value knows them.
 Minute index m counts from 04:00 New York, as in the training.
 """
 
@@ -146,6 +151,7 @@ class Market:
         self.hj = np.zeros((len(state.hist), n), np.int64)
         self.nh = np.zeros(n)
         self.out: dict[str, Any] = {}
+        self.ever = np.zeros(n, np.bool_)  # had a candidate row today
 
     def _grow(self, names: Any) -> None:
         import numpy as np
@@ -167,6 +173,7 @@ class Market:
                                              (self.p, self.hi, self.lo, self.rc))
         self.cv, self.dv, self.nin = (moved(a, 0.0) for a in (self.cv, self.dv, self.nin))
         self.post, self.flag = moved(self.post, False), moved(self.flag, False)
+        self.ever = moved(self.ever, False)
         self.pc, self.hj = moved(self.pc, nan), moved(self.hj, -1)
         self.tick = tick
         new = np.array(sorted(new), dtype=object)
@@ -232,6 +239,7 @@ class Market:
                 self.flag[s] |= ok
         self.minute = minute
         self.out = {"has": has, "inl": inl, "in2": in2}
+        self.ever[self.cohort()] = True
         if want:
             self._places(chg)
 
@@ -278,6 +286,17 @@ class Market:
                 return np.where(self.flag[s] & self.out["has"])[0]
         return np.zeros(0, np.int64)
 
+    def later(self, symbols: Sequence[str]) -> Any:
+        """Indices of the tickers of `symbols` with a held row at the last minute: a candidate
+        row earlier today, none now, and the day's last flatten ahead."""
+        import numpy as np
+
+        if self.minute >= self.w.SESS[-1][2]:
+            return np.zeros(0, np.int64)
+        now = set(self.cohort().tolist())
+        at = sorted(self.where[s] for s in set(symbols) if s in self.where)
+        return np.array([i for i in at if self.ever[i] and i not in now], dtype=np.int64)
+
 
 def chunk_state(state: base.DayState, names: Any) -> base.DayState:
     """The part of `state` that day2 reads for the tickers `names` (sorted): their previous
@@ -298,10 +317,11 @@ def chunk_state(state: base.DayState, names: Any) -> base.DayState:
 
 
 def chunk_rows(ctx: full.LiveContext, minute: int, frame: Any, state: base.DayState,
-               types: set[str] | None, want: Any) -> Any:
+               types: set[str] | None, want: Any, held_rows: bool = False) -> Any:
     """The context's day2 on one chunk's bars: the rows of `minute` of the tickers `want`, in
-    their order, or None when one of them has no row."""
-    t = ctx.table(frame, state, types)
+    their order, or None when one of them has no row. `held_rows`: by the table code that also
+    gives the rows after a candidate minute."""
+    t = ctx.table(frame, state, types, held_rows)
     if t is None:
         return None
     t = t.loc[t.m == minute]
@@ -333,6 +353,7 @@ class DayTable:
         self.last = -1  # the last minute asked for
         self.rebuilds = 0  # how often a changed consumed bar made the market part start again
         self.seconds: dict[str, float] = {}  # wall time of the last close: market / table part
+        self.held: Any = None  # the held rows of the last close (module text), None = none
         self.kind: str | None = None  # the bar source of the day: "frame" (rows) or "tape"
         self._reset()
 
@@ -355,10 +376,12 @@ class DayTable:
         h = pd.util.hash_pandas_object(frame[list(HASHED)], index=False).to_numpy(np.uint64)
         return int(h.sum(dtype=np.uint64))
 
-    def rows(self, rows: Any, minute: int, cutoff: Any, chunk: int | None = None) -> Any:
+    def rows(self, rows: Any, minute: int, cutoff: Any, chunk: int | None = None,
+             held: Sequence[str] = ()) -> Any:
         """The table code's rows of `minute` (as `LiveContext.table_rows`) from the day's bars
         received by `cutoff` (the minute's bounds first, see `LiveContext.received_bars`); bars
         after `minute` refuse. `chunk`: tickers per pinned call (default and most TOPN).
+        `held`: the symbols whose held rows this close puts in `self.held`.
         A bar of a consumed minute that was added, removed or changed since (a late or
         corrected bar) makes the market part consume the day again from 04:00 (`rebuilds`):
         the rows stay those of the bars handed in, as with the whole-day call."""
@@ -397,12 +420,12 @@ class DayTable:
         self.digest = (self.digest + self._hash(new)) % (1 << 64)
         self.closed = self.last = minute
         t1 = time.perf_counter()
-        table = self._table(minute, chunk or w.TOPN)
+        table = self._table(minute, chunk or w.TOPN, held)
         self.seconds = {"market": t1 - t0, "table": time.perf_counter() - t1}
         return table
 
     def rows_tape(self, tape: BarTape, minute: int, cutoff: Any,
-                  chunk: int | None = None) -> Any:
+                  chunk: int | None = None, held: Sequence[str] = ()) -> Any:
         """`rows` read from the bot's bar tape instead of a frame of the whole day: the market
         part takes only the minutes after the last close, and each chunk of the ticker part its
         own tickers' day. Nothing of the day's bars is kept here. Every bar on the tape counts
@@ -445,7 +468,7 @@ class DayTable:
             got = tape.feature_read(self.day, 0, end, list(dict.fromkeys([*want, *w.ETF])))[0]
             return base.bars_frame(tape_frame(got), self.day, w.NM)
 
-        table = self._table(minute, chunk or w.TOPN, fetch)
+        table = self._table(minute, chunk or w.TOPN, held, fetch)
         _, after, again = tape.feature_read(self.day, end, end, [])
         if (after, again) != (self.count, self.digest):
             self._reset()
@@ -471,16 +494,17 @@ class DayTable:
             self._reset()
             raise
 
-    def _table(self, minute: int, chunk: int,
+    def _table(self, minute: int, chunk: int, held: Sequence[str],
                fetch: Callable[[Sequence[str]], Any] | None = None) -> Any:
-        """The ticker part of `minute`. `fetch(tickers)`: their bars of the day so far with the
-        two ETFs (bars_frame rows); None = from the consumed frames."""
+        """The ticker part of `minute`, and the held rows of `held`. `fetch(tickers)`: their bars
+        of the day so far with the two ETFs (bars_frame rows); None = from the consumed frames."""
         import numpy as np
         import pandas as pd
 
         mk, w = self.market, self.market.w
-        ci = mk.cohort()
-        if not len(ci):
+        ci, later = mk.cohort(), mk.later(held)
+        self.held = None
+        if not len(ci) and not len(later):
             return None
         names = mk.tick[ci]
         size = min(chunk, w.TOPN) - len(w.ETF)
@@ -494,12 +518,20 @@ class DayTable:
             def fetch(want: Sequence[str]) -> Any:
                 return day[np.isin(codes, [self.code[t] for t in want] + etf)]
 
+        def job(want: Any) -> tuple[Any, ...]:
+            every = np.array(sorted(set(want) | set(w.ETF)), dtype=object)
+            return minute, fetch(want), chunk_state(self.state, every), self.types, want
+
+        if len(later):
+            parts = [chunk_rows(self.context, *job(mk.tick[later[k:k + size]]), held_rows=True)
+                     for k in range(0, len(later), size)]
+            # who is a candidate is the market part's to say: a chunk lists all of its tickers
+            self.held = self._marketed(parts, minute, later).assign(cand=np.int8(0))
+        if not len(ci):
+            return None
         jobs = []
         for k in range(0, len(names), size):
-            want = names[k:k + size]
-            sub = fetch(want)
-            every = np.array(sorted(set(want) | set(w.ETF)), dtype=object)
-            jobs.append((minute, sub, chunk_state(self.state, every), self.types, want))
+            jobs.append(job(names[k:k + size]))
         if self.workers > 1 and len(jobs) > 1:
             if self.pool is None:
                 import multiprocessing
@@ -515,7 +547,16 @@ class DayTable:
                 if isinstance(p, tuple):
                     raise ModelRefused(*p)
         else:
-            parts = [chunk_rows(self.context, *job) for job in jobs]
+            parts = [chunk_rows(self.context, *given) for given in jobs]
+        return self._marketed(parts, minute, ci)
+
+    def _marketed(self, parts: list[Any], minute: int, ci: Any) -> Any:
+        """The chunks' rows of the tickers at `ci` with the market part's columns."""
+        import numpy as np
+        import pandas as pd
+
+        mk = self.market
+        names = mk.tick[ci]
         if any(p is None for p in parts):
             raise ModelRefused("incremental_row_missing", f"minute {minute}")
         t = pd.concat(parts, ignore_index=True)

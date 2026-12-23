@@ -19,7 +19,7 @@ from tickr import config, settings_version
 from tickr.model import bundle as B
 from tickr.model import features
 from tickr.model.errors import ModelRefused
-from tickr.model.features import full
+from tickr.model.features import full, held
 
 ROOT = Path(__file__).resolve().parents[2]
 NAME, VERSION = "l1", "2026-12-01a"
@@ -375,3 +375,25 @@ def test_a_configured_bundle_with_a_tick_feature_needs_the_marker(tmp_path, rows
         assert B.open_configured(named(key, True), key).identity == folder.name
     with pytest.raises(ModelRefused, match="exit_bundle"):
         B.open_configured(named(B.ENTRY_BUNDLE, True), B.EXIT_BUNDLE)
+
+
+def test_a_held_row_feature_needs_the_code_that_makes_the_held_rows(tmp_path, rows):
+    """An age of the held rows is only in the training's tables with held rows; that code also
+    serves a bundle that reads none of them (the entry of the same training)."""
+    names = [*FEATURES, *held.HELD_FEATURES]
+    folder = write_bundle(tmp_path, rows.assign(**dict.fromkeys(held.HELD_FEATURES, 0.0)),
+                          names=names)
+    rewrite(folder, feature_code={**features.PINS, **full.tick_digests()})
+    assert refused(folder) == "feature_code_differs"
+    rewrite(folder, feature_code={**full.tick_digests(), **held.held_digests()})
+    assert B.open_bundle(folder).features == tuple(names)
+    assert B.open_bundle(folder).held_rows
+
+    entry = write_bundle(tmp_path / "entry", rows.assign(k_fl5=0.0), names=[*FEATURES, "k_fl5"])
+    rewrite(entry, feature_code={**full.tick_digests(), **held.held_digests()})
+    assert B.open_bundle(entry).features == (*FEATURES, "k_fl5")
+    plain = write_bundle(tmp_path / "plain", rows)
+    assert not B.open_bundle(plain).held_rows
+    without = {k: v for k, v in held.held_digests().items() if k != "wm2tk_l1.py"}
+    rewrite(plain, feature_code=without)
+    assert B.open_bundle(plain).features == tuple(FEATURES)

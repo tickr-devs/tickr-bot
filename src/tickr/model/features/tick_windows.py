@@ -18,9 +18,10 @@ training's.
 - `add(rows, minute, entering)` takes the converter's rows of the minutes since the last call
   for the symbols held, and the whole day so far of the symbols entering now (the converter's
   rows, `tickr.model.features.ticks`; a minute before 04:00 is left out, as the pinned read does).
-- `values(symbols)` gives the features of the last minute added for exactly these symbols. The
-  ranks (kr_*) are places among them: they are ranked here as the pinned line ranks them, from
-  the values before their float32 cast.
+- `values(symbols, cand)` gives the features of the last minute added for exactly these symbols,
+  and `q_age` (`tickr.model.features.held`). The ranks (kr_*) are places among the candidates of
+  them, a held row's among the candidates and itself: they are ranked here by the training's own
+  `l1top.place`, from the values before their float32 cast.
 """
 
 from __future__ import annotations
@@ -116,10 +117,12 @@ class TickWindows:
     l1tk2, both of the day's live context. `enter_symbols`: how many entering symbols one run of
     the pinned code takes (`[model] tick_enter_symbols`; no value depends on it)."""
 
-    def __init__(self, tick: Any, tk2: Any, enter_symbols: int) -> None:
-        self.tick, self.tk2, self.enter_symbols = tick, tk2, enter_symbols
+    def __init__(self, tick: Any, tk2: Any, place: Any, enter_symbols: int) -> None:
+        self.tick, self.tk2, self.place, self.enter_symbols = tick, tk2, place, enter_symbols
         self.columns = ["sym", "m", *sorted({*tick.RAW, *tk2.RAW})]
         self.minute = -1  # the last table minute added
+        # symbol -> its latest table minute with a quote record (negative before 04:00)
+        self.quoted: dict[str, int] = {}
         self.symbols: list[str] = []  # sorted, as the pinned code orders its arrays
         self.rows: Any = None  # the converter's rows of the last SPAN minutes
         self.running: list[Any] = []
@@ -147,6 +150,8 @@ class TickWindows:
         if minute <= self.minute:
             raise ModelRefused("minute_order", f"{minute} after {self.minute}")
         joining = sorted(set(entering))
+        quotes = rows[rows.qn > 0]
+        quoted = quotes.groupby(quotes.sym.astype(str)).m.max() - self.tick.M0
         rows = rows[rows.m >= self.tick.M0][self.columns]
         rows = rows.assign(sym=rows.sym.astype(str), m=rows.m.astype("int64") - self.tick.M0)
         new = rows.sym.isin(joining)
@@ -179,6 +184,7 @@ class TickWindows:
             parts.append((names, *self._run(rows[rows.sym.isin(names)], names, 0, minute,
                                             None, 0)))
         self._merge(parts)
+        self.quoted.update({str(s): int(m) for s, m in quoted.items()})
         self.rows = pd.concat(kept, ignore_index=True)
         self.minute = minute
 
@@ -195,23 +201,25 @@ class TickWindows:
         self.running = [np.concatenate(arrays)[order]
                         for arrays in zip(*(running for _, _, running in parts), strict=True)]
 
-    def values(self, symbols: Sequence[str]) -> dict[str, Any]:
-        """Feature -> one float32 value per symbol, in the order given."""
+    def values(self, symbols: Sequence[str], cand: Any = None) -> dict[str, Any]:
+        """Feature -> one float32 value per symbol, in the order given. `cand`: a mask of the
+        candidates among them (None: all are)."""
         import numpy as np
-        import pandas as pd
 
         absent = sorted(set(symbols) - set(self.symbols))
         if absent:
             raise ModelRefused("tick_symbol_not_entered", ", ".join(absent))
         got = self.out.set_index("sym").loc[list(symbols)]
         out = {c: got[c].to_numpy(np.float64) for c in self.tick.TKCOLS}
+        one = np.zeros(len(symbols), np.int64)  # all of one minute
         for c in self.tick.RANKED:
-            out["kr" + c[1:]] = pd.Series(out[c]).rank(pct=True).values
+            out["kr" + c[1:]] = self.place(out[c], one, one == 0 if cand is None else cand)
         now = self.rows[self.rows.m == self.minute].set_index("sym").reindex(list(symbols))
         out.update(self.tk2.values({c: now[c].to_numpy(np.float64) for c in self.tk2.RAW}))
+        out["q_age"] = np.array([self.minute - self.quoted.get(s, np.nan) for s in symbols])
         return {c: v.astype(np.float32) for c, v in out.items()}
 
 
 def windows(code: SimpleNamespace, enter_symbols: int) -> TickWindows:
     """A fresh day of the live context's code (`tickr.model.features.full.LiveContext.code`)."""
-    return TickWindows(code.tk_tail, code.tk2, enter_symbols)
+    return TickWindows(code.tk_tail, code.tk2, code.place, enter_symbols)

@@ -908,12 +908,14 @@ def test_the_served_groups_refuse_a_minute_or_a_symbol_the_tick_tail_does_not_ho
     no_ticks = pd.DataFrame({c: pd.Series(dtype=object if c == "sym" else float)
                              for c in tail.columns})
     tail.add(no_ticks, LIVE_MINUTE, t.sym)
-    names = ["sym", *full.served_features()]
-    got = ctx.assemble_ticks(t, LIVE_MINUTE, tail)
+    names = ["sym", *full.scored_features()]
+    got, later = ctx.assemble_ticks(t, LIVE_MINUTE, tail)
+    assert later.empty and list(later.columns) == names
+    assert (got.has_bar == 1).all() and (got.bar_age == 0).all() and got.q_age.isna().all()
     assert list(got.columns) == names and list(got.sym) == list(t.sym)
     for none in (None, t.iloc[:0]):
-        empty = ctx.assemble_ticks(none, LIVE_MINUTE, tail)
-        assert empty.empty and list(empty.columns) == names
+        for empty in ctx.assemble_ticks(none, LIVE_MINUTE, tail):
+            assert empty.empty and list(empty.columns) == names
 
     def cause(rows, minute, tail):
         with pytest.raises(ModelRefused) as exc:

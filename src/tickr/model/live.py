@@ -20,6 +20,11 @@ uses only what had arrived by that instant (a minute closed before its end refus
   for bit, without rebuilding the whole market's day at every minute) are the COHORT: the
   training's row rule decides which symbols get a row. The screener lists (what the bot may
   trade) stay apart: a symbol the caller wants that has no row is refused `not_in_cohort`.
+- held symbols (`close(held=...)`, only without the training folders): one that is no candidate
+  at m but was earlier today gets the training's later row (`tickr.model.features.held`), apart
+  from the cohort's rows (`MinuteResult.later`): the exit heads were trained on it, the entry's
+  places never count it, and its own refusal refuses no peer. One that was never a candidate today
+  has no row (`not_in_cohort`).
 - ticks: `TickStream` / `TickStore` (every version of each trade and quote as flat-file rows)
   and `TickBackfill`. Each close reads the store's decision snapshot as of its cutoff
   (`TickSnapshot`): per key the version chosen by that instant, immutable, so
@@ -165,12 +170,14 @@ class Refusal:
 @dataclass
 class MinuteResult:
     """One closed minute: the served rows (`sym` and the features, training order and types),
-    the refused symbols with one cause each, and the wall time of each step (seconds)."""
+    the refused symbols with one cause each, the wall time of each step (seconds), and the served
+    rows of held symbols that are no candidates of the minute (the same columns)."""
 
     minute: int
     rows: Any
     refused: dict[str, Refusal]
     seconds: dict[str, float]
+    later: Any = None
 
 
 @dataclass
@@ -265,10 +272,12 @@ class LiveFeatures:
 
     # --- one close ------------------------------------------------------------------------
 
-    def close(self, minute: int, wanted: Iterable[str] = ()) -> MinuteResult:
+    def close(self, minute: int, wanted: Iterable[str] = (),
+              held: Iterable[str] = ()) -> MinuteResult:
         """Close table minute `minute` (from 04:00 New York): every minute after the last close
         up to it is converted; the rows of `minute` are computed. `wanted`: symbols the caller
-        asks about (e.g. the screener lists), refused `not_in_cohort` without a row."""
+        asks about (e.g. the screener lists), refused `not_in_cohort` without a row. `held`:
+        the open positions, which also have a row at a minute they are no candidates of."""
         import pandas as pd
 
         if self.lost is not None:
@@ -278,17 +287,21 @@ class LiveFeatures:
             raise ModelRefused("minute_order", f"{minute} after {self.closed}")
         received = self.clock() // NS_PER_MICROSECOND * NS_PER_MICROSECOND
         cutoff = EPOCH + datetime.timedelta(microseconds=received // NS_PER_MICROSECOND)
+        held = sorted(set(held))
+        extra = held if self.inputs is None else []  # the training folders have no held rows
         seconds: dict[str, float] = {}
         t0 = time.perf_counter()
         if isinstance(self.bars, StreamTape):  # the bot's tape: no frame of the day
-            table = self.table.rows_tape(self.bars, minute, cutoff)
+            table = self.table.rows_tape(self.bars, minute, cutoff, held=extra)
         else:
             bars = self.bars.frame()
             bars = bars[bars.window_start < self._end(minute)]
             table = (None if bars.empty  # no bar yet today: no row (an empty frame has no types)
                      else self.table.rows(bars.assign(**{full.RECEIPT_COLUMN: received}),
-                                          minute, cutoff))
+                                          minute, cutoff, held=extra))
         cohort = [] if table is None else list(table.sym)
+        after = self.table.held
+        later = [] if after is None else list(after.sym)
         seconds["bars"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -297,7 +310,7 @@ class LiveFeatures:
         seconds["snapshot"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        for s in cohort:
+        for s in (*cohort, *later):
             if s not in self.symbols:
                 self.stream.add(s)
                 self.symbols[s] = _Symbol(since=self.clock())
@@ -327,7 +340,7 @@ class LiveFeatures:
         seconds["append"] = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        refused = self._refusals(cohort, snap)
+        refused = self._refusals(cohort, later, snap)
         paths = ({} if self.inputs is None
                  else {n: self.inputs.path(n, self.day) for n in INPUT_NAMES})
         absent = [n for n, p in paths.items() if p is None]
@@ -335,25 +348,29 @@ class LiveFeatures:
         if absent:
             refused.update({s: Refusal("input_missing", ", ".join(absent)) for s in served})
             served = []
-        out = pd.DataFrame(columns=["sym", *(full.served_features() if self.inputs is None
+        kept = [s for s in later if s not in refused]
+        out = pd.DataFrame(columns=["sym", *(full.scored_features() if self.inputs is None
                                              else ctx.names)])
-        if served:
+        more = out.copy()
+        if served or kept:
             try:
                 if self.inputs is None:
-                    out = ctx.assemble_ticks(table, minute, self.tail)
+                    out, more = ctx.assemble_ticks(
+                        table if served else None, minute, self.tail,
+                        after[after.sym.isin(kept)] if kept else None)
                 else:
                     given = full.FullInputs(self.tick_file, paths["reference"],
                                             paths["benzinga"], paths["fl_facts"])
                     out = ctx.assemble_rows(table, minute, self.state, given, cutoff)
             except ModelRefused as exc:
-                refused.update({s: Refusal(exc.cause, exc.detail) for s in served})
+                refused.update({s: Refusal(exc.cause, exc.detail) for s in (*served, *kept)})
                 served = []
         out = out[out.sym.isin(served)].reset_index(drop=True)
         seconds["features"] = time.perf_counter() - t0
-        for s in wanted:
-            if s not in cohort:
+        for s in (*wanted, *held):
+            if s not in cohort and s not in later:
                 refused[s] = Refusal("not_in_cohort")
-        return MinuteResult(minute, out, refused, seconds)
+        return MinuteResult(minute, out, refused, seconds, more)
 
     def _break(self, symbol: str, cause: str, detail: str = "") -> None:
         if symbol not in self.broken:
@@ -487,15 +504,19 @@ class LiveFeatures:
         finally:
             con.close()
 
-    def _refusals(self, cohort: list[str], snap: feed.TickSnapshot) -> dict[str, Refusal]:
+    def _refusals(self, cohort: list[str], later: list[str],
+                  snap: feed.TickSnapshot) -> dict[str, Refusal]:
+        """The causes of the cohort's symbols and of the held rows (`later`), whose places also
+        need every candidate: a refused candidate refuses them, they refuse no one else."""
         refused: dict[str, Refusal] = {}
+        rows = [*cohort, *later]
         if isinstance(self.bars, StreamTape):
             gap = self.bars.refusal(snap.cutoff_ns, full._ns(self.context.mark(-1)))
         else:
             gap = str(len(self.bars.gaps)) if self.bars.gaps else None
         if gap is not None:
-            refused = {s: Refusal("bar_gap", gap) for s in cohort}
-        for s in cohort:
+            refused = {s: Refusal("bar_gap", gap) for s in rows}
+        for s in rows:
             if s in refused:
                 continue
             if s in self.broken:
@@ -504,9 +525,9 @@ class LiveFeatures:
                 waiting = self._tick_refusal(snap, s)
                 if waiting is not None:
                     refused[s] = waiting
-        tick_bad = sorted(s for s, r in refused.items() if r.cause in TICK_CAUSES)
+        tick_bad = sorted(s for s in cohort if s in refused and refused[s].cause in TICK_CAUSES)
         if tick_bad:
-            for s in cohort:
+            for s in rows:
                 if s not in refused:
                     refused[s] = Refusal("rank_peer_refused", tick_bad[0])
         return refused

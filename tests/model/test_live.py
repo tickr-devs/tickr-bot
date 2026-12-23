@@ -312,9 +312,9 @@ class Harness:
         if batch and self.thread.is_alive():  # a closed connection receives nothing
             self.sock.push(batch)
 
-    def close(self, minute, wanted=()):
+    def close(self, minute, wanted=(), held=()):
         self.feed_to(minute)
-        return self.live.close(minute, wanted)
+        return self.live.close(minute, wanted, held)
 
     def warm(self, first, last):
         """Close every minute from `first` to `last` (HH:MM): a cohort symbol is subscribed at
@@ -368,7 +368,8 @@ def _equals_training(world, got, m, ticks_only=False):
     if ticks_only:
         names = ["sym", *full.served_features()]
         assert len(want) > 0
-        pd.testing.assert_frame_equal(got.rows.sort_values("sym", ignore_index=True),
+        assert list(got.rows.columns) == ["sym", *full.scored_features()]
+        pd.testing.assert_frame_equal(got.rows.sort_values("sym", ignore_index=True)[names],
                                       want.sort_values("sym", ignore_index=True)[names],
                                       check_exact=True)
         return
@@ -564,7 +565,9 @@ TRADE_SEQ = feed.columns("trades").index("sequence_number")
 
 def test_tick_refusals_are_typed_sticky_and_refuse_the_rank_peers(world, harness):
     h = harness()
-    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"])
+    # with the training folders a held symbol has no row of its own, and is refused as any other
+    got = h.close(_minute(OPEN_WARM[0]), wanted=["ZZZZ"], held=["YYYY"])
+    assert got.refused.pop("YYYY") == live.Refusal("not_in_cohort")
     cohort = set(got.refused) - {"ZZZZ"}
     assert got.refused.pop("ZZZZ") == live.Refusal("not_in_cohort") and got.rows.empty
     # subscribed after the cutoff: nothing proven at it
@@ -699,7 +702,7 @@ def test_without_the_folders_a_refused_close_has_the_served_columns_and_no_row(w
     h = harness(ticks_only=True)
     got = h.close(_minute("09:44"))  # the first close: nothing has entered yet
     assert {r.cause for r in got.refused.values()} == {"tick_not_subscribed"}
-    assert got.rows.empty and list(got.rows.columns) == ["sym", *full.served_features()]
+    assert got.rows.empty and list(got.rows.columns) == ["sym", *full.scored_features()]
 
 
 def test_without_the_folders_a_refusal_of_the_tick_tail_loses_the_day(world, harness,
@@ -754,21 +757,27 @@ def test_the_tape_refuses_every_row_while_its_stream_is_not_whole(world, harness
 # --- the model's process, its day fed through the relay's messages -----------------------------
 
 
+NO_BAR_1530 = ("T009", "T012", "T031")  # candidates earlier that day, without a bar at 15:30
+
+
 class Heads:
     """A bundle's place: it keeps the rows it was asked to score."""
 
     def __init__(self, name):
         self.name, self.asked = name, []
+        self.bundle = SimpleNamespace(held_rows=True)
 
     def score(self, rows):
         self.asked.append(rows)
         return {self.name: rows.c.to_numpy()}
 
 
-def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness):
+def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, harness,
+                                                                        tmp_path):
     """What crosses from the bot (frames as text, acknowledgments, marks) gives the training's
     rows: the same day as above, applied by RelayedStream and closed by DayScores at each mark.
-    The exit heads are asked for the held symbols alone."""
+    The exit heads are asked for the held symbols alone: one a candidate at 15:30, three that
+    have no bar then, whose rows are the training's later rows (`features.held`)."""
     cfg = with_model(live_marker_quote=True, live_wait_after_minute_seconds="0.5")
     h = harness(cfg=cfg, tape=True, ticks_only=True)
     h.shut()  # only its store, backfill and REST stand-in serve here
@@ -777,7 +786,7 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     lf = h.live
     lf.stream, lf.bars = stream, live.StreamTape(h.feed, stream)
     lf.clock = lambda: stream.mark_ns
-    held = frozenset({tp.SYMBOLS[0], "NEVER"})
+    held = frozenset({tp.SYMBOLS[0], *NO_BAR_1530, "NEVER"})
     entry, exits = Heads("enthit"), Heads("exdn")
     day = serve.DayScores(cfg, lf, stream, entry, exits, _minute("15:31"), lambda: held)
     stream.handle(("acked", "AM.*", h.now, h.now))
@@ -797,11 +806,21 @@ def test_the_process_s_day_equals_the_training_from_the_relay_s_messages(world, 
     want = world.table[world.table.m == m].sort_values("sym", ignore_index=True)
     names = ["sym", *full.served_features()]
     rows = entry.asked[-1].sort_values("sym", ignore_index=True)
-    pd.testing.assert_frame_equal(rows, want[names], check_exact=True)
-    assert list(exits.asked[-1].sym) == [tp.SYMBOLS[0]]
+    pd.testing.assert_frame_equal(rows[names], want[names], check_exact=True)
+    assert list(exits.asked[-2].sym) == [tp.SYMBOLS[0]]
+    whole = world.context.table(features.bars_frame(world.bars, DAY), world.state, None,
+                                held_rows=True)
+    trained = whole[whole.m == m].reset_index(drop=True)
+    inputs.held_ticks(trained, world.whole, tmp_path / "days", DAY, world.context.code)
+    trained = trained[trained.sym.isin(NO_BAR_1530)].reset_index(drop=True)
+    names = ["sym", *full.scored_features()]
+    assert not trained.has_bar.any() and (trained.bar_age > 0).all()
+    pd.testing.assert_frame_equal(exits.asked[-1], trained[names], check_exact=True,
+                                  check_dtype=False)
     last = got[m]
     assert last["NEVER"].refused == "not_in_cohort" and not last["NEVER"].p
-    assert set(last) == {*want.sym, "NEVER"}
+    assert set(last) == {*want.sym, *held}
+    assert all(set(last[s].p) == {"exdn"} for s in NO_BAR_1530)
     mine, other = last[tp.SYMBOLS[0]], last[want.sym[want.sym != tp.SYMBOLS[0]].iloc[0]]
     assert set(mine.p) == {"enthit", "exdn"} and set(other.p) == {"enthit"}
     assert mine.minute == m and mine.refused is None

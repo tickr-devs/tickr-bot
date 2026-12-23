@@ -28,7 +28,9 @@ is a ModelRefused with one cause:
 - `lightgbm_version`: the installed LightGBM is not the one that trained the model;
 - `feature_code_differs`: the bundle was built by other feature code than the pinned copy the bot
   runs (`tickr.model.features.PINS`, and for a bundle with a tick feature also
-  `tickr.model.features.full.tick_digests`), so its features would not mean the same thing live;
+  `tickr.model.features.full.tick_digests`), so its features would not mean the same thing live.
+  A bundle trained on the tables with held rows names that code instead
+  (`tickr.model.features.held`): the same values live, and the only one with HELD_FEATURES;
 - `feature_list`: names twice, or a digest that does not match the list;
 - `live_availability_undisclosed`: the bundle uses a feature of AVAILABILITY_MAY_DIFFER but its
   manifest does not carry, for exactly those of its features, a statement that the feature's
@@ -38,7 +40,7 @@ is a ModelRefused with one cause:
   half day, `tickr.model.features.full.SESSION_POLICIES`; absent = `full_days`, which refuses
   half days because the training has none) is not one of them;
 - `feature_not_live`: a feature the bot cannot compute live yet (only the groups of
-  `tickr.model.features.full.SERVED_GROUPS` are served);
+  `tickr.model.features.full.SERVED_GROUPS` and `held.HELD_FEATURES` are served);
 - `head_features` / `head_trees`: a model file disagrees with the manifest.
 
 Scoring takes the feature rows as `tickr.model.features.minute_rows` returns them and builds the
@@ -58,7 +60,7 @@ from typing import Any
 from tickr.config import Config
 from tickr.model import features
 from tickr.model.errors import ModelRefused
-from tickr.model.features import full
+from tickr.model.features import full, held
 
 MANIFEST = "manifest.json"
 SCHEMA = 1
@@ -116,6 +118,11 @@ class Bundle:
     @property
     def identity(self) -> str:
         return f"{self.name}-{self.version}"
+
+    @property
+    def held_rows(self) -> bool:
+        """Trained on the tables with rows of minutes a symbol is no candidate of."""
+        return held.ROWS_FILE in self.feature_code
 
 
 def _sha256(path: Path) -> str:
@@ -219,14 +226,17 @@ def open_bundle(folder: Path | str) -> Bundle:
     """`read_bundle`, and its features are the ones the bot computes, by the code the bundle was
     trained with; nothing is loaded into LightGBM yet (`Scorer` does that)."""
     bundle = read_bundle(folder)
-    pins = dict(features.PINS)
-    if reads_ticks(bundle):
-        pins |= full.tick_digests()
     given = bundle.feature_code
+    ages = not set(held.HELD_FEATURES).isdisjoint(bundle.features)
+    pins = dict(features.PINS)
+    if reads_ticks(bundle) or "q_age" in bundle.features:
+        pins |= full.tick_digests()
+    if ages or held.ROWS_FILE in given:
+        pins |= {k: v for k, v in held.held_digests().items() if k in pins or k == held.ROWS_FILE}
     if given != pins:
         raise ModelRefused("feature_code_differs", ", ".join(
             sorted(k for k in set(pins) | set(given) if given.get(k) != pins.get(k))))
-    live = set(full.served_features())
+    live = set(full.scored_features())
     not_live = [n for n in bundle.features if n not in live]
     if not_live:
         raise ModelRefused("feature_not_live", ", ".join(not_live))

@@ -40,14 +40,18 @@ class Live:
         self.closed = -1
         self.rows, self.refused = list(rows), refused or {}
         self.asked = []
+        self.later = []
 
     def _end(self, minute):
         return (minute + 1) * MINUTE
 
-    def close(self, minute, wanted=()):
+    def close(self, minute, wanted=(), held=()):
         self.closed = minute
-        self.asked.append((minute, list(wanted)))
-        return MinuteResult(minute, pd.DataFrame({"sym": self.rows}), self.refused, {})
+        self.asked.append((minute, sorted(held)))
+        later = [s for s in self.later if s in held]
+        refused = {s: Refusal("not_in_cohort") for s in wanted if s not in (*self.rows, *later)}
+        return MinuteResult(minute, pd.DataFrame({"sym": self.rows}), refused | self.refused, {},
+                            pd.DataFrame({"sym": later}))
 
 
 class Stream:
@@ -64,8 +68,9 @@ class Stream:
             self.mark_ns = mark
 
 
-def heads(name):
-    return SimpleNamespace(score=lambda rows: {name: [0.5] * len(rows)})
+def heads(name, held_rows=True):
+    return SimpleNamespace(bundle=SimpleNamespace(held_rows=held_rows),
+                           score=lambda rows: {name: [0.5] * len(rows)})
 
 
 def closes(live, stream, end_minute=4, held=frozenset()):
@@ -278,3 +283,22 @@ def test_only_the_models_own_tick_folder_is_emptied(tmp_path):
     (folder / "2026-11-16").mkdir(parents=True)
     assert serve._tick_dir(cfg) == folder and not folder.exists()
     assert (shared / "l1-2026-12-01a").is_dir()
+
+
+def test_a_held_symbol_that_is_no_candidate_gets_the_exit_heads_alone():
+    live = Live(["A", "B"])
+    live.later = ["H"]
+    sent = closes(live, Stream([2 * MINUTE]), end_minute=1, held=frozenset({"B", "H"}))
+    assert {s: set(score.p) for s, score in sent[0][1].items()} == {
+        "A": {"in"}, "B": {"in", "out"}, "H": {"out"}}
+
+
+def test_an_exit_bundle_trained_without_held_rows_is_not_asked_for_them():
+    live = Live(["A", "B"])
+    live.later = ["H"]
+    live.closed = 0
+    day = serve.DayScores(CFG, live, Stream([]), heads("in"), heads("out", held_rows=False), 4,
+                          lambda: frozenset({"B", "H"}))
+    got = day.score(1)
+    assert set(got["B"].p) == {"in", "out"}
+    assert got["H"].refused == "not_in_cohort" and not got["H"].p
