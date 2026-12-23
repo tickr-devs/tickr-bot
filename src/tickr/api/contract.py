@@ -574,7 +574,7 @@ class PositionCloseV1:
 
     symbol: str
     step: CloseStep
-    sold_quantity: Decimal  # shares the trade's closing orders filled so far
+    sold_quantity: Decimal  # shares the close's own orders filled so far (no scale-out)
     since: datetime | None  # when the stuck step began (refused, not_filled, held); else null
 
 

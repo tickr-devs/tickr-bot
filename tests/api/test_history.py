@@ -784,6 +784,31 @@ def test_position_closes_name_the_step_of_every_close_under_way_or_stuck(paths):
         (contract.CloseStep.SELLING, Decimal("4"), None)]
 
 
+def test_a_scale_out_is_no_close_and_no_part_of_what_a_close_sold(paths):
+    """Bought 10, the scale-out sells 3: no close while it works. Then a close sold 4 of the
+    other 7: `sold_quantity` says 4."""
+    store = _store(paths)
+    run = _run(store)
+    with store.transaction():
+        _trade_rows(store, run, "t", None, "12.34", None, "11.90", "10")
+        _order(store, "t", "exit", "SELL", "MARKET", "3", "12.60")
+        store.execute("UPDATE trades SET reduce_state = 'sent' WHERE trade_id = 't'")
+        store.append("reduce-sent", {"client_order_id": "t-exit"}, key="t", run_id=run)
+    history = History(paths)
+    assert history.position_closes() == ()
+    with store.transaction():
+        store.execute("UPDATE trades SET state = 'exiting', exit_requested = 'operator-flatten', "
+                      "reduce_state = 'done' WHERE trade_id = 't'")
+        store.execute(
+            "INSERT INTO orders(client_order_id, trade_id, leg, symbol, side, order_type, "
+            "quantity, send_state, filled_quantity, average_fill_price, updated_at) "
+            "VALUES ('t-close', 't', 'exit', 'ABCD', 'SELL', 'MARKET', '7', 'acknowledged', "
+            "'4', '12.60', ?)",
+            (OPEN.isoformat(),))
+    (close,) = history.position_closes()
+    assert (close.step, close.sold_quantity) == (contract.CloseStep.SELLING, Decimal("4"))
+
+
 def test_no_database_serves_no_closes(paths):
     assert History(paths).position_closes() == ()
 
