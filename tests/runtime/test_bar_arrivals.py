@@ -49,7 +49,7 @@ def test_bars_and_drops_read_back_with_their_receipts(tmp_path):
     assert list(got.received) == [AT, AT + NS, AT + 6 * NS]
     assert list(got.values["c"]) == [1.1, 1.15, 1.1]
     assert got.outages == [(AT + 2 * NS, AT + 6 * NS, "drop")]
-    assert got.spans == [(AT, AT + 9 * NS)]
+    assert got.spans == [(AT, AT + 6 * NS)]  # to its last bar: the stop proves no delivery
     assert (got.ends, got.truncated, got.unreadable, errors) == (["end"], 0, 0, [])
 
 
