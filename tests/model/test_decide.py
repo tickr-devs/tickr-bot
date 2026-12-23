@@ -4,6 +4,7 @@ exit head or a rule of the version, a missing score is never filled."""
 from __future__ import annotations
 
 import dataclasses
+import math
 from datetime import UTC, datetime
 from decimal import Decimal as D
 
@@ -63,6 +64,21 @@ def test_an_exit_on_the_exit_head_and_a_hold_below_it():
     out = d.decide(_score(0.0, 0.0, exdn=0.2), QUOTE, HELD, SIZING)
     assert out.verdict is Verdict.EXIT and out.quantity is None  # the whole position
     assert not d.crossed  # a held symbol's scores never spend an entry crossing
+
+
+def test_a_level_of_all_its_digits_decides_as_the_doubles_do():
+    """1/6 has no finite decimal form, and 0.1 * 0.7 is not 0.07 as a double."""
+    level = 1 / 6
+    d = ModelDecider(ENTRY, ExitRules("exdn", D(repr(level))), "v")
+    for p in (math.nextafter(level, 0), level, math.nextafter(level, 1)):
+        out = d.decide(_score(0.0, 0.0, exdn=p), QUOTE, HELD, SIZING)
+        assert (out.verdict is Verdict.EXIT) == (p >= level)
+    level = 0.1 * 0.7
+    assert level < 0.07
+    d = ModelDecider(dataclasses.replace(ENTRY, level=D(repr(level))), EXITS, "v")
+    assert d.entry_score(_score(0.1, 0.7)) == D(repr(level))
+    d = ModelDecider(dataclasses.replace(ENTRY, level=D("0.07")), EXITS, "v")
+    assert d.decide(_score(0.1, 0.7), QUOTE, None, SIZING).verdict is Verdict.IGNORE
 
 
 def test_a_missing_score_is_never_filled():

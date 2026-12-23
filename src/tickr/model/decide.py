@@ -126,14 +126,15 @@ class ModelDecider:
         return p
 
     def entry_score(self, score: Score) -> Decimal | None:
-        """ENT of `score`, or None when it has no valid probability of an entry head."""
-        ent = Decimal(1)
+        """ENT of `score`, or None when it has no valid probability of an entry head. The product
+        is a double's, as in the evaluation that set the level."""
+        ent = 1.0
         for head in self.entry.heads:
             p = self._head(score, head)
             if isinstance(p, str):
                 return None
-            ent *= p
-        return ent
+            ent *= float(p)
+        return Decimal(repr(ent))
 
     def _exit(self, score: Score, position: PositionView) -> Decision:
         head, level = self.exits.head, self.exits.level

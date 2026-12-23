@@ -8,7 +8,8 @@ and another level or another exit rule is another version. The entry bundle says
                  "sessions": ["regular"]}
 
 - `heads`: the entry heads whose probabilities are multiplied (ENT);
-- `level`: ENT at or above which a symbol enters at its first crossing of the day, 0..1;
+- `level`: one level for the product ENT, not one per head; at or above it a symbol enters at its
+  first crossing of the day, 0..1;
 - `stop_fraction`: the share of the entry ask the entry stop sits below it, in (0, 1) exclusive;
 - `sessions`: where the entry was evaluated, of `risk.timers.WindowKind`. In another session no
   crossing is looked for. The pre- and post-market also need the platform's permission
@@ -24,8 +25,11 @@ and the exit bundle
 - `max_minutes`: it also exits this many minutes after its entry minute, a whole number of at least
   1; null: the version has no such rule.
 
-Numbers are written as text (their exact decimal form). Every key must be there; anything else
-refuses `decision_rules`, a manifest without the object `decision_missing`."""
+Numbers are written as text (their exact decimal form). A level that was evaluated as a double is
+written with all its digits, the shortest text that reads back as that double (Python's `repr`): 1/6
+is "0.16666666666666666". Probabilities are doubles too (ENT is the product of doubles) and are
+compared in the same form, so the comparison gives what the doubles give. Every key must be there;
+anything else refuses `decision_rules`, a manifest without the object `decision_missing`."""
 
 from __future__ import annotations
 
