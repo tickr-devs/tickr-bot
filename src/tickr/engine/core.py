@@ -988,7 +988,6 @@ class Engine:
                         "itself (`tickr resume`)")
             evidence[order.client_order_id] = useless
         orders = self.orders(trade_id)
-        unsold = self.expected_quantity(orders)
         try:
             held = sum((p.quantity for p in self.broker.positions() if p.symbol == trade.symbol),
                        ZERO)
@@ -1002,25 +1001,47 @@ class Engine:
         if listed:
             return (f"open orders in {trade.symbol} at the broker ({', '.join(listed)}): "
                     f"cancel them in the {self.broker_name} app first")
+        with self.store.transaction():
+            self._write_off(trade, orders, evidence)
+        return None
+
+    def _write_off(self, trade: TradeRow, orders: list[OrderRow], evidence: dict[str, str]) -> None:
+        """Inside an open transaction: end `trade` as GONE_CLOSED and the orders of `evidence`
+        (why no read settles each) as resolved; the filled entries too when bought shares were
+        never sold in our records, because how they left is not known."""
+        unsold = self.expected_quantity(orders)
         if unsold > 0:
             for order in orders:
                 if order.leg is Leg.ENTRY and order.filled_quantity > 0:
                     evidence.setdefault(order.client_order_id, (
                         f"{unsold} bought shares the broker's account no longer holds, "
                         "with no sale in our records"))
-        with self.store.transaction():
-            for cid, why in evidence.items():
-                self.store.execute("UPDATE orders SET operator_resolved_at = ? "
-                                   "WHERE client_order_id = ?", (self.store.stamp(), cid))
-                self.store.append(ORDER_RESOLVED, {"trade_id": trade_id, "evidence": why,
-                                                   "symbol": trade.symbol},
-                                  key=cid, run_id=self.run_id)
-                self._unfence_row(Fence.ORDER_CONFLICT, cid)
-                self._unfence_row(Fence.ORDER_CONFLICT, cid + LISTED_KEY)
-                for fence in _RESOLVED_FENCES:
-                    self._unfence_row(fence, cid)
+        for cid, why in evidence.items():
+            self.store.execute("UPDATE orders SET operator_resolved_at = ? "
+                               "WHERE client_order_id = ?", (self.store.stamp(), cid))
+            self.store.append(ORDER_RESOLVED, {"trade_id": trade.trade_id, "evidence": why,
+                                               "symbol": trade.symbol},
+                              key=cid, run_id=self.run_id)
+            self._unfence_row(Fence.ORDER_CONFLICT, cid)
+            self._unfence_row(Fence.ORDER_CONFLICT, cid + LISTED_KEY)
+            for fence in _RESOLVED_FENCES:
+                self._unfence_row(fence, cid)
+        if trade.state is not TradeState.CLOSED:
             self._close_row(trade, GONE_CLOSED)
-        return None
+
+    def write_off_account(self) -> None:
+        """Operator command, bot stopped (`tickr give-up-live`): the account of this database is
+        read by no key any more, so nothing at the broker can settle its records. Every open
+        trade closes and every live order ends as `close_gone` ends them, without a read: the
+        trades' money is then unknown. Sends nothing."""
+        with self.store.transaction():
+            open_now = {t.trade_id for t in self.trades()}
+            live = {o.trade_id for o in self.live_orders()}
+            for trade_id in sorted(open_now | live):
+                orders = self.orders(trade_id)
+                self._write_off(self.trade(trade_id), orders, {
+                    o.client_order_id: "no key reads its account any more"
+                    for o in orders if o.live})
 
     def _unsettled_by_detail(self, row: OrderRow) -> tuple[OrderDetail | None, str | None]:
         """A fresh Detail read of this order (None: not found) and why it still cannot settle

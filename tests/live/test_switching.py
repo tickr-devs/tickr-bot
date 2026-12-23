@@ -17,6 +17,7 @@ from tickr.engine.core import Engine
 from tickr.live import authorize, control
 from tickr.live.control import State, Winding
 from tickr.live.environments import open_store
+from tickr.lock import SingleInstanceLock
 from tickr.runtime import live_switch
 from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.restartrequest import request_path
@@ -347,65 +348,98 @@ def test_a_pause_that_cannot_be_read_stops_entries(paper, repo):  # noqa: F811
     assert start(repo, 1) == [("entry-stop", live_switch.PAUSE_UNKNOWN)]
 
 
-def test_the_operator_ends_a_wind_down_whose_account_is_gone(live, repo, monkeypatch, capsys):  # noqa: F811
-    name = repo.environment_name
+GONE = "cd" * 32  # an account live trading did not run on
 
-    def refused(typed=name, environment=name):
-        """What the operator reads while live trading stays as it is."""
-        before = state(live).state
-        monkeypatch.setattr("builtins.input", lambda _: typed)
-        assert _give_up(repo, environment) == 1 and state(live).state is before
+
+@pytest.fixture
+def give_up(live, repo, monkeypatch, capsys):  # noqa: F811
+    """`tickr give-up-live` with live trading being turned off: its code and what it said.
+    `typed` is what the operator answers, or a function of the prompt."""
+    live.sender.fence._store.off(repo.environment_name)
+
+    def run(typed=repo.environment_name, environment=repo.environment_name):
+        monkeypatch.setattr("builtins.input", typed if callable(typed) else lambda _: typed)
+        code = cli.main(["--config", str(repo.root / "config" / "bot.toml"), "give-up-live",
+                         environment])
         said = capsys.readouterr()
-        return said.err or said.out
-
-    assert "not being turned off" in refused()  # it is on
-    live.sender.fence._store.off(name)
-    assert "cannot be turned on for" in refused(environment=repo.default_environment)
-    assert "the bot turns it off itself" in refused()
-    commit(repo, account_digest="cd" * 32)
-    for change, cause in (({"pending": "0004"}, "are changing"), ({"format": 0}, "malformed")):
-        commit(repo, **change)  # whose account the key reads is unknown
-        assert cause in refused()
-    commit(repo, account_digest="cd" * 32)
-    trades = "tickr.runtime.watchdog.open_trades"
-    with monkeypatch.context() as patch:
-        patch.setattr(trades, lambda _: 1)
-        assert "close them first" in refused()
-        patch.setattr(trades, lambda _: (_ for _ in ()).throw(sqlite3.DatabaseError()))
-        assert "the records cannot be read" in refused()
-    assert "nothing was changed" in refused(typed="yes")
-    monkeypatch.setattr("builtins.input", lambda _: name)
-    assert _give_up(repo, name) == 0 and state(live).state is State.OFF
+        return code, said.out + said.err
+    return run
 
 
+@pytest.mark.parametrize("change,cause", [
+    ({}, "the bot turns it off itself"), ({"account_digest": GONE, "pending": "0004"}, "changing"),
+    ({"account_digest": GONE, "format": 0}, "malformed")])
+def test_a_wind_down_whose_account_may_be_read_is_not_given_up(live, repo, give_up, change, cause):  # noqa: F811
+    commit(repo, **change)
+    code, said = give_up()
+    assert (code, state(live).state) == (3, State.WINDING_DOWN) and cause in said
+    commit(repo, account_digest=GONE)
+
+    def meanwhile(_):
+        commit(repo, **change)  # the site and its key worker run on while the name is typed
+        return repo.environment_name
+    code, said = give_up(meanwhile)
+    assert (code, state(live).state) == (3, State.WINDING_DOWN) and cause in said
+
+
+def test_only_live_trading_being_turned_off_is_given_up(live, repo, give_up):  # noqa: F811
+    assert "cannot be turned on for" in give_up(environment=repo.default_environment)[1]
+    commit(repo, account_digest=GONE)
+    assert give_up()[0] == 0 and state(live).state is State.OFF
+    code, said = give_up()
+    assert code == 3 and "not being turned off" in said
+
+
+def test_a_wait_for_changed_limits_is_for_the_owner_to_end(live, repo, give_up, monkeypatch):  # noqa: F811
+    waiting = replace(state(live), winding=Winding.LIMITS)
+    monkeypatch.setattr(control.Store, "switch", lambda *_: waiting)
+    code, said = give_up()
+    assert code == 3 and "confirm them or turn it off in the app" in said
+
+
+@pytest.mark.parametrize("key", [{"generation": 0}, {"account_digest": GONE}])
 @pytest.mark.parametrize("loaded", ["live", "paper"])
-def test_a_removed_key_reads_no_account(live, repo, monkeypatch, loaded):  # noqa: F811
-    name = repo.environment_name
+def test_the_records_of_a_gone_account_end_with_it_and_the_bot_goes_home(  # noqa: PLR0913
+        live, repo, give_up, key, loaded):  # noqa: F811
+    commit(repo, **key)
+    trade = live.engine.open_trade("AAA", Decimal(10), PRICE, PRICE - 1, Decimal(50))
+    assert live.engine.live_orders()
     if loaded == "paper":
         (repo.root / repo.run.data_dir / repo.live.environment_file).unlink()
-    live.sender.fence._store.off(name)
-    commit(repo, generation=0)
-    monkeypatch.setattr("builtins.input", lambda _: name)
-    assert _give_up(repo, name) == 0 and state(live).state is State.OFF
+    code, said = give_up("yes")
+    assert (code, state(live).state) == (1, State.WINDING_DOWN) and trade in said
+    assert live.engine.trades() and live.engine.live_orders()
+    assert give_up()[0] == 0 and state(live).state is State.OFF
+    assert not live.engine.trades() and not live.engine.live_orders()
+    if loaded == "live":
+        live.step(read=False)
+        assert moves(live) == [(repo.environment_name, repo.default_environment)]
 
 
-def test_without_a_terminal_or_its_store_nothing_is_given_up(live, repo, monkeypatch, capsys):  # noqa: F811
-    name = repo.environment_name
-    live.sender.fence._store.off(name)
-    commit(repo, generation=0)
+def test_nothing_is_given_up_while_the_bot_runs(live, repo, give_up):  # noqa: F811
+    commit(repo, account_digest=GONE)
+    with SingleInstanceLock(cli.data_paths(repo)[1]):
+        code, said = give_up()
+    assert (code, state(live).state) == (3, State.WINDING_DOWN)
+    assert "another tickr process holds the lock" in said
+
+
+def test_nothing_is_given_up_without_a_terminal_or_a_store(live, repo, give_up, monkeypatch):  # noqa: F811
+    commit(repo, account_digest=GONE)
 
     def no_terminal(_):
         raise EOFError
-    monkeypatch.setattr("builtins.input", no_terminal)
-    assert _give_up(repo, name) == 1 and state(live).state is State.WINDING_DOWN
+    assert give_up(no_terminal)[0] == 1 and state(live).state is State.WINDING_DOWN
+
+    def damaged(*_, **__):
+        raise sqlite3.DatabaseError
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "open", damaged)
+        code, said = give_up()
+        assert code == 3 and "the records cannot be used (DatabaseError)" in said
 
     def unusable(_):
         raise control.StoreUnusable("the control store is unreadable")
     monkeypatch.setattr("tickr.live.environments.open_store", unusable)
-    assert _give_up(repo, name) == 1
-    assert "the control store is unreadable" in capsys.readouterr().err
-
-
-def _give_up(repo, environment):  # noqa: F811
-    return cli.main(["--config", str(repo.root / "config" / "bot.toml"), "give-up-live",
-                     environment])
+    code, said = give_up()
+    assert code == 3 and "the control store is unreadable" in said

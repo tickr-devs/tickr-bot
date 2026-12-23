@@ -22,7 +22,7 @@ import os
 import secrets
 import sqlite3
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, fields
 from datetime import datetime, timedelta
@@ -537,17 +537,21 @@ class Store:
             self.advance(db, environment, State.OFF)
             return self.read_switch(db, environment)
 
-    def give_up(self, environment: str, account_digest: str | None, now: datetime) -> Switch:
+    def give_up(self, environment: str, account_digest: str | None, now: datetime,
+                write_off: Callable[[], None]) -> Switch:
         """winding_down -> off by the operator's word, for an armed account no key reads any more:
         no Flat of it can come. `account_digest`: the account the key in place reads, None
         without a key; the armed one is refused, `finish_off` is its way. Sends whose outcome
-        was never read end with it."""
+        was never read end with it. `write_off` ends the bot's own records of that account; it
+        runs once nothing here refuses and before the switch is off, so one that fails or a
+        crash in between leaves the wind-down to be given up again."""
         with self._write() as db:
             current = self.read_switch(db, environment)
             if current.state is not State.WINDING_DOWN:
                 raise LiveRefused(Cause.NOT_WINDING)
             if account_digest == current.account_digest:
                 raise LiveRefused(Cause.STILL_READ)
+            write_off()
             self._void_open(db, "environment = ?", (environment,))
             db.execute("UPDATE admissions SET state = ?, resolved_at = ? WHERE environment = ? "
                        "AND state != ?", ("resolved", now.isoformat(), environment, "resolved"))

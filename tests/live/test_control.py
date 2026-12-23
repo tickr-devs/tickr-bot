@@ -366,9 +366,12 @@ def test_off_only_after_every_admission_is_resolved_and_flat_is_read(armed):
 def test_an_account_no_key_reads_is_given_up_and_a_readable_one_never(armed):
     store, epoch = armed
 
+    written_off = []
+
     def refused(digest):
         with pytest.raises(LiveRefused) as caught:
-            store.give_up(ENV, digest, NOW + LIFETIME)
+            store.give_up(ENV, digest, NOW + LIFETIME, lambda: written_off.append(digest))
+        assert not written_off
         return caught.value.cause
 
     dispatch.admit(store, _op("e1", Kind.PLACE, Role.ENTRY, 10), AUTHORITY, epoch, None, NOW)
@@ -376,7 +379,12 @@ def test_an_account_no_key_reads_is_given_up_and_a_readable_one_never(armed):
     store.off(ENV)
     assert refused(AUTHORITY.account_digest) is Cause.STILL_READ
     assert dispatch.unresolved(store, ENV) == ["e1"]
-    assert store.give_up(ENV, "c" * 64, NOW + LIFETIME).state is State.OFF
+    with pytest.raises(ZeroDivisionError):
+        store.give_up(ENV, None, NOW + LIFETIME, lambda: 1 / 0)
+    assert store.switch(ENV).state is State.WINDING_DOWN  # records not ended: given up again
+    assert dispatch.unresolved(store, ENV) == ["e1"]
+    off = store.give_up(ENV, "c" * 64, NOW + LIFETIME, lambda: written_off.append("c"))
+    assert (off.state, written_off) == (State.OFF, ["c"])
     assert dispatch.unresolved(store, ENV) == []
 
 

@@ -110,9 +110,9 @@ read begun after the last send shows nothing of the bot's open. Entries see all 
 trading gate with its own code; the fence decides about each order by itself.
 
 If the armed account is read by no key any more, no such read can come and Live stays winding down.
-Nothing opens, and the operator ends it with `tickr give-up-live` ([operations.md](operations.md)),
-which refuses while the key in place reads that account, or which account it reads is unknown, or
-the records hold an open trade.
+Nothing opens, and the operator ends it with `tickr give-up-live` ([operations.md](operations.md)):
+in one step it ends that account's trades and orders in the bot's records and turns Live off. It
+refuses while the key in place reads that account, or which account it reads is unknown.
 
 ## Storage
 

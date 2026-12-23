@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from tickr import config as config_module
 from tickr import overrides
@@ -62,6 +62,7 @@ from tickr.store import MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
+    from tickr.live.control import Switch
     from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.account import DisplayReads
@@ -308,17 +309,21 @@ class _Interrupt:
 @contextmanager
 def _engine(path: Path, broker: Broker | None = None,
             precheck: Callable[[Engine], None] | None = None, *,
-            opens_trades: bool, recover: bool = True) -> Iterator[Engine]:
+            opens_trades: bool, recover: bool = True,
+            environment: str | None = None) -> Iterator[Engine]:
     """Lock, open the store, recover (not with `recover=False`: a command that must send
     nothing, such as resolve-order, gets the engine before any reconcile or step; the next
     bot start recovers as always). `precheck` runs on the records before recovery (which
     may already send cancels or orders). A command that can open a trade (`opens_trades`)
     refuses without a code version; one that only manages, exits or unfences existing trades
     (resume, exit-all, clear-fence) is never blocked by it: it records "-" (shown as null) and
-    prints the cause, because closing a position must always work."""
+    prints the cause, because closing a position must always work. `environment`: whose
+    records to open, when not the one the bot runs in."""
     from tickr.runtime.live_switch import keep_pause
 
     cfg = config_module.load(path)
+    if environment is not None:
+        cfg = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run, environment=environment))
     try:
         version = _code_version(cfg)
     except CodeVersionUnknown as exc:
@@ -1285,57 +1290,70 @@ def _authorize(args: argparse.Namespace) -> int:
     return 0
 
 
+class _NoKey:
+    """The broker of an account no key reads: nothing can be read or sent."""
+
+    def __getattr__(self, name: str) -> object:
+        raise BrokerError("no key reads this account")
+
+
+def _unread(cfg: config_module.Config, armed: Switch) -> str | None:
+    """The digest of the account the key in place reads, None without a key. ManualRefused if it
+    is the one live trading ran on, or if which one it is cannot be told: never taken as gone."""
+    from tickr.live.control import Winding
+
+    named = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run,
+                                                             environment=armed.environment))
+    key = config_module.committed_key(named, named.environment)
+    if isinstance(key, config_module.GateResult):
+        if key.cause != config_module.NO_KEY:
+            raise ManualRefused(key.cause)
+        return None
+    if key.account_digest != armed.account_digest:
+        return key.account_digest
+    if armed.winding is Winding.LIMITS:
+        raise ManualRefused("live trading waits for its changed money limits: confirm them or "
+                            "turn it off in the app")
+    raise ManualRefused("the key in place is for the account live trading ran on, so the bot turns "
+                        "it off itself once nothing is open; if that account is gone, remove its "
+                        "key on the site first")
+
+
 def _give_up_live(args: argparse.Namespace) -> int:
     """Turn a Live switch off whose account no key reads any more (docs/operations.md)."""
-    from tickr.live.control import Cause, LiveRefused, State, StoreUnusable
+    from tickr.live.control import LiveRefused, State, StoreUnusable
     from tickr.live.environments import live_environments, open_store
-    from tickr.runtime.watchdog import open_trades
 
     cfg = config_module.load(args.config)
     name = args.environment
     if name not in live_environments(cfg):
-        print(f"refused: live trading cannot be turned on for {name}", file=sys.stderr)
-        return 1
-    data, env = cfg.root / cfg.run.data_dir, cfg.environments[name]
-    with SingleInstanceLock(data_paths(cfg)[1]):
-        try:
-            store = open_store(cfg)
-        except StoreUnusable as exc:
-            print(f"refused: {exc}", file=sys.stderr)
-            return 1
-        if store.switch(name).state is not State.WINDING_DOWN:
-            print("refused: live trading is not being turned off", file=sys.stderr)
-            return 1
-        try:
-            held = open_trades(data / env.runs_database_file)
-        except sqlite3.Error as exc:
-            print(f"refused: the records cannot be read ({type(exc).__name__})", file=sys.stderr)
-            return 1
-        if held:
-            print("refused: the records hold open trades: close them first (close-gone)",
-                  file=sys.stderr)
-            return 1
-        named = dataclasses.replace(cfg, run=dataclasses.replace(cfg.run, environment=name))
-        key = config_module.committed_key(named, env)
-        if isinstance(key, config_module.CredentialState):
-            digest = key.account_digest
-        elif key.cause == config_module.NO_KEY:
-            digest = None
-        else:  # which account the key reads is unknown, never "no key"
-            print(f"refused: {key.cause}", file=sys.stderr)
-            return 1
-        print("Look in the broker's app first: whatever the old account still holds stays there, "
-              "and the bot will not watch it.")
-        if not _typed(name, "to turn live trading off"):
-            print("nothing was changed")
-            return 1
-        try:
-            store.give_up(name, digest, NOW())
-        except LiveRefused as exc:
-            print("refused: the key in place reads the account live trading ran on, so the bot "
-                  "turns it off itself" if exc.cause is Cause.STILL_READ
-                  else f"refused: {exc.cause.value}", file=sys.stderr)
-            return 1
+        raise ManualRefused(f"live trading cannot be turned on for {name}")
+    try:
+        store = open_store(cfg)
+        armed = store.switch(name)
+        if armed.state is not State.WINDING_DOWN:
+            raise ManualRefused("live trading is not being turned off")
+        _unread(cfg, armed)
+        with _engine(args.config, cast(Broker, _NoKey()), opens_trades=False, recover=False,
+                     environment=name) as engine:
+            print("Look in the broker's app first: whatever the old account still holds stays "
+                  "there, and the bot will not watch it.")
+            for trade in engine.trades():
+                print(f"open in the records, closed there only: {trade.trade_id} {trade.symbol}")
+            for order in engine.live_orders():
+                print(f"order in the records, ended there only: {order.client_order_id} "
+                      f"{order.symbol}")
+            if not _typed(name, "to turn live trading off"):
+                print("nothing was changed")
+                return 1
+            # Again: the site and its key worker ran on while the name was typed.
+            store.give_up(name, _unread(cfg, armed), NOW(), engine.write_off_account)
+    except StoreUnusable as exc:
+        raise ManualRefused(str(exc)) from exc
+    except LiveRefused as exc:
+        raise ManualRefused(exc.cause.value) from exc
+    except sqlite3.Error as exc:
+        raise ManualRefused(f"the records cannot be used ({type(exc).__name__})") from exc
     print("live trading is off: the bot goes back to paper at its next start")
     return 0
 
