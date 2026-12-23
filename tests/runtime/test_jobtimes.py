@@ -160,7 +160,8 @@ def test_the_chart_feed_reads_the_massive_key_only(config_path):
     assert cfg.chart.massive_enabled
     assert jobtimes.chart_feed_credential_variables(cfg) == (cfg.massive.api_key_variable,)
     env = cfg.connection
-    assert not {env.app_key_variable, env.app_secret_variable, env.account_variable} & set(
+    assert not {env.app_key_variable, env.app_secret_variable, env.account_variable,
+                env.access_token_variable} & set(
         jobtimes.chart_feed_credential_variables(cfg))
     bad = replace(cfg, massive=replace(cfg.massive, api_key_variable="K; id"))
     with pytest.raises(config_module.ConfigError, match="shell variable name"):
@@ -176,6 +177,7 @@ def test_the_nightly_fetch_reads_the_massive_key_only(config_path):
     assert jobtimes.nightly_credential_variables(cfg) == (cfg.massive.api_key_variable,)
     env = cfg.connection
     for bad, match in ((env.app_key_variable, "broker credential"),
+                       (env.access_token_variable, "broker credential"),
                        ("KEY; id", "shell variable name")):
         changed = replace(cfg, massive=replace(cfg.massive, api_key_variable=bad))
         with pytest.raises(config_module.ConfigError, match=match):

@@ -82,7 +82,17 @@ def records(cfg):
     return [json.loads(line) for line in (folder / "2026-11-25.jsonl").read_text().splitlines()]
 
 
-def test_new_and_revised_records_carry_receipt_and_previous_poll(cfg):
+@pytest.fixture
+def waits(cfg):
+    """A wait that takes no time; at the end it checks the pauses the probe asked for."""
+    asked = []
+    yield lambda seconds: asked.append(seconds)
+    poll = cfg.massive.news_probe_poll_seconds
+    assert len(asked) == 2  # none after the last poll; the time a poll took is taken off
+    assert all(0 < seconds < poll for seconds in asked)
+
+
+def test_new_and_revised_records_carry_receipt_and_previous_poll(cfg, waits):
     m = cfg.massive
     a1 = art(1, "2026-11-25T14:00:00Z")
     wire = Wire({
@@ -93,7 +103,8 @@ def test_new_and_revised_records_carry_receipt_and_previous_poll(cfg):
                                    page([rep(9)])],
         m.massive_news_path: [page([])] * 3,
     })
-    assert newsprobe.run(cfg, opener=wire, now=Clock(), polls=3, out=lambda s: None) == 0
+    assert newsprobe.run(cfg, opener=wire, now=Clock(), polls=3, out=lambda s: None,
+                         wait=waits) == 0
     got = records(cfg)
     items = [r for r in got if r["event"] != "poll"]
     assert [(r["source"], r["event"], r["id"]) for r in items] == [
@@ -140,6 +151,9 @@ def test_queries_are_the_training_endpoints_with_the_key_in_the_header_only(cfg)
 
 
 def test_a_failed_poll_is_recorded_and_the_next_one_times_from_the_last_success(cfg):
+    # The probe's own wait between polls, at its shortest.
+    cfg = dataclasses.replace(cfg, massive=dataclasses.replace(cfg.massive,
+                                                               news_probe_poll_seconds=1))
     m = cfg.massive
     a1 = art(1, "2026-11-25T14:00:00Z")
     wire = Wire({m.benzinga_news_path: [page([a1]), 500, page([a1, art(2, "2026-11-25T15:00Z")])],
@@ -201,7 +215,7 @@ def general(i, published, publisher="GlobeNewswire Inc.", **kw):
             "publisher": {"name": publisher, "homepage_url": "never kept"}, **kw}
 
 
-def test_general_news_keeps_the_training_fields_and_every_publisher(cfg):
+def test_general_news_keeps_the_training_fields_and_every_publisher(cfg, waits):
     m = cfg.massive
     g1 = general("a", "2026-11-25T14:00:00Z")
     wire = Wire({m.benzinga_news_path: [page([])] * 3, m.benzinga_earnings_path: [page([])] * 3,
@@ -210,7 +224,8 @@ def test_general_news_keeps_the_training_fields_and_every_publisher(cfg):
                      page([g1, general("b", "2026-11-25T15:00:00Z", "Zacks")]),
                      page([general("a", "2026-11-25T14:00:00Z", homepage="x"),
                            general("b", "2026-11-25T15:00:00Z", "Zacks", tickers=["BBB"])])]})
-    newsprobe.run(cfg, opener=wire, now=Clock(), polls=3, out=lambda s: None)
+    newsprobe.run(cfg, opener=wire, now=Clock(), polls=3, out=lambda s: None,
+                  wait=waits)
     items = [r for r in records(cfg) if r["source"] == "massive_news" and r["event"] != "poll"]
     assert [(r["event"], r["id"]) for r in items] == [("baseline", "a"), ("new", "b"),
                                                      ("revised", "b")]

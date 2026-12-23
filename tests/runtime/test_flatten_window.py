@@ -299,7 +299,7 @@ def test_close_and_stop_after_the_close_exits_a_post_market_trade(tmp_path):
     assert bot.engine.trade(t).exit_requested
 
 
-def test_emergency_after_the_close_stops_entries_but_refuses_the_flatten(tmp_path):
+def test_emergency_after_the_close_refuses_the_flatten_and_leaves_entries(tmp_path):
     bot = Bot(tmp_path, MONDAY)
     t = bot.open()
     bot.now = MONDAY_CLOSE + timedelta(minutes=1)
@@ -307,7 +307,7 @@ def test_emergency_after_the_close_stops_entries_but_refuses_the_flatten(tmp_pat
     bot.service.process_commands()
     for _ in range(3):
         bot.engine.step()
-    assert str(Fence.ENTRY_STOP) in bot.engine.fences()
+    assert str(Fence.ENTRY_STOP) not in bot.engine.fences()
     (rec,) = bot.store.journal(service.COMMAND, cmd.command_id)
     assert rec.body["outcome"] == api.CommandOutcome.REFUSED
     assert "flatten: no closing order is sent now" in rec.body["cause"]

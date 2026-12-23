@@ -52,8 +52,9 @@ from tickr.engine.core import (
 from tickr.engine.loop import drain
 from tickr.engine.manual import flatten_deadline
 from tickr.observers.runner import DROPPED
-from tickr.risk.admission import Admission, AdmissionLimits, entry_window
+from tickr.risk.admission import Admission, AdmissionLimits, Equity, entry_window
 from tickr.risk.causes import AdmissionCause
+from tickr.risk.equity import at_equity, percent_on, usable
 from tickr.risk.timers import WindowKind, flatten_times, trading_windows, window_at
 from tickr.runtime import stopmarker
 from tickr.runtime.account import (
@@ -96,7 +97,7 @@ COMMAND = "command"
 COMMAND_FILE_REFUSED = "command-file-refused"
 COMMAND_EFFECT = "command-effect"
 COMMAND_STEP = "command-step"  # one row per finished step of an emergency command
-EMERGENCY_STEPS = ("entry-stop-on", "cancel-own-orders", "flatten")
+EMERGENCY_STEPS = ("cancel-own-orders", "flatten")
 CLOSE_IN_PROGRESS = "a close is in progress; send stop-bot again after it completes"
 # One row per step of an obeyed or running stop-bot (api.StopStep), keyed by its command_id.
 STOP_PROGRESS = "stop-progress"
@@ -267,6 +268,8 @@ class Service:
         self.entries_off = entries_off  # why there is no evaluator (status says so)
         self.observers = observers
         self.watch = watch
+        if watch is not None:
+            watch.daily_ceiling = lambda: self._entry_config().risk.max_daily_loss_usd
         self.config = engine.config
         # Protection tightened while running (backlog S5); None: the started values throughout.
         self.protection = protection
@@ -299,7 +302,9 @@ class Service:
         # facts write held (None before the start write): a change writes the run facts again.
         self._trade_versions: tuple[api.TradeSettingsVersion, ...] = ()
         self._facts_trades: tuple[api.TradeSettingsVersion, ...] | None = None
-        # Balances, account kind and today's fills, read on their own thread (display only).
+        # Balances, account kind and today's fills, read on their own thread: for display, and as
+        # an equity the status, its entry blocks and the daily-ceiling alert count percent
+        # limits from. Entries are sized, admitted and guarded on the desk's own read.
         self.account_reads = account_reads
         # The broker account the operator chooses (choose-account, broker-accounts-v1).
         self.account_choices = AccountChoices(self.config, engine, account_reads,
@@ -657,8 +662,10 @@ class Service:
         return api.StopProgress(cid, mode, step, since, len(self.engine.trades()))
 
     def _emergency(self, command: api.CommandV1) -> None:
-        """Entry-stop on, then cancel own orders, then flatten all: the existing handlers, each
-        step journaled and run whatever an earlier step did. cancel-own-orders never touches a
+        """The apps' Close all: cancel own orders, then flatten all, the existing handlers, each
+        step journaled and run whatever an earlier step did. A buy still working would open a
+        position right after the close, so it is cancelled, and what of it filled is sold with
+        the rest. New entries are neither stopped nor resumed. cancel-own-orders never touches a
         broker stop: the flatten's exit path cancels a stop only right before the close it
         sends, and keeps protection when that close cannot be sent. Steps already journaled
         (a crash before the command record) are not repeated; the record comes last."""
@@ -670,10 +677,6 @@ class Service:
             store.append(COMMAND_STEP, body, key=cid, run_id=engine.run_id)
             done[name] = body
 
-        if "entry-stop-on" not in done:
-            with store.transaction():
-                engine.entry_stop_row(True, f"operator emergency {cid}")
-                step("entry-stop-on", api.CommandOutcome.DONE, None)
         if "cancel-own-orders" not in done:
             asked = engine.cancel_entries()
             with store.transaction():
@@ -701,8 +704,34 @@ class Service:
 
     def _entry_config(self) -> Config:
         """The config new entries are admitted under: the started one with the protection
-        values in force."""
-        return self.config if self.protection is None else self.protection.config
+        values in force, each USD limit at its amount for the latest equity (`_at_equity`)."""
+        return self._at_equity(self.config if self.protection is None
+                               else self.protection.config)
+
+    def _equity_usd(self) -> Decimal | None:
+        """The account's equity from the newest balance read, the desk's or the display's; None
+        before one."""
+        reads = [] if self.evaluator is None else [self.evaluator.desk.equity()]
+        if self.account_reads is not None:
+            shown = self.account_reads.snapshot()
+            if shown.balance is not None:
+                reads.append(Equity(shown.balance.net_liquidation, shown.read_at))
+        dated = [(e.read_at, e.usd) for e in reads if e.read_at is not None]
+        return max(dated, key=lambda found: found[0])[1] if dated else None
+
+    def _limit_amounts(self) -> api.LimitAmounts | None:
+        """The dollar limits in force now, for the settings screens; None while a percent limit
+        is on and the equity has not been read (entries are then refused)."""
+        risk = self._entry_config().risk
+        if percent_on(risk) and not usable(self._equity_usd()):
+            return None
+        return api.LimitAmounts(risk.planned_loss_usd, risk.position_notional_cap_usd,
+                                risk.max_daily_loss_usd)
+
+    def _at_equity(self, config: Config) -> Config:
+        if not percent_on(config.risk):
+            return config
+        return replace(config, risk=at_equity(config.risk, self._equity_usd()))
 
     def check_protection(self) -> None:
         """Once per loop pass, before any strategy work: adopt protection the owner tightened
@@ -799,12 +828,18 @@ class Service:
     def _guard_entries(self) -> None:
         """A working entry is cancelled once its quote leaves the price window or goes stale,
         at the last-entry time, and while new entries are blocked (spec 9). Without a market
-        there is no quote, so every working entry is cancelled ("no quote")."""
+        there is no quote, so every working entry is cancelled ("no quote"). The daily ceiling
+        is the one the latest entry was admitted under, with every reservation then open inside
+        it: only a new realized loss puts a working entry over it, never the equity moving
+        between two reads. Before the first entry of a run it is the USD ceiling."""
         from tickr.runtime.entries import guard_entries  # entries imports this module
 
         market = self.market
         latest = market.inbox.latest if market is not None else _no_quote
-        guard_entries(self.engine, self.config, self.calendar, latest, self.now())
+        ceiling = None if self.evaluator is None else self.evaluator.desk.taken_ceiling_usd
+        config = self.config if ceiling is None else replace(
+            self.config, risk=replace(self.config.risk, max_daily_loss_usd=ceiling))
+        guard_entries(self.engine, config, self.calendar, latest, self.now())
 
     # --- strategy --------------------------------------------------------------------------
 
@@ -1378,7 +1413,7 @@ class Service:
         if self.account_reads is not None:
             self.account_reads.journal_failures(self.engine)
             balances = self.account_reads.snapshot()
-        document = account_document(self.engine, self.now(), balances)
+        document = account_document(self.engine, self.now(), balances, self._limit_amounts())
         if document is None:
             return
         try:

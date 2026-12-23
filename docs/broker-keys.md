@@ -76,6 +76,19 @@ secret store into memory and is never on that disk, so a disk or a snapshot of i
 key. A file is written once. Older files are deleted only after the key to keep has
 been opened; a removal deletes them all.
 
+## From the store to the bot
+
+The worker writes the committed key to `<environment>.env` in a folder in the server's memory
+(`broker/keyhandover.py`): the variables the env file would hold, the access token and the
+generation. The worker owns the folder and the bot's group may read it. The container entrypoint
+loads the file after the env file when `TICKR_KEY_FILES` names it, and drops what the env file
+says about the variables in `TICKR_KEY_NAMES`: with no file the job starts without any key. The API runs under the bot's
+account too, so its container does not get the folder.
+
+Without the file no generation is set and the trading gate stays closed. The adapter puts the
+token where the SDK looks for one, once per generation (`broker/webull/keytoken.py`), so a token
+Webull renewed later is kept and a token of an older key is not.
+
 ## The key state
 
 `credential_state_file` says which key is active; `config.credential_state` reads it before every
