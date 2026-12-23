@@ -76,3 +76,14 @@ def test_only_the_review_holds_the_merge_app():
     holders = [path.name for path in sorted(WORKFLOWS.glob("*.yml"))
                if re.search(r"TICKR_MERGE_APP_(KEY|ID)", path.read_text(encoding="utf-8"))]
     assert holders == ["claude-review.yml"], holders
+
+
+def test_the_halves_of_the_suite_leave_no_test_folder_out():
+    text = (WORKFLOWS / "ci.yml").read_text("utf-8")
+    first, rest = re.findall(r"^            tests: (.+)$", text, re.M)
+    root, *ignored = rest.split()
+    assert root == "tests"
+    # tests/auth runs in its own environment, in the last step of the second half.
+    assert {f"--ignore={folder}" for folder in [*first.split(), "tests/auth"]} == set(ignored)
+    assert "--confcutdir=tests/auth tests/auth" in text
+    assert all((WORKFLOWS.parents[1] / folder).is_dir() for folder in first.split())
