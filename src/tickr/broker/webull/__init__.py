@@ -30,12 +30,14 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from tickr.broker.base import (
     BrokerCapabilities,
 )
 from tickr.broker.budget import RequestBudget, RouteLimit
 from tickr.broker.choice import ChoiceUnreadable, handle_key, read_choice
+from tickr.broker.enrollment import Candidate
 from tickr.broker.webull.adapter import (
     WebullBroker,
 )
@@ -45,7 +47,9 @@ from tickr.broker.webull.events import (
     trade_event_record,
     trade_events_source_from_config,
 )
+from tickr.broker.webull.keycheck import WebullKeyCheck
 from tickr.broker.webull.sdk import (
+    CandidateSession,
     SdkTransport,
     WebullSettings,
     _no_token_hook,
@@ -142,6 +146,14 @@ def settings_from_config(config: Config) -> WebullSettings:
         token_env=env.access_token_variable,
         generation_env=config.environment.generation_variable,
     )
+
+
+def key_check(config: Config, environment: str, candidate: Candidate) -> WebullKeyCheck:
+    """The read-only check of a key entered on the site for `environment`, which need not be the
+    one the bot runs in."""
+    there = replace(config, run=replace(config.run, environment=environment))
+    return WebullKeyCheck(CandidateSession(settings_from_config(there), candidate.app_key,
+                                           candidate.app_secret))
 
 
 def budget_from_config(

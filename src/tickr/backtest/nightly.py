@@ -10,6 +10,8 @@ minute bars those pool days need that the folder does not hold yet. Layout under
   its last pool day (a session without candidates is fetched once, never again);
 - `staging/`: the copy being built (minute and daily files hard-linked from `current`, every
   file it changes rewritten under a new name, so `current` is never modified);
+- `step/`: what the unfinished step has read so far (`step.json` names its sessions); a night
+  that ends early leaves it, and the next one reads only the rest;
 - `start/`: only while there is no `current` and no seed: the universe and an empty pool, the
   base of the first step;
 - `raw/`: first and failed responses, outside the swap;
@@ -19,8 +21,9 @@ minute bars those pool days need that the folder does not hold yet. Layout under
 The missing sessions are added oldest first in steps of at most `[backtest]
 nightly_max_new_sessions`. Only when everything of a step is fetched is `staging` swapped in as
 `current`, so a refused or interrupted night keeps its finished steps and the next night goes on
-from there. Without `current` and without a seed the folder starts by itself, with the newest
-`[backtest] nightly_start_sessions` sessions.
+from there. The reads of an unfinished step are kept too, unless the disk is short or the data
+itself was refused. Without `current` and without a seed the folder starts by itself, with the
+newest `[backtest] nightly_start_sessions` sessions.
 
 Refused during the bot's trading day (pre-market open to extended close). Stopped, before any
 read, below the free disk floor and once the next session's pre-market open minus `[backtest]
@@ -30,6 +33,7 @@ holds the bars of one wave of symbols in memory, never a whole folder's.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -62,6 +66,8 @@ CURRENT = NIGHTLY_CURRENT
 STAGING = "staging"
 PREVIOUS = "previous"
 START = "start"
+STEP = "step"
+STEP_FILE = "step.json"
 RAW = "raw"
 OUTCOME = NIGHTLY_OUTCOME_FILE
 LINKED_DIRS = (fetch.DAILY_DIR, fetch.MINUTES_DIR)  # large, never rewritten in place
@@ -82,7 +88,16 @@ class Outcome:
 
 
 class DeadlineReached(BacktestError):
-    """The night's time is over; its finished steps are kept."""
+    """The night's time is over; its finished steps and what it has read are kept."""
+
+
+class InTradingDay(BacktestError):
+    """Started inside the bot's trading day: nothing was read or changed."""
+
+
+# A night that ends for one of these keeps `step/` and `start/` for the next one. After any other
+# refusal the kept reads would take disk space that is short, or bring the same bad data back.
+KEEPS_READS = (DeadlineReached, InTradingDay, fetch.HistoryReadFailed)
 
 
 class Deadline:
@@ -195,7 +210,7 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
         start = now()
         today = session_or_none(calendar, start.astimezone(NEW_YORK).date())
         if today is not None and today.in_trading_day(start):
-            raise BacktestError("refused during the bot's trading day")
+            raise InTradingDay("refused during the bot's trading day")
         margin = timedelta(minutes=settings.nightly_stop_minutes_before_open)
         deadline = Deadline(next_open(calendar, start, lookback) - margin, now, sleep)
         deadline.check()
@@ -218,7 +233,7 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
             log(f"nightly: up to date, data ends {have.isoformat()}")
         try:
             while missing:
-                step = missing[:settings.nightly_max_new_sessions]
+                step = _next_step(settings, root, base, missing, log)
                 _add(guarded, calendar, cfg, settings, history_sessions, root, base, step, log)
                 missing = missing[len(step):]
                 done += step
@@ -231,10 +246,14 @@ def run_nightly(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Con
     except BacktestError as exc:
         _write_outcome(root, _outcome(now(), done, have if done else None, guarded.requests,
                                       str(exc)))
+        if not isinstance(exc, KEEPS_READS):
+            _drop(root / STEP)
+            _drop(root / START)
         raise
     finally:
-        _drop(root / STAGING)  # an unfinished step gives its disk space back
-        _drop(root / START)
+        _drop(root / STAGING)  # built again from the step's kept reads
+        if (root / CURRENT).exists():
+            _drop(root / START)
     outcome = _outcome(now(), done, have, guarded.requests, None)
     _write_outcome(root, outcome)
     return outcome
@@ -250,8 +269,11 @@ def _start(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
            settings: BacktestSettings, root: Path, target: MarketDay,
            log: Callable[[str], None]) -> Path:
     """The base of a folder that does not exist yet: today's universe, no pool day, and the
-    session before the newest `nightly_start_sessions` as the last one held."""
+    session before the newest `nightly_start_sessions` as the last one held. One that an earlier
+    night left whole is used as it is."""
     folder = root / START
+    if (folder / LAST_SESSION_FILE).exists():
+        return folder
     folder.mkdir()
     log(f"nightly: no {CURRENT}/{POOL_FILE} yet, starting with the newest "
         f"{settings.nightly_start_sessions} sessions")
@@ -273,10 +295,37 @@ def _back(calendar: SessionCalendar, day: date, count: int, cfg: Config) -> date
     return day
 
 
+def _next_step(settings: BacktestSettings, root: Path, base: Path, missing: Sequence[MarketDay],
+               log: Callable[[str], None]) -> list[MarketDay]:
+    """The next sessions to add, with `step/` ready for them: the step an earlier night left
+    unfinished, when it starts at the oldest missing session and its daily files hold the same
+    symbols (same universe, same chunk size), else a new one of at most
+    `nightly_max_new_sessions` in an empty folder."""
+    symbols = sorted(r["symbol"] for r in fetch.read_lines(base / fetch.UNIVERSE_FILE))
+    daily_files = {"universe": hashlib.sha256("\n".join(symbols).encode()).hexdigest(),
+                   "symbols_per_read": settings.symbols_per_read}
+    folder = root / STEP
+    days = [d.ny_date.isoformat() for d in missing]
+    try:
+        held = json.loads((folder / STEP_FILE).read_text("utf-8"))
+        if held["daily_files"] == daily_files and held["first"] == days[0] \
+                and held["last"] in days:
+            log(f"nightly: going on with the unfinished step {held['first']} .. {held['last']}")
+            return list(missing[:days.index(held["last"]) + 1])
+    except (OSError, ValueError, KeyError, TypeError):
+        pass  # no step, or one that cannot be read: a new one starts
+    _drop(folder)
+    step = list(missing[:settings.nightly_max_new_sessions])
+    fetch._write_lines(folder / STEP_FILE, [
+        {"first": days[0], "last": days[len(step) - 1], "daily_files": daily_files}])
+    return step
+
+
 def _add(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
          settings: BacktestSettings, history_sessions: int, root: Path, base: Path,
          new: Sequence[MarketDay], log: Callable[[str], None]) -> None:
-    """One step: `base` plus the sessions `new`, built in staging/ and swapped in."""
+    """One step: `base` plus the sessions `new`, read into step/, built in
+    staging/ and swapped in."""
     lookback = cfg.market_data.history_max_lookback_days
     pool = read_pool(base / POOL_FILE)
     staging = _stage(root, base)
@@ -285,7 +334,7 @@ def _add(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
 
     # Daily bars of the new sessions (plus the one before, for its close), in their own chunks.
     symbols = [r["symbol"] for r in fetch.read_lines(staging / fetch.UNIVERSE_FILE)]
-    scratch = staging / ".nightly"
+    scratch = root / STEP
     fetch.fetch_daily(source, calendar, cfg, settings, symbols, first, last, scratch, log)
     rows = fetch.load_daily(scratch / fetch.DAILY_DIR)
     window = fetch.daily_window(calendar, first, last, lookback)
@@ -319,9 +368,9 @@ def _add(source: fetch.HistorySource, calendar: SessionCalendar, cfg: Config,
                        oldest)
     fetch._write_lines(staging / fetch.MINUTES_STATUS_FILE,
                        [*fetch.load_statuses(staging), *fetch.load_statuses(scratch)])
-    shutil.rmtree(scratch)
     _trim(staging, {e.symbol for e in pool})
     _swap(root, staging)
+    _drop(scratch)
     log(f"nightly: data ends {last.isoformat()}, {source.requests} requests")
 
 
@@ -431,13 +480,15 @@ def _trim(staging: Path, symbols: set[str]) -> None:
 
 def _recover(root: Path) -> None:
     """A night that stopped inside `_swap` (between moving current/ aside and moving staging/
-    in) left only previous/: that is the last good data, so it becomes current/ again. What a
-    killed night left unfinished is removed before the free disk is measured."""
+    in) left only previous/: that is the last good data, so it becomes current/ again. A half
+    built staging/ or start/ is removed before the free disk is measured; step/ stays, its files
+    are each written whole."""
     current, previous = root / CURRENT, root / PREVIOUS
     if not current.exists() and previous.exists():
         previous.rename(current)
     _drop(root / STAGING)
-    _drop(root / START)
+    if not (root / START / LAST_SESSION_FILE).exists():
+        _drop(root / START)
 
 
 def _drop(folder: Path) -> None:
