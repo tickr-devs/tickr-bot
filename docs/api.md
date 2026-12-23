@@ -20,32 +20,28 @@ Run it: `python -m tickr.api --config config/bot.toml`. Settings are in `config/
 - Both ports close a connection that sends nothing for `[api] request_timeout_seconds` (request
   line, headers or body), so an idle or slow client cannot hold a server thread.
 
-## Remote access (the phone)
+## Remote access
 
-The API still binds loopback only. The iPhone reaches it through an HTTPS proxy on the same Mac,
-[Tailscale](https://tailscale.com) `serve`, which is reachable only from devices signed in to the
-owner's tailnet (home Wi-Fi or cellular) and terminates TLS with a certificate for the Mac's
-tailnet name. The proxy points at a second loopback port, `[api] remote_port`, opened only when
-`[api] remote_hosts_file` names a host. Every request on that port must carry a paired device's token, whatever
-its `Host` header says, except `POST /pair`, which redeems a one-time pairing code for a token; the
-local port never accepts the remote name. Whether a token is needed is
-decided by the port a request arrives on, never by a header the caller chooses.
+The API still binds loopback only. The apps and the site reach it over HTTPS through a proxy on the
+same machine: Caddy on the bot server (tickr-infra `ops/aws/bot/files/Caddyfile`), which holds the
+certificate of `api.tickr.bot`. The proxy points at a second loopback port, `[api] remote_port`,
+opened only when `[api] remote_hosts_file` names a host. Every request on that port must carry a
+paired device's token, whatever its `Host` header says, except `POST /pair`, which redeems a
+one-time pairing code for a token; the local port never accepts the remote name. Whether a token is
+needed is decided by the port a request arrives on, never by a header the caller chooses.
 
-1. Install Tailscale on the Mac and the iPhone, sign in to the same account, enable MagicDNS and
-   HTTPS certificates in the Tailscale admin console.
-2. On the Mac: `tailscale serve --bg --https=443 http://127.0.0.1:8767` (the `[api] remote_port`,
-   never the `[api] port`). `tailscale serve status` shows the address, e.g.
-   `https://mac.tailnet-name.ts.net`.
-3. Write that name, one per line, into this Mac's `[api] remote_hosts_file` under `data_dir`
-   (`echo mac.tailnet-name.ts.net > data/remote-hosts.txt`) and restart the API. The name belongs
-   to this machine, so it lives with its data, never in the shared `config/bot.toml`.
-4. `python -m tickr.api --config config/bot.toml pair --name iPhone` leaves a pairing link with a
+1. Point the proxy at `http://127.0.0.1:8767` (the `[api] remote_port`, never the `[api] port`). It
+   must set `X-Forwarded-For` to the client's address (see "Failed authentication limit" below).
+2. Write the proxy's host name, one per line, into the machine's `[api] remote_hosts_file` under
+   `data_dir` and restart the API. The name belongs to that machine, so it lives with its data,
+   never in the shared `config/bot.toml`.
+3. `python -m tickr.api --config config/bot.toml pair --name iPhone` leaves a pairing link with a
    one-time code for the device `iPhone` in a file readable by you only (`[api] remote_pairing_file`
    under `data_dir`); nothing secret is printed. With the API running, AirDrop that file to the
    iPhone and open it, or paste the link in Settings › Pair with Mac, within
    `[api] remote_pairing_code_ttl_seconds`. The phone redeems the code once at `POST /pair` for its
    token; the API then deletes the link file. A copy of the link left anywhere (Files, iCloud
-   Drive, a clipboard) is worthless after that or after expiry. The Mac keeps only SHA-256
+   Drive, a clipboard) is worthless after that or after expiry. The API's machine keeps only SHA-256
    digests: of the waiting code (`[api] remote_pairing_code_file`, with its expiry and the device
    name) and of each device's token (`[api] remote_devices_file`).
 
@@ -295,7 +291,7 @@ owner's successes.
 Checks are taken one at a time, so parallel connections get no more guesses than sequential ones.
 
 The client address is the TCP peer, except when the peer is `[api] remote_auth_trusted_proxy`
-(127.0.0.1: Caddy on the bot server and `tailscale serve` on the Mac) and `X-Forwarded-For` is
+(127.0.0.1: Caddy on the bot server) and `X-Forwarded-For` is
 present: then it is the header's **last** entry, the one the proxy added (Caddy replaces what the
 caller sent; Go's proxy appends to it). A last entry that is not an IP address is `400
 bad_request` and counts as a failure of the peer. `X-Forwarded-For` from any other peer is
@@ -325,12 +321,13 @@ the iPhone, with a token of its own: pairing one never revokes the other.
 - `python -m tickr.api --config config/bot.toml unpair-simulator` revokes it: both files go, and
   the loopback `Host` below is refused again.
 
-Each token opens its own `Host` only. The phone's token works on the `remote_hosts_file` names;
-the Simulator's on the remote port's loopback address (`127.0.0.1:<remote_port>`) only, which the
-remote port answers only while a Simulator token is paired and only for a request no proxy
-forwarded: one carrying `Forwarded`, `X-Forwarded-*`, `X-Real-IP` or Tailscale's identity
-headers came through `tailscale serve`, whose caller chose its `Host`, and gets `403
-forbidden_host`. So a copy of the Simulator's file opens nothing from the tailnet.
+Each token opens its own `Host` only. A device's token works on the `remote_hosts_file` names; the
+Simulator's on the remote port's loopback address (`127.0.0.1:<remote_port>`) only. The remote port
+answers that address only while a Simulator token is paired and only for a request no proxy
+forwarded. A request that came through a proxy, whose caller chose its `Host`, gets `403
+forbidden_host`. It is known by `Forwarded`, `X-Forwarded-*` (Caddy adds these) or `X-Real-IP`, or by
+Tailscale's identity headers, which are still checked so that a different proxy in front of the port
+opens nothing either. So a copy of the Simulator's file opens nothing from the internet.
 
 ## Live socket
 

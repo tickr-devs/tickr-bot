@@ -2,7 +2,7 @@
 
 stdlib only. Binds a loopback address and refuses any request whose Host (or Origin, when sent)
 is not in the configured allowlist, which blocks DNS rebinding and cross-site requests from a
-browser. Remote access (the phone, through an HTTPS proxy on this Mac such as `tailscale serve`)
+browser. Remote access (the phone, through an HTTPS proxy on this machine, Caddy on the server)
 has its own loopback listener, `[api] remote_port`: every request there must carry the paired
 bearer token of a paired device whatever its Host, and its Host must be one of the names in
 `[api] remote_hosts_file`. Several devices can be paired, each with its own token, revoked one by
@@ -1360,10 +1360,11 @@ LIVE_CLOSES = {"unauthorized": live.REVOKED, "app_update_required": live.APP_TOO
 # (`_live_page_guard`).
 LIVE_PAGE_CLOSES = {"unauthorized": live.ACCESS_EXPIRED, "unavailable": live.UNAVAILABLE,
                     "auth_rate_limited": live.TOO_MANY}
-# Headers a proxy adds to a request it forwards (Go's ReverseProxy, which `tailscale serve` is,
-# adds X-Forwarded-For; Tailscale adds its identity headers). The remote port's loopback Host is
-# for a client on this Mac only: a request carrying any of these came through the proxy, whose
-# Host the remote caller chose, so the Simulator's Host is refused for it (protocol constants).
+# Headers a proxy adds to a request it forwards: Caddy adds X-Forwarded-For, -Host and -Proto; the
+# rest are other proxies', Tailscale's identity headers among them, so a proxy put in front of the
+# port later is recognised too. The remote port's loopback Host is for a client on the same machine
+# only: a request carrying any of these came through a proxy, whose Host the remote caller chose,
+# so the Simulator's Host is refused for it (protocol constants).
 FORWARDING_HEADERS = ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto",
                       "X-Real-IP", "Tailscale-User-Login", "Tailscale-User-Name",
                       "Tailscale-User-Profile-Pic", "Tailscale-Headers-Info")
@@ -1576,8 +1577,8 @@ class Handler(BaseHTTPRequestHandler):
     def _simulator_host(self, host: str) -> bool:
         """The remote port's own loopback address (host:port it listens on), which the iOS
         Simulator on this Mac reads: answered only while a Simulator token is paired, only for a
-        request no proxy forwarded (`FORWARDING_HEADERS`: through `tailscale serve` the caller
-        chooses the Host), and a paired token is still required."""
+        request no proxy forwarded (`FORWARDING_HEADERS`: through a proxy the caller chooses
+        the Host), and a paired token is still required."""
         settings = self.server.settings
         return (host == f"{settings.host}:{self.server.server_port}"
                 and settings.simulator_token_hash_path.exists()
@@ -1585,9 +1586,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authorized(self, host: str) -> bool:
         """A remote request must present a token paired for its Host: a paired device's on the
-        Tailscale names, the Simulator's on this port's loopback address only, so a copy of the
-        Simulator's token (kept in a file on this Mac) opens nothing from the tailnet. The token
-        is never logged or echoed."""
+        proxy's names, the Simulator's on this port's loopback address only, so a copy of the
+        Simulator's token (kept in a file on the same machine) opens nothing from outside. The
+        token is never logged or echoed."""
         if host not in self.server.settings.remote_hosts:
             return self._simulator_authorized()
         challenge = {"WWW-Authenticate": "Bearer"}
@@ -3761,7 +3762,7 @@ def pair_simulator(settings: ApiSettings) -> Path:
     The token opens that loopback address only. The phone's token is untouched. Nothing secret
     is printed or logged. Returns the file's path."""
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first (the remote port is off without it)")
     token = secrets.token_urlsafe(settings.token_bytes)
     address = f"http://{settings.host}:{settings.remote_port}"
@@ -3797,7 +3798,7 @@ def pair(settings: ApiSettings, name: str, now: datetime | None = None) -> Path:
                          "only, starting and ending with a letter or digit")
     devices.refuse_reserved(name)
     if not settings.remote_hosts:
-        raise ConfigError(f"no remote host: write the Tailscale name of this Mac into "
+        raise ConfigError(f"no remote host: write the HTTPS proxy's host name into "
                           f"{settings.remote_hosts_path} first")
     now = now or _now()
     code = secrets.token_urlsafe(settings.token_bytes)
