@@ -582,7 +582,9 @@ clients show the text.
   `authorization_not_checked` `{cause}`, `authorization_other_key`; of the broker key entered on the
   site: `credential_state_missing`, `credential_state_unreadable`, `credential_state_malformed`,
   `credential_state_other_environment`, `credentials_changing` `{change}`, `no_broker_key`,
-  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`.
+  `generation_variable_missing` `{variable}`, `restart_pending` `{generation}`; of the live trading switch
+  (docs/live-control.md): `live_starting`, `live_turning_off`, `live_limits_changed`, `live_off`,
+  `live_unreadable`.
 - `fences[].code` / `params`, by kind: `startup_reconcile_pending`; `positions_read_failed` /
   `open_orders_read_failed` `{error}` (an exception type name); `detail_budget`;
   `send_outcome_unknown`, `crashed_during_send`; `order_missing`; `status_unmapped` `{status}`;

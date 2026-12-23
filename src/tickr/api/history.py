@@ -51,7 +51,7 @@ from tickr.engine.core import (
     trade_from_row,
 )
 from tickr.risk.timers import WindowKind
-from tickr.store import DATABASE_FILE, IN_LIST_LIMIT, MIGRATIONS, Store, marks
+from tickr.store import IN_LIST_LIMIT, MIGRATIONS, Store, marks
 from tickr.types import Bar, OrderState
 from tickr.version import recorded
 
@@ -457,7 +457,7 @@ class HistoryPaths:
     @classmethod
     def from_config(cls, config: Config) -> HistoryPaths:
         data = config.root / config.run.data_dir
-        return cls(config.environment_name, data / DATABASE_FILE,
+        return cls(config.environment_name, config.database,
                    data / config.market_data.capture_dir / config.environment_name,
                    (config.root / config.session.calendar_file).parent,
                    config.orders.reconcile_max_gap_seconds)

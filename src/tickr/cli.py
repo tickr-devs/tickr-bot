@@ -58,7 +58,7 @@ from tickr.runtime.massive_market import (
     known_by,
 )
 from tickr.runtime.trade_events import TradeEventWakes
-from tickr.store import DATABASE_FILE, MIGRATIONS, EnvironmentMismatch, Store
+from tickr.store import MIGRATIONS, EnvironmentMismatch, Store
 from tickr.version import UNRECORDED, CodeVersionUnknown, running_code_version
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ if TYPE_CHECKING:
 
 def data_paths(cfg: config_module.Config) -> tuple[Path, Path]:
     data = cfg.root / cfg.run.data_dir
-    return data / DATABASE_FILE, data / LOCK_FILE
+    return cfg.database, data / LOCK_FILE
 
 
 def _code_version(cfg: config_module.Config) -> str:
@@ -316,6 +316,8 @@ def _engine(path: Path, broker: Broker | None = None,
     refuses without a code version; one that only manages, exits or unfences existing trades
     (resume, exit-all, clear-fence) is never blocked by it: it records "-" (shown as null) and
     prints the cause, because closing a position must always work."""
+    from tickr.runtime.live_switch import keep_pause
+
     cfg = config_module.load(path)
     try:
         version = _code_version(cfg)
@@ -329,6 +331,7 @@ def _engine(path: Path, broker: Broker | None = None,
     with SingleInstanceLock(lock_path):
         store = Store.open(database, busy_timeout_seconds=cfg.run.database_busy_timeout_seconds)
         _require_environment(store, cfg)
+        keep_pause(cfg, store)
         run_id = store.start_run(environment=cfg.environment_name, config_digest=cfg.digest,
                                  strategy="manual", strategy_version="-", code_version=version)
         cause = "crashed"
@@ -1013,6 +1016,7 @@ def _run(path: Path) -> int:
     from tickr.runtime.alert_routing import routing_path, skipped_by
     from tickr.runtime.alerts import ALERT_TITLE, Alerter, AlertKind, token_pending_text
     from tickr.runtime.chart_live import ChartBars, ChartLiveFile, ChartMinutes, regular_in
+    from tickr.runtime.live_switch import LiveSwitch, keep_pause
     from tickr.runtime.liveprotection import LiveProtection
     from tickr.runtime.market import (
         MarketRuntime,
@@ -1045,6 +1049,7 @@ def _run(path: Path) -> int:
         store = Store.open(database, busy_timeout_seconds=cfg.run.database_busy_timeout_seconds,
                            now=NOW)
         _require_environment(store, cfg)
+        keep_pause(cfg, store)
         run_id = store.start_run(environment=cfg.environment_name, config_digest=cfg.digest,
                                  strategy=strategy.name, strategy_version=strategy.version,
                                  code_version=version)
@@ -1101,6 +1106,8 @@ def _run(path: Path) -> int:
                             monotonic=MONOTONIC,
                             window_now=lambda: current_window(calendar, cfg.session, NOW()),
                             market_live=feed.up)
+            live = LiveSwitch.of(engine, adapters.live_fence, NOW)
+            engine.gate = live.gate
             capture = CaptureWriter.from_config(cfg, source.provider)
             # Marks the start in the capture, so a gap in the screener lists is visibly downtime.
             # Best effort: a capture that cannot be written never keeps the bot from starting.
@@ -1161,8 +1168,7 @@ def _run(path: Path) -> int:
                                   chart_file=chart_file,
                                   disk_free=DISK_FREE,
                                   protection=LiveProtection(cfg, Path(path)),
-                                  trade_events=_trade_event_wakes(cfg, engine),
-                                  live_fence=adapters.live_fence)
+                                  trade_events=_trade_event_wakes(cfg, engine), live=live)
             market.bind()
             feed.start()
             adapters.start_stream()

@@ -21,7 +21,7 @@ from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 
-from tickr.live.control import Authority, State, Store
+from tickr.live.control import Authority, State, Store, unlike
 
 ZERO = Decimal(0)
 
@@ -110,20 +110,19 @@ def admit(store: Store, op: Operation, authority: Authority, sender_epoch: int,
                       "kind = ? AND op_version = ?)", (op.op_id, op.client_order_id,
                                                        op.kind.value, op.op_version)).fetchone():
             raise AlreadyAdmitted(op.op_id)
-        armed = (switch.owner, switch.account_digest, switch.generation, switch.limits_digest,
-                 switch.authorization_revision)
-        now_authority = (authority.owner, authority.account_digest, authority.generation,
-                         authority.limits_digest, authority.authorization_revision)
-        if switch.state is State.ON and (authority.pending or armed != now_authority):
+        armed = (switch.owner, switch.account_digest, switch.generation)
+        now_authority = (authority.owner, authority.account_digest, authority.generation)
+        why = unlike(switch, authority)
+        if switch.state is State.ON and why is not None:
             # Any change of authority stops opening risk at once; this transaction commits it
             # even when the send itself is then refused.
-            Store.advance(db, authority.environment, State.WINDING_DOWN)
+            Store.advance(db, authority.environment, State.WINDING_DOWN, winding=why)
         state = Store.read_switch(db, authority.environment).state
         if state is State.OFF and (opening(op) or switch.owner is None):
             refusal = Refusal.LIVE_OFF
         elif sender_epoch != switch.sender_epoch:
             refusal = Refusal.OLD_SENDER
-        elif armed[:3] != now_authority[:3]:
+        elif armed != now_authority:
             # The armed broker authority is gone: nothing is sent; broker stops stay as they are.
             refusal = Refusal.AUTHORITY_CHANGED
         elif state is State.WINDING_DOWN and opening(op):

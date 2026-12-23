@@ -23,7 +23,7 @@ from tickr.config import Config, SessionConfig
 from tickr.risk.timers import trading_windows
 from tickr.runtime.jobtimes import NIGHTLY_OUTCOME_FILE, LocalTime, schedule
 from tickr.runtime.watch import BACKUP, BACKUP_FAILED
-from tickr.store import DATABASE_FILE, Store
+from tickr.store import Store
 
 NO_DATABASE = "the bot has not created its database yet"
 NO_BACKUP = "no backup recorded yet"
@@ -46,7 +46,7 @@ class JobsSettings:
         plan = schedule(config.runtime)
         days = plan.weekdays
         return cls(
-            database=config.root / config.run.data_dir / DATABASE_FILE,
+            database=config.database,
             calendar=(config.root / config.session.calendar_file).parent,
             reconcile_interval_seconds=Decimal(config.orders.reconcile_interval_seconds),
             session=config.session,

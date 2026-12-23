@@ -2076,6 +2076,13 @@ holding_max_age_seconds = 5
 # connect plus read timeout) after it was sent: once for the request itself, once as a margin; read by the broker
 # adapter's fence.
 absent_after_request_times = 2
+# The environment in use when it is not [run] environment: the bot writes its name here when it moves to the one the
+# owner turned live trading on for, and deletes the file when it moves back; one file name in [run] data_dir; read by
+# config.load in every process.
+environment_file = "environment-in-use.txt"
+# How often the API looks whether the bot moved to another environment, in seconds; it then ends and is started again
+# there (the watchdog looks at each of its checks); read by the api server.
+follow_seconds = 2
 
 [environments.sandbox]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
@@ -2105,6 +2112,9 @@ account_choice_file = "sandbox-account-choice.json"
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
 # made and read by the broker adapter at the bot's start.
 account_handle_key_file = "sandbox-account-handle.key"
+# The environment's own database of runs, trades and the journal, one file name in [run] data_dir; read by every
+# process that opens the store.
+runs_database_file = "tickr.sqlite3"
 
 [environments.production]
 # The broker this environment trades with: a [brokers.*] profile and its adapter; read by the broker adapter
@@ -2134,6 +2144,9 @@ account_choice_file = "production-account-choice.json"
 # after a broker key rotation and says nothing of the id; one file name in [run] data_dir, one per environment;
 # made and read by the broker adapter at the bot's start.
 account_handle_key_file = "production-account-handle.key"
+# The environment's own database of runs, trades and the journal, one file name in [run] data_dir; read by every
+# process that opens the store.
+runs_database_file = "production.sqlite3"
 
 [brokers.webull.sandbox]
 # How the Webull adapter connects in [environments.sandbox]: hosts, credential variable names, token folder,

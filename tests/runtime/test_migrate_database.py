@@ -12,14 +12,14 @@ from tickr import config as config_module
 from tickr.api.history import History, HistoryPaths
 from tickr.lock import LOCK_FILE, SingleInstanceLock
 from tickr.runtime.__main__ import main
-from tickr.store import DATABASE_FILE, MIGRATIONS, Store
+from tickr.store import MIGRATIONS, Store
 
 OLD = len(MIGRATIONS) - 2  # a database an older release wrote
 
 
 def _database(config_path: Path) -> Path:
     cfg = config_module.load(config_path)
-    return cfg.root / cfg.run.data_dir / DATABASE_FILE
+    return cfg.database
 
 
 def _write(path: Path, version: int, environment: str | None = None) -> None:

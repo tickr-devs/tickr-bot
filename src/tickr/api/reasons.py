@@ -74,6 +74,13 @@ _GATE = _shapes(
      r"broker key generation variable (?P<variable>[A-Za-z0-9_]+) is not set"),
     ("restart_pending", r"restart pending: broker key generation (?P<generation>[0-9]+) is "
                         r"committed, this process runs another"),
+    # The Live switch (runtime/live_switch.py)
+    ("live_starting", r"live trading starts once no paper trade is open"),
+    ("live_turning_off", r"live trading is being turned off"),
+    ("live_limits_changed",
+     r"a money limit changed: live trading waits for the owner's confirmation"),
+    ("live_off", r"live trading is off"),
+    ("live_unreadable", r"the live trading switch is unreadable"),
 )
 
 

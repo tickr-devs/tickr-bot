@@ -44,7 +44,7 @@ cancel the owner's pending confirmation.
 | Off from any client | Voids open intents (also while already off, so a confirmation on its way lands on a closed intent, after a restart too). `on` becomes `winding_down`. |
 | Logout or session change | Voids that session's intents. An active switch stays as it is. |
 | Raised security floor | Voids intents below it; a switch armed below it goes `winding_down`. Older or repeated floor notices change nothing. |
-| Staged or changed authority | Blocks issuing and committing; a switch armed under another authority or other money limits (`settings_schema` `money_limit`) goes `winding_down` at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
+| Staged or changed authority | Blocks issuing and committing; a switch armed under another authority or other money limits (`settings_schema` `money_limit`) goes `winding_down` within one loop pass of the bot, or at the next admission, committed even when that send is refused. Restoring identical content does not turn Live back on. |
 
 ## The admission fence
 
@@ -85,6 +85,29 @@ they are and the exposure is reported, never managed from another account.
 `authority_unknown`, `old_sender`, `exposure_unknown`, `over_reconciled_quantity`,
 `not_a_staged_step`, `not_a_bot_order`: what each means to an operator is in `docs/reference.md`.
 
+## Changing the environment
+
+`runtime/live_switch.py`, one step per loop pass of the bot. The environment in use is `[run]
+environment` unless `[live] environment_file` in the data folder names another one that requires
+owner authorization; `config.load` reads it in every process, so the file is the single answer.
+Only the bot writes it, and only with no open trade and no live order:
+
+- Live on for an environment other than the one that runs: entries stop (`live_starting`), open
+  paper trades end by the normal rules, then the bot names the environment and asks for its own
+  restart;
+- the switch is off in its environment: the bot deletes the file and restarts home the same way.
+
+The watchdog and the API see that the file no longer names their environment, end, and are started
+again by Docker. Each environment has its own database (`runs_database_file`), so paper and real
+trades never mix. The operator's pause of new entries goes along: the first run in another
+environment takes it from the one before, on or off (`keep_pause` in `runtime/live_switch.py`).
+
+Why it winds down is recorded. A changed money limit (`limits`) waits for the owner: nothing new is
+bought, and with nothing open the bot stays where it is until the owner confirms the limits or
+turns Live off. Every other cause (`off`, `authority`, `security`) ends in `off` once a broker
+read begun after the last send shows nothing of the bot's open. Entries see all of this as a closed
+trading gate with its own code; the fence decides about each order by itself.
+
 ## Storage
 
 One SQLite file, created owner-only (0600) before SQLite opens it; rollback journal, `synchronous
@@ -119,7 +142,7 @@ the authority.
 ## Not yet done
 
 Importing session floors from tickr-auth, config keys for intent lifetime and proof retention, the
-API routes, the bot's step that ends a wind-down and returns to the other environment, and:
+API routes, and:
 
 - **A stuck wind-down.** If the armed account is gone, no flat read is possible; the owner sees
   it and has a path to act.

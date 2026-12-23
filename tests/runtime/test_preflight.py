@@ -16,7 +16,7 @@ from tickr.runtime.preflight import (
     PreflightCause,
     run_preflight,
 )
-from tickr.store import DATABASE_FILE, Store
+from tickr.store import Store
 from tickr.version import ENV_VARIABLE
 
 MONDAY = datetime(2026, 11, 16, 13, 30, tzinfo=UTC)  # 08:30 ET, a normal trading day
@@ -323,7 +323,7 @@ def test_operator_stop_marker_blocks_the_start_until_cleared(config_path):
 
 def _database(config_path: Path, environment: str) -> Path:
     cfg = config_module.load(config_path)
-    path = cfg.root / cfg.run.data_dir / DATABASE_FILE
+    path = cfg.database
     store = Store.open(path, busy_timeout_seconds=0)
     store.start_run(environment=environment, config_digest="d", strategy="s",
                     strategy_version="1", code_version="x")

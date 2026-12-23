@@ -26,6 +26,7 @@ from tickr.demo.world import cash_account
 from tickr.engine.core import Leg
 from tickr.runtime import entries, service
 from tickr.runtime.alerts import AlertKind
+from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.liveprotection import (
     ADOPTED,
     IGNORED,
@@ -465,14 +466,15 @@ def test_the_live_fence_starts_before_recovery_and_follows_an_adopted_limit(tmp_
     rig.service.watch = None
     write(rig.path, (SLOTS, "2"))
     seen = []
-    rig.service.live_fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"))
+    fence = SimpleNamespace(config=rig.cfg, begin=lambda: seen.append("begin"))
+    rig.service.live = LiveSwitch(rig.desk.engine, None, fence, lambda: NOW)
     recover = rig.desk.engine.recover
     monkeypatch.setattr(rig.desk.engine, "recover", lambda: (seen.append("recover"), recover()))
     passes = iter([False, True])
     rig.service.run(should_stop=lambda: next(passes, True), sleep=lambda _: None,
                     monotonic=lambda: 0.0)
     assert seen == ["begin", "recover"]
-    assert config.config_digests(rig.service.live_fence.config).limits \
+    assert config.config_digests(fence.config).limits \
         == config.config_digests(rig.protection.config).limits \
         != config.config_digests(rig.cfg).limits
 

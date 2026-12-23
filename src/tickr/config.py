@@ -16,7 +16,7 @@ import re
 import tomllib
 import warnings
 from collections.abc import Mapping
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -30,6 +30,8 @@ PERCENT_WHOLE = 100  # unit factor: a whole in percent
 MAX_NICE = 19  # the last place of a Unix process priority
 # One folder name: no separator, no "..", never absolute (keeps a cache inside [run] data_dir).
 PLAIN_FOLDER = re.compile(r"^[A-Za-z0-9_-]+$")
+# The [environments.*] keys that each name a file of that environment's own in the data folder.
+ENVIRONMENT_FILES = ("account_choice_file", "account_handle_key_file", "runs_database_file")
 PLAIN_FILE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9]+$")  # one file name, no folder
 
 
@@ -712,6 +714,8 @@ class LiveConfig:
     record_keep_days: int
     holding_max_age_seconds: int
     absent_after_request_times: int
+    environment_file: str
+    follow_seconds: int
 
 
 @dataclass(frozen=True)
@@ -769,6 +773,9 @@ class EnvironmentConfig:
     # This bot's random key the account digests are keyed by (broker/choice.py), relative to
     # [run] data_dir; made once by the broker adapter at the start.
     account_handle_key_file: str
+    # The environment's own database (runs, trades, journal), relative to [run] data_dir: runs of
+    # two environments never share one.
+    runs_database_file: str
 
 
 @dataclass(frozen=True)
@@ -834,6 +841,7 @@ class Config:
     root: Path
     digest: str
     text: bytes = field(repr=False)  # what `digest` is the SHA-256 of
+    default_environment: str  # the text's [run] environment; `run.environment` is the one in use
     # Old key names read under their new names (`[section] old -> new`); preflight reports them.
     renamed_keys: tuple[str, ...] = ()
 
@@ -844,6 +852,11 @@ class Config:
     @property
     def environment(self) -> EnvironmentConfig:
         return self.environments[self.run.environment]
+
+    @property
+    def database(self) -> Path:
+        """The active environment's database."""
+        return self.root / self.run.data_dir / self.environment.runs_database_file
 
     @property
     def broker(self) -> BrokerProfileConfig:
@@ -1209,9 +1222,40 @@ def root_of(path: Path, root: Path | str | None = None) -> Path:
     return Path(root) if root is not None else path.resolve().parent.parent
 
 
-def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Config:
+def environment_in_use(run: RunConfig, live: LiveConfig,
+                       environments: Mapping[str, EnvironmentConfig], root: Path) -> str:
+    """The environment to load: `[run] environment`, unless the running bot moved to another one
+    when the owner turned Live on (`[live] environment_file`, runtime/live_switch.py). Only an
+    environment that requires owner authorization can be named there, so the file opens nothing by
+    itself: that one trades only with its authorization, its key and the Live switch."""
+    try:
+        found = (root / run.data_dir / live.environment_file).read_text("ascii").strip()
+    except FileNotFoundError:
+        return run.environment
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(f"[live] environment_file is unreadable ({type(exc).__name__})") from exc
+    if found not in environments or not environments[found].requires_owner_authorization:
+        raise ConfigError("[live] environment_file names no environment that requires owner "
+                          "authorization")
+    return found
+
+
+def environment_moved(config: Config) -> bool:
+    """Whether a start now would load another environment than this process runs. False when the
+    file does not read: a start would not get further."""
+    try:
+        return environment_in_use(replace(config.run, environment=config.default_environment),
+                                  config.live, config.environments, config.root) \
+            != config.environment_name
+    except ConfigError:
+        return False
+
+
+def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None,
+          environment: str | None = None) -> Config:
     """`load` on bytes already read by `effective` (one read, so the digest and the values come
-    from the same bytes: the running bot's live protection check, runtime/liveprotection.py)."""
+    from the same bytes: the running bot's live protection check, runtime/liveprotection.py).
+    `environment`: the one the process already runs; None: `environment_in_use`."""
     try:
         data = tomllib.loads(raw_bytes.decode("utf-8"))
     except tomllib.TOMLDecodeError as exc:
@@ -1238,7 +1282,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     }
 
     for name, env in environments.items():
-        for key in ("account_choice_file", "account_handle_key_file"):
+        for key in ENVIRONMENT_FILES:
             if not PLAIN_FILE.match(getattr(env, key)):
                 raise ConfigError(f"[environments.{name}] {key} must be one plain file name in "
                                   "the data folder")
@@ -1246,10 +1290,10 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[environments.{name}] broker {env.broker!r} is not one of: "
                               f"{', '.join(BROKER_PROBES)}")
     files = [f for env in environments.values()
-             for f in (env.account_choice_file, env.account_handle_key_file)]
+             for f in (getattr(env, key) for key in ENVIRONMENT_FILES)]
     if len(set(files)) != len(files):
-        raise ConfigError("[environments.*] account_choice_file and account_handle_key_file must "
-                          "name a file of their own for each environment")
+        raise ConfigError(f"[environments.*] {', '.join(ENVIRONMENT_FILES)} must name a file of "
+                          "their own for each environment")
     brokers, webull_probe, webull_connections = build_brokers(data["brokers"], environments)
     for name, env in environments.items():
         if env.broker not in brokers:
@@ -1525,6 +1569,17 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
     if chart.cache_max_age_days < chart.session_lookback_days:
         raise ConfigError("[chart] cache_max_age_days must be at least session_lookback_days (a "
                           "pruned day a 1d or 5d range still reads is read again from Massive)")
+    default_environment = built["run"].environment
+    live: LiveConfig = built["live"]
+    for key in ("store_file", "environment_file"):
+        if not PLAIN_FILE.match(getattr(live, key)):
+            raise ConfigError(f"[live] {key} must be one plain file name in the data folder")
+    for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times",
+                "follow_seconds"):
+        if getattr(live, key) < 1:
+            raise ConfigError(f"[live] {key} must be at least 1")
+    built["run"] = replace(built["run"], environment=environment or environment_in_use(
+        built["run"], live, environments, root_of(path, root)))
     orders, api = built["orders"], built["api"]
     if not 0 < orders.stop_split_tick_share <= 1:
         raise ConfigError("[orders] stop_split_tick_share must be above 0 and at most 1")
@@ -1548,11 +1603,6 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
             raise ConfigError(f"[api] {key} must be above 0")
     if not api.quotes_file.strip():
         raise ConfigError("[api] quotes_file must name a file")
-    if not PLAIN_FILE.match(built["live"].store_file):
-        raise ConfigError("[live] store_file must be one plain file name in the data folder")
-    for key in ("record_keep_days", "holding_max_age_seconds", "absent_after_request_times"):
-        if getattr(built["live"], key) < 1:
-            raise ConfigError(f"[live] {key} must be at least 1")
     if not PLAIN_FILE.match(built["api"].settings_overrides_file):
         raise ConfigError("[api] settings_overrides_file must be one plain file name in the data "
                           "folder")
@@ -1603,6 +1653,7 @@ def loads(raw_bytes: bytes, path: Path, root: Path | str | None = None) -> Confi
         root=root_of(path, root),
         digest=hashlib.sha256(raw_bytes).hexdigest(),
         text=raw_bytes,
+        default_environment=default_environment,
         renamed_keys=tuple(renamed),
     )
 

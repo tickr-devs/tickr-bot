@@ -23,7 +23,7 @@ from tickr.calendar import (
     MarketDay,
     SessionCalendar,
 )
-from tickr.config import Config, RiskConfig, trading_gate
+from tickr.config import Config, RiskConfig
 from tickr.engine.core import (
     STOP_PLACES_PER_FILL,
     Engine,
@@ -424,7 +424,7 @@ class EntryDesk:
         stop = None if decision.stop is None else round_to_tick(decision.stop)
         last_read = self.last_broker_read_at()
         return AdmissionInputs(
-            gate=trading_gate(self.config),
+            gate=self.engine.gate(),
             reconciliation=Reconciliation(
                 startup_done=Fence.STARTUP_RECONCILE not in fences,
                 last_broker_read_at=None if Fence.BROKER_READ in fences else last_read,

@@ -38,7 +38,7 @@ from tickr.calendar import (
     SessionCalendar,
     ny_date_of,
 )
-from tickr.config import Config, trading_gate
+from tickr.config import Config
 from tickr.engine.core import (
     CLOSING_HOLD,
     OPERATOR_FENCES,
@@ -68,6 +68,7 @@ from tickr.runtime.alerts import AlertKind
 from tickr.runtime.broker_keys import BrokerKeys
 from tickr.runtime.dayend import DayEnd
 from tickr.runtime.key_change import KeyChange
+from tickr.runtime.live_switch import LiveSwitch
 from tickr.runtime.liveprotection import ADOPTED as PROTECTION_ADOPTED
 from tickr.runtime.liveprotection import IGNORED as PROTECTION_IGNORED
 from tickr.runtime.liveprotection import Adoption, LiveProtection, toml_text
@@ -84,7 +85,6 @@ from tickr.settings_version import CONFLICT, SettingsVersion, SettingsVersionRef
 from tickr.store import SettingsVersionConflict
 
 if TYPE_CHECKING:
-    from tickr.live.fence import LiveFence
     from tickr.observers.runner import ObserverSet
     from tickr.runtime.chart_live import ChartLiveFile
     from tickr.runtime.evaluation import Evaluator
@@ -265,9 +265,9 @@ class Service:
                  disk_free: DiskFree = disk_free,
                  protection: LiveProtection | None = None,
                  trade_events: TradeEventWakes | None = None,
-                 live_fence: LiveFence | None = None) -> None:
+                 live: LiveSwitch | None = None) -> None:
         self.engine = engine
-        self.live_fence = live_fence  # None: this environment has no Live switch
+        self.live = live  # the Live switch (runtime/live_switch.py); None: tools, some tests
         # The account's trade events waking Detail reads (`[orders] trade_event_wakes`), run
         # by `run` on their own thread; None: polling alone.
         self.trade_events = trade_events
@@ -764,8 +764,8 @@ class Service:
         if isinstance(found, Adoption):
             with store.transaction():  # journaled before admission uses it
                 store.append(PROTECTION_ADOPTED, found.journal_body(), run_id=self.engine.run_id)
-            if self.live_fence is not None:
-                self.live_fence.config = self.protection.config
+            if self.live is not None:
+                self.live.adopt(self.protection.config)
             if self.evaluator is not None:
                 version = self._adopted_version(self.evaluator.desk.versions)
                 self.evaluator.desk.adopt(self.protection.risk, version)
@@ -1322,7 +1322,7 @@ class Service:
             for r in reversed(rows))
 
     def status(self) -> api.StatusV1:
-        gate = trading_gate(self.config)
+        gate = self.engine.gate()
         fences = self.engine.fence_rows()
         closed = self._closed_today()
         trades = self._trades_today(closed)
@@ -1517,8 +1517,8 @@ class Service:
         orders = self.config.orders
         self.write_status()
         self.write_run_facts()
-        if self.live_fence is not None:
-            self.live_fence.begin()
+        if self.live is not None:
+            self.live.start()  # before recovery, which may already send
         self.engine.recover()
         # A working entry is never resumed after a restart: its decision is stale and nothing
         # watched it while the bot was down. Cancelled now; a fill that races the cancel is
@@ -1546,6 +1546,8 @@ class Service:
             self.key_removed = self.key_change.step()
             if self.key_removed:
                 break  # nothing may be sent any more
+            if self.live is not None:
+                self.live.step()
             self.carry_out_stop()
             if self.stopped_by is not None:
                 break  # an operator stop-bot: nothing more this run, straight to the drain

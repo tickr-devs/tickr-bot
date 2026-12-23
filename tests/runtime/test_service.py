@@ -18,7 +18,7 @@ from tickr import cli, config
 from tickr.api import contract as api
 from tickr.api import reasons
 from tickr.api.history import close_of
-from tickr.broker.base import RateLimited
+from tickr.broker.base import RateLimited, Refused
 from tickr.broker.fake import FakeBroker
 from tickr.calendar import NEW_YORK, SessionCalendar
 from tickr.config import GateResult
@@ -553,9 +553,13 @@ def test_cli_run_stops_on_sigterm(tmp_path, monkeypatch):
     broker = FakeBroker()
     market = FakeMarketData()
     started = []
+
+    def no_key():
+        raise Refused("authority_unknown")
+    fence = SimpleNamespace(begin=lambda: started.append("fence"), authority=no_key)
     monkeypatch.setattr(cli, "RUN_ADAPTERS", lambda cfg, on_error, on_token: cli.RunAdapters(
         broker, market, lambda: started.append("start"), lambda: started.append("stop"),
-        live_fence=SimpleNamespace(begin=lambda: started.append("fence"))))
+        live_fence=fence))
     monkeypatch.setattr(cli, "NOW", lambda: MONDAY_11)
     sleeps = [0]
 
