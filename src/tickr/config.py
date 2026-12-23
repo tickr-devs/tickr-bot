@@ -1054,9 +1054,9 @@ def check_broker_keys(keys: BrokerKeysConfig) -> None:
 def check_key_states(environments: Mapping[str, EnvironmentConfig], keys: BrokerKeysConfig) -> None:
     """Refuse a key state outside the one folder the worker writes and the containers mount, or
     one file for two environments."""
-    states = [env.credential_state_file for env in environments.values()
+    states = [Path(env.credential_state_file) for env in environments.values()
               if env.credential_state_file]
-    if any(Path(s).parent != Path(keys.state_dir) or Path(s).name == ".." for s in states):
+    if any(s.parent != Path(keys.state_dir) or s.name == ".." for s in states):
         raise ConfigError("[environments.*] credential_state_file must be a file directly in "
                           "[broker_keys] state_dir, an absolute path")
     if len(set(states)) != len(states):

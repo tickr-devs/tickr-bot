@@ -912,7 +912,9 @@ def _with_key_states(tmp_path, states: list[str]) -> Path:
 
 @pytest.mark.parametrize("states", [
     ["keys.json"], ["/srv/tickr-keys/keys.json"], ["/srv/tickr-keys/state/deep/keys.json"],
-    ["/srv/tickr-keys/state/.."], ["/srv/tickr-keys/state/a.json"] * 2])
+    ["/srv/tickr-keys/state/.."], ["/srv/tickr-keys/state/a.json"] * 2,
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state/./a.json"],
+    ["/srv/tickr-keys/state/a.json", "/srv/tickr-keys/state//a.json/"]])
 def test_a_key_state_outside_its_folder_or_shared_is_refused_at_load(tmp_path, states):
     with pytest.raises(config.ConfigError, match="credential_state_file"):
         config.load(_with_key_states(tmp_path, states))
