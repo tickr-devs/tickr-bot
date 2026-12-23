@@ -552,7 +552,7 @@ loaded, `model_no_scores`, `calendar_unknown`). `attention: false` is an ordinar
 `strategy_not_extended`, `model_version_open`, `own_trade_open`.
 While a trained model decides, of any kind: `model_no_scores` is a model that gives no scores now,
 usually for the rest of the day (`text` has the cause; open positions keep their stops and the
-flatten), and `model_version_open` is an open trade that the running model version did not open
+flatten), sent only while an entry window is open (the session's own causes come first), and `model_version_open` is an open trade that the running model version did not open
 (another version, a strategy, or no version recorded, as for a manual trade): the model opens
 nothing until it is closed, by its stop, the flatten or the operator.
 `fences[].kind` is the bot's fence name, with its key after a colon when it has one

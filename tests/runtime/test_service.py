@@ -769,6 +769,25 @@ def test_the_status_says_why_the_model_enters_nothing(tmp_path, no_scores, other
     assert bot.service._entry_block(True, "", []) == block
 
 
+@pytest.mark.parametrize("now, cause", [
+    (datetime(2026, 11, 16, 19, 45, tzinfo=NEW_YORK), "after_last_entry"),
+    (datetime(2026, 11, 16, 21, 0, tzinfo=NEW_YORK), "outside_regular_session"),
+    (datetime(2026, 11, 14, 11, 0, tzinfo=NEW_YORK), "no_session_today"),  # Saturday
+])
+def test_a_failed_model_is_no_warning_when_no_entry_is_due(tmp_path, now, cause):
+    from dataclasses import replace
+
+    bot = Bot(tmp_path, now=now)
+    bot.service.config = replace(
+        CFG, session=replace(CFG.session, premarket_enabled=True, postmarket_enabled=True))
+    bot.service.state = api.BotState.RUNNING
+    evaluator = StubEvaluator()
+    evaluator.no_scores = "started_after_open"
+    bot.service.evaluator = evaluator  # type: ignore[assignment]
+    block = bot.service._entry_block(True, "", [])
+    assert block is not None and (block.cause, block.attention) == (cause, False)
+
+
 def test_an_evaluation_exception_is_journaled_and_the_loop_goes_on(tmp_path):
     bot = Bot(tmp_path)
 
